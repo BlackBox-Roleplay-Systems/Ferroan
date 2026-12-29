@@ -68,7 +68,7 @@ fn twelve_object_decisions_match_pin8_case_by_case() {
     .unwrap()
     .parcels
     .remove(0);
-    replay_cases(|case, target, mut viewer, administrator| {
+    replay_cases(|case, target, mut viewer, administrator, _part| {
         let input = &case.input;
         let expected = &case.expected.decisions;
         let probe = &input.actions;
@@ -165,7 +165,7 @@ fn twelve_object_decisions_match_pin8_case_by_case() {
 #[test]
 fn the_deed_gate_matches_the_pin_case_by_case() {
     let mut compared = 0usize;
-    replay_cases(|case, target, viewer, _administrator| {
+    replay_cases(|case, target, viewer, _administrator, _part| {
         let input = &case.input;
         let Some(deed) = input.deed.as_ref() else {
             return;

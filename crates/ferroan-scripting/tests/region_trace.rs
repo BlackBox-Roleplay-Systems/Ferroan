@@ -12,17 +12,20 @@
 //! source, and the comparison is the actual event order, the item's lifetime
 //! after the start and the parcel-paused outcome.
 //!
-//! The `stopped` scenario is pin-side evidence: the pin loads the item and
-//! holds it fresh (the interpreter is registered, `GeneralEnable` off, no
-//! `state_entry`). Ferroan's counterpart is the frame's `Stopped` outcome,
-//! which fetches and starts nothing
-//! (`crates/ferroan-scene/src/frame.rs`); the fetch deviation is recorded in
-//! `docs/found/Q235.md`.
+//! The `stopped` scenario is no longer pin-side evidence. The pin loads the item
+//! and holds it fresh (the interpreter is registered, `GeneralEnable` off, no
+//! `state_entry`), and Q878 (P4.G12.12a1) gave Ferroan that hold: the frame's
+//! region-start path reads the item's stored Running flag and passes it down as
+//! the start's `hold`, and the load keeps the instance with its drive refused.
+//! `script_lifecycle.rs` compares this scenario's lifetime against a held start
+//! from there, so nothing is compared here. What Q878 left is the fetch
+//! deviation `docs/found/Q235.md` records on the rez side: a copy that lands
+//! through `llRemoteLoadScriptPin` with the flag off gets no session at all.
 //!
 //! The capture is read through `tests/trace_fixture`, which `script_lifecycle.rs`
-//! also declares, so the two binaries cannot disagree about what a scenario
-//! recorded — and the fixture's own `pin` line is checked against Pin10 there
-//! rather than skipped.
+//! and `thread_save.rs` also declare, so the three binaries cannot disagree about
+//! what a scenario recorded — and the fixture's own `pin` line is checked against
+//! Pin10 there rather than skipped.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

@@ -1203,6 +1203,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ObjectGrab { .. }
             | SceneCall::ObjectGrabUpdate { .. }
             | SceneCall::ObjectDeGrab { .. }
+            | SceneCall::ObjectSpinStart { .. }
+            | SceneCall::ObjectSpinUpdate { .. }
+            | SceneCall::ObjectSpinStop { .. }
             | SceneCall::EconomyDataRequest
             | SceneCall::MoneyBalance { .. }
             | SceneCall::RequestPayPrice { .. }
@@ -1237,6 +1240,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::XferConfirm { .. }
             | SceneCall::XferAbort { .. }
             | SceneCall::XferUploadPacket { .. }
+            // Q856's task-inventory request is a post with no answer too: the
+            // reply is a `ReplyTaskInventory` packet the region sends to the
+            // viewer that asked, and it comes back on the feed.
+            | SceneCall::RequestTaskInventory { .. }
             // Q809's permission answer is a post with no answer, like the five
             // above it.
             | SceneCall::ScriptAnswer { .. }
@@ -12439,6 +12446,223 @@ async fn the_pinned_object_de_grab_datagram_posts_its_first_surface() {
     }
 }
 
+/// The pin library's own datagram for `ObjectSpinStart`
+/// (`fixtures/oracle/packet/ObjectSpinStart.bin`, reliable and not zerocoded,
+/// flags 64): the same fill values, agent and session first and then the
+/// object by uuid. `HandleObjectSpinStart` (`LLClientView.cs` 9973–9979)
+/// checks the two ids against the circuit's own and invokes `OnSpinStart`
+/// with `ObjectData.ObjectID` alone, so the post carries the uuid and nothing
+/// else.
+#[tokio::test]
+async fn the_pinned_object_spin_start_datagram_posts_the_object_uuid() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ObjectSpinStart.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [SceneCall::ObjectSpinStart { object_id }] => assert_eq!(*object_id, fill),
+        other => panic!("expected the spin start, got {other:?}"),
+    }
+}
+
+/// The pin library's own datagram for `ObjectSpinUpdate`
+/// (`fixtures/oracle/packet/ObjectSpinUpdate.bin`, flags 192): the same fill
+/// values, the object by uuid, and the `LLQuaternion` after it. The generator
+/// fills that quaternion with zeroes, so the three fields the wire carries are
+/// zero and the decoder reconstructs `w` as 1 — which is the witness this test
+/// wants: the arm reads `ObjectData.Rotation` at its own offset, and a reader
+/// pointed anywhere else in the 60-byte body would report the fill uuid's own
+/// bytes rather than zeroes. `HandleObjectSpinUpdate`
+/// (`LLClientView.cs` 9981–9990) checks neither id and passes the quaternion
+/// on in the wire's own order, leaving the normalisation to the scene.
+#[tokio::test]
+async fn the_pinned_object_spin_update_datagram_posts_the_rotation() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ObjectSpinUpdate.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [
+            SceneCall::ObjectSpinUpdate {
+                object_id,
+                rotation,
+            },
+        ] => {
+            assert_eq!(*object_id, fill);
+            assert_eq!(*rotation, [0.0, 0.0, 0.0, 1.0]);
+        }
+        other => panic!("expected the spin update, got {other:?}"),
+    }
+}
+
+/// The pin library's own datagram for `ObjectSpinStop`
+/// (`fixtures/oracle/packet/ObjectSpinStop.bin`, flags 64): the same fill
+/// values and the object by uuid. `HandleObjectSpinStop`
+/// (`LLClientView.cs` 9992–9998) checks the session and the agent as
+/// `HandleObjectSpinStart` does and invokes `OnSpinStop` with the uuid alone.
+#[tokio::test]
+async fn the_pinned_object_spin_stop_datagram_posts_the_object_uuid() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ObjectSpinStop.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [SceneCall::ObjectSpinStop { object_id }] => assert_eq!(*object_id, fill),
+        other => panic!("expected the spin stop, got {other:?}"),
+    }
+}
+
+/// A spin packet whose AgentData does not name this circuit posts nothing, for
+/// all three. `HandleObjectSpinUpdate` checks neither id itself
+/// (`LLClientView.cs` 9981–9990), but all three templates declare `AgentData`
+/// with both ids, so `NeedValidateIDs` (`LLUDPServer.cs` 1327–1331) holds the
+/// packet's own two against the circuit before any handler runs and the packet
+/// never reaches one. The packets are the oracle's own bytes; only the
+/// circuit's expectation of the session differs.
+#[tokio::test]
+async fn a_spin_packet_from_another_session_posts_nothing() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: Uuid::from_u128(99),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    for name in ["ObjectSpinStart", "ObjectSpinUpdate", "ObjectSpinStop"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/oracle/packet")
+            .join(format!("{name}.bin"));
+        let bytes = std::fs::read(path).expect("the packet oracle fixture");
+        state
+            .handle(
+                &io,
+                peer(),
+                &expect,
+                &parse_packet(&bytes).unwrap(),
+                bytes.len(),
+            )
+            .await
+            .unwrap();
+    }
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty(),
+        "a mismatched session must not reach the scene"
+    );
+}
+
 /// A grab packet whose AgentData does not name this circuit posts nothing:
 /// `NeedValidateIDs` (`LLUDPServer.cs` 1327–1331) holds the packet's
 /// AgentID and SessionID against the circuit before the handler, and all
@@ -22038,6 +22262,241 @@ async fn a_group_chat_session_dialog_posts_the_scene_call() {
             "dialog {want}: im.imSessionID is MessageBlock.ID"
         );
     }
+}
+
+/// Q856's wire leg, read off the pin's own datagram: the 46 bytes
+/// `fixtures/xfer/observations.json` holds for `RequestTaskInventory` (289) in
+/// every `inventory_cases` step. The oracle produces them with OpenMetaverse's
+/// `packet.ToBytes()`, which is the call `LLUDPServer.cs` 705 makes when it hands
+/// a packet to the region, so they are the bytes a viewer's request arrives as.
+fn xfer_inventory_case(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/xfer/observations.json");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("the xfer recording")).unwrap();
+    assert_eq!(
+        fixture["revision"].as_str(),
+        Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+        "the recording is of the pin"
+    );
+    fixture["inventory_cases"]
+        .as_array()
+        .expect("the recording carries inventory cases")
+        .iter()
+        .find(|case| case["name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("the xfer recording carries {name}"))
+        .clone()
+}
+
+/// The recorded request datagram with the circuit's two id cells spliced in.
+///
+/// The recording's `AgentID` and `SessionID` are both the nil UUID because the
+/// oracle builds the packet without a client to take them from, and
+/// `valid_packet_ids` (`circuit.rs` 7450-7463) drops a packet whose two id cells
+/// are not the circuit's before any arm runs. The splice is the only thing
+/// between the recording and the circuit, and the next test holds Ferroan's own
+/// encoding of the same message against the recording as it stands.
+fn spliced_request(expect: &CircuitExpect, recorded: &[u8]) -> Vec<u8> {
+    let mut bytes = recorded.to_vec();
+    assert_eq!(bytes.len(), 46, "the datagram is 46 bytes");
+    bytes[10..26].copy_from_slice(expect.agent_id.as_bytes());
+    bytes[26..42].copy_from_slice(expect.session_id.as_bytes());
+    bytes
+}
+
+/// The inbound leg of the door: the pin's own 46-byte request reaches the region
+/// as `SceneCall::RequestTaskInventory` carrying the local id the viewer named,
+/// which is the whole of what `HandleRequestTaskInventory`
+/// (`LLClientView.cs` 10592-10596) passes on.
+#[tokio::test]
+async fn the_recorded_request_task_inventory_posts_the_part_it_names() {
+    let case = xfer_inventory_case("task_inventory_notecard");
+    let step = &case["steps"][0];
+    let recorded = hex_bytes(
+        step["request"]
+            .as_str()
+            .expect("the step carries the datagram"),
+    );
+
+    let packet = parse_packet(&recorded).unwrap();
+    assert_eq!(
+        packet.id,
+        ferroan_protocol::MsgId::Low(289),
+        "the number `message_template.msg` 6436 declares"
+    );
+    // The local id at 42 is little-endian, and the oracle records it twice.
+    let local_id = u32::from_le_bytes(recorded[42..46].try_into().expect("four bytes"));
+    assert_eq!(
+        local_id, 720_001,
+        "the allocator the oracle seeded named this part"
+    );
+    assert_eq!(step["local_id"].as_u64(), Some(u64::from(local_id)));
+
+    let expect = fill_expect();
+    let bytes = spliced_request(&expect, &recorded);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(
+        valid_packet_ids(&packet, &expect),
+        "the spliced ids are the circuit's, so the generic check lets it through"
+    );
+
+    let (mut state, seen) = recording_state();
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "the request posts exactly one scene call");
+    match &calls[0] {
+        SceneCall::RequestTaskInventory { local_id: posted } => assert_eq!(
+            *posted, local_id,
+            "the call carries the packet's own `InventoryData.LocalID`"
+        ),
+        other => panic!("expected a task-inventory request post, got {other:?}"),
+    }
+}
+
+/// Ferroan's encoder produces the recorded datagram byte for byte, ids and all:
+/// the template's 289 with `NotTrusted`'s two id cells and `InventoryData`'s one
+/// `U32`, unencoded, reliable and not zero-coded. This is the half of the wire
+/// evidence the splice above cannot give — the recording as it stands, against
+/// our own bytes and not against our own decoder.
+#[test]
+fn a_request_task_inventory_is_the_pinned_datagram() {
+    use ferroan_protocol::msgs::RequestTaskInventory;
+
+    let case = xfer_inventory_case("task_inventory_notecard");
+    let recorded = hex_bytes(case["steps"][0]["request"].as_str().expect("the datagram"));
+
+    let mut message = RequestTaskInventory::default();
+    // The oracle's packet carries the nil UUID in both id cells, which is what
+    // the recording holds and what the splice above substitutes for.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    message.inventory_data.local_id = 720_001;
+
+    let mut bytes = Vec::new();
+    build_packet(&message, 0, true, false, &[], &mut bytes);
+    assert_eq!(
+        bytes, recorded,
+        "289 as `message_template.msg` 6436 lays it out and as the pin received it"
+    );
+    assert_eq!(
+        bytes[0] & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the template's `Unencoded` leaves the zero-code bit clear"
+    );
+}
+
+/// The outbound leg of the door: the `ReplyTaskInventory` (290) the frame puts on
+/// the feed leaves as the datagram `SendTaskInventory` (`LLClientView.cs`
+/// 2964-2988) writes by hand — a reliable, *not* zero-coded header whose last
+/// four bytes are 290, the task id at 10, the serial at 26 little-endian, the
+/// name's length at 28 and the name at 29 — and the flag byte, the recording's
+/// head from byte 5 on and its name field, compared byte for byte, the four
+/// sequence bytes being the circuit's own counter and not the recording's.
+///
+/// The template marks 290 `Zerocoded` (6449) and the pin's own header comment
+/// records why it does not: "//| Helpers.MSG_ZEROCODED, not doing spec zeroencode
+/// on this". The circuit's arm overrides the coding for this one packet and this
+/// test is what holds that override to the recording.
+#[tokio::test(start_paused = true)]
+async fn a_fed_reply_task_inventory_is_the_pinned_datagram() {
+    use ferroan_protocol::{PacketFlags, msgs::ReplyTaskInventory};
+
+    let case = xfer_inventory_case("task_inventory_notecard");
+    let step = &case["steps"][0];
+    let reply = &step["reply"][0];
+    let head = hex_bytes(reply["head"].as_str().expect("the head"));
+    let name_len = reply["name_len"].as_u64().expect("the name's length") as usize;
+    let datagram_len = reply["datagram_len"].as_u64().expect("the length") as usize;
+    let name = hex_bytes(
+        step["state"]["file_name_bytes"]
+            .as_str()
+            .expect("the name's bytes"),
+    );
+    assert_eq!(head.len(), 29, "the head is everything before the name");
+    assert_eq!(
+        name.len() + 1,
+        name_len,
+        "1672's terminator is not in the hex"
+    );
+    assert_eq!(29 + name_len, datagram_len, "2983 copies from 29");
+    // The pin's own transport fields, which the recording reads off the packet
+    // it handed `LLUDPClient` rather than off the bytes.
+    assert_eq!(reply["id"].as_str(), Some("ffff0122"), "290, big-endian");
+    assert_eq!(reply["extra"].as_u64(), Some(0), "no extra length");
+    assert_eq!(
+        reply["flags"].as_u64(),
+        Some(64),
+        "2966 sets `Helpers.MSG_RELIABLE` and the header's comment leaves the \
+         zero-code bit off, so 0x40 and not 0xc0"
+    );
+    assert_eq!(
+        reply["category"].as_u64(),
+        Some(4),
+        "2987 writes it on `ThrottleOutPacketType.Task`"
+    );
+
+    let mut message = ReplyTaskInventory::default();
+    message.inventory_data.task_id =
+        Uuid::parse_str(case["prim"]["uuid"].as_str().expect("the part's uuid")).unwrap();
+    message.inventory_data.serial = reply["serial"].as_i64().expect("the serial") as i16;
+    // The recording's normalised name, terminator included: the key is random per
+    // run and the oracle substitutes the nil UUID, so the value is what the pin
+    // wrote and the shape is what the scene tests hold.
+    message.inventory_data.filename = reply["name"]
+        .as_str()
+        .expect("the name")
+        .as_bytes()
+        .to_vec();
+
+    let source = Arc::new(BlockFeed::default());
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::ReplyTaskInventory(Box::new(message)));
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+
+    let sent = io.sent.lock().unwrap();
+    let replies: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == ReplyTaskInventory::ID)
+        .collect();
+    assert_eq!(replies.len(), 1, "one answer goes out");
+    let raw = replies[0];
+    assert_eq!(
+        raw.len(),
+        datagram_len,
+        "the datagram is the head and the name, as 2983 sized it"
+    );
+    assert_eq!(
+        raw[0] & (PacketFlags::RELIABLE | PacketFlags::ZEROCODED),
+        PacketFlags::RELIABLE,
+        "2966 sets `Helpers.MSG_RELIABLE` and the header's comment leaves the zero-code bit off"
+    );
+    assert_eq!(raw[0], head[0], "the flags byte is the pin's");
+    // The four sequence bytes are the circuit's own counter and not the
+    // recording's, so everything from byte 5 is compared.
+    let mut want = head[5..].to_vec();
+    want.extend_from_slice(&name);
+    want.push(0);
+    assert_eq!(raw[5..], want, "the id and the body are the pin's own");
 }
 
 /// The OpenMetaverse oracle's datagram for one of the template's script packets,

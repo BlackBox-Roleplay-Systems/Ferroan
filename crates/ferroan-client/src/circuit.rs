@@ -119,21 +119,21 @@ use ferroan_protocol::msgs::{
     ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
     ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
-    ObjectShape, OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
-    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
-    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
-    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
-    ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
-    ParcelSetOtherCleanTime, RegionHandshakeReply, RemoveInventoryFolder, RemoveInventoryItem,
-    RemoveInventoryObjects, RequestGodlikePowers, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer,
-    RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv, ScriptAnswerYes,
-    ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun, SetScriptRunning,
-    SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
-    TeleportLureRequest, UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode,
-    agent_group_data_update, force_object_select, group_profile_reply, group_titles_reply,
-    logout_reply, offline_notification, online_notification, packet_ack, start_ping_check,
-    uuid_group_name_reply,
+    ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate, OfflineNotification,
+    OnlineNotification, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
+    ParcelBuyPass, ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
+    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
+    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
+    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
+    RemoveInventoryFolder, RemoveInventoryItem, RemoveInventoryObjects, RequestGodlikePowers,
+    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
+    RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
+    RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
+    SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
+    TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
+    UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
+    force_object_select, group_profile_reply, group_titles_reply, logout_reply,
+    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -930,6 +930,29 @@ pub enum SceneCall {
         local_id: u32,
         surface: Option<ObjectSurface>,
     },
+    /// `ObjectSpinStart` (120, Q859): the viewer's rotate-drag landing on the
+    /// object — the grabbed part's uuid. `HandleObjectSpinStart`
+    /// (`LLClientView.cs` 9973–9979) checks the packet's session and agent
+    /// against the circuit's own and then invokes `OnSpinStart` with the
+    /// `ObjectData.ObjectID` alone, so the arm carries the uuid and nothing
+    /// else. The general id check covers the two ids the same way it covers
+    /// the grab packets'. One post, no answer: the pin's handler returns void.
+    ObjectSpinStart { object_id: Uuid },
+    /// `ObjectSpinUpdate` (121, Q859): the held turn's rotation — the grabbed
+    /// part's uuid and the absolute rotation the viewer wants.
+    /// `HandleObjectSpinUpdate` (`LLClientView.cs` 9981–9990) does **not**
+    /// check the session or the agent, and the rotation it reads through
+    /// `GetAxisAngle` is only a commented-out log line, so the arm carries the
+    /// packet's own quaternion in the wire's own order and field names and
+    /// leaves the normalisation to the scene, as `SceneObjectPart`'s
+    /// `RotationOffset` setter (`SceneObjectPart.cs` 1012–1016) does. One post,
+    /// no answer.
+    ObjectSpinUpdate { object_id: Uuid, rotation: [f32; 4] },
+    /// `ObjectSpinStop` (122, Q859): the viewer let go of a rotate-drag — the
+    /// grabbed part's uuid. `HandleObjectSpinStop` (`LLClientView.cs`
+    /// 9992–9998) checks the session and the agent as `HandleObjectSpinStart`
+    /// does. One post, no answer.
+    ObjectSpinStop { object_id: Uuid },
     /// `ObjectDuplicate`. One post carries every block. `group_id` is the
     /// packet's raw group; the frame folds it through the membership cache as
     /// `IsGroupMember` does in the client. One post, no answer.
@@ -1248,6 +1271,18 @@ pub enum SceneCall {
     /// `AbortXfer` (Q735): the viewer ended an Xfer transfer.
     /// `HandleAbortXfer` (10366-10370) reads the id. One post, no answer.
     XferAbort { xfer_id: u64 },
+    /// `RequestTaskInventory` (289, Q856, P5.103): the contents of one prim.
+    /// `HandleRequestTaskInventory` (`LLClientView.cs` 10592-10596) casts the
+    /// packet and invokes `OnRequestTaskInventory` with the client and
+    /// `InventoryData.LocalID`, and reads nothing else of it. One post, and the
+    /// answer is not a reply to this post: the region registers the prim's
+    /// inventory file with the download machine and sends the viewer a
+    /// `ReplyTaskInventory` naming it, which comes back on the feed as
+    /// `AvatarPacket::ReplyTaskInventory`. The packet carries `AgentData`, so
+    /// `valid_packet_ids` checked both ids above and the handler runs no gate of
+    /// its own — the region's inventory-edit check sets the two figures the
+    /// file's asset ids and its privileged mask are built from.
+    RequestTaskInventory { local_id: u32 },
     /// `SendXferPacket` (Q738, P5.18g): one datagram of a terrain upload the
     /// viewer is sending. `HandleSendXferPacket` (`LLClientView.cs`
     /// 10354-10358) reads the id, the packet number with its last-packet bit
@@ -3057,6 +3092,27 @@ impl State {
                     payload.coding = Coding::Zero;
                     payload
                 }
+                // `SendTaskInventory` (Q856, P5.103): the prim's task inventory.
+                // C# does not build a packet class for it. It copies a
+                // hand-written ten-byte header whose first byte is
+                // `Helpers.MSG_RELIABLE` and whose last four are
+                // `0xff 0xff 1 34` — 290, the message this template carries —
+                // then the task id at 10, the serial at 26, the name's length at
+                // 28 and the name at 29, and sends 29 plus that length
+                // (`LLClientView.cs` 2964-2988). The header's own comment records
+                // the coding: "//| Helpers.MSG_ZEROCODED, not doing spec
+                // zeroencode on this". The generated `ReplyTaskInventory` encodes
+                // to those same bytes with plain coding and the reliable flag
+                // `encode_payload`'s default gives, so only the coding is
+                // overridden here, against the template's `Zerocoded`. The pin
+                // writes it on the `Task` category (2987), which this circuit
+                // models, so the task outbox carries it as it carries the rest.
+                // The packet carries no `AgentData`, so there is no session to
+                // stamp.
+                AvatarPacket::ReplyTaskInventory(packet) => Payload {
+                    coding: Coding::Plain,
+                    ..encode_payload(packet.as_ref())?
+                },
             };
             // The pin writes the dwell reply on the land category
             // (`OutPacket(pd, ThrottleOutPacketType.Land)`,
@@ -5506,6 +5562,43 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == ObjectSpinStart::ID {
+            // HandleObjectSpinStart checks the packet's session and agent and
+            // invokes OnSpinStart with the ObjectID alone. The general id check
+            // covered the two ids, as it does the three grab packets'.
+            if let Ok(request) = packet.decode::<ObjectSpinStart>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectSpinStart {
+                        object_id: request.object_data.object_id,
+                    },
+                );
+            }
+        } else if packet.id == ObjectSpinUpdate::ID {
+            // HandleObjectSpinUpdate checks neither id and passes the
+            // packet's own quaternion on; GetAxisAngle's result is only a
+            // commented-out log line, so the arm reads the field the handler
+            // reads. The general id check is the template's, not the handler's.
+            if let Ok(request) = packet.decode::<ObjectSpinUpdate>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectSpinUpdate {
+                        object_id: request.object_data.object_id,
+                        rotation: request.object_data.rotation.to_array(),
+                    },
+                );
+            }
+        } else if packet.id == ObjectSpinStop::ID {
+            // HandleObjectSpinStop checks the two ids as HandleObjectSpinStart
+            // does.
+            if let Ok(request) = packet.decode::<ObjectSpinStop>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectSpinStop {
+                        object_id: request.object_data.object_id,
+                    },
+                );
+            }
         } else if packet.id == ObjectDuplicate::ID {
             // HandleObjectDuplicate folds the packet's group through the
             // client's membership cache; the frame repeats the fold from its
@@ -6118,6 +6211,28 @@ impl State {
                     expect.agent_id,
                     SceneCall::XferAbort {
                         xfer_id: abort.xfer_id.id,
+                    },
+                );
+            }
+        } else if packet.id == RequestTaskInventory::ID {
+            // `HandleRequestTaskInventory` (`LLClientView.cs` 10592-10596) casts
+            // the packet to reach `AgentData` and then invokes
+            // `OnRequestTaskInventory` with the client and
+            // `requesttask.InventoryData.LocalID`: the block is read for its one
+            // field and nothing else reaches the region. The decode here is that
+            // cast — a body that does not decode posts nothing, as a packet the
+            // pin could not deserialize never reaches its handler. The ids were
+            // already checked: the template gives this message both of them and
+            // the pin registers it with id validation (8610), so
+            // `valid_packet_ids` above dropped a mismatched packet. The handler
+            // runs no permission of its own; the region's inventory-edit check
+            // sets the two figures the file's asset ids and its privileged mask
+            // are built from, and it runs on the frame.
+            if let Ok(request) = packet.decode::<RequestTaskInventory>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RequestTaskInventory {
+                        local_id: request.inventory_data.local_id,
                     },
                 );
             }
@@ -10559,6 +10674,9 @@ mod tests {
                 | SceneCall::ObjectGrab { .. }
                 | SceneCall::ObjectGrabUpdate { .. }
                 | SceneCall::ObjectDeGrab { .. }
+                | SceneCall::ObjectSpinStart { .. }
+                | SceneCall::ObjectSpinUpdate { .. }
+                | SceneCall::ObjectSpinStop { .. }
                 | SceneCall::EconomyDataRequest
                 | SceneCall::MoneyBalance { .. }
                 | SceneCall::RequestPayPrice { .. }
@@ -10593,6 +10711,10 @@ mod tests {
                 | SceneCall::XferConfirm { .. }
                 | SceneCall::XferAbort { .. }
                 | SceneCall::XferUploadPacket { .. }
+                // Q856's task-inventory request is a post with no answer too: the
+                // reply is a `ReplyTaskInventory` packet the region sends to the
+                // viewer that asked.
+                | SceneCall::RequestTaskInventory { .. }
                 // Q809's permission answer is a post with no answer, like the
                 // five above it.
                 | SceneCall::ScriptAnswer { .. }
