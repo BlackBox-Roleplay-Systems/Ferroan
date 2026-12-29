@@ -4163,6 +4163,19 @@ pub(crate) enum Request {
     NotePendingRay {
         reply: oneshot::Sender<u32>,
     },
+    /// The teleport flags one admission brings, written onto the viewer the
+    /// frame already holds for that agent (Q865). `Scene.cs` 4547–4549 records
+    /// them on the presence the scene already holds, in the `else` of
+    /// `if (sp is null)` (4491), and [`TerrainFrame::arrive`] then reads them
+    /// off the viewer's link for `MakeRootAgent`'s branch
+    /// (`ScenePresence.cs` 1621 and 1633–1636). A circuit's opening attach
+    /// carries them on its own link; this is the write a *later* admission on a
+    /// session the frame already holds needs. No answer, as
+    /// [`Self::StoredAttachments`] gives none.
+    NoteTeleportFlags {
+        agent: Uuid,
+        flags: u32,
+    },
     /// One notecard fetch job's answer, posted by the region's notecard
     /// worker with the job it took (Q375). The frame caches the card and
     /// fans the answer out to the asker's prim's scripts, or shouts the
@@ -7963,6 +7976,20 @@ impl TerrainFrame {
         let (reply, answer) = pending();
         self.request(Request::Attach { agent, link, reply })?;
         Ok(answer)
+    }
+
+    /// The teleport flags one admission brings for an agent the frame already
+    /// holds a viewer for (Q865). `Scene.cs` 4547–4549 writes them onto the
+    /// presence the scene already holds, in the `else` of `if (sp is null)`
+    /// (4491), and they are read back off the presence by `MakeRootAgent`
+    /// (`ScenePresence.cs` 1621). This is the write: the viewer's link carries
+    /// them from here into its next [`TerrainFrame::arrive`], which gates its
+    /// camera reset on them. A flags-0 admission writes `TeleportFlags.Default`
+    /// (`Constants.cs` 112) and so keeps the camera, which is 1621's branch.
+    /// An agent the frame holds no viewer for writes nothing, as 4549 needs a
+    /// presence to write on.
+    pub fn note_teleport_flags(&self, agent: Uuid, flags: u32) -> Result<(), TerrainError> {
+        self.request(Request::NoteTeleportFlags { agent, flags })
     }
 
     /// The stored `_ap_` rows one viewer's appearance carries, posted between
@@ -13602,6 +13629,19 @@ fn answer(
         Request::NotePendingRay { reply } => {
             scene.pending_rays = scene.pending_rays.saturating_add(1);
             let _ = reply.send(scene.pending_rays);
+        }
+        Request::NoteTeleportFlags { agent, flags } => {
+            // Q865: `Scene.cs` 4547–4549, the `else` of `if (sp is null)`
+            // (4491) — `sp.TeleportFlags = (TPFlags)teleportFlags;` on the
+            // presence the scene already holds. The viewer's link is where this
+            // repository keeps them, and `Request::Arrive` reads them from
+            // there for the branch at `ScenePresence.cs` 1621. An agent with no
+            // viewer writes nothing: 4549 needs a presence to write on, and the
+            // frame attaches a viewer before it holds anything else for an
+            // agent.
+            if let Some(viewer) = scene.viewers.get_mut(&agent) {
+                viewer.link.teleport_flags = flags;
+            }
         }
         Request::NotecardFetched { job, fetch } => {
             scene.notecard_fetched(job, fetch);
