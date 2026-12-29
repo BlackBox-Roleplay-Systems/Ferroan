@@ -123,3 +123,5 @@ tools/group-event-oracle/bin/
 tools/group-event-oracle/obj/
 tools/environment-caps-oracle/bin/
 tools/environment-caps-oracle/obj/
+tools/script-control-oracle/bin/
+tools/script-control-oracle/obj/

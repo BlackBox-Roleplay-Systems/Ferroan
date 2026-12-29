@@ -938,6 +938,16 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     // (`Scene.Permissions.cs` 222–234). The buy's `SetOwner` fold gate and
     // the contents move's removal gate read it (Q711).
     frame.set_bypass_permissions(config.staff_permissions != StaffPermissions::Enforce);
+    // `m_allowedScriptEditors == UserSet.Administrators`
+    // (`PermissionsModule.cs` 102, 177-178), read from `allowed_script_editors`
+    // with the pin's `gods` alias and the parse at 598, which also takes a
+    // decimal integer, so `1` closes the gate as the two words do
+    // (`config.rs` `user_set_is_administrators`, recorded against
+    // `fixtures/permissions/script-editors.json`).
+    // `CanEditScript` (1426-1427) refuses an ordinary owner at the viewer's
+    // script checkbox under it, and the scene's edit gate reads it from the
+    // stored scene (Q846).
+    frame.set_script_editors_admins_only(config.script_editors_admins_only);
     // `TerrainModule.AddRegion`'s `m_baked` (`TerrainModule.cs` 243-250,
     // Q624): the pin's `Scene.Bakedmap` row is the estate-limit baseline and
     // the `Revert` brush's revert map. The store's row goes in before any
@@ -2564,6 +2574,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // circuit to stamp.
                 ferroan_scene::AvatarPacket::ScriptQuestion(packet) => {
                     out.push(ferroan_client::AvatarPacket::ScriptQuestion(packet));
+                }
+                // The frame answered the viewer's own (243) `GetScriptRunning`
+                // (Q846) from the script thread's lifecycle for that item.
+                // Like the two script packets above it carries no `AgentData`,
+                // so there is no session for the circuit to stamp.
+                ferroan_scene::AvatarPacket::ScriptRunningReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ScriptRunningReply(packet));
                 }
                 // Q571d: the ground detach's two viewer replies, already
                 // built by the frame. The session stamp and the coding
@@ -10685,17 +10702,17 @@ mod tests {
         );
         assert!(
             squashed.contains("environment_module,services,email_egress,))"),
-            "the stage hands the strong holder back as the fifth element of its \
-             tuple and the mail worker's end as the sixth; dropping either there \
+            "the stage hands the strong holder back as the fourth element of its \
+             tuple and the mail worker's end as the fifth; dropping either there \
              leaves nothing for the driver to hold"
         );
         let driver_squashed: String = driver.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
             driver_squashed
-                .contains("environment_module,_services,_email_egress,)=stage_environment("),
-            "the driver binds the fifth element as the named `_services`, which \
+                .contains("environment_module,_services,_email_egress)=stage_environment("),
+            "the driver binds the fourth element as the named `_services`, which \
              holds the `Arc` the installed doors upgrade weakly for the run, and \
-             the sixth as the named `_email_egress`, whose drop ends the mail \
+             the fifth as the named `_email_egress`, whose drop ends the mail \
              worker; `_` in either place drops it at the `let` and the doors \
              answer the pin's missing-store returns from then on (D240), while \
              the mail worker outlives the region"
