@@ -68,6 +68,23 @@
 //! line carries one. `assert_eq!` on `f32` answers false for two NaNs, so that
 //! one line compares "both are NaN" where every other compares `==`.
 //!
+//! The angular velocity is the one field whose expected value is not the recorded
+//! one, and the reason is the two harnesses' and not the port's: the pin's oracle
+//! harness registers its physics module with no backend, so every part it ran
+//! holds an inert actor and `PrimTargetOmega` takes the else branch at 11223,
+//! while this replay's region starts a real worker and takes 11222, where the gain
+//! enters the rate. Nothing is substituted for the capture to buy that. Each part
+//! answers from the axis, spin rate and gain **the pin's own rule-32 read names
+//! for the write that produced its recorded line** (`pps_omega_figures`), and both
+//! of the pin's branches are then computed over those figures at this part's
+//! comparison: 11223's has to reproduce the recorded `-omega`, which is the capture
+//! compared and the witness that the figures are the right write's, and 11222's is
+//! what this region's worker makes the part store. Where the two branches answer
+//! alike — a gain of 0 or of 1 — the recorded figure is the expected one and no
+//! part is excepted. `pps_omega_figures` is why the derivation cannot be a single
+//! figure for the whole file: a section's reads are that section's own, and in
+//! `linkset-child` the recording carries no read of the root at all.
+//!
 //! What no line here witnesses is the reach into a physics body. Ferroan's flag
 //! and shape writes store the word and offer the change to the viewer, and push
 //! nothing to a Jolt actor — the seam D147 records for Q469's identical calls —
@@ -170,29 +187,6 @@ const PPS_FIELDS: [&str; 15] = [
     "-collisionvolume",
     "-omega",
 ];
-
-/// What `-omega` stores where the recording cannot carry it, named at the one
-/// comparison that reads it.
-///
-/// The pin's oracle harness registers its physics module with no backend, so
-/// every part it ran holds a `NullPhysicsActor` whose `IsPhysical` is hardcoded
-/// false (`PhysicsActor.cs` 218-220, 783-787) and `PrimTargetOmega`'s test at
-/// 11220 fails: this set's own source says the physical-actor branch
-/// (`LSLSystemAPI.cs` 11220-11222) is the one "no harness prim takes"
-/// (`Sets/PrimParamsPhysicsSit.cs` 57-58). Ferroan's replay region starts a real
-/// worker (`frame/run.rs` 464-469) and places the flagged root's body at startup
-/// (499), so 11222 runs and the gain enters the rate: the `link-omega` case's
-/// `<0,1,0>` at a rate of 1.0 and a gain of 2.0 stores `<0,2,0>` on every part
-/// the walk reaches, where the recording carries 11223's `<0,1,0>`.
-///
-/// The divergence is the two harnesses' and not the port's, and Q465's module
-/// note states the standing answer for it: a recording harness runs no live
-/// physics, and what the worker does is proved beside the recording rather than
-/// by it (`frame/scene_velocity_mass.rs` 65-69) — here by the six tests in
-/// `frame/tests/velocity_mass_worker.rs`. Closing it needs the harness to hold a
-/// backend, which is a `cargo xtask script-oracle generate` re-run over every
-/// set; `docs/found/Q889.md` names the cost and the row that would carry it.
-const PPS_OMEGA_ON_A_PLACED_BODY: [f32; 3] = [0.0, 2.0, 0.0];
 
 /// The one bit the pin's group copy puts on a child's recorded word and Ferroan's
 /// stored word does not carry: `PrimFlags.InventoryEmpty`.
@@ -662,6 +656,248 @@ fn pps_sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
+// ── The omega figures the recording itself carries ────────────────────────────
+//
+// `-omega` is the one stored line whose expected value is not the recorded one,
+// and the reason is the two harnesses' and not the port's. The pin's oracle
+// harness registers its physics module with no backend, so every part it ran
+// holds a `NullPhysicsActor` whose `IsPhysical` is hardcoded false
+// (`PhysicsActor.cs` 218-220, 783-787) and `PrimTargetOmega`'s test at 11220
+// fails: this set's own source says the physical-actor branch
+// (`LSLSystemAPI.cs` 11220-11222) is the one "no harness prim takes"
+// (`Sets/PrimParamsPhysicsSit.cs` 57-58). Ferroan's replay region starts a real
+// worker (`frame/run.rs` 464-469) and places the flagged root's body at startup
+// (499), so 11222 runs and the gain enters the rate.
+//
+// So each part's expected figure is derived here from the axis, spin rate and
+// gain **the pin's own read answered for that write**, through the pin's two
+// branches written out below rather than through `look_at::target_omega`, which
+// is the code under test. The recording is still compared for every part: the
+// 11223 branch has to reproduce its own recorded `-omega` line, and that check
+// is what witnesses the figures are the ones the write used. Q465's module note
+// states the standing answer for a harness that runs no live physics — what the
+// worker does is proved beside the recording rather than by it
+// (`frame/scene_velocity_mass.rs` 65-69) — here by the six tests in
+// `frame/tests/velocity_mass_worker.rs`. Closing the divergence needs the
+// harness to hold a backend, a `cargo xtask script-oracle generate` re-run over
+// every set; `docs/found/Q889.md` names the cost and the row that would carry
+// it.
+
+/// One float of the harness's own exact text, as `F` in
+/// `fixtures/script-oracle/prim-params-physics-sit.lsl` writes it: a sign, then
+/// `nan`, `inf` or `0`, or a 24-bit significand in decimal, `p`, and the power of
+/// two that scales it — `+8388608p-23` is 1.0 and `+12582912p-22` is 3.0. The
+/// form never rounds, so the parse is exact: the significand is an integer of at
+/// most 24 bits and the scaling is a power of two.
+fn pps_exact_float(text: &str, line: &str) -> f32 {
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => match text.strip_prefix('+') {
+            Some(rest) => (false, rest),
+            // `F` writes the three specials without a sign, so an unsigned text
+            // is one of them or a figure this parse does not know.
+            None => (false, text),
+        },
+    };
+    let value = match rest {
+        "nan" => f32::NAN,
+        "inf" => f32::INFINITY,
+        "0" => 0.0,
+        _ => {
+            let (significand, power) = rest
+                .split_once('p')
+                .unwrap_or_else(|| panic!("a harness float carries no power of two: {line}"));
+            let significand: f64 = significand.parse().unwrap_or_else(|error| {
+                panic!("a harness float's significand does not parse ({error}): {line}")
+            });
+            let power: i32 = power.parse().unwrap_or_else(|error| {
+                panic!("a harness float's power of two does not parse ({error}): {line}")
+            });
+            // The narrowing is exact and not a rounding: `F` normalizes into
+            // [1, 2) and writes 24 significand bits, so the product is a
+            // 24-bit significand scaled by a power of two, which is what an
+            // `f32` holds.
+            (significand * 2f64.powi(power)) as f32
+        }
+    };
+    if negative { -value } else { value }
+}
+
+/// One `V` vector of the harness's own text: `<x,y,z>`, each component through
+/// `F` and no fourth.
+fn pps_vector(text: &str, line: &str) -> [f32; 3] {
+    let inner = text
+        .strip_prefix('<')
+        .and_then(|rest| rest.strip_suffix('>'))
+        .unwrap_or_else(|| panic!("a harness vector is not bracketed: {line}"));
+    let mut components = inner.split(',');
+    let mut out = [0.0f32; 3];
+    for (index, slot) in out.iter_mut().enumerate() {
+        let component = components
+            .next()
+            .unwrap_or_else(|| panic!("a harness vector carries no component {index}: {line}"));
+        *slot = pps_exact_float(component, line);
+    }
+    assert!(
+        components.next().is_none(),
+        "a harness vector carries a fourth component: {line}"
+    );
+    out
+}
+
+/// One `|<type>:<value>` field of an `R` read, checked for the type the entry
+/// must carry and answered as its text. The type is what tells the two no-op
+/// reads apart, so it is compared and not skipped
+/// (`Sets/PrimParamsPhysicsSit.cs` 30-38).
+fn pps_typed<'a>(field: Option<&'a str>, want: i32, line: &'a str) -> &'a str {
+    let field = field.unwrap_or_else(|| panic!("an R read's entry is missing: {line}"));
+    let (kind, value) = field
+        .split_once(':')
+        .unwrap_or_else(|| panic!("an R read's entry carries no type: {line}"));
+    let kind: i32 = kind
+        .parse()
+        .unwrap_or_else(|error| panic!("an R read's entry type does not parse ({error}): {line}"));
+    assert_eq!(
+        kind, want,
+        "an R read's entry carries type {kind}, not {want}: {line}"
+    );
+    value
+}
+
+/// One rule-32 read as the harness's `R` writes it: the entry count, then
+/// `|<type>:<value>` per entry, and the three are `llGetPrimitiveParams([32])`'s
+/// or `llGetLinkPrimitiveParams`'s answer — the axis, the spin rate and the gain.
+fn pps_omega_read(text: &str, line: &str) -> ([f32; 3], f32, f32) {
+    let mut fields = text.split('|');
+    let count = fields
+        .next()
+        .unwrap_or_else(|| panic!("an R read carries no count: {line}"));
+    assert_eq!(
+        count, "3",
+        "a rule-32 read holds three entries, not {count}: {line}"
+    );
+    let axis = pps_vector(pps_typed(fields.next(), 5, line), line);
+    let spinrate = pps_exact_float(pps_typed(fields.next(), 2, line), line);
+    let gain = pps_exact_float(pps_typed(fields.next(), 2, line), line);
+    assert!(
+        fields.next().is_none(),
+        "a rule-32 read carries a fourth entry: {line}"
+    );
+    (axis, spinrate, gain)
+}
+
+/// The section's `link-omega` said line, as text. It is the script's last omega
+/// write and the one every recorded `-omega` line in the section answers from.
+fn pps_link_omega_text(section: &PPSSection) -> &str {
+    let mut found: Option<&[u8]> = None;
+    for (channel, bytes) in &section.says {
+        if *channel != 0 || !bytes.starts_with(b"link-omega ") {
+            continue;
+        }
+        assert!(
+            found.is_none(),
+            "the {} section said more than one link-omega line",
+            section.name
+        );
+        found = Some(bytes);
+    }
+    let bytes = found.unwrap_or_else(|| {
+        panic!(
+            "the {} section said no link-omega line, so no recorded omega has figures to answer from",
+            section.name
+        )
+    });
+    std::str::from_utf8(bytes).unwrap_or_else(|error| {
+        panic!(
+            "the {} section's link-omega line is not UTF-8 ({error})",
+            section.name
+        )
+    })
+}
+
+/// The axis, spin rate and gain of the omega write every recorded `-omega` line
+/// in this section answers from.
+///
+/// `LinkOmega()` is `llSetLinkPrimitiveParams(-1, [32, <0,1,0>, 1.0, 2.0])`, one
+/// call naming every prim with one set of figures, and its said line is
+/// `R3([32]) + " / " + RL(2, [32])` — the read of the part the script ran in and
+/// the read of link 2, which a group of one does not hold and the line answers as
+/// its count alone, `0`. `PrimOmega` (`LSLSystemAPI.cs` 11244-11259) answers the
+/// entry `PrimTargetOmega` left for that part while the part's angular velocity
+/// still equals it, so a read names the figures of the write that produced the
+/// part's recorded `-omega`.
+///
+/// One section's two reads are that one call's figures and must agree; the check
+/// is the witness that the `-1` selector reached every prim the section records.
+/// In `linkset-child` the host **is** the child and link 2 is the child too, so
+/// the recording carries no read of the root there: that part answers from the
+/// same figures, and the 11223 check at its comparison is what witnesses them —
+/// the pin's own else branch over them has to reproduce the root's recorded line
+/// or the run fails.
+fn pps_omega_figures(section: &PPSSection) -> ([f32; 3], f32, f32) {
+    let line = pps_link_omega_text(section);
+    // The channel-0 line carries `"name " + answer`, the name being the case
+    // (`Sets/PrimParamsPhysicsSit.cs` 17-22), so the two reads are behind the
+    // case's own name.
+    let answer = line.strip_prefix("link-omega ").unwrap_or_else(|| {
+        panic!(
+            "the {} section's link-omega line carries no answer: {line}",
+            section.name
+        )
+    });
+    let mut reads = answer.split(" / ");
+    let host = reads.next().unwrap_or_else(|| {
+        panic!(
+            "the {} section's link-omega line carries no read: {line}",
+            section.name
+        )
+    });
+    let link = reads.next().unwrap_or_else(|| {
+        panic!(
+            "the {} section's link-omega line carries one read, not the host's and link 2's: {line}",
+            section.name
+        )
+    });
+    assert!(
+        reads.next().is_none(),
+        "the {} section's link-omega line carries more than two reads: {line}",
+        section.name
+    );
+    let host = pps_omega_read(host, line);
+    if link.trim() == "0" {
+        return host;
+    }
+    let link = pps_omega_read(link, line);
+    assert_eq!(
+        host, link,
+        "the {} section's two rule-32 reads disagree, so the one `-1` write its script makes did not reach every prim the section records: {line}",
+        section.name
+    );
+    host
+}
+
+/// The pin's 11223 branch, `PrimTargetOmega`'s else arm
+/// (`LSLSystemAPI.cs` 11223): a gain of zero stops the spin and the gain
+/// otherwise does not enter, the axis times the spin rate as it lies. This is the
+/// branch the recording carries, and `pps_omega_figures`'s figures are read from
+/// the same write.
+fn pps_else_branch_omega(axis: [f32; 3], spinrate: f32, gain: f32) -> [f32; 3] {
+    if gain == 0.0 {
+        return [0.0, 0.0, 0.0];
+    }
+    [axis[0] * spinrate, axis[1] * spinrate, axis[2] * spinrate]
+}
+
+/// The pin's 11222 branch (`LSLSystemAPI.cs` 11222), the one this replay's region
+/// takes because its worker places the flagged root's body: the gain scales the
+/// spin rate before it scales the axis, and the axis is still not normalized. A
+/// gain of zero stops the spin here through the rate rather than through 11223's
+/// `==`.
+fn pps_physical_branch_omega(axis: [f32; 3], spinrate: f32, gain: f32) -> [f32; 3] {
+    let rate = spinrate * gain;
+    [axis[0] * rate, axis[1] * rate, axis[2] * rate]
+}
+
 /// One stored part for the replay: a blank part with the given uuid, link number,
 /// placement and rotation, and the rezzed script's running LSL item when the
 /// section rezzes into it.
@@ -827,8 +1063,16 @@ fn assert_pps_said(what: &str, section: &PPSSection, got: &[HostSay]) {
 /// wrote, field by field. `copied` says the pin's group copy reached this part —
 /// its recorded word is the root's effective word and not the part's own, so the
 /// one bit [`PPS_GROUP_COPY_BIT`] is allowed to differ and every other bit is
-/// not.
-fn assert_pps_state(frame: &TerrainFrame, uuid: u128, record: &PPSRecord, copied: bool) {
+/// not. `figures` are the axis, spin rate and gain of the omega write this
+/// section's own read names, and every field but `-omega` is the recorded value
+/// compared as it stands.
+fn assert_pps_state(
+    frame: &TerrainFrame,
+    uuid: u128,
+    record: &PPSRecord,
+    copied: bool,
+    figures: ([f32; 3], f32, f32),
+) {
     let local = frame
         .objects
         .local_id_of_uuid(Uuid::from_u128(uuid))
@@ -950,20 +1194,32 @@ fn assert_pps_state(frame: &TerrainFrame, uuid: u128, record: &PPSRecord, copied
         "the {} part's collision sound volume differs",
         record.what
     );
-    // The one stored line the recording cannot carry, and why, stands at
-    // `PPS_OMEGA_ON_A_PLACED_BODY`. The second assertion is the witness that the
-    // exception is not vacuous: the recording still holds 11223's value, so a
-    // harness that grew a backend and brought the two into agreement fails here
-    // rather than passing quietly on a constant nobody compares any more.
+    // The one stored line whose expected value is not the recorded one, and the
+    // reason stands at `pps_omega_figures`. Both figures are the pin's own
+    // branches over the figures this part's section read names, written out here
+    // and not taken from `look_at::target_omega`, which is the code under test.
+    //
+    // The recording is still compared for this part, and the first assertion is
+    // what witnesses the derivation is not vacuous: the pin's 11223 branch over
+    // the same figures has to reproduce the `-omega` line this part recorded. So
+    // figures belonging to another write, a parse that misreads them, or a
+    // recording whose harness grew a backend and began carrying 11222 all fail
+    // here rather than passing quietly on a constant nobody compares any more.
+    let (axis, spinrate, gain) = figures;
     let recorded_omega = record.omega();
+    let pin_omega = pps_else_branch_omega(axis, spinrate, gain);
     assert_eq!(
-        part.angular_velocity, PPS_OMEGA_ON_A_PLACED_BODY,
-        "the {} part's angular velocity differs",
+        pin_omega, recorded_omega,
+        "the {} part's recorded omega is not the pin's 11223 branch over the figures its section's own rule-32 read names: the pin recorded {recorded_omega:?}, 11223 answers {pin_omega:?}",
         record.what
     );
-    assert_ne!(
-        part.angular_velocity, recorded_omega,
-        "the {} part's omega answers the recording, so the divergence docs/found/Q889.md names no longer holds and the exception above should go",
+    // Where the two branches answer alike — a gain of 0 or of 1 — this compares
+    // the recorded figure and nothing is excepted; where they part, it compares
+    // the figure this region's worker makes the part store.
+    assert_eq!(
+        part.angular_velocity,
+        pps_physical_branch_omega(axis, spinrate, gain),
+        "the {} part's angular velocity is not the pin's 11222 branch over the same figures, which is what its worker's body makes it store: the pin recorded {recorded_omega:?}",
         record.what
     );
 }
@@ -1035,6 +1291,11 @@ fn pps_run(position: usize) {
         section.spoken(0).len(),
     );
     assert_pps_said(name, section, &says);
+    // The figures of this section's one omega write, read off the pin's own rule-32
+    // read for it, so every part's expected `-omega` is derived from the capture
+    // and checked against that part's recorded line rather than against one figure
+    // the whole file shares.
+    let figures = pps_omega_figures(section);
     for label in labels {
         // The pin's group copy writes the root's effective word onto every part
         // that is not the root, and that word carries `InventoryEmpty` exactly
@@ -1053,6 +1314,7 @@ fn pps_run(position: usize) {
             },
             section.state(label),
             copied,
+            figures,
         );
     }
 }
