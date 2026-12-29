@@ -370,18 +370,34 @@ pub struct SharedRuntime {
     /// would be a third thing touching the count that the pin has no answer
     /// for.
     ///
-    /// The map carries one entry per item and no figure bounds it, because
+    /// The map carries one entry per item and no figure bounds it, and the two
+    /// halves of that have to be kept apart (Q841's fifth review's FIX 2).
     /// [`Self::let_go`] keeps an id only where the item is admitted or posted
-    /// for admission ([`Self::posted`]): it can never hold more entries than the
-    /// thread holds sessions or has loads outstanding for, and those are what
-    /// `script.region-held` and the command queue bound (docs/LIMITS.md). A
-    /// departure whose item was never admitted costs one read here and no
-    /// entry, so a queue that refuses every post cannot grow it — which is the
-    /// growth Q841's review FIX A named. The per-item count is reported
-    /// against [`MAX_LET_GO_OUTSTANDING`] as `script.let-go-queue`, a readout
-    /// and not a bound: no end is dropped at it, and what its rising means is
-    /// that the region is recording ends of one item faster than a carrier
-    /// answers them.
+    /// for admission ([`Self::posted`]), so a departure whose item was never
+    /// admitted costs one read here and no entry — which is the growth Q841's
+    /// review FIX A named, and it is a bound on what **raises** an entry. It is
+    /// not a bound on how many **stand**: an entry outlives both the session and
+    /// the posting, because nothing but an unload lowers the count, so a load the
+    /// queue refused leaves its departure standing with neither behind it, and a
+    /// queue that refuses every post grows the map with each distinct item that
+    /// departs with a load still queued. What answers them is a carrier, and a
+    /// carrier needs a slot of the command channel the frame's batch competes
+    /// with, so `crates/ferroan-scene/src/frame/script_ends.rs` posts the owed
+    /// sweep ahead of any batch and never beside it: the sweep takes the first
+    /// slot the queue offers, and the map is answered at the first iteration the
+    /// queue is not full rather than at the first iteration a batch happens not
+    /// to be. What no figure here bounds is the number standing while the queue
+    /// is continuously full, and no cap on the map can bound it either — a
+    /// refused cap answers `false`, the end travels unmarked, and an item whose
+    /// session is held and whose batch is refused too is then owed nothing and
+    /// unknown to the sweep, which is a script left running with its timers, its
+    /// listens and its taken controls. The bound that would hold is on admission,
+    /// and it belongs to the row that owns admission rather than to this cell.
+    /// The per-item count is reported against [`MAX_LET_GO_OUTSTANDING`] as
+    /// `script.let-go-queue`, a readout and not a bound: no end is dropped at it,
+    /// it is per item and so says nothing about the number of items, and what its
+    /// rising means is that the region is recording ends of one item faster than
+    /// a carrier answers them.
     retired: Mutex<HashMap<Uuid, LetGo>>,
     /// How many loads each item has posted and the script thread has not taken
     /// up yet (Q841's review FIX 1 and FIX 2), keyed by the item's UUID.
@@ -684,8 +700,8 @@ impl SharedRuntime {
     /// because [`Self::let_go_unloaded`] clears the entry and
     /// [`Self::forget`] is the only call that removes the mark and nothing was
     /// left that would make it for this item, so [`Self::marks`] grew by one
-    /// entry per such event — the growth FIX 1 bounded for [`Self::retired`] and
-    /// not bounded here.
+    /// entry per such event — the growth FIX A bounded for [`Self::retired`] by
+    /// keeping an id only where an admission stands, and not bounded here.
     ///
     /// The placeholder is the fourth pass's, and the latch alone is what it
     /// retires. A poster that finds the mark standing for a **live** session

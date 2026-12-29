@@ -594,6 +594,196 @@ fn repeated_departures_against_a_refusing_queue_end_once_capacity_returns() {
     }
 }
 
+/// Park the worker again with the command queue exactly one slot short of full.
+///
+/// This is the state the sweep-precedence run below needs, and the only one that
+/// can decide anything: with the queue full both of the drain's posts are
+/// refused and the choice between them is invisible, and with the queue clear
+/// both are admitted and the choice is invisible again. With one slot free the
+/// single post the drain makes is the one that reaches the thread, and the other
+/// comes back refused — so which post the drain makes is the whole of the
+/// verdict.
+///
+/// The caller releases the first hold before calling this, so the worker works
+/// through the fillers already on the channel and then parks inside the hold
+/// posted here. The park is waited for rather than assumed: the fillers below
+/// are command-slot posts and are refused while the old fillers still hold the
+/// queue, so posting them before the park would fill the run's premise with
+/// refusals instead.
+fn repark_with_one_slot_free(thread: &ScriptThread) -> mpsc::Sender<()> {
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    thread
+        .hold_worker(entered_tx, release_rx)
+        .expect("the second hold is admitted on the mailbox, not the command queue");
+    entered_rx
+        .recv_timeout(BOUND)
+        .expect("the worker reaches the second park behind the fillers");
+    // As in `park_and_fill`: the fillers name an item the thread holds no
+    // session for, so each carries the `unmarked` decision the frame's drain
+    // would have made for it (Q841's review FIX 1).
+    let filler = ScriptUnload::unmarked(Uuid::from_u128(FILLER));
+    for n in 0..COMMAND_QUEUE - 2 {
+        thread
+            .end_scripts(&[filler])
+            .unwrap_or_else(|error| panic!("filler {n} was not admitted: {error:?}"));
+    }
+    // The last one is the premise and not another filler: it is admitted because
+    // the queue is one short of `COMMAND_QUEUE`, and it leaves the queue at
+    // `COMMAND_QUEUE - 1` with the one slot below the bound free.
+    thread.end_scripts(&[filler]).unwrap_or_else(|error| {
+        panic!(
+            "the queue was not one slot short of full at {}: {error:?}",
+            COMMAND_QUEUE - 1
+        )
+    });
+    release_tx
+}
+
+/// The ids of the sweep-precedence run: one part, three rows, the first two
+/// departing either side of the witness drain and the third never departing, so
+/// a run that left a session behind would be read off the record and not only
+/// off the queue.
+const SWEEP_PART: u128 = 0x841_0019;
+const SWEEP_ITEMS: [u128; 3] = [0x841_0280, 0x841_0281, 0x841_0282];
+const SWEEP_ASSET: u128 = 0x841_0316;
+
+/// Q841's fifth review's FIX 2, driven through the drain: an owed sweep takes
+/// the one slot the batch would have taken, and the batch it skips is carried by
+/// the sweep rather than dropped.
+///
+/// The review's finding is that the sweep retry "competes for queue space on
+/// every frame". It does: the batch and the sweep each cost one slot of the same
+/// channel, the batch is posted first, and on a queue that frees a slot every
+/// now and then the fresh batch takes every one of them and the sweep is
+/// refused forever. The departures recorded in between stand in the record with
+/// no session and no posting behind them, which is the 512 the review counted,
+/// and the per-item figure cannot bound them because the figure is per item.
+///
+/// So the run builds the state the finding needs and reads the one thing that
+/// decides it. The queue is filled to the bound and a departure is refused for
+/// real, which is what puts the sweep on the store's flag; the worker is then
+/// re-parked with the queue exactly one slot short of full; and a second,
+/// distinct item departs. What the drain posts with one slot to give is the
+/// whole of the verdict, and two readings say which it posted:
+///
+/// * the store's flag. An admitted sweep clears it and a refused one owes it
+///   again, so `retire_sweep_owed` answering false says the sweep reached the
+///   thread. On the code before the fix the batch takes the slot, the sweep is
+///   refused and the flag is still owed.
+/// * the record's owed figures. The skipped batch's end is recorded as owed
+///   before the sweep is posted, so both departures are owed; on the code before
+///   the fix the batch carries the second end and it is owed nothing, because an
+///   end whose batch is still queued is answered by that batch and not by the
+///   sweep.
+///
+/// The second half is the cost of the swap: once the worker runs, both sessions
+/// end and both marks come off, so the end the drain did not post was carried and
+/// not lost. The pin reaches no such trade, `m_PendingUnloads` taking every
+/// request and never dropping one (`PhloxScriptLoader.cs` 277-284 at Pin10
+/// `7dbaf74dd6`), so what is witnessed here is Ferroan's own bound and its cost.
+#[test]
+fn an_owed_sweep_takes_the_one_slot_a_batch_would_have_taken() {
+    let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
+    let runtime = thread.shared_runtime();
+    for item in SWEEP_ITEMS {
+        hold_one(&thread, SWEEP_PART, item, SWEEP_ASSET);
+    }
+    let (mut scene, root) = script_rows_scene(SWEEP_PART, &SWEEP_ITEMS);
+    scene.script_clock.thread = Some(Arc::clone(&thread));
+    scene.script_runtime = Some(Arc::clone(&runtime));
+
+    // The refusal that puts the sweep on the store's flag, through the drain's
+    // own door and not by setting it by hand: the queue is full, the batch naming
+    // the first departure comes back refused, and the drain owes the sweep.
+    let release = park_and_fill(&thread);
+    let first = Uuid::from_u128(SWEEP_ITEMS[0]);
+    let second = Uuid::from_u128(SWEEP_ITEMS[1]);
+    assert_eq!(
+        scene.objects.remove_task_items(root, &[first]),
+        1,
+        "the contents door removed the first row and recorded its end"
+    );
+    drain_script_ends(&mut scene);
+    assert!(
+        scene.objects.retire_sweep_owed(),
+        "the refusal left one retirement sweep owed"
+    );
+    assert!(
+        runtime.has_let_go(first),
+        "the first departure is marked and owed to the sweep"
+    );
+    assert_eq!(
+        runtime.let_go_owed_marks(),
+        [(first, 1)],
+        "the first departure is owed to the sweep alone"
+    );
+
+    // Capacity returns for exactly one command and then stops.
+    release.send(()).expect("the worker is released");
+    let release = repark_with_one_slot_free(&thread);
+
+    // The witness: a second, distinct item departs against a queue that can
+    // admit one post and no more, with the sweep already owed.
+    assert_eq!(
+        scene.objects.remove_task_items(root, &[second]),
+        1,
+        "the contents door removed the second row and recorded its end"
+    );
+    drain_script_ends(&mut scene);
+    assert!(
+        scene.objects.pending_script_ends().is_empty(),
+        "the drain left nothing waiting on the store's list"
+    );
+    assert!(
+        !scene.objects.retire_sweep_owed(),
+        "the owed sweep did not take the one slot the queue offered, so the \
+         batch did: the sweep is refused again and the record keeps growing"
+    );
+    let mut owed = runtime.let_go_owed_marks();
+    owed.sort_unstable();
+    assert_eq!(
+        owed,
+        [(first, 1), (second, 1)],
+        "the end the sweep carried was not recorded as owed, so a batch was \
+         posted beside it and the two compete for one slot"
+    );
+    let mut standing = runtime.let_go_marks();
+    standing.sort_unstable();
+    assert_eq!(
+        standing,
+        vec![first, second],
+        "both departures still stand in the record: nothing has run"
+    );
+
+    // The cost of the swap, read once the worker runs the fillers and the sweep.
+    release.send(()).expect("the worker is released");
+    assert!(
+        !session_held(&thread, first),
+        "the sweep did not end the session of {first:#x}, which is the end the \
+         drain skipped the batch for"
+    );
+    assert!(
+        !session_held(&thread, second),
+        "the sweep did not end the session of {second:#x}"
+    );
+    assert!(
+        runtime.let_go_marks().is_empty(),
+        "{} let-go entries stand after the sweep answered every one of them",
+        runtime.let_go_marks().len()
+    );
+    assert!(
+        !scene.objects.retire_sweep_owed(),
+        "the sweep was admitted, so nothing is owed"
+    );
+    // The third row never departed, so it is still held and the run retired
+    // exactly the two ends it recorded.
+    assert!(
+        session_held(&thread, Uuid::from_u128(SWEEP_ITEMS[2])),
+        "the sweep retired an item that never departed"
+    );
+}
+
 /// The sweep's own case, and the one an itemised post never reaches: an item the
 /// region let go whose inventory row never had a session, because its script
 /// never ran. Both rows leave the same part in the one departure below, so one
@@ -1052,8 +1242,14 @@ fn a_retired_item_refuses_a_late_regex_listen() {
 /// and the retained set read after every one. Before the fix the set carried
 /// every departure the frame saw, so a queue that refuses every post grew it
 /// with each one and the figure reported the length without bounding it. The set
-/// is now bounded by the sessions the thread holds, which already carry their
-/// own limit (`REGION_HELD`), and adds no bound and no limit id of its own.
+/// is now bounded on the way in by the sessions the thread holds, which already
+/// carry their own limit (`REGION_HELD`), and adds no bound and no limit id of
+/// its own. How many entries **stand** is a different question and this run does
+/// not read it: an entry outlives both the session and the posting, because
+/// nothing but an unload lowers the count, so a carrier a queue refuses leaves it
+/// standing and only a sweep answers it — which is Q841's fifth review's FIX 2,
+/// and `an_owed_sweep_takes_the_one_slot_a_batch_would_have_taken` below is that
+/// run.
 ///
 /// The run is the review's two halves in one. Fresh ids go over repeated
 /// refusals and the set does not grow — it stays empty, which is the sharper
