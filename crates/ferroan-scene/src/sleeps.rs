@@ -140,8 +140,14 @@
 /// once, and the shim's two emitters are named for the two.
 ///
 /// The same divide rides a deferred scene answer, which reaches neither emitter:
-/// `scene_pause_entry` holds the shim's plain flag off for the length of its say
-/// loop (`crates/ferroan-scripting/src/executor.cpp` 3532), so the answer's own
+/// `scene_answer_pause` holds the shim's plain flag off around its own protected
+/// call (`crates/ferroan-scripting/src/executor.cpp` 3593-3597), the guard
+/// sitting in the caller and not in `scene_pause_entry` (3530-3558) because the
+/// VM's `setjmp` is inside `lua_pcall`: a guard in the entry's frame is one the
+/// jump over on a refusal leaves without running its destructor, so
+/// `t_plain_shout` would stay raised past the refusal and only
+/// `drive_region_start`'s clear at the next drive's entry (13494) would put it
+/// down, too late for the drive that was refused in. The answer's own
 /// `sleep_ms` is the whole pause and the frame writes [`chat_sleep`] of the
 /// region's switch where the pin raises one of its three wrappers — `LSLError`,
 /// `NotImplemented` and `Deprecated` (277-279) — and `0` where it raises the
