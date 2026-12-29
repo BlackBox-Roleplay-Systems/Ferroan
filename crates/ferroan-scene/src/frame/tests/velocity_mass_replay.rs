@@ -145,8 +145,16 @@
 //!   where it has no actor, and that field is written from the actor's own at
 //!   6289 and again at `RemoveFromPhysicalScene` 1828 — so the second run answers
 //!   the mass the wearer **last had**, `1.954922`, and not zero. Ferroan carries
-//!   one field for both arms and the two runs therefore answer the same six
-//!   lines, which is what the section records.
+//!   the pin's two fields for those two arms — [`Avatar::mass`], the actor's own
+//!   and `0` while it holds none, and [`Avatar::last_known_mass`]
+//!   (`frame/inbound.rs` 1039 and 1055) — and [`Avatar::get_mass`] (1950) is the
+//!   method's two arms. The two runs answer the same six lines here, but not for
+//!   that reason: no door this rig reaches takes the wearer's actor away without
+//!   also clearing the flag or landing a hop, so the rig's wearer holds one
+//!   through both. [`the_worn_no_actor_section_matches_the_phlox_recording`]
+//!   names those doors; the transition itself is
+//!   [`the_non_default_actor_mass_survives_the_removal`], on a hand-built scene
+//!   and with a mass that is not the default.
 //!
 //! The five `.lsl` inputs are the scripts the recording is of; every run's
 //! `script` line ties it to its input by hash, and `velocity-mass.sha256` covers
