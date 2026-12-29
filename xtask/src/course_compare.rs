@@ -1975,7 +1975,7 @@ enum Timing {
 /// A rule that let the clock fail a transition the packet order put inside the
 /// window would judge on the least reliable of the two.
 ///
-/// # The clock is read from each recording's own opening
+/// # Where the clock is read from: each recording's own opening, and a landing's takeoff
 ///
 /// Because the stamp is a per-circuit clock, the difference the clock witness is
 /// read in is the difference of each side's stamp from that recording's own
