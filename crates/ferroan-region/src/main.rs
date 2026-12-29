@@ -20471,8 +20471,18 @@ mod tests {
     /// touch. A channel-0 say is the note every other started item's words ride
     /// — the region start's walk, the rez worker's and this one's alike — so the
     /// run witnesses the door this row added and the route the other three share.
-    const NEW_SCRIPT_SOURCE: &[u8] =
-        b"default { state_entry() { llSay(0, \"q897 new script spoke\"); } }";
+    ///
+    /// The `on_rez` handler is the review's FIX 6, and it is in the asset and
+    /// not only in a fixture because a source with no handler leaves
+    /// `region_start.rs`'s `NEW_SCRIPT_ARRIVAL` unfalsifiable from here. The pin
+    /// calls `CreateScriptInstance(taskItem, 0, false, DefaultScriptEngine, 1)`
+    /// (`Scene.Inventory.cs` 2732) and `PostOnRez` is false, so the script hears
+    /// no `on_rez`; reverse that one field and a source with no handler says
+    /// exactly the same words either way, which is how the mutation passed. The
+    /// other two script walks in this crate carry the same handler for the same
+    /// reason (`script_rez_drive.rs` 227, `rez_drive.rs` 1614) and theirs says
+    /// the parameter; this one says a fixed line so the assertion stays exact.
+    const NEW_SCRIPT_SOURCE: &[u8] = b"default { state_entry() { llSay(0, \"q897 new script spoke\"); } on_rez(integer param) { llSay(0, \"q897 new script heard an on_rez\"); } }";
 
     /// A mock asset service holding one asset: the pin's default script asset
     /// and [`NEW_SCRIPT_SOURCE`]. Every other id answers 404, which
@@ -20615,9 +20625,15 @@ mod tests {
     }
 
     /// Wait until the seated listener holds `count` packets, then a quiet window
-    /// that must add none, as `crate::script_rez_drive`'s `wait_built` does: a
-    /// say delivered twice fails the assertion that follows rather than passing
-    /// on the first of the two.
+    /// `quiet` long that must add none, as `crate::script_rez_drive`'s
+    /// `wait_built` does: a say delivered twice fails the assertion that follows
+    /// rather than passing on the first of the two.
+    ///
+    /// The window is a parameter and not the 200 ms it was, because the review's
+    /// FIX 6 made it a witness: the asset above implements `on_rez`, so a start
+    /// that posted the event says a second line, and a window that short is not
+    /// long enough for the script thread's post to arrive on a host carrying
+    /// other lanes' builds at once.
     ///
     /// `lines` is the run's captured log, and a failure carries the new-script
     /// worker's own lines: the worker reports every outcome it reaches, so the
@@ -20627,6 +20643,7 @@ mod tests {
         seats: &Arc<Mutex<Option<ferroan_client::ChatListener>>>,
         lines: &CapturedLines,
         count: usize,
+        quiet: Duration,
     ) -> Vec<String> {
         // `take` empties the seat, so what the loop reads is kept and not counted
         // and dropped: the packets the wait broke on are the ones the assertion
@@ -20655,7 +20672,7 @@ mod tests {
         }
         // The quiet window: a second delivery of the same line lands here and
         // fails the count the caller asserts on.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(quiet).await;
         let late = seats
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -20694,7 +20711,12 @@ mod tests {
     /// speaks is a script whose row landed; which fields it landed with is the
     /// scene suite's witness. The one fetch is asserted and it is the pin's
     /// default script asset and nothing else, which is the order the pin keeps:
-    /// the write at `Scene.Inventory.cs` 2731 ahead of the fetch at 533.
+    /// the write at `Scene.Inventory.cs` 2731 ahead of the fetch at 533. The
+    /// words are the other half of the same claim and the review's FIX 6 is why:
+    /// the asset implements `on_rez` as well as `state_entry`, so the one line
+    /// heard is also the witness that the start posted no `on_rez` the way
+    /// `CreateScriptInstance(taskItem, 0, false, DefaultScriptEngine, 1)`
+    /// (2732) says it does not.
     #[tokio::test]
     async fn a_new_script_put_in_with_rez_script_speaks() {
         // This thread's default, set before the worker spawns: the walk is a
@@ -20737,9 +20759,12 @@ mod tests {
         );
 
         assert_eq!(
-            wait_heard(&seats, &lines, 1).await,
+            wait_heard(&seats, &lines, 1, Duration::from_secs(5)).await,
             vec!["q897 new script spoke".to_owned()],
-            "the script the viewer put in said what it was told to say, once"
+            "the script the viewer put in said what it was told to say, once, \
+             and heard no on_rez: the pin passes PostOnRez false at \
+             Scene.Inventory.cs 2732 and the asset implements the handler, so a \
+             start that posted the event would say a second line here"
         );
         assert_eq!(
             *asked.lock().unwrap_or_else(|poison| poison.into_inner()),
