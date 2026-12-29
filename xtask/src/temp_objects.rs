@@ -402,7 +402,8 @@ struct Verdict {
     order: &'static str,
     /// Every reading that could be made agrees on the window: the two viewers'
     /// own elapsed figures and the capture's. One reading is not an agreement,
-    /// so an empty set is false rather than true.
+    /// so an empty set and an object holding a single reading are both false
+    /// rather than true.
     time_agrees: bool,
     /// What the two witnesses could not decide, named by object, viewer and
     /// what was missing.
@@ -415,9 +416,11 @@ fn judge(
 ) -> Result<Document, String> {
     let mut objects = Vec::new();
     let mut unjudged = Vec::new();
-    // The readings that could be made, so `time_agrees` compares figures
-    // rather than comparing an agreement with an absence.
-    let mut decided = Vec::new();
+    // The readings that could be made, kept per object so `time_agrees` can ask
+    // how many readings each object has and not only how many in all, which is
+    // the difference between an agreement and a figure compared with an
+    // absence.
+    let mut decided: Vec<Vec<&'static str>> = vec![Vec::new(); KEYS.len()];
     let mut first_order = "unjudged";
     for (index, key) in KEYS.into_iter().enumerate() {
         let locals: Vec<u32> = VIEWERS
@@ -435,7 +438,7 @@ fn judge(
             let row = rows[&(viewer, key)];
             let time = window(row.kill_ms);
             match row.kill_ms {
-                Some(_) => decided.push(time),
+                Some(_) => decided[index].push(time),
                 None => unjudged.push(format!("{key}.{viewer}.time")),
             }
             killed.push(Killed {
@@ -450,7 +453,7 @@ fn judge(
         };
         let capture_time = window(capture_ms);
         if capture_ms.is_some() {
-            decided.push(capture_time);
+            decided[index].push(capture_time);
         } else if died {
             unjudged.push(format!("{key}.capture.time"));
         }
@@ -482,6 +485,20 @@ fn judge(
         (Some(first), Some(second)) => (first, second),
         _ => return Err("the judgement holds fewer than two objects".to_string()),
     };
+    // An agreement is between readings, and a reading cannot agree with
+    // nothing: `windows(2)` over one element yields no pair and `all` over no
+    // pair is true, which is how a run whose second circuit took no kill and
+    // whose capture saw no kill came to publish `time_agrees: true` beside
+    // `order: "unjudged"` — the capture reporting that it could not read the
+    // time while the one witness that did agreed with nothing. The readings are
+    // therefore counted per object as well as together, so that one object's
+    // single reading cannot borrow a second object's to look like a pair, and
+    // an object the sweep never offered contributes none either way. An empty
+    // document is false rather than true.
+    let two_or_more = decided
+        .iter()
+        .all(|group| group.len() > 1 || group.is_empty());
+    let readings: Vec<&'static str> = decided.concat();
     let verdict = Verdict {
         first_flagged_temporary: first.flag_set == "temporary-on",
         second_flagged_temporary: second.flag_set == "temporary-on",
@@ -493,7 +510,9 @@ fn judge(
             .answered_after_kill
             .map(|answer| answer == "yes"),
         order: first_order,
-        time_agrees: !decided.is_empty() && decided.windows(2).all(|pair| pair[0] == pair[1]),
+        time_agrees: !readings.is_empty()
+            && two_or_more
+            && readings.windows(2).all(|pair| pair[0] == pair[1]),
         unjudged,
     };
     Ok(Document {
@@ -771,6 +790,57 @@ mod tests {
         );
         assert_eq!(judged.objects[0].killed[0].time, "in-window");
         assert_eq!(judged.objects[0].killed[1].time, "outside-window");
+    }
+
+    /// One reading is not an agreement, and the guard that says so has to be
+    /// driven from both sides: a single reading must not pass, and readings that
+    /// do agree must still. `windows(2)` over one element yields no pair and
+    /// `all` over no pair is true, so the first version of this field refused
+    /// the empty set and accepted the single reading.
+    #[test]
+    fn a_single_reading_is_not_reported_as_an_agreement() {
+        let rows = recording(&[
+            ROWS[0],
+            ROWS[1],
+            // The second viewer's circuit took no kill, so its elapsed figure
+            // was never made and only the owner's was.
+            "chat a 4112 - - - 0 -",
+            ROWS[3],
+        ]);
+        let judged = judge(
+            &parse_recording(&rows).expect("the recording parses"),
+            // No kill datagram at all, so the capture read no time either and
+            // the one reading above is the only witness left.
+            &[],
+        )
+        .expect("the recording judges");
+        assert!(
+            !judged.verdict.time_agrees,
+            "one reading was reported as an agreement with nothing"
+        );
+        assert_eq!(
+            judged.verdict.order, "unjudged",
+            "the capture decided the order after all, so this is not the recording"
+        );
+        assert!(
+            judged
+                .verdict
+                .unjudged
+                .iter()
+                .any(|what| what.as_str() == "a.capture.time"),
+            "the capture was not named as unable to read the time: {:?}",
+            judged.verdict.unjudged
+        );
+
+        // The other side of the same guard. A field that only ever answered
+        // false would satisfy the three assertions above and prove nothing about
+        // a run that has readings to agree on, so the committed shape's three
+        // readings — the two viewers' and the capture's — must still agree.
+        let three = document(&ROWS, &capture());
+        assert!(
+            three.verdict.time_agrees,
+            "three readings naming the same window were reported as disagreeing"
+        );
     }
 
     /// Survival is claimed only when both witnesses say it. The recording is the
