@@ -14917,13 +14917,16 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// The arithmetic the test turns on is [`REGION_HELD`] against the places
     /// the channel holds: a script parks in one call at a time, so 64 held
     /// sessions are 64 outstanding calls and one sweep answers all of them. The
-    /// channel is [`JOB_SLOTS`] places plus its one wake slot, 66, and an
-    /// uncoalesced sweep queues one wake per answered call — 64 of them — so 64
-    /// wakes plus the three reserved commands below are 67 and the last command
-    /// is refused. That is the state this test must not be able to pass in, and
-    /// it is why there are three senders and not two: with two, 64 wakes plus 2
-    /// commands fill the 66 places exactly and the test stays green with the
-    /// coalescing and the sweep's rouse both reverted.
+    /// channel is [`JOB_SLOTS`] places plus a wake slot for the lane and a wake
+    /// slot for the retirement debt's, 67, and a sweep that rouses once per
+    /// answered call with the coalescing reverted stands 64 of those wakes in
+    /// it. The step is taken off the channel before the sweep runs, so what the
+    /// reserved commands compete for is the three places the wakes leave, and
+    /// there are four of them: an uncoalesced sweep refuses the last. That is
+    /// the state this test must not be able to pass in, and it is why there are
+    /// four senders and not three: with three, 64 wakes and the three commands
+    /// fill the 67 places exactly and the test stays green with the coalescing
+    /// and the sweep's rouse both reverted.
     ///
     /// It drives the real path. 64 sessions park in a service call whose body
     /// holds it, the injected clock passes the deadline, and a sweep answers
@@ -14932,22 +14935,29 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// resumed script says one message and the sink is a one-place channel the
     /// test does not read yet, so the script thread stops inside the drive with
     /// the wakes still queued — the state the first caller meets. The step and
-    /// three reserved commands go in at once under one budget, and all four
+    /// four reserved commands go in at once under one budget, and all five
     /// must come back.
     #[test]
     fn a_deadline_sweep_does_not_crowd_out_a_reserved_command() {
         use crate::lane::{LaneAnswer, LaneClock, LaneKind, LaneOutcome, LaneRegistration};
         use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-        // The held-session bound is the most calls one sweep can answer, and it
-        // is exactly one short of the channel's capacity: the sweep's wakes
-        // fill every place but one. The assert is the canary for that, so a
-        // moved bound fails here rather than quietly voiding the test.
+        // The commands below compete for the places the sweep's wakes leave,
+        // and the test needs one more of them than there are: that surplus is
+        // the only thing an uncoalesced sweep has to refuse. The figure is
+        // written out from the channel's own terms rather than left a literal,
+        // so a wake slot added or a moved held-session bound fails here instead
+        // of leaving this test quietly green. It was quietly green for exactly
+        // that reason when Q841's sixth review gave the retirement debt its own
+        // wake slot and took the channel from 66 places to 67: 64 wakes and
+        // three commands then filled it exactly, and the refusal this test was
+        // written to see never happened.
+        let competing = 4;
         assert_eq!(
-            REGION_HELD,
-            JOB_SLOTS - 1,
-            "the held-session bound is what one sweep can answer at once, and \
-             it is one short of the channel's places"
+            competing,
+            JOB_SLOTS + LANE_WAKE_SLOT + RETIRE_WAKE_SLOT - REGION_HELD + 1,
+            "the competing commands are one more than the places the sweep's \
+             wakes leave in the channel"
         );
         let held = REGION_HELD;
         let cell = Arc::new(AtomicU64::new(0));
@@ -15028,7 +15038,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         // (`ServiceCallTimeoutMs` 199), as a literal so a constant moved on both
         // sides at once does not move the test with it.
         cell.store(35_000, Ordering::SeqCst);
-        // The step and the three stats commands go in under one budget, and
+        // The step and the four stats commands go in under one budget, and
         // the step is not unconditional. The thread's loop pass reads the
         // injected clock every pass - the pin's `WorkLoop` steps the deadlines
         // every pass (`PhloxMasterScheduler.cs` `WorkLoop`). A thread already
@@ -15059,7 +15069,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 step_answered.fetch_add(1, Ordering::SeqCst);
                 let _ = step_tx.send(result);
             });
-            for _ in 0..3 {
+            for _ in 0..competing {
                 let answered = Arc::clone(&answered);
                 senders.push(scope.spawn(move || {
                     let ok = held.lane_stats().is_ok();
@@ -15067,7 +15077,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     ok
                 }));
             }
-            // The step plus the three reserved commands: four waits the budget
+            // The step plus the four reserved commands: five waits the budget
             // carries. A command comes back with its answer only once the
             // script thread has finished the drive and reached its command
             // queue - a refused submit returns at once - so a command still
@@ -15129,7 +15139,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         assert_eq!(swept.outstanding, 0, "the sweep left calls outstanding");
         assert_eq!(
             accepted,
-            vec![true, true, true],
+            vec![true; competing],
             "a reserved command was refused behind the sweep's wakes"
         );
         released.store(true, Ordering::SeqCst);
