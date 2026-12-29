@@ -540,6 +540,18 @@ pub const MAX_REQUEST_BODY: usize = 250 * 1024 * 1024;
 /// [`crate::grid_instant_message::METHOD`] inside `<methodName>`.
 const GRID_METHOD_ELEMENT: &[u8] = b"<methodName>grid_instant_message</methodName>";
 
+/// The element an XML-RPC document opens its parameters with. [`names_grid_method`]
+/// stops at it, because everything from there on is what a caller sent and the
+/// name a document carries is ahead of it.
+const PARAMS_ELEMENT: &[u8] = b"<params";
+
+/// The markup in which a document can hold bytes the deserializer never reads as
+/// an element: a comment, a CDATA section, and a declaration's internal subset.
+/// Each carries [`GRID_METHOD_ELEMENT`] verbatim in a well-formed body that is
+/// not a grid call, so an opening holding one of them ahead of that element is
+/// not read as naming the method.
+const UNREADABLE_MARKUP: [&[u8]; 3] = [b"<!--", b"<![CDATA[", b"<!DOCTYPE"];
+
 /// The password the shipped `RegionServerDefaults.ini` sets (1893).
 ///
 /// Section 5 item 4 refuses to bind while the configured password is this word,
@@ -935,6 +947,13 @@ impl RemoteAdmin {
         // the handler's own cap would refuse only what was already spent on it,
         // which is the order `docs/limits/im.grid-inbound-body.md` says does not
         // happen on either mount.
+        //
+        // The lookup below is on the name the *parse* produced (1201-1213), so
+        // this leg has to agree with it and not with the body's every byte:
+        // [`names_grid_method`] reads the element only where a document can hold
+        // it as the root's own child, and a body that carries it in a comment, a
+        // CDATA section or a declaration is left to the parse, which answers it
+        // as the pin answers it.
         if names_grid_method(&opening)
             && let Some(grid) = self.grid_instant_message.read().await.clone()
         {
@@ -4390,20 +4409,54 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
 /// cases `http.json` records settle that ` grid_instant_message ` does not
 /// dispatch but faults with the caller's own spaces inside the brackets, and a
 /// scan that trimmed would hand that body to a handler the pin would have faulted.
-/// An unescaped occurrence of the element cannot sit inside a parameter of a
-/// well-formed document either, since a parameter's text is escaped, so an admin
-/// body that merely carries the grid method's name as a value does not match and
-/// keeps the bound it would have had anyway.
+///
+/// A scan of bytes cannot read the document, though, and three places hold those
+/// bytes in a well-formed body that is not a grid call: a parameter's CDATA
+/// section, a comment, and a declaration's internal subset. The pin looks the
+/// *parsed* name up (1201-1213), so such a body dispatches the method it names
+/// and a scan that staged it would answer the not-found fault instead — an
+/// admin method handed to a handler that does not know it. The scan therefore
+/// reads the element only where a document can still hold it as the root's own
+/// child, ahead of the first [`PARAMS_ELEMENT`], and refuses any opening whose
+/// bytes ahead of that occurrence carry one of [`UNREADABLE_MARKUP`]. A body
+/// whose name sits in a parameter is refused by the first rule and one whose
+/// opening carries a comment, a CDATA section or a declaration ahead of the name
+/// by the second; what neither reads is staged, and what either reads is not.
 ///
 /// A `false` costs the staging and nothing more: the parse in
 /// [`RemoteAdmin::dispatch`] finds the name and reaches the same handler through
 /// the arm at the dictionary lookup, which bounds the body under
 /// `im.grid-inbound-body` as well. A `true` is therefore never wrong about the
-/// answer, only about how much of the body was read before it.
+/// answer, only about how much of the body was read before it — which is why the
+/// second rule errs towards `false` and reads no occurrence whose opening bytes
+/// it cannot account for.
 fn names_grid_method(opening: &[u8]) -> bool {
-    opening
+    let head = match opening
+        .windows(PARAMS_ELEMENT.len())
+        .position(|window| window == PARAMS_ELEMENT)
+    {
+        Some(at) => &opening[..at],
+        None => opening,
+    };
+    let Some(at) = head
         .windows(GRID_METHOD_ELEMENT.len())
-        .any(|window| window == GRID_METHOD_ELEMENT)
+        .position(|window| window == GRID_METHOD_ELEMENT)
+    else {
+        return false;
+    };
+    let ahead = &head[..at];
+    !UNREADABLE_MARKUP
+        .iter()
+        .any(|marker| carries(ahead, marker))
+}
+
+/// Whether `haystack` holds `needle` at any offset. An empty needle is held by
+/// every slice, which is why no caller here passes one.
+fn carries(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 /// Finish a gzip stream whose first `prefix` bytes stage one of
@@ -5906,7 +5959,89 @@ fn sink_guard() -> tracing::subscriber::DefaultGuard {
 
 #[cfg(test)]
 mod tests {
-    use super::{MethodCall, Value, double_number, reset_land_request_log, sample};
+    use super::{
+        MethodCall, Value, double_number, names_grid_method, reset_land_request_log, sample,
+    };
+
+    /// The staging scan reads the name a document carries and not the body's
+    /// every byte ([`names_grid_method`]). Every row is a body the pin's lookup
+    /// at 1201-1213 answers on its *parsed* name, so the scan has to agree with
+    /// that and not with a byte string: the first two rows are the grid call the
+    /// leg exists for, and the rest carry [`super::GRID_METHOD_ELEMENT`] without
+    /// naming the method — escaped in a parameter, in a CDATA section, in a
+    /// comment, in a declaration's internal subset — or name a method of their
+    /// own. A row the scan reads as `true` hands that body to a handler the pin
+    /// would have answered itself.
+    #[test]
+    fn the_staging_scan_reads_the_name_and_not_the_body() {
+        let element = super::GRID_METHOD_ELEMENT;
+        let cases: [(&str, bool); 9] = [
+            (
+                "<methodCall><methodName>grid_instant_message</methodName><params><param>",
+                true,
+            ),
+            (
+                // A real grid call whose parameter text carries a comment: the
+                // element is ahead of `<params` and nothing unreadable is ahead
+                // of it, so the staging stands.
+                "<methodCall><methodName>grid_instant_message</methodName><params><param><value><string><!-- c -->",
+                true,
+            ),
+            (
+                "<methodCall><methodName> grid_instant_message </methodName><params>",
+                false,
+            ),
+            (
+                "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct><member><name>message</name><value><string>",
+                false,
+            ),
+            (
+                // The element escaped inside a parameter: the old scan refused
+                // it too, and for the wrong reason — a well-formed document can
+                // hold those bytes unescaped in a CDATA section.
+                &format!(
+                    "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string>&lt;methodName&gt;grid_instant_message&lt;/methodName&gt;"
+                ),
+                false,
+            ),
+            (
+                // The same bytes unescaped, in a CDATA section inside a parameter.
+                &format!(
+                    "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string><![CDATA[{}]]></string>",
+                    String::from_utf8_lossy(element)
+                ),
+                false,
+            ),
+            (
+                // The element in a comment ahead of the parameters.
+                &format!(
+                    "<methodCall><methodName>admin_broadcast</methodName><!-- {} --><params>",
+                    String::from_utf8_lossy(element)
+                ),
+                false,
+            ),
+            (
+                // The element in a CDATA section ahead of the parameters.
+                &format!(
+                    "<methodCall><![CDATA[{}]]></methodCall>",
+                    String::from_utf8_lossy(element)
+                ),
+                false,
+            ),
+            (
+                // The element as an entity's value in a declaration's internal
+                // subset, which a document may hold before its root element.
+                &format!(
+                    "<!DOCTYPE methodCall [<!ENTITY e \"{}\">]><methodCall><methodName>admin_broadcast</methodName>",
+                    String::from_utf8_lossy(element)
+                ),
+                false,
+            ),
+        ];
+        for (body, staged) in cases {
+            assert_eq!(names_grid_method(body.as_bytes()), staged, "{body}");
+        }
+    }
 
     /// Every `<double>` text the oracle probes, compared against the value the
     /// pinned deserializer boxes for it: `ini.json`'s `double_probes` carry

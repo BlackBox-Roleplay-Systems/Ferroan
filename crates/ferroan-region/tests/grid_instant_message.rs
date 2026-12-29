@@ -850,6 +850,111 @@ async fn the_shared_mount_bounds_a_grid_body_before_it_parses_it() {
     );
 }
 
+/// The two shapes in which a well-formed document carries the grid method's
+/// element without naming the grid method: unescaped in a parameter's CDATA
+/// section, and in a comment ahead of the parameters. A byte scan of the opening
+/// reads both as the name, and the pin's lookup at `BaseHttpServer.cs`
+/// 1201-1213 is on the name the *parse* produced, so both have to reach the
+/// admin's own dispatch.
+///
+/// Each is `admin_broadcast` carrying the password `fixtures/remote-admin/http.json`
+/// records as refused, which answers 200 with a `wrong password` fault and the
+/// CORS header 1260 adds inside the branch where a method was found. That is what
+/// tells the two answers apart: a handler that does not know the name answers the
+/// not-found fault at 1262-1269 with no header.
+fn admin_bodies_carrying_the_element() -> Vec<(&'static str, String)> {
+    const ELEMENT: &str = "<methodName>grid_instant_message</methodName>";
+    let head = "<methodCall><methodName>admin_broadcast</methodName>";
+    let auth = "<member><name>password</name><value><string>nope</string></value></member>";
+    let params = "<params><param><value><struct>";
+    let tail = "</struct></value></param></params></methodCall>";
+    vec![
+        // The element unescaped inside a parameter's CDATA section, which the
+        // deserializer reads as the parameter's text and not as a name.
+        (
+            "cdata",
+            format!(
+                "{head}{params}{auth}\
+                 <member><name>message</name><value><string><![CDATA[{}]]></string></value></member>\
+                 {tail}",
+                ELEMENT
+            ),
+        ),
+        // The element inside a comment ahead of the parameters, where a document
+        // may hold it and the deserializer reads nothing.
+        (
+            "comment",
+            format!(
+                "{head}<!-- {element} -->{params}{auth}{tail}",
+                element = ELEMENT
+            ),
+        ),
+        // The element as an entity's value in a declaration's internal subset,
+        // ahead of the root element.
+        (
+            "declaration",
+            format!(
+                "<!DOCTYPE methodCall [<!ENTITY e \"{}\">]>{head}{params}{auth}{tail}",
+                ELEMENT
+            ),
+        ),
+    ]
+}
+
+/// The shared-server mount stages a body on the name it reads from its opening,
+/// and the pin looks the name up after the parse (1201-1213). A registered admin
+/// method whose body merely *carries* the grid element is therefore not a grid
+/// call: it has to be answered by the admin's own dispatch and not handed to a
+/// handler that answers every other name with the not-found fault.
+///
+/// The scan's two directions are witnessed by `names_grid_method`'s own test in
+/// `src/remote_admin.rs`, and the order the staging runs in by
+/// [`the_shared_mount_bounds_a_grid_body_before_it_parses_it`], whose 413-against-404
+/// is what tells a staged read from a parsed one. The control at the end is the
+/// grid call itself over this same mount, so a scan that stopped reading the name
+/// altogether would not pass this file either.
+#[tokio::test]
+async fn an_admin_method_carrying_the_grid_element_is_not_handed_to_the_grid_handler() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let admin = Arc::new(RemoteAdmin::new(&settings()).expect("a listener"));
+    let shared = shared_listener(Arc::clone(&admin), handler(&frame)).await;
+    let client = reqwest::Client::new();
+
+    for (shape, body) in admin_bodies_carrying_the_element() {
+        let (status, cors, text) = xml_post(&client, &shared, &body).await;
+        assert_eq!(status, 200, "{shape}: the admin answers its own method");
+        assert!(
+            cors,
+            "{shape}: 1260 adds the header inside the branch where a method was found"
+        );
+        assert!(
+            text.contains("wrong password"),
+            "{shape}: the auth ran, and the reply is {text}"
+        );
+        assert!(
+            !text.contains("not found"),
+            "{shape}: a handler that does not know the name must not answer it, and the reply is {text}"
+        );
+    }
+
+    let whole = call("AA==", "AA==", &seconds().to_string(), RECIPIENT);
+    let (status, _, text) = xml_post(&client, &shared, &whole).await;
+    assert_eq!(status, 200, "the grid call still answers");
+    assert_eq!(
+        text,
+        reply_word(true),
+        "the grid call still delivers through the staged read"
+    );
+    assert!(
+        wait_for_message(&feed, Instant::now() + ARRIVAL)
+            .await
+            .is_some(),
+        "the control post reached the seated viewer"
+    );
+}
+
 /// `MessageTransferModule.PostInitialise` 103-109 at Pin10 registers the name
 /// only while the module is on, and `[Messaging] MessageTransferModule` 77-80
 /// is the gate in front of it: `m_Enabled` starts false (50), so a section
