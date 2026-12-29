@@ -2003,6 +2003,53 @@ mod tests {
         }
     }
 
+    /// The captured spinning child at `fixtures/prim-compressed/part-9.bin` as the
+    /// pin wrote it, unmodified. It is the one block in that fixture set whose
+    /// flags carry `HasAngularVelocity` beside `HasParent` — `0xa0` at 64 — so the
+    /// pin wrote its twelve-byte vector between the owner and the parent
+    /// (`LLClientView.cs` 8349–8351 at Pin10 `7dbaf74dd6`) and the parent sits
+    /// twelve bytes later than [`COMPRESSED_PARENT_AT`] says. The block [`mesh_child`]
+    /// holds carries `HasParent` alone, and the fixture's own README records this
+    /// one's captured vector as (0, 0, 0.25) and its parent as the box root's local
+    /// id.
+    fn spinning_child_block() -> object_update_compressed::ObjectData {
+        let bytes = fs::read(crate::repo_root().join("fixtures/prim-compressed/part-9.bin"))
+            .expect("the captured spinning child reads");
+        let mut reader = Reader::new(&bytes);
+        let block = object_update_compressed::ObjectData::decode(&mut reader)
+            .expect("the captured block decodes as the pin wrote it");
+        assert_eq!(
+            reader.remaining(),
+            0,
+            "the fixture file is exactly one block, so the test reads a whole one"
+        );
+        block
+    }
+
+    /// The same captured block in a datagram, with the parent the run carries
+    /// standing where the captured one stood. As in [`mesh_child`], a constant the
+    /// two runs already agree on cannot show whether the field was mapped.
+    fn spinning_child(ids: &Ids) -> ObjectUpdateCompressed {
+        let mut block = spinning_child_block();
+        let at = compressed_parent(&block.data)
+            .expect("the captured block's flags say where its parent sits")
+            .expect("and it carries one");
+        assert_eq!(
+            at,
+            COMPRESSED_PARENT_AT + COMPRESSED_ANGULAR_VELOCITY,
+            "the angular velocity the pin writes ahead of the parent moves it twelve bytes later"
+        );
+        block.data[at..at + 4].copy_from_slice(&ids.parent.to_le_bytes());
+        ObjectUpdateCompressed {
+            region_data: object_update_compressed::RegionData {
+                region_handle: ids.handle,
+                time_dilation: ids.dilation,
+            },
+            object_data: vec![block],
+            omitted_trailing_blocks: 0,
+        }
+    }
+
     /// A run that produced a `13` is read and not refused, and its block is
     /// published one entry per block named by the object it belongs to — the thing
     /// the module doc used to say a compressed block could not do.
@@ -2203,6 +2250,116 @@ mod tests {
         assert!(
             error.contains("does not reach"),
             "the refusal names the block's own length: {error}"
+        );
+
+        // The same block the way a capture reaches it, through the walk.
+        let records = with_extra(1, |tape, ids| {
+            tape.recv(&ObjectUpdateCompressed {
+                region_data: object_update_compressed::RegionData {
+                    region_handle: ids.handle,
+                    time_dilation: ids.dilation,
+                },
+                object_data: vec![block],
+                omitted_trailing_blocks: 0,
+            });
+        });
+        let error = select(&records).expect_err("the walk refuses the block");
+        assert!(
+            error.contains("does not reach"),
+            "and the refusal is the run's own error, not a panic: {error}"
+        );
+    }
+
+    /// The twelve bytes the pin writes between the owner and the parent for a
+    /// block whose flags carry `HasAngularVelocity` move the parent field, and the
+    /// captured spinning child is the block in the fixture set that carries them.
+    /// Read at [`COMPRESSED_PARENT_AT`] the same block answers the first word of
+    /// that vector and not a parent, so the shift is not an arithmetic detail of
+    /// the offset: it decides which four bytes of a capture are published as the
+    /// parent, and the test below reads the capture rather than a document this
+    /// module assembled.
+    #[test]
+    fn a_compressed_block_with_angular_velocity_names_its_parent_twelve_bytes_later() {
+        let group = number(ObjectUpdateCompressed::ID).to_string();
+        let records = with_extra(1, |tape, ids| {
+            tape.recv(&spinning_child(ids));
+        });
+        let document = held(&records);
+        let rows = document["received"][group.as_str()]
+            .as_array()
+            .expect("the run publishes the block under the compressed type");
+        assert_eq!(rows.len(), 1, "one block, one entry");
+
+        let record = records
+            .iter()
+            .find(|record| {
+                record.kind == Kind::UdpOut
+                    && parse_packet(&record.bytes)
+                        .is_ok_and(|packet| packet.id == ObjectUpdateCompressed::ID)
+            })
+            .expect("the run carried the compressed datagram");
+        let packet = parse_packet(&record.bytes).expect("it parses");
+        let mut walk = Walk {
+            tokens: Tokens::default(),
+            owner: owner(),
+        };
+        walk.avatar_locals(&records)
+            .expect("the walk reads the capture");
+        let published = walk
+            .received(&packet, record)
+            .expect("a compressed update is read");
+        assert_eq!(published.len(), 1, "one block, one entry");
+        let republished =
+            ObjectUpdateCompressed::decode(&published[0].body).expect("the published body decodes");
+        let block = &republished.object_data[0].data;
+        let at = compressed_parent(block)
+            .expect("the published block still says it carries a parent")
+            .expect("and still does");
+        assert_eq!(
+            at,
+            COMPRESSED_PARENT_AT + COMPRESSED_ANGULAR_VELOCITY,
+            "and the walk read it at the offset the flags give, not at the one a block carrying \
+             no angular velocity would answer"
+        );
+        let parent = u32::from_le_bytes([block[at], block[at + 1], block[at + 2], block[at + 3]]);
+        assert_ne!(
+            parent,
+            ids(1).parent,
+            "the run's own parent left with the ids"
+        );
+        assert!(
+            (LOCAL_BASE..LOCAL_BASE + u32::try_from(MAX_TOKENS).expect("the bound fits a u32"))
+                .contains(&parent),
+            "and the entry names it by the token the local map gives: {parent:#010x}"
+        );
+
+        // The vector ahead of the parent is the capture's own and not the parent:
+        // the walk wrote four bytes at `at` and left the twelve before it standing.
+        let captured = spinning_child_block();
+        assert_eq!(
+            block[COMPRESSED_PARENT_AT..at],
+            captured.data[COMPRESSED_PARENT_AT..at],
+            "the angular velocity the capture carried stands where the capture put it"
+        );
+    }
+
+    /// A block whose flags promise a parent twelve bytes past the end one carrying
+    /// no angular velocity would need is refused at the offset the flags name. The
+    /// captured spinning child cut to [`COMPRESSED_PARENT_AT`] plus six bytes is
+    /// long enough for the unshifted read and short for this one, so a comparator
+    /// that read the parent without the shift would publish it here rather than
+    /// refuse it — and the four bytes it published would be the first word of the
+    /// block's angular velocity.
+    #[test]
+    fn a_compressed_block_whose_parent_sits_twelve_bytes_past_its_end_is_refused() {
+        let mut block = spinning_child_block();
+        block.data.truncate(COMPRESSED_PARENT_AT + 6);
+        let shifted = COMPRESSED_PARENT_AT + COMPRESSED_ANGULAR_VELOCITY;
+        let error = compressed_parent(&block.data)
+            .expect_err("the flags promise a field the block does not reach");
+        assert!(
+            error.contains(&format!("sits at {shifted}")),
+            "the refusal names the offset the flags give and not the unshifted one: {error}"
         );
 
         // The same block the way a capture reaches it, through the walk.
