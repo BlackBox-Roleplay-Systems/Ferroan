@@ -3770,9 +3770,9 @@ impl RegionScene {
     /// runs `collision_steps` sub-steps of `delta_time / collision_steps` inside
     /// one call, so the velocity read here has moved by the whole `delta_time`,
     /// and dividing by a slice overstates the answer by `collision_steps`:
-    /// twice gravity in a region at the shipped 45 Hz step rate, which runs two
-    /// (`jolt_config.rs` 209 through [`collision_steps_at`]). The pin hands the
-    /// two to the solver as separate arguments —
+    /// twice the acceleration in a region at the shipped 45 Hz step rate, which
+    /// runs two (`jolt_config.rs` 209 through [`collision_steps_at`]). The pin
+    /// hands the two to the solver as separate arguments —
     /// `_system.Update(deltaTime, collisionSteps, pool.System)`
     /// (`JoltPhysicsBackend.cs` 5180-5181, Pin10) — and that is the whole of the
     /// rule: the time and its divisor are two figures, not one.

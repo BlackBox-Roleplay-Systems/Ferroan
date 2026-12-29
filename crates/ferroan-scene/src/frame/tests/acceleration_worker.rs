@@ -58,9 +58,9 @@
 //!   own two assertions on one body. A drain that never ran, that answered the
 //!   velocity instead of its difference, that divided by the solver's sub-step
 //!   slice instead of the step the solve covered — the error this file's first
-//!   run measured, at twice gravity — or that never kept the previous velocity
-//!   reddens it. **The sleep zeroing is not witnessed here.** A body that has
-//!   landed is already inside both of the pin's snaps, its velocity under
+//!   run measured, at twice the acceleration — or that never kept the previous
+//!   velocity reddens it. **The sleep zeroing is not witnessed here.** A body
+//!   that has landed is already inside both of the pin's snaps, its velocity under
 //!   `0.005` and its difference under `0.01`, so dropping the `wentToSleep` arm
 //!   leaves all four green; that arm is the pin's, it is kept, and the body it
 //!   serves — one put to sleep while still moving — is no test's here.
