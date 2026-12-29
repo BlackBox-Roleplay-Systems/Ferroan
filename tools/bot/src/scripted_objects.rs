@@ -81,9 +81,17 @@ pub const ASK: &str = "ferroan scripted ask";
 /// How long the whole set gets to answer before the missing lines are named.
 /// The region has already started the scripts by the time the bot logs in, so
 /// this is a wait for a listener to be reached and not for a compile. The waits
-/// are bounded further by [`FIRST`], [`VISIT`] and [`ARRIVAL`]; a walk that is
-/// already under way when [`WAIT`] expires is finished and not abandoned, so
-/// the whole thing is bounded by [`ARRIVAL`] + [`WAIT`] + [`LAND`].
+/// are bounded further by [`FIRST`], [`VISIT`] and [`ARRIVAL`], and the total is
+/// [`ARRIVAL`] + [`WAIT`] + 2 × [`LAND`] — about 70 s, and not the product of
+/// the two.
+///
+/// The second [`LAND`] is the walk back to where the region put the avatar, which
+/// runs after the loop and is bounded by the same constant. The first is a walk
+/// already under way when [`WAIT`] expires, which is finished and not abandoned:
+/// the loop tests the deadline at its top, so the only work that can pass it is
+/// the one walk in flight, and every [`wait`]'s `until` is
+/// `deadline.min(now + VISIT)` — which is why [`VISIT`] is not a term of the
+/// total either, however many objects the set carries.
 const WAIT: Duration = Duration::from_secs(30);
 
 /// How long the first ask is given before the witness starts walking. A set
@@ -144,9 +152,13 @@ pub struct Expected {
     /// `ChatModule.cs` 246 puts in an object chat's sender, so a heard chat
     /// whose sender is not one of the set's objects is not evidence about them.
     pub object: Uuid,
-    /// The fixed line the object's script says. Two scripts of one object may
-    /// share it and two objects may not (`xtask/src/scripted_objects.rs`
-    /// refuses a repeat), so the pair names one script.
+    /// The fixed line the object's script says. A repeat is refused anywhere in
+    /// the set and not only between objects — `load_dir` keeps one
+    /// `witnesses` set for the whole set (`xtask/src/scripted_objects.rs` 426)
+    /// and the refusal at 492-498 names two scripts, not two objects — so the
+    /// line already names one script and the object half of the pair is about
+    /// the sender: it is what keeps a line heard from an object the set does not
+    /// name from standing in for one it does.
     pub line: String,
     /// The object's position in the region, in metres, and the place the
     /// witness walks to when its line has not arrived from where the region put

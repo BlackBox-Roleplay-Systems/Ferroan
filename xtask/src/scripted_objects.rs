@@ -314,9 +314,12 @@ impl Set {
     /// The UUID is the pair's other half. `ChatModule.cs` 246 at Pin10 sends an
     /// object's chat with the object's own UUID as its sender, so the waiter can
     /// tell one script's line from another's and from a line said by an object
-    /// the set does not name. Two scripts of one object may share a line and two
-    /// objects may not — the loader refuses a repeat — so the pair names one
-    /// script.
+    /// the set does not name. A repeat is refused anywhere in the set and not
+    /// only between objects — `load_dir` keeps one `witnesses` set for the whole
+    /// set (426), and the refusal at 492-498 names two scripts rather than two
+    /// objects — so the line already names one script and the UUID is about the
+    /// sender: it is what stops a line heard from an object the set does not name
+    /// standing in for one it does.
     ///
     /// The position is what makes the pair reachable. The set format accepts a
     /// position anywhere in the home region and the pin bounds chat by distance
