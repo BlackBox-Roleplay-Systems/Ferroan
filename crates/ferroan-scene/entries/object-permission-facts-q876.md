@@ -19,15 +19,15 @@ finding: `service`, the viewer's own copy, and `carried`, an answer read for
 this very agent off the frame thread, which wins over `service` and is read
 instead of it rather than after it. `src/frame.rs` carries the `mod` declaration
 (552), the test module's own `mod` line (42299), the attach stamp (13248), the
-`Request::GroupPowersUpdated` arm (14011) and the one call inside it (14019),
-the `Request::GroupPowersRevalidated` arm (13498) whose `None` half is the
-failure note (14003), the departure removal (14814), `with_target`'s
-`IsAttachment` read (40569), `object_media_write`'s own `ActionTarget`
-(37918–37929), `apply_permission_packet` (38014), `can_rez_at_with` (24777) and
-the twelve gates' bodies; `src/frame/scene_state.rs` (627) carries the
-`group_powers` field and (1205, 1208) the queue's sender and its held receiver,
-`src/frame/scene_open.rs` (380–381, 504, 607–608, 708) builds the channel and
-the three initialisers it feeds and (874–877) hands the receiver to the region,
+`Request::GroupPowersUpdated` arm (14020) and the one call inside it (14028),
+the `Request::GroupPowersRevalidated` arm (13990) whose `None` half is the
+failure note (14012), the departure removal (14823), `with_target`'s
+`IsAttachment` read (41138), `object_media_write`'s own `ActionTarget`
+(38457–38468), `apply_permission_packet` (38553), `can_rez_at_with` (25306) and
+the twelve gates' bodies; `src/frame/scene_state.rs` (652) carries the
+`group_powers` field and (1230, 1233) the queue's sender and its held receiver,
+`src/frame/scene_open.rs` (382–383, 508, 611–612, 712) builds the channel and
+the three initialisers it feeds and (878–881) hands the receiver to the region,
 and `src/frame/inbound.rs` (1443, 1449) carries the second stamp, on the
 `Inbound::DeleteRights` arm. The queue is `src/group_powers.rs` and its worker
 is `ferroan-region`'s `src/group_powers_drive.rs`, which carries four cases of
@@ -48,16 +48,19 @@ left all four green. `Scene::group_powers_memberships` is the feature file's
 half of the same door, `pub(super)` because its caller is the frame's `answer`
 and not this file.
 
-The bare line numbers in the paragraph above are measured at `5b880a1109`, the
-merge this branch's documents and comments were re-pointed against, and no commit
-after it moves a line of any file they name: every edit between that merge and
-this entry is a same-line substitution in a comment or in a document. Each was
-resolved by the symbol its own sentence names — `note_group_powers` at 269, the
-`mod` declaration at 552, the attach stamp at 13248, the departure removal at
-14814 — and read back at the line it lands on before it was written. The note
-this paragraph used to carry measured
-them at `847fa1debd` and left them alone, on the ground that "a bare number
-carries no path and no symbol, so resolving one is a hand job and not a check".
+The bare line numbers in the paragraph above are measured at `0da6d29ad7`, the
+merge this branch's documents and comments were re-pointed against, and every
+line any of them cites is identical in that tree and in this one. Two of the
+files they name moved between the two and neither moved a cited line: `frame.rs`
+carries one same-line substitution at 2908, which no number here names, and its
+other hunks are inside its test module below the last number; and
+`scene_permission_facts.rs` took four same-line substitutions, none of them on a
+number. Each was resolved by the symbol its own sentence names —
+`note_group_powers` at 269, the `mod` declaration at 552, the attach stamp at
+13248, the departure removal at 14823 — and read back at the line it lands on
+before it was written. The note this paragraph used to carry measured them at
+`847fa1debd` and left them alone, on the ground that "a bare number carries no
+path and no symbol, so resolving one is a hand job and not a check".
 That holds for a number whose sentence names no symbol; it does not hold for the
 numbers in this paragraph, because the sentence holding the number is what
 supplies the path. Two of them also changed what they said rather than where
