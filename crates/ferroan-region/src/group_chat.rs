@@ -220,7 +220,7 @@ use ferroan_diag::Kind;
 use ferroan_llsd::Llsd;
 use ferroan_scene::TerrainFrame;
 use ferroan_scene::instant_message::OutboundMessage;
-use ferroan_services::groups::JOIN_CHAT;
+use ferroan_services::groups::{JOIN_CHAT, omv_uuid_parsed};
 
 use crate::config::{RegionConfigError, boolean, boolean_or};
 use crate::grid::PresenceRow;
@@ -247,7 +247,7 @@ const ROUTE_MEMBERS: &str = "group-chat-members";
 /// comes from `GETGROUPMEMBERS`, which carries no cap of the service's own
 /// (`docs/limits/groups.reply-rows.md`, Q824), and the pin walks all of it,
 /// sending one packet per member. Ferroan walks this many and reports the rest:
-/// the frame's request channel is unbounded (`frame.rs` 11478-11480), so without
+/// the frame's request channel is unbounded (`frame.rs` 11962-11964), so without
 /// this one viewer packet could put 100,000 sends on the wire.
 const MAX_FANOUT: usize = 1024;
 /// Group keys the online-members cache holds (Q754). `m_usersOnlineCache`
@@ -382,10 +382,11 @@ struct Sessions {
 /// The two values the pin's `GridInstantMessage` scene constructor stamps off
 /// the scene (`GridInstantMessage.cs` 95-99 at Pin10) and that neither the
 /// circuit nor this module's own code carries, because the circuit holds the
-/// viewer's packet and not the region's `RegionInfo`. The third value that
-/// constructor stamps is the `timestamp` (101-102, through the handler's
-/// `addTimestamp` at `LLClientView.cs` 9146), read off the clock where the
-/// message is built.
+/// viewer's packet and not the region's `RegionInfo`. The constructor's third
+/// stamp is not one of the two: the `timestamp` (101-102, through the handler's
+/// `addTimestamp` at `LLClientView.cs` 9146) is read off the clock once per
+/// line and carried by `Stamp`, because 9135 builds one message per line and
+/// both of the loop's delivery sites hand out that one object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Identity {
     /// `RegionID` (98). 331 re-stamps it from
@@ -397,6 +398,29 @@ pub struct Identity {
     /// as 1 (`crates/ferroan-scene/src/region_info.rs` 448 and its default at
     /// 527).
     pub parent_estate_id: u32,
+}
+
+/// The two values a line carries that are stamped when the message is built and
+/// not when it is delivered: `ParentEstateID` (`GridInstantMessage.cs` 96) and
+/// the `timestamp` (101-102, through the handler's `addTimestamp` at
+/// `LLClientView.cs` 9146).
+///
+/// The pin builds one `GridInstantMessage` per line at `LLClientView.cs` 9135,
+/// before `OnInstantMessage` dispatches, and hands that same object to both
+/// local delivery sites — 344 for the sender and 418 for each member — so every
+/// viewer a fan-out reaches is told the line was written at one instant. Ferroan's
+/// [`GroupChatPacket`] is the viewer's wire shape and carries neither value
+/// (`crates/ferroan-client/src/group_chat.rs` 71-86 says why), so the stamp is a
+/// separate value threaded from the line's receipt into each delivery rather than
+/// read at each one; [`GroupChat::send_line`] takes it once, ahead of the two
+/// connector asks at 298 and 312, and [`GroupChat::send_message_to_group`] hands
+/// it to both of the loop's delivery sites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    /// The estate parent [`Identity`] holds.
+    parent_estate_id: u32,
+    /// The clock at the line's receipt, in the wire's seconds.
+    timestamp: u32,
 }
 
 /// `IPresenceService.GetAgents` (312), through the module's own
@@ -454,7 +478,7 @@ impl Presence for RegionPresence {
 /// exists and the send cannot fail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeliveryError {
-    /// The frame's request channel is closed, which `frame.rs` 11478-11480
+    /// The frame's request channel is closed, which `frame.rs` 11962-11964
     /// refuses for one reason only: the region is stopping.
     Stopped,
 }
@@ -554,6 +578,36 @@ struct OnlineCache {
 }
 
 impl OnlineCache {
+    /// Drops every entry past its 20 seconds, and every caller reads first, so
+    /// the first read at or after the deadline is the expiry.
+    ///
+    /// The pin's deadline and its removal are two different clocks. `Add` at 313
+    /// is handed `m_usersOnlineCacheExpirySeconds` (76) as a **per-entry**
+    /// deadline, while the cache itself is constructed at 112 with **no argument
+    /// at all** — `new ExpiringCache<UUID, PresenceInfo[]>()` — so the period is
+    /// not the module's to set: removal runs on a purge the cache owns, and the
+    /// read at 309 answers from that cache's index and not from the entry's own
+    /// deadline. A group's answer can therefore stay visible past its 20 seconds
+    /// until the next purge lands, and the pin re-asks presence later than this
+    /// does; [`PRESENCE_CACHE_SECONDS`] is the deadline, not the window the pin
+    /// serves it for.
+    ///
+    /// The purge's own lines are **not** read here and cannot be. `ExpiringCache`
+    /// is declared in no line of the pin's tree under any file type and by no
+    /// alias — the token appears only as a used type, at this file's 74 and 112
+    /// and at fifteen lines in ten other files — and the module reaches it through
+    /// `using OpenMetaverse;` (30) or `using OpenMetaverse.StructuredData;` (31),
+    /// neither of which is in the tree either. Its class is therefore in the
+    /// OpenMetaverse build `docs/REFERENCES.md` 14 pins at
+    /// `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b` as a porting source, and that
+    /// revision is not checked out on this host, the reference folder carrying
+    /// `OpenSim-Tranquillity` alone. So the open half stays open rather than being
+    /// guessed at: whether the read **refreshes** the deadline, which would let an
+    /// answer outlive 20 seconds for as long as a group keeps being read the way
+    /// `ExpiringCacheOS`'s `TryGetValue` does for the pin's own caches
+    /// (`notice/q825-login-endpoint-resolution.md`), is not known, and the
+    /// periodic-purge reading above rests on 112's missing argument and not on a
+    /// line of the class.
     fn prune(&mut self) {
         let now = Instant::now();
         let ttl = Duration::from_secs(PRESENCE_CACHE_SECONDS);
@@ -573,6 +627,84 @@ struct Member {
     /// `member.AgentPowers` (350, 372): the member's own `GroupPowers`, not the
     /// group's.
     powers: u64,
+}
+
+/// The avatar id the pin's connector leaves in a member's `AgentID`, read from
+/// the text the store holds.
+///
+/// `GroupsServiceLocalConnectorModule.GetGroupMembers` (175-185) maps every row
+/// through `ForeignImporter.ConvertGroupMembersData`, whose 52 calls the
+/// six-argument `Util.ParseUniversalUserIdentifier` (`Util.cs` 3928-4009 at
+/// Pin10) and keeps only its `out uuid`. The remote connector maps the same
+/// converter over the same rows (`RemoteConnectorCacheWrapper.cs` 446), so both
+/// arms answer one id and a visitor stored under their universal identifier —
+/// `<uuid>;https://away.example/;Visitor Resident` — is reached like any other
+/// member. The region's own connector carries the service's rows unchanged
+/// (`crates/ferroan-region/src/groups.rs` 2844-2853, and
+/// `docs/found/Q751.md`'s ninth entry), so the narrowing happens here and not
+/// above it.
+///
+/// A bare text is `UUID.TryParse`'s whole; a longer one is that same parse of
+/// its first 36 **code units**, which is the Hypergrid form's head and what
+/// `value[..36]` cuts in C#. [`omv_uuid_parsed`] is that parse's acceptance and
+/// the one place it is written.
+///
+/// Three of the six-argument form's refusals leave no uuid to route. A text
+/// under 38 units and not the 36 above (3940-3947) sets `UUID.Zero` at 3945; a
+/// head that does not parse refuses at 3949-3955; and a longer text carrying
+/// fewer than two `;` after unit 36 (3965-3972) sets it at 3970 — that last
+/// being the form's own test that a realm url came back, so an id with neither a
+/// url nor a name reads as no uuid at all. This answers `None` for all three.
+/// For the first and the third the pin agrees by a different route: it keeps the
+/// member and 319's filter drops it, because no presence answer names the zero
+/// id. The second is the one this host cannot read through — `UUID.TryParse` is
+/// `UUID`'s, and `struct UUID` is declared in no C# line of the pin's tree — so
+/// what the pin's `uuid` holds after a failed head parse is not known here, and
+/// the agreement is claimed only where the two lines above say `UUID.Zero`.
+///
+/// The form's **bool** is not what the converter reads, and the difference is
+/// one refusal this answers `Some` for. `ForeignImporter.cs` 52 discards the
+/// return and keeps the `out uuid`, so the two refusals past the separator test
+/// — 3979-3984's text that ends at its second `;`, and 3997-4003's text whose
+/// name splits to nothing — leave `uuid` holding the parsed head and only report
+/// false. A member stored `<uuid>;https://away.example/;` is therefore routed to
+/// that head here as it is there, and not dropped.
+///
+/// This is **not** the two-argument form at 4333-4341 that `ferroan_services`
+/// ports as `parse_universal_uuid`. That one cuts the head for **any** text of
+/// 36 units or more and answers it — 4340's `value[..36]` with no separator test
+/// at all — so it routes `<uuid>;https://away.example/` where the six-argument
+/// form refuses. The member list does not go through it.
+fn member_avatar(stored: &str) -> Option<Uuid> {
+    let units = stored.encode_utf16().count();
+    if units == 36 {
+        // 3932-3938: a 36-unit text is parsed whole. The branch also takes a
+        // null text, which cannot reach here — `stored` is a `&str` — and which
+        // `UUID.TryParse` answers false for.
+        return omv_uuid_parsed(stored);
+    }
+    // 3940-3947: shorter than 38 units and not the 36 above sets `UUID.Zero`.
+    if units < 38 {
+        return None;
+    }
+    // 3949-3955: the head must parse. The cut is by code unit as `value[..36]`
+    // is, and a cut through a surrogate pair decodes to text no hex parse
+    // accepts, as the pin's lone-surrogate head does.
+    let head: Vec<u16> = stored.encode_utf16().take(36).collect();
+    let agent = omv_uuid_parsed(&String::from_utf16_lossy(&head))?;
+    // 3957-3972: at most three `;` are looked for after unit 36, and fewer than
+    // two leaves `UUID.Zero`.
+    let seps = stored
+        .encode_utf16()
+        .enumerate()
+        .skip(36)
+        .filter(|(_, unit)| *unit == u16::from(b';'))
+        .take(3)
+        .count();
+    if seps < 2 {
+        return None;
+    }
+    Some(agent)
 }
 
 /// The region's group chat session module (Q753), and the fan-out its
@@ -637,6 +769,20 @@ impl GroupChat {
         self.gate.debug()
     }
 
+    /// The stamp one line carries: the estate parent [`Self::identity`] holds
+    /// and the clock read **here**, once, rather than once per delivery. The
+    /// pin reads both off the scene when it builds the message at
+    /// `LLClientView.cs` 9135, so a fan-out of any width tells every viewer the
+    /// line was written at one instant; reading the clock inside
+    /// [`Self::deliver`] instead told each recipient a different one, and read it
+    /// after the connector calls at 298 and 312 had already run.
+    fn stamp(&self) -> Stamp {
+        Stamp {
+            parent_estate_id: self.identity.parent_estate_id,
+            timestamp: unix_seconds(),
+        }
+    }
+
     /// `OnInstantMessage` (649-725), the module's viewer path. `agent` is the
     /// circuit's own agent id, which is what the pin's `remoteClient.AgentId`
     /// is at 672 and 679 and what `im.fromAgentID` is built from at
@@ -665,6 +811,17 @@ impl GroupChat {
     /// (454-548), which is P5.23h's; all three carry dialog 17, so neither of
     /// this method's cases for 13 and 18 can run from a viewer's packet.
     pub async fn from_group_session(&self, packet: &GroupChatPacket) -> Outcome {
+        // One message arrives here, so one stamp: the grid path at 541 and
+        // every caller outside the file. The fan-out takes its stamp once for
+        // the whole line and reaches [`Self::from_line`] instead, so that its
+        // two delivery sites cannot disagree about when the line was written.
+        self.from_line(packet, &self.stamp()).await
+    }
+
+    /// [`Self::from_group_session`] over a stamp its caller took, which is what
+    /// lets every delivery of one line carry one `timestamp` and one
+    /// `parent_estate_id` as the pin's one `GridInstantMessage` does.
+    async fn from_line(&self, packet: &GroupChatPacket, stamp: &Stamp) -> Outcome {
         if !self.active() {
             return Outcome::Off;
         }
@@ -704,7 +861,7 @@ impl GroupChat {
                 }
                 // 583-584: already in the session, so the pin hands the line to
                 // the client. This is the delivery the row closes on.
-                self.deliver(packet);
+                self.deliver(packet, stamp);
                 Outcome::Ready
             }
             // 593-595: the pin warns and does nothing.
@@ -725,10 +882,10 @@ impl GroupChat {
     /// session is the group (326), `fromGroup` is true (327, 343), `toAgentID` is
     /// the recipient (344 for the sender and 386 for each member) and the bucket
     /// is the group's name when the viewer carried none (334-339). [`Identity`]
-    /// supplies the two values the pin's scene constructor stamps
-    /// (`GridInstantMessage.cs` 95-99) and the clock supplies the third
-    /// (101-102), which is the timestamp this delivery re-stamps at 409 on the
-    /// grid path this row does not port.
+    /// supplies the region id the pin's scene constructor stamps
+    /// (`GridInstantMessage.cs` 98) and [`Stamp`] supplies the other two it
+    /// stamps (96 and 101-102), the timestamp this delivery re-stamps at 409 on
+    /// the grid path this row does not port.
     ///
     /// The bytes are the pin's and not Ferroan's own round trip:
     /// `LLClientView.SendInstantMessage` (1167-1256) builds the
@@ -738,7 +895,7 @@ impl GroupChat {
     /// `fixtures/trailing/improved-instant-message.bin` — with
     /// `docs/found/Q409.md`'s first entry recording the encoder as identical at
     /// that capture's revision and at Pin10.
-    fn deliver(&self, packet: &GroupChatPacket) {
+    fn deliver(&self, packet: &GroupChatPacket, stamp: &Stamp) {
         let message = OutboundMessage {
             from_agent_id: packet.from_agent,
             from_agent_name: packet.from_agent_name.clone(),
@@ -750,9 +907,9 @@ impl GroupChat {
             offline: packet.offline,
             position: packet.position,
             binary_bucket: packet.bucket.clone(),
-            parent_estate_id: self.identity.parent_estate_id,
+            parent_estate_id: stamp.parent_estate_id,
             region_id: self.identity.region_id,
-            timestamp: unix_seconds(),
+            timestamp: stamp.timestamp,
         };
         // The pin has no failure to log here: `GetActiveClient` answered non-null
         // at 571 and `SendInstantMessage` returns void. `Err` is the frame's
@@ -800,6 +957,12 @@ impl GroupChat {
     /// `OnInstantMessage`'s `SessionSend` arm (685-724), 723's fan-out included.
     async fn send_line(&self, agent: Uuid, packet: &GroupChatPacket) -> Outcome {
         let group = packet.session;
+        // The pin stamps the message at `LLClientView.cs` 9135, before
+        // `OnInstantMessage` dispatches at 685. This is the earliest point
+        // Ferroan knows the packet is a line, so the stamp is taken here — ahead
+        // of 705-710's record ask and 713-718's `may_chat` ask rather than after
+        // them — and one stamp serves the whole fan-out at 344 and 418.
+        let stamp = self.stamp();
         // 691-697: a module that moderates group chat may refuse the line.
         // Ferroan registers no `IGroupChatGate`, so the ask at 691 has no
         // answer and nothing is refused here; the pin's own comment records
@@ -820,7 +983,7 @@ impl GroupChat {
         // 723: `SendMessageToGroup(im, GroupID)`, which is the two-argument
         // overload at 284-287 and so runs the four-argument form at 289-427 with
         // a zero principal and no send condition.
-        self.send_message_to_group(packet, group).await;
+        self.send_message_to_group(packet, group, &stamp).await;
         Outcome::Line
     }
 
@@ -833,7 +996,10 @@ impl GroupChat {
     /// `im` is one object the pin mutates in place and hands to
     /// `ProcessMessageFromGroupSession` twice — at 344 for the sender and at 418
     /// for each member — so 326-339 and 386 write into a copy this method owns
-    /// and each delivery sees the writes made before it.
+    /// and each delivery sees the writes made before it. The two values that
+    /// object was built with are one value too: [`Stamp`] is taken by
+    /// [`Self::send_line`] before this runs and handed to both sites, so the
+    /// clock is not read again per delivery and the two cannot disagree.
     ///
     /// The grid forward at 389-411 is P5.23h's and is not ported: a member with
     /// no client in this region is skipped here and nothing is sent, which the
@@ -842,7 +1008,7 @@ impl GroupChat {
     /// (`GroupsMessagingSessionSendTests.cs` 143-157), which answers
     /// `GetGroupMembers` with an empty list (72-73) and still measures one
     /// delivery — to the sender, at 344.
-    async fn send_message_to_group(&self, packet: &GroupChatPacket, group: Uuid) {
+    async fn send_message_to_group(&self, packet: &GroupChatPacket, group: Uuid, stamp: &Stamp) {
         // 294: the sender, which 723's own `im` already carries.
         let mut line = packet.clone();
         // 298: every member of the group, asked with the zero principal as
@@ -889,7 +1055,7 @@ impl GroupChat {
         // time, after 327, and the pin's own test measures this delivery
         // (`GroupsMessagingSessionSendTests.cs` 144-157).
         line.to_agent = line.from_agent;
-        self.from_group_session(&line).await;
+        self.from_line(&line, stamp).await;
 
         // 347: the one list the member loop reads. 346's `regions` is the grid
         // forward's own dedup key (399-402) and is not ported: with no forward
@@ -945,14 +1111,19 @@ impl GroupChat {
                     member.agent
                 );
             }
-            self.from_group_session(&line).await;
+            self.from_line(&line, stamp).await;
         }
         // 423-426: the debug line, without its elapsed figure. Its two counts are
-        // the cut list's — the store's own unless `MAX_FANOUT` cut it — and the
-        // ones the presence filter left.
+        // the cut list's — the store's own unless `MAX_FANOUT` cut it, which is
+        // 300's `groupMembersCount` taken before the filter — and the ones the
+        // presence filter left, which is 319's `groupMembers.Count()` and which
+        // 425 calls **online**. The second is not a delivery count: 372's
+        // `JoinChat` test, 377's dropped test and 388's client test all run after
+        // it and each can skip a member, so the pin names what it measured and
+        // not what reached a viewer.
         if self.debug() {
             tracing::debug!(
-                "ferroan-region: [Groups.Messaging]: SendMessageToGroup for group {group} with {member_count} members, {} delivered",
+                "ferroan-region: [Groups.Messaging]: SendMessageToGroup for group {group} with {member_count} members, {} online",
                 visible.len()
             );
         }
@@ -990,7 +1161,7 @@ impl GroupChat {
     /// put every id into one request. `GETGROUPMEMBERS` carries no cap of the
     /// service's own (`docs/limits/groups.reply-rows.md`, Q824), so the only
     /// bound above is the store's `groups.store-rows` — 100,000 rows in one read
-    /// — and the frame's request channel is unbounded (`frame.rs` 11478-11480),
+    /// — and the frame's request channel is unbounded (`frame.rs` 11962-11964),
     /// refusing only when the region is stopping.
     ///
     /// A failed call answers nobody, which is the same answer a group with no
@@ -1019,20 +1190,21 @@ impl GroupChat {
             .iter()
             .take(MAX_FANOUT)
             .filter_map(|member| {
-                // The pin's `GroupMembersData.AgentID` is a `UUID` and cannot
-                // fail to parse; the store's is text, because a hypergrid member
-                // is stored under their universal identifier. One that is not a
-                // `Uuid` names no agent this region could address, so it is
-                // dropped here rather than turned into the nil id, which 319
-                // would filter out anyway.
-                match Uuid::parse_str(&member.agent_id) {
-                    Ok(agent) => Some(Member {
+                // The pin's `GroupMembersData.AgentID` is a `UUID` the connector
+                // already narrowed; the store's is text, because a hypergrid
+                // member is stored under their universal identifier. One whose
+                // text narrows to no agent names nobody this region could
+                // address, so it is dropped here rather than turned into the nil
+                // id, which 319 would filter out anyway.
+                match member_avatar(&member.agent_id) {
+                    Some(agent) => Some(Member {
                         agent,
                         powers: member.agent_powers,
                     }),
-                    Err(error) => {
+                    None => {
                         tracing::warn!(
-                            "ferroan-region: group chat session member of {group} is not an agent id this region can address: {error}"
+                            "ferroan-region: group chat session member of {group} is stored under an identifier that narrows to no agent: {}",
+                            member.agent_id
                         );
                         None
                     }
@@ -1090,13 +1262,28 @@ impl GroupChat {
     /// 313: `m_usersOnlineCache.Add(groupID, onlineAgents, expiry)`, with the
     /// prune before it so the key bound counts live groups and not ones the pin
     /// would have re-asked.
+    ///
+    /// `Add` is **first-write-wins**, and the entry already there stays: the
+    /// pin's `ExpiringCache.Add` answers false and leaves the stored value when
+    /// the key is live (`OpenMetaverse.Types/ExpiringCache.cs` 113), so two
+    /// posts whose cache misses overlap install the first answer and drop the
+    /// second. This matters because the two answers can disagree — a member who
+    /// logged in between the two reads is online in one and not the other — and
+    /// a late reply that overwrote the first would change who receives every
+    /// later line for the rest of the cache's twenty seconds. The lookup at
+    /// [`Self::online_lookup`] prunes too, so an entry still present here is a
+    /// live one and not an expired one waiting to be collected.
     fn online_store(&self, group: Uuid, rows: &[PresenceRow]) {
         let mut online = self
             .online
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         online.prune();
-        if online.entries.len() >= MAX_PRESENCE_CACHE && !online.entries.contains_key(&group) {
+        if online.entries.contains_key(&group) {
+            // 313's `Add` answered false: the first lookup's answer stands.
+            return;
+        }
+        if online.entries.len() >= MAX_PRESENCE_CACHE {
             ferroan_diag::refuse(
                 ferroan_diag::REGION_GROUP_CHAT_PRESENCE_CACHE,
                 Kind::Soft,

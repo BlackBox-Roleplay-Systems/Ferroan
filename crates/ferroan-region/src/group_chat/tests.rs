@@ -124,6 +124,34 @@ fn stranger() -> Uuid {
     Uuid::from_u128(3)
 }
 
+/// The avatar half of [`VISITOR`]'s universal identifier: the head
+/// `Util.ParseUniversalUserIdentifier` leaves in `out uuid` and the id 311, 319
+/// and 386 read. The seed stores no membership row for it, which is what makes
+/// [`VISITOR`] the row that puts one there under a text rather than under an id.
+fn visitor() -> Uuid {
+    Uuid::from_u128(4)
+}
+
+/// A hypergrid visitor of East, stored the way the service's own write path
+/// stores one: both principal columns hold the universal identifier's whole
+/// text and not the avatar's uuid, because `hg.rs` 651 writes
+/// `principal_id: agent_id.to_string()` and the column is text
+/// (`crates/ferroan-services/src/groups/store.rs` 1217 reads it back with
+/// `text`, never `omv_uuid`). `MemberRecord.agent_id` is that text unchanged
+/// (`crates/ferroan-services/src/groups/service.rs` 543), so 298's member list
+/// carries it and the narrowing to an avatar is the fan-out's own.
+///
+/// The name part matters: `id_key` (`crates/ferroan-services/src/groups/service.rs`
+/// 2338) folds both columns with one ASCII rule, so the role the visitor holds
+/// is found through the same text and 372 sees the powers below rather than zero.
+const VISITOR: &str = "\
+INSERT INTO os_groups_roles(GroupID,RoleID,Name,Title,Powers)
+VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000031','Visitor','Visitor',65536);
+INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID)
+VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000004;https://away.example/;Visitor Resident','00000000-0000-0000-0000-000000000031');
+INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID)
+VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-000000000031','00000000-0000-0000-0000-000000000004;https://away.example/;Visitor Resident');";
+
 /// A group id the seed stores no row for.
 fn no_such_group() -> Uuid {
     Uuid::from_u128(0x63)
@@ -211,6 +239,17 @@ struct Seams {
     online: Mutex<Vec<Uuid>>,
     fail: Mutex<bool>,
     delivered: Mutex<Vec<(Uuid, OutboundMessage)>>,
+    /// A wait the **first** delivery makes before it records, taken off the
+    /// option so later ones do not repeat it. Only
+    /// `one_line_is_stamped_once_and_every_recipient_is_told_the_same_instant`
+    /// sets it, and it sets it to more than a second because that is what puts
+    /// the two deliveries of one line on opposite sides of a whole-second
+    /// boundary without anybody reading a clock to find out.
+    delivery_stall: Mutex<Option<Duration>>,
+    /// The same wait on 312's ask, for the same one test and for the other half
+    /// of its claim: a stamp taken at `GroupChat::send_line`'s entry is read
+    /// before the ask at 312 runs, and a stamp read after it is not.
+    ask_stall: Mutex<Option<Duration>>,
 }
 
 impl Seams {
@@ -238,6 +277,18 @@ impl Seams {
             .unwrap_or_else(|poison| poison.into_inner())
             .iter()
             .map(|(to, _)| *to)
+            .collect()
+    }
+
+    /// Every message 584 handed over, in the pin's order — the recipients
+    /// without the ids beside them, which is what a test reading a field across
+    /// the whole fan-out needs.
+    fn messages(&self) -> Vec<OutboundMessage> {
+        self.delivered
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .map(|(_, message)| message.clone())
             .collect()
     }
 
@@ -269,6 +320,24 @@ impl Seams {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = true;
     }
+
+    /// Make 584's first delivery of the run wait `gap` before it records, so the
+    /// deliveries that follow it land in a later whole second than it did.
+    fn stall_first_delivery(&self, gap: Duration) {
+        *self
+            .delivery_stall
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(gap);
+    }
+
+    /// Make 312's first ask of the run wait `gap`, so anything read after it
+    /// lands in a later whole second than anything read before.
+    fn stall_first_ask(&self, gap: Duration) {
+        *self
+            .ask_stall
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(gap);
+    }
 }
 
 /// One limit's hit count, read the way the crate's other counter tests read
@@ -298,6 +367,19 @@ impl Presence for RecordingPresence {
         let asked = agents.to_vec();
         let book = Arc::clone(&self.0);
         Box::pin(async move {
+            // The ask is the last thing 298 and 312 run before the fan-out, so
+            // a wait here separates a stamp read at `send_line`'s entry from one
+            // read after them. It is taken, not copied, and it is a blocking wait
+            // because [`Presence::get_agents`] is a seam a test can hold and not
+            // a timer a test can run.
+            let stall = book
+                .ask_stall
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .take();
+            if let Some(gap) = stall {
+                std::thread::sleep(gap);
+            }
             book.asked
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
@@ -334,6 +416,19 @@ struct RecordingDelivery(Arc<Seams>);
 
 impl Delivery for RecordingDelivery {
     fn send(&self, to: Uuid, message: &OutboundMessage) -> Result<(), DeliveryError> {
+        // The wait is taken, not copied, so one run stalls once. It happens
+        // here and not in the caller because the message is already built by
+        // the time 584 is reached: the stall has to sit between the two
+        // deliveries and not before the first one is made.
+        let stall = self
+            .0
+            .delivery_stall
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take();
+        if let Some(gap) = stall {
+            std::thread::sleep(gap);
+        }
         self.0
             .delivered
             .lock()
@@ -2110,7 +2205,7 @@ async fn the_delivered_message_carries_the_thirteen_fields() {
 /// have. `GETGROUPMEMBERS` carries no cap of the service's own
 /// (`docs/limits/groups.reply-rows.md`, Q824), so the only bound above the
 /// fan-out is the store's `groups.store-rows` — 100,000 rows in one read — and
-/// the frame's request channel is unbounded (`frame.rs` 11478-11480). One
+/// the frame's request channel is unbounded (`frame.rs` 11962-11964). One
 /// viewer's `SessionSend` must not become 100,000 packets.
 ///
 /// The cut is reported with `drop_bound`, whose action is `drop`, and the count
@@ -2713,4 +2808,287 @@ async fn the_recorded_fanout_line_carries_the_bytes_the_pin_carried() {
         );
     }
     region.finish().await;
+}
+
+// ---------------------------------------------------------------------------
+// The review's third and fourth FIXes and its second, each with the check that
+// reddens on the code before it. None of the four below is a round trip: the
+// first reads the clock the module stamps, the second reads the cache 309-314
+// keeps, and the third and fourth read a member the store holds under a text.
+// ---------------------------------------------------------------------------
+
+/// `LLClientView.cs` 9135 builds **one** `GridInstantMessage` for the line,
+/// before `OnInstantMessage` dispatches at 685, and `SendMessageToGroup` hands
+/// that same object to both local delivery sites — 344 for the sender and 418
+/// for each member — so every viewer a fan-out reaches is told the line was
+/// written at one instant. Ferroan's packet carries neither stamped value, so
+/// the stamp is a separate value taken at `send_line`'s entry and threaded to
+/// both sites; reading the clock inside `deliver` instead told each recipient a
+/// different one, and read it after 298 and 312 had run.
+///
+/// Two waits make both halves of that claim land without anybody reading a clock
+/// to find out whether they did.
+///
+/// * 312's ask waits 2.2 s. A stamp taken at the entry is read before the ask;
+///   one read after it is at least two whole seconds later, and the assertion
+///   below allows one.
+/// * 584's first delivery waits 1.1 s, which is more than the clock's resolution.
+///   Two readings a second apart cannot be the same whole second, so a
+///   per-delivery read reddens the agreement assertion and a single stamp cannot.
+///   A shorter wait would leave them equal by luck and the test would pass with
+///   the bug in it.
+#[tokio::test]
+async fn one_line_is_stamped_once_and_every_recipient_is_told_the_same_instant() {
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member(), owner()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online(&[member(), owner()]);
+    assert_eq!(
+        chat.on_instant_message(member(), &start(member(), east()))
+            .await,
+        Outcome::Started,
+        "the sender did not open the session"
+    );
+    assert_eq!(
+        chat.on_instant_message(owner(), &start(owner(), east()))
+            .await,
+        Outcome::Started,
+        "the member did not open the session"
+    );
+    // Set after the two starts, so neither of them can be the ask the wait is
+    // aimed at: 659-682 asks for a group record and not for presence.
+    book.stall_first_ask(Duration::from_millis(2200));
+    book.stall_first_delivery(Duration::from_millis(1100));
+
+    let before = super::unix_seconds();
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), owner(), east(), Vec::new()))
+            .await,
+        Outcome::Line,
+        "685-724 did not run to its end"
+    );
+
+    let delivered = book.delivered();
+    assert_eq!(
+        delivered,
+        vec![member(), owner()],
+        "344 and 418 did not both run in the pin's order"
+    );
+    let stamps: Vec<u32> = book
+        .messages()
+        .iter()
+        .map(|message| message.timestamp)
+        .collect();
+    assert_eq!(
+        stamps[0], stamps[1],
+        "9135's one message became two instants: {stamps:?}"
+    );
+    assert!(
+        stamps[0] <= before.saturating_add(1),
+        "the stamp is {} and the clock read {before} before an ask that ran \
+         2.2 s, so it was read after 312 and not at the line's receipt",
+        stamps[0]
+    );
+    region.finish().await;
+}
+
+/// `ExpiringCache.Add` is **first-write-wins**: `OpenMetaverse.Types/ExpiringCache.cs`
+/// 113 answers false and leaves the stored value when the key is live, and 313's
+/// `Add(groupID, onlineAgents, m_usersOnlineCacheExpirySeconds)` is that call.
+/// Two lines whose cache misses overlap both reach 313, and the two answers can
+/// disagree — a member who logged in between the two reads is online in one and
+/// not the other — so a late reply that overwrote the first would change who
+/// receives every later line for the rest of the cache's twenty seconds.
+///
+/// The overlap is put here directly rather than raced for. Which of two asks in
+/// flight reaches 313 first is the scheduler's, and the rule is about the second
+/// insert and not about an order: `online_store` is what 313 runs and
+/// `online_lookup` is what 309 runs, so the pair is the whole of 309-314.
+#[tokio::test]
+async fn the_first_presence_answer_stands_when_two_overlap() {
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member(), owner()]);
+    let (chat, _book) = seamed(gate(""), &region, &caps);
+
+    let first = vec![PresenceRow {
+        user_id: member().to_string(),
+        region_id: REGION,
+    }];
+    let second = vec![
+        PresenceRow {
+            user_id: member().to_string(),
+            region_id: REGION,
+        },
+        PresenceRow {
+            user_id: owner().to_string(),
+            region_id: REGION,
+        },
+    ];
+    chat.online_store(east(), &first);
+    chat.online_store(east(), &second);
+    assert_eq!(
+        chat.online_lookup(east()),
+        Some(first),
+        "313's Add is first-write-wins and the second answer replaced the first"
+    );
+
+    // The guard is on the key and not on the cache: a group it does not hold is
+    // still filled, which is what keeps this from passing on a cache that
+    // refuses every insert.
+    let elsewhere = vec![PresenceRow {
+        user_id: owner().to_string(),
+        region_id: REGION,
+    }];
+    chat.online_store(no_such_group(), &elsewhere);
+    assert_eq!(
+        chat.online_lookup(no_such_group()),
+        Some(elsewhere),
+        "the guard refused a key the cache did not hold"
+    );
+    region.finish().await;
+}
+
+/// The review's second FIX end to end: a member the store holds under a
+/// universal user identifier is reached at the avatar its head narrows to.
+///
+/// 298's member list carries `MemberRecord.agent_id`, which is the store's
+/// `PrincipalID` text unchanged (`crates/ferroan-services/src/groups/service.rs`
+/// 543), and 311, 319, 372, 386 and 388 all read it. A strict read of that text
+/// answers no uuid at all, so before the narrowing the visitor never entered the
+/// list 311 asked about and no line of 350-421 could address them.
+///
+/// The visitor is **invited** before the line, by 560-562's `SessionAdd` and for
+/// the reason `a_member_whose_roles_lack_join_chat_is_skipped` gives: 579-582
+/// sends a line to a member who has not opened the session through
+/// `AddAgentToSession` and not through 584, because there the line's only carrier
+/// is the `ChatterboxInvitation` element (619-635) and Ferroan does not build it.
+/// That is the review's first FIX and not this one. Leaving the visitor
+/// uninvited here measures it instead — the fan-out was watched reaching 388 with
+/// the narrowed avatar and then stopping at 579 — so the invite is what keeps this
+/// row about the narrowing alone.
+#[tokio::test]
+async fn a_member_stored_under_a_universal_identifier_is_reached_under_their_avatar() {
+    let region = seeded_with(&format!("{CHAT_ROLE}\n{VISITOR}")).await;
+    let caps = seated(&[member(), owner(), visitor()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online(&[member(), owner(), visitor()]);
+    assert_eq!(
+        chat.on_instant_message(member(), &start(member(), east()))
+            .await,
+        Outcome::Started
+    );
+    assert_eq!(
+        chat.on_instant_message(owner(), &start(owner(), east()))
+            .await,
+        Outcome::Started
+    );
+    assert_eq!(
+        chat.from_group_session(&packet(DIALOG_SESSION_ADD, visitor(), visitor(), east()))
+            .await,
+        Outcome::Invited,
+        "the visitor did not open the session, so 579-582 would take the line"
+    );
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), owner(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+
+    let asked = book.asked();
+    assert!(
+        asked.iter().flatten().any(|agent| *agent == visitor()),
+        "311 did not put the visitor's avatar in the ask: {asked:?}"
+    );
+    let delivered = book.delivered();
+    assert!(
+        delivered.contains(&visitor()),
+        "418 did not reach the visitor: {delivered:?}"
+    );
+    assert_eq!(
+        delivered.len(),
+        3,
+        "344 and 418 reached somebody else: {delivered:?}"
+    );
+    // The narrowed head is what 386 addressed, and not the nil id a refused
+    // parse would leave: 319 filters the zero id out, so a member who reached
+    // the loop under it would have been skipped there rather than delivered to.
+    let reached = book.message(visitor()).expect("the visitor was reached");
+    assert_eq!(reached.to_agent_id, visitor(), "386");
+    assert_ne!(reached.to_agent_id, Uuid::nil(), "386 addressed the nil id");
+    region.finish().await;
+}
+
+/// `Util.ParseUniversalUserIdentifier`'s six-argument form (`Util.cs`
+/// 3928-4009) as `member_avatar` reads it — the `out uuid` and nothing else —
+/// branch by branch, against the code units the pin counts and not the bytes
+/// this side holds. The two rows near the end are the pair the form's **bool**
+/// refuses without resetting `uuid`, which `ForeignImporter.cs` 52 discards and
+/// so keeps the head for.
+#[test]
+fn the_member_narrows_a_stored_identifier_the_way_the_pin_narrows_it() {
+    let head = "00000000-0000-0000-0000-000000000004";
+    let avatar = Uuid::from_u128(4);
+    // 3932-3938: exactly 36 units is the whole parse.
+    assert_eq!(super::member_avatar(head), Some(avatar), "3932-3938");
+    assert_eq!(
+        super::member_avatar("00000000-0000-0000-0000-00000000004X"),
+        None,
+        "3934's TryParse"
+    );
+    // 3940-3947: 37 units is neither the 36 above nor the 38 below, and a
+    // 32-unit text is refused here even though `parse_uuid_strict` would take it.
+    assert_eq!(super::member_avatar(&format!("{head}x")), None, "3940-3947");
+    assert_eq!(
+        super::member_avatar("00000000000000000000000000000004"),
+        None,
+        "3940-3947"
+    );
+    // 3949-3955: the head must parse.
+    assert_eq!(
+        super::member_avatar(&format!(
+            "{};https://away.example/;Visitor Resident",
+            "x".repeat(36)
+        )),
+        None,
+        "3949-3955"
+    );
+    // A cut through a surrogate pair. The stored text is Rust's and cannot hold a
+    // lone surrogate, so the pair is put at units 35 and 36 and it is the head's
+    // own cut at 36 that splits it: 35 `a`s and the high half, which
+    // `from_utf16_lossy` decodes to one replacement character and no hex parse
+    // accepts. The pin reaches the same refusal through `value[..36]`'s cut.
+    assert_eq!(
+        super::member_avatar(&format!("{}\u{1f600};x;y", "a".repeat(35))),
+        None,
+        "3949-3955 through a cut surrogate pair"
+    );
+    // 3957-3972: fewer than two `;` after unit 36 is no id at all.
+    assert_eq!(
+        super::member_avatar(&format!("{head};https://away.example/")),
+        None,
+        "3957-3972"
+    );
+    // The Hypergrid form, and one carrying more separators than 3957-3966 counts:
+    // the loop stops at three, so a fourth changes nothing about the head.
+    assert_eq!(
+        super::member_avatar(&format!("{head};https://away.example/;Visitor Resident")),
+        Some(avatar),
+        "ForeignImporter.cs 52"
+    );
+    assert_eq!(
+        super::member_avatar(&format!("{head};a;b;c;d")),
+        Some(avatar),
+        "3957-3966 counts three"
+    );
+    // 3974-3979 and 3989-4005: the bool is false and `uuid` still holds the head.
+    assert_eq!(
+        super::member_avatar(&format!("{head};https://away.example/;")),
+        Some(avatar),
+        "3974-3979"
+    );
+    assert_eq!(
+        super::member_avatar(&format!("{head};https://away.example/; ")),
+        Some(avatar),
+        "3989-4005"
+    );
 }
