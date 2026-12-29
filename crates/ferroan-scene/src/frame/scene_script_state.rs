@@ -34,6 +34,18 @@
 //! pin's own no-engine arm answers the item's stored `ScriptRunning`
 //! (`LSLSystemAPI.cs` 2936-2938).
 //!
+//! Two of the pin's three calls are synchronous where Ferroan's doors are
+//! queued, and each gap is closed by the frame writing the figure the call
+//! leaves rather than by the frame waiting. `llSetScriptState`'s is the
+//! `m_PendingEnable` window below. `llResetOtherScript`'s is the reset itself:
+//! the pin runs `ResetNow` inside the call, so a crash monitor that reads a
+//! script, resets it and reads again in the same handler sees `0/1` and not
+//! `0/0` (`PhloxExecutionScheduler.cs` 841-903 over `PhloxEngine.cs`
+//! 2401-2405), and [`SharedRuntime::publish_reset`] is the frame's half of
+//! that. Neither waits: a reset runs the engine's listen release and
+//! permission end back through this same bridge, so a frame that blocked would
+//! wait behind its own answer.
+//!
 //! The immediacy is the pin's `m_PendingEnable`
 //! (`PhloxExecutionScheduler.cs` 134-138), whose comment states the window:
 //! "Once llSetScriptState returns, the script is in the state it set
@@ -65,6 +77,17 @@
 //! pin — each body opens with the null-host test and nothing else — so no arm
 //! here runs `scene_gate` and every marker carries no `gate` key. The `ll`
 //! table carries no master-switch test either, so the generated arms run none.
+//!
+//! That null-host test is the pin's first line and it is ported as an answer
+//! and not as a refusal: `return;` from both void bodies and `return 0;` from
+//! the getter (`LSLSystemAPI.cs` 2839, 2924 and 2943), with no shout, because
+//! it sits ahead of `FindInventoryItem`. Ferroan reaches it twice in each
+//! body — an owner the stored map does not name, and a local id `script_part`
+//! holds nothing for — and both exits answer the call's own value. A refusal
+//! would not be a smaller difference: [`SceneAnswer::Failed`] is a script
+//! exception, and `executor.rs` 8682 turns it into `SCENE_THROW`, so a caller
+//! whose part the region had let go would die on the first of the three calls
+//! where the pin's caller answers zero and carries on.
 //!
 //! `frame.rs` holds the declaration, the three dispatch arms in name order and
 //! no body: the row's scene methods live here and nowhere else. The stored
@@ -147,22 +170,23 @@ impl Scene {
     /// answer. A refusal is a warning and nothing else, as Q846's is and as the
     /// pin's enqueue-then-wake is.
     pub(super) fn scene_reset_other_script(&self, call: &SceneCall) -> SceneAnswer {
-        // The generated arm admitted the block's counts against the marker's
-        // `s`, so a missing slot is the internal mismatch the tests hold out.
+        // The pin's first line, `if (m_host == null) return;` (2839). Both
+        // exits that reach it answer the call's own void and not a refusal:
+        // `Failed` is a script exception (`executor.rs` 8682), and the pin's
+        // caller carries on with none.
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
-            return SceneAnswer::Failed(
-                "llResetOtherScript arrived without its source part".into(),
-            );
+            return SceneAnswer::Value(SceneValue::Void);
         };
+        // The generated arm admitted the block's counts against the marker's
+        // `s`, so a missing slot is the internal mismatch the tests hold out and
+        // not a state the region can reach. It stays a refusal for that reason.
         let Some(name) = call.args.texts.first() else {
             return SceneAnswer::Failed(
                 "llResetOtherScript arrived without its script name".into(),
             );
         };
         let Some(source) = self.objects.script_part(local_id) else {
-            return SceneAnswer::Failed(
-                "llResetOtherScript arrived without its source part".into(),
-            );
+            return SceneAnswer::Value(SceneValue::Void);
         };
         let Some(item) = script_state_item(&source.items, name) else {
             return SceneAnswer::ValueDelayed {
@@ -190,8 +214,24 @@ impl Scene {
         let Some(thread) = self.script_thread() else {
             return SceneAnswer::Value(SceneValue::Void);
         };
-        if let Err(error) = thread.queue_region_reset(item_id) {
-            tracing::warn!("[PHLOX ENGINE]: ResetScript({item_id}) refused: {error:?}");
+        match thread.queue_region_reset(item_id) {
+            Ok(()) => {
+                // Q509a's review FIX 2: the pin runs `ResetNow` inside the call
+                // and clears the termination before returning
+                // (`LSLSystemAPI.cs` 2852 → `PhloxEngine.cs` 2401-2405 →
+                // `PhloxExecutionScheduler.cs` 861-867), so a crash monitor that
+                // reads a script, resets it and reads again in the same handler
+                // sees `0/1`. This door is queued and the frame cannot wait for
+                // the apply, so the figures the reset leaves are published here
+                // and the thread's own apply republishes them. A refusal writes
+                // nothing, as `publish_pending_running`'s does.
+                if let Some(runtime) = &self.script_runtime {
+                    runtime.publish_reset(SessionId::Item(item_id));
+                }
+            }
+            Err(error) => {
+                tracing::warn!("[PHLOX ENGINE]: ResetScript({item_id}) refused: {error:?}");
+            }
         }
         SceneAnswer::Value(SceneValue::Void)
     }
@@ -212,14 +252,20 @@ impl Scene {
     /// throttle behind it, which [`SceneAnswer::ValueDelayed`] carries and the
     /// generated shim speaks before it pushes the value.
     pub(super) fn scene_get_script_state(&self, call: &SceneCall) -> SceneAnswer {
+        // The pin's first line, `if (m_host == null) return 0;` (2924), at both
+        // exits that reach it. A crash monitor polls this call, and `Failed`
+        // would end it where the pin's caller answers zero and carries on.
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
-            return SceneAnswer::Failed("llGetScriptState arrived without its source part".into());
+            return SceneAnswer::Value(SceneValue::Int(0));
         };
+        // The generated arm admitted the block's counts against the marker's
+        // `s`, so a missing slot is the internal mismatch the tests hold out and
+        // not a state the region can reach. It stays a refusal for that reason.
         let Some(name) = call.args.texts.first() else {
             return SceneAnswer::Failed("llGetScriptState arrived without its script name".into());
         };
         let Some(source) = self.objects.script_part(local_id) else {
-            return SceneAnswer::Failed("llGetScriptState arrived without its source part".into());
+            return SceneAnswer::Value(SceneValue::Int(0));
         };
         let Some(item) = script_state_item(&source.items, name) else {
             return SceneAnswer::ValueDelayed {
@@ -263,8 +309,13 @@ impl Scene {
     /// gated: the pin's test at 291-323 stops one and then resets it in the same
     /// event, and the reset is what the stop leaves nothing to do to.
     pub(super) fn scene_set_script_state(&self, call: &SceneCall) -> SceneAnswer {
+        // The pin's first line, `if (m_host == null) return;` (2943), at both
+        // exits that reach it. The two argument exits below stay refusals: the
+        // generated arm admitted the block's counts against the marker's `s` and
+        // `i`, so a missing slot is the internal mismatch the tests hold out and
+        // not a state the region can reach.
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
-            return SceneAnswer::Failed("llSetScriptState arrived without its source part".into());
+            return SceneAnswer::Value(SceneValue::Void);
         };
         let Some(name) = call.args.texts.first() else {
             return SceneAnswer::Failed("llSetScriptState arrived without its script name".into());
@@ -273,7 +324,7 @@ impl Scene {
             return SceneAnswer::Failed("llSetScriptState arrived without its running flag".into());
         };
         let Some(source) = self.objects.script_part(local_id) else {
-            return SceneAnswer::Failed("llSetScriptState arrived without its source part".into());
+            return SceneAnswer::Value(SceneValue::Void);
         };
         let Some(item) = script_state_item(&source.items, name) else {
             return SceneAnswer::ValueDelayed {

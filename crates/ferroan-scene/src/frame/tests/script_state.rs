@@ -829,3 +829,177 @@ fn a_crashed_script_is_refused_the_start_and_answered_by_the_reset() {
         "the restarted script did not end a second time"
     );
 }
+
+/// One call addressed at a part other than the row's own, the pin's `m_host`
+/// being null: `SceneOwner::Part` of a UUID the stored map does not name leaves
+/// [`Scene::scene_owner_local`] answering nothing, and `SceneOwner::Local` of an
+/// id no part holds leaves [`StoredScene::script_part`] answering nothing. The
+/// two are the handler's two source-part exits, and they are the two the pin's
+/// first line covers.
+fn state_call_at(owner: SceneOwner, func: i32, name: &str, run: Option<i32>) -> SceneCall {
+    SceneCall {
+        owner,
+        ..state_call(func, name, run)
+    }
+}
+
+/// A source part the store does not hold is the pin's null host, and the null
+/// host answers rather than refuses (Q509a's review FIX 3).
+///
+/// Each of the three bodies opens `if (m_host == null) return;` — `return 0;`
+/// from the getter (`LSLSystemAPI.cs` 2839, 2924 and 2943 at Pin10) — before
+/// its name scan, so no script is named, no shout is raised and no exception
+/// reaches the caller. Ferroan answered `SceneAnswer::Failed` at both of those
+/// exits, and `Failed` is a script exception: `executor.rs` 8682 writes it to
+/// the lane's error and returns `SCENE_THROW`, which ends the calling script.
+/// A caller whose part the region had let go therefore died on the first of the
+/// three calls where the pin's caller answered zero and carried on.
+///
+/// Both exits are built here rather than one, because they are different
+/// failures of the same line: an owner UUID the stored map never allocated, and
+/// a local id that resolves to nothing the store holds. The argument exits above
+/// them stay refusals — the generated arm admitted the block's counts against
+/// the marker's `s` and `i`, so a missing slot is the internal mismatch these
+/// tests hold out and not a state the region can reach.
+#[test]
+fn a_source_part_the_store_does_not_hold_answers_the_pins_null_host() {
+    let (mut scene, _thread) = state_scene(true);
+    for (owner, where_from) in [
+        (
+            SceneOwner::Part(Uuid::from_u128(0x509_00F1)),
+            "an owner UUID the stored map does not name",
+        ),
+        (
+            SceneOwner::Local(0x509_00F2),
+            "a local id no part holds",
+        ),
+    ] {
+        for (func, call, want) in [
+            (
+                SCENE_GET_SCRIPT_STATE,
+                "llGetScriptState",
+                SceneAnswer::Value(SceneValue::Int(0)),
+            ),
+            (
+                SCENE_RESET_OTHER_SCRIPT,
+                "llResetOtherScript",
+                SceneAnswer::Value(SceneValue::Void),
+            ),
+            (
+                SCENE_SET_SCRIPT_STATE,
+                "llSetScriptState",
+                SceneAnswer::Value(SceneValue::Void),
+            ),
+        ] {
+            assert_eq!(
+                state_answer(
+                    &mut scene,
+                    &state_call_at(owner, func, CALLEE_NAME, Some(0))
+                ),
+                want,
+                "{call} did not answer the pin's null host for {where_from}"
+            );
+        }
+    }
+    // The null host names no script, so it raises no shout: the pin's first
+    // line returns ahead of `FindInventoryItem` (2839, 2924, 2943), and a
+    // shout would put this case in the same place as the miss above.
+    assert_eq!(
+        state_answer(
+            &mut scene,
+            &state_call_at(
+                SceneOwner::Part(Uuid::from_u128(0x509_00F1)),
+                SCENE_GET_SCRIPT_STATE,
+                MISSING_NAME,
+                None
+            )
+        ),
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the null host answered the miss's shout and delay instead of its zero"
+    );
+}
+
+/// A reset the call completed is observable in the same breath (Q509a's review
+/// FIX 2).
+///
+/// The pin's `llResetOtherScript` reaches `ResetScriptOfAnyEngine` →
+/// `ApiResetScript` → `ResetNow` (`LSLSystemAPI.cs` 2852 and
+/// `PhloxEngine.cs` 2401-2405) and `ResetNow` runs synchronously on the calling
+/// thread: it clears the reason and puts the owner's flag back on for a crashed
+/// script before it returns (`PhloxExecutionScheduler.cs` 861-867). A crash
+/// monitor that reads the script, resets it and reads again in the same handler
+/// therefore sees `0/1` — the review's figures, and the shape the SL wiki's
+/// crash-monitor example runs.
+///
+/// Ferroan queues the reset instead and returns (`scene_script_state.rs`'s
+/// `queue_region_reset`), because a reset runs the engine's listen release and
+/// permission end back through this same bridge and a frame that waited for it
+/// would wait behind its own answer. The next read then still saw the terminated
+/// session and answered `0/0`. The fix keeps the two threads independent and
+/// makes the completed reset observable: the frame publishes the figures
+/// `ResetNow`'s two reachable arms leave — the reason cleared and the owner's
+/// flag on — when the queue took the request, and the thread's own apply
+/// republishes the same two, as the stop's publication does.
+///
+/// The gate is what makes this case the one that reads: a stopped script that
+/// the engine did not end is left alone (2852) and never reaches the reset, so
+/// the only scripts that get here are running and crashed, and both arms of
+/// `ResetNow` leave `running` true.
+#[test]
+fn a_completed_reset_is_observable_in_the_same_breath() {
+    let (mut scene, thread) = state_scene(true);
+    let mut crasher = Rig::crasher(&thread, STATE_CRASHER);
+    crasher.touch(&thread);
+    assert_eq!(
+        crasher.last(),
+        Some("touching"),
+        "the touch ended the script with a run-time error"
+    );
+
+    assert_eq!(
+        state_answer(
+            &mut scene,
+            &state_call(SCENE_GET_SCRIPT_STATE, CRASHER_NAME, None)
+        ),
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the ended script reads stopped before the reset"
+    );
+    assert_eq!(
+        state_answer(
+            &mut scene,
+            &state_call(SCENE_RESET_OTHER_SCRIPT, CRASHER_NAME, None)
+        ),
+        SceneAnswer::Value(SceneValue::Void),
+        "the reset of a crashed script answers the pin's void"
+    );
+    assert_eq!(
+        state_answer(
+            &mut scene,
+            &state_call(SCENE_GET_SCRIPT_STATE, CRASHER_NAME, None)
+        ),
+        SceneAnswer::Value(SceneValue::Int(1)),
+        "the read in the same handler answers the reset that just completed, \
+         the pin's 0/1 and not Ferroan's 0/0"
+    );
+
+    // The thread's own apply lands on the same two figures, so the case holds
+    // once it has run and the script is back up.
+    crasher.settle(&thread);
+    assert_eq!(
+        state_answer(
+            &mut scene,
+            &state_call(SCENE_GET_SCRIPT_STATE, CRASHER_NAME, None)
+        ),
+        SceneAnswer::Value(SceneValue::Int(1)),
+        "the applied reset leaves the script running"
+    );
+    assert_eq!(
+        crasher
+            .said
+            .iter()
+            .filter(|line| *line == "crasher up")
+            .count(),
+        2,
+        "the reset ran `state_entry` again, which is how a crashed script comes back"
+    );
+}

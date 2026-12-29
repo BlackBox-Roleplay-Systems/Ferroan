@@ -551,6 +551,45 @@ impl SharedRuntime {
         }
     }
 
+    /// Record a reset the frame has queued for `id` and the thread has not
+    /// applied yet (Q509a's review FIX 2): the figures `ResetNow`
+    /// (`PhloxExecutionScheduler.cs` 841-903) leaves behind, published at the
+    /// moment the call that queued it is answered.
+    ///
+    /// The pin runs `ResetNow` inside the API call and clears the termination
+    /// before returning (`LSLSystemAPI.cs` 2852 → `PhloxEngine.cs`
+    /// 2401-2405 → 861-867), so a crash monitor that reads a script, resets it
+    /// and reads again in the same handler sees `0/1`. Ferroan's door is queued:
+    /// `Scene::scene_reset_other_script` answers as soon as the command is in
+    /// the channel, and a read made there would still see the terminated
+    /// session. The frame cannot wait for the apply — the reset runs the
+    /// engine's listen release and permission end back through the same bridge,
+    /// so a frame that blocked would wait behind its own answer — which leaves
+    /// the frame writing the figures here and the thread's apply republishing
+    /// the applied ones, the same shape [`Self::publish_pending_running`] takes
+    /// for a start or stop.
+    ///
+    /// What is written is `ResetNow`'s own two arms and nothing more. A crashed
+    /// script comes back fresh and running: the reason is cleared, the owner's
+    /// flag is turned on and `running` answers it (861-867). A script that was
+    /// not crashed keeps both figures — `RuntimeState.Reset` turns the flag back
+    /// on and the `wasStopped` arm (855-858) puts it back off, so the flag and
+    /// the answer over it are what they were, and a reset of a running script
+    /// leaves it running. An id with no published lifecycle writes nothing: the
+    /// thread holds no session for it, which is `ResetNow`'s own `false` at 844
+    /// and the frame's stored-flag fallback.
+    pub fn publish_reset(&self, id: SessionId) {
+        let mut lifecycles = self.lock_lifecycles();
+        let Some(lifecycle) = lifecycles.get_mut(&id) else {
+            return;
+        };
+        if lifecycle.terminated {
+            lifecycle.terminated = false;
+            lifecycle.general_enable = true;
+            lifecycle.running = true;
+        }
+    }
+
     /// Drop every mark. The thread runs it twice: on `Command::Stop`, and
     /// past the loop's closing brace, which covers every other route the loop
     /// leaves by breaking — the three breaks in the command select where the
