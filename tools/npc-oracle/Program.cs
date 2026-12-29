@@ -7321,12 +7321,16 @@ static class NpcOracle
     /// What `GetBotOutfitsByOwner` (1693-1702) answered: the count and the
     /// names, in the order the pin's own dictionary gave them and **not**
     /// sorted. The pin answers `names.Values.ToList()` (1699) over a
-    /// `Dictionary&lt;UUID, string&gt;` (150-151), and .NET does not promise an
-    /// enumeration order — but over the small collections this row holds the
-    /// order is deterministic and it is not an ordinal one: live entries come
-    /// out in the order they were added, a removal leaves its slot free, and
-    /// the next add reuses the most recently freed slot rather than appending.
-    /// Q638 records the raw sequence for that reason. A script pages a search
+    /// `Dictionary&lt;UUID, string&gt;` (150-151). No contract fixes the
+    /// enumeration order, but the order is not free either: measured on the
+    /// pinned runtime over a `Dictionary&lt;string, string&gt;` and a
+    /// `HashSet&lt;string&gt;` whose string keys carry per-process-randomised
+    /// hash codes, both walk a slot array from index zero skipping the holes,
+    /// an add appends, a removal frees its slot onto a last-in-first-out stack
+    /// the next add pops, a re-set of a held key replaces in place, and a
+    /// growth reorders nothing — and it held at every size from 2 to 2048 for
+    /// both. Q638 records the raw sequence for that reason and
+    /// `docs/found/Q638.md` carries the measurement. A script pages a search
     /// result by position (`LSLSystemAPI.cs` 18841), so position zero is the
     /// answer the viewer sees, and an ordinal sort of the recording answered a
     /// question nobody asked while hiding the one that was asked.
@@ -7366,9 +7370,10 @@ static class NpcOracle
     /// id's **position** in the answer or -1 when the answer does not carry it,
     /// and the membership flag beside it. The pin appends matches walking
     /// `m_bots` (1742-1752) and the empty tag returns `GetAllBots()` (601-605),
-    /// which is `m_bots.Keys.ToList()` and so the dictionary's own order —
-    /// insertion order over the small collections this row holds, and a freed
-    /// slot reused by the next add once a `RemoveBot` (570) has run.
+    /// which is `m_bots.Keys.ToList()` and so the dictionary's own order — the
+    /// slot order `AppendOutfitListVerdicts`'s doc measures, which over these
+    /// collections is the order they were created in, and a freed slot reused
+    /// by the next add once a `RemoveBot` (570) has run.
     ///
     /// The ids are `UUID.Random()` per run, so a position is the only form of
     /// the order this fixture can record, and it is the form that matters:
@@ -8133,9 +8138,11 @@ static class NpcOracle
         // Two names in the order the pin's dictionary gave them, saved beta
         // first and alpha second, so the recorded pair is the insertion order
         // and not an alphabetical one. The pin answers `names.Values.ToList()`
-        // (1699) and .NET promises no enumeration order; over the two entries
-        // this holds it is insertion order, and Q638 records it raw rather
-        // than sorting it, because a script pages a search by position
+        // (1699), whose order no contract fixes and which the pinned runtime
+        // gives as the slot order `AppendOutfitListVerdicts`'s doc measures;
+        // over these two entries that is the order they were saved in, and
+        // Q638 records it raw rather than sorting it, because a script pages a
+        // search by position
         // (`LSLSystemAPI.cs` 18841-18848) and position zero is the answer.
         ("outfits-list-two-raw", run =>
         {
