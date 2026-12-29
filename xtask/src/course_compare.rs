@@ -1722,12 +1722,24 @@ has no envelope, so it is printed and never judged",
             ),
         );
     }
+    // The pairing read once, and the clock witness of each matched transition read
+    // off it: a landing's interval is taken from the takeoff the same pairing
+    // matched, so the two readings have to come from one pass and not from a second
+    // opinion of which event belongs to which.
+    let events = Events::of(moments_a, moments_b, pairs);
     for &(left, right) in pairs {
-        match (
-            left.map(|index| &moments_a[index]),
-            right.map(|index| &moments_b[index]),
-        ) {
-            (Some(left), Some(right)) => judge_moment(report, a, b, left, right),
+        match (left, right) {
+            (Some(left_index), Some(right_index)) => {
+                let clock = events.clock(a, b, left_index, right_index);
+                judge_moment(
+                    report,
+                    a,
+                    b,
+                    &moments_a[left_index],
+                    &moments_b[right_index],
+                    clock,
+                );
+            }
             // An event one side made alone has no row that can judge it, because
             // the table's rows are about two sides meeting the same piece; an
             // unmatched step-up is the one exception, since its row says the
@@ -1735,42 +1747,48 @@ has no envelope, so it is printed and never judged",
             // other holds the ground below it breaks it. Which of the two a line
             // is, and the state that goes with it, is `unmatched_tail`'s decision
             // and not this loop's.
-            (Some(left), None) => report.push(
-                if left.event == Event::StepUp {
-                    Verdict::Fail
-                } else {
-                    Verdict::Report
-                },
-                "contact moment",
-                format!(
-                    "moment: side {} changes to {} at sample {} ({} ms) and side {} \
+            (Some(left_index), None) => {
+                let left = &moments_a[left_index];
+                report.push(
+                    if left.event == Event::StepUp {
+                        Verdict::Fail
+                    } else {
+                        Verdict::Report
+                    },
+                    "contact moment",
+                    format!(
+                        "moment: side {} changes to {} at sample {} ({} ms) and side {} \
 has no such change{}",
-                    side_a,
-                    left.to.name(),
-                    left.at + 1,
-                    left.at_ms,
-                    side_b,
-                    unmatched_tail(left, side_b)
-                ),
-            ),
-            (None, Some(right)) => report.push(
-                if right.event == Event::StepUp {
-                    Verdict::Fail
-                } else {
-                    Verdict::Report
-                },
-                "contact moment",
-                format!(
-                    "moment: side {} changes to {} at sample {} ({} ms) and side {} \
+                        side_a,
+                        left.to.name(),
+                        left.at + 1,
+                        left.at_ms,
+                        side_b,
+                        unmatched_tail(left, side_b)
+                    ),
+                );
+            }
+            (None, Some(right_index)) => {
+                let right = &moments_b[right_index];
+                report.push(
+                    if right.event == Event::StepUp {
+                        Verdict::Fail
+                    } else {
+                        Verdict::Report
+                    },
+                    "contact moment",
+                    format!(
+                        "moment: side {} changes to {} at sample {} ({} ms) and side {} \
 has no such change{}",
-                    side_b,
-                    right.to.name(),
-                    right.at + 1,
-                    right.at_ms,
-                    side_a,
-                    unmatched_tail(right, side_a)
-                ),
-            ),
+                        side_b,
+                        right.to.name(),
+                        right.at + 1,
+                        right.at_ms,
+                        side_a,
+                        unmatched_tail(right, side_a)
+                    ),
+                );
+            }
             (None, None) => {}
         }
     }
@@ -2019,6 +2037,204 @@ recordings and neither witness certifies it; against {row}"
     )
 }
 
+/// One side's airborne interval: the stamp of the sample that ended the flight less
+/// the stamp of the takeoff that opened it, as a count of milliseconds.
+///
+/// Both stamps are read off one recording, so both are counts of milliseconds from
+/// that recording's own opening and both are already in the unsigned range the
+/// parser stores them in: the difference of two of them is a count of milliseconds
+/// whatever their order, and needs no clamp. The two are absolute-differenced rather
+/// than subtracted because a file whose stamps fall is malformed input and this
+/// module reads such a file as magnitudes everywhere else.
+///
+/// This is deliberately not the signed reading [`signed_ms`] gives every other clock
+/// in this module. A signed reading clamps a stamp outside the signed range to zero,
+/// which would turn a flight that took longer than the signed range can count into a
+/// zero-millisecond interval and so into a clock that agrees with every other clock
+/// by accident; an unsigned absolute difference is exact for every pair of stamps
+/// this parser can read out of a file.
+fn interval(landing: u64, takeoff: u64) -> u64 {
+    landing.abs_diff(takeoff)
+}
+
+/// Where one matched transition's clock witness is read from, and the difference of
+/// the two readings it carries.
+///
+/// # Why a landing does not read from the opening
+///
+/// Every event but a landing reads its clock from each recording's own opening block,
+/// and the opening is the right reference for those: both files open on the arrival,
+/// [`arrival`] compares the two openings exactly, so the opening is the one course
+/// event the two recordings are certain to carry for the same moment of the run and
+/// each stamp read from it is the time that side took from its arrival to its
+/// transition. What the opening does *not* cancel is everything that happens between
+/// the arrival and the transition. The course is placed and confirmed there
+/// (`tools/bot/src/scenario/physics_course.rs` 204 samples poses before the walk
+/// starts), and the two recorded C# legs drift from 0 ms to 403 ms across their first
+/// samples over identical positions. A landing read from the opening therefore
+/// carries that pre-existing difference into the row's verdict: two servers whose
+/// airborne phases took the same time can be failed on a number neither of them
+/// produced, and the review measured exactly that pair - identical takeoff-to-landing
+/// intervals of 203 ms on both sides, and the landing failed on "403 ms apart" once
+/// any extra airborne receipt moved the sample count too.
+///
+/// The airborne phase is the part of the run the two sides share and the part the
+/// row's own words reach - the transition happens at the same point on both sides -
+/// so a landing is read from the takeoff its own flight began at, when the two
+/// recordings carry that takeoff and the pairing matched it. Where they do not, the
+/// clock is not read at all and the row's heartbeat criterion is left unjudged,
+/// because an interval one side's flight took and the other's did not is not a
+/// difference between two servers and must not fail one.
+#[derive(Clone, Copy)]
+enum ClockWitness {
+    /// Each recording's own opening block: the two stamps the readings were taken
+    /// from, and their absolute difference.
+    Opening { a: u64, b: u64, gap: u64 },
+    /// The takeoff each recording's landing began at, the two airborne intervals
+    /// read from it, and the two openings the harness skew is still named from.
+    Takeoff {
+        a: u64,
+        b: u64,
+        first: u64,
+        second: u64,
+        openings: (u64, u64),
+        gap: u64,
+    },
+    /// No takeoff is matched between the two recordings for this landing: either the
+    /// event before it is not an airborne one on a side, or the two sides' airborne
+    /// events were not matched with each other. Neither side's airborne interval is
+    /// then a reading of the other's and no clock can be taken from them. The
+    /// openings are still carried, because the skew of the two watchings is the one
+    /// number the pair does establish and a reader meeting an unjudged row has to be
+    /// able to see it rather than infer it.
+    Unestablished { openings: (u64, u64) },
+}
+
+impl ClockWitness {
+    /// The difference of the two readings in milliseconds, or `None` where the
+    /// recordings cannot establish one and the row's heartbeat is left unjudged.
+    fn clock_ms(&self) -> Option<u64> {
+        match *self {
+            Self::Opening { gap, .. } | Self::Takeoff { gap, .. } => Some(gap),
+            Self::Unestablished { .. } => None,
+        }
+    }
+
+    /// The clause the line carries where the two witnesses used to be spelled out:
+    /// the reading, the two stamps it was read from, and the two openings the skew
+    /// of the two watchings is named from.
+    fn clause(&self, samples: u64) -> String {
+        match *self {
+            Self::Opening { a, b, gap } => format!(
+                "{samples} sample(s) and {gap} ms apart, the clock read from each recording's own \
+opening block ({a} ms and {b} ms)"
+            ),
+            Self::Takeoff {
+                a,
+                b,
+                first,
+                second,
+                openings: (opening_a, opening_b),
+                gap,
+            } => format!(
+                "{samples} sample(s) and {gap} ms apart, the clock read from the takeoff each \
+recording's own flight began at ({a} ms and {b} ms) and the two airborne intervals it gives \
+({first} ms and {second} ms); the two recordings open at {opening_a} ms and {opening_b} ms, which \
+is where the skew of the two watchings is read"
+            ),
+            Self::Unestablished {
+                openings: (opening_a, opening_b),
+            } => format!(
+                "{samples} sample(s) and no clock at all, because the two recordings share no \
+takeoff for this landing - the event before it is not an airborne one on both sides and matched \
+with the other's - so neither side's airborne interval is a reading of the other's; the two \
+recordings open at {opening_a} ms and {opening_b} ms"
+            ),
+        }
+    }
+}
+
+/// The two recordings' events and the pairing between them, read once per pair of
+/// recordings and consulted once per matched transition.
+///
+/// `partners` is one pass over the pairs, and it is what tells a landing's takeoff
+/// apart from an event that merely sits at the same place in its own side's list:
+/// [`pair_events`] matches the k-th event of a key class on one side with the k-th of
+/// the other, so a recording with two airborne phases and a recording with one pair
+/// their first two together and leave the third unmatched, and a landing whose
+/// takeoff the other side did not make has no interval to read.
+struct Events<'a> {
+    a: &'a [Moment],
+    b: &'a [Moment],
+    partners: Vec<Option<usize>>,
+}
+
+impl<'a> Events<'a> {
+    fn of(moments_a: &'a [Moment], moments_b: &'a [Moment], pairs: &[Pair]) -> Events<'a> {
+        let mut partners: Vec<Option<usize>> = vec![None; moments_a.len()];
+        for &(left, right) in pairs {
+            if let (Some(left), Some(right)) = (left, right) {
+                partners[left] = Some(right);
+            }
+        }
+        Events {
+            a: moments_a,
+            b: moments_b,
+            partners,
+        }
+    }
+
+    /// The clock witness of the matched transition the two moment indices name.
+    ///
+    /// A landing's takeoff is the event the *immediately preceding* moment made, and
+    /// not the nearest airborne event further back: a flight that touched the ramp or
+    /// the wall on the way down ended its airborne phase before that touch, so the
+    /// interval from a takeoff further back spans a contact and is not an airborne
+    /// interval at all. Both sides have to carry such a takeoff, and the pairing has
+    /// to have matched the two with each other, or the witness is unestablished.
+    fn clock(&self, a: &Recording, b: &Recording, left: usize, right: usize) -> ClockWitness {
+        let (first, second) = (&self.a[left], &self.b[right]);
+        let (opening_a, opening_b) = (a.origin(), b.origin());
+        if first.event == Event::Contact && first.to == Face::Ground {
+            let takeoffs = left.checked_sub(1).zip(right.checked_sub(1)).and_then(
+                |(takeoff_left, takeoff_right)| {
+                    let (open_left, open_right) =
+                        (self.a.get(takeoff_left)?, self.b.get(takeoff_right)?);
+                    (open_left.event == Event::Airborne
+                        && open_right.event == Event::Airborne
+                        && self.partners.get(takeoff_left).copied().flatten()
+                            == Some(takeoff_right))
+                    .then_some((open_left, open_right))
+                },
+            );
+            let Some((open_left, open_right)) = takeoffs else {
+                return ClockWitness::Unestablished {
+                    openings: (opening_a, opening_b),
+                };
+            };
+            let (span_left, span_right) = (
+                interval(first.at_ms, open_left.at_ms),
+                interval(second.at_ms, open_right.at_ms),
+            );
+            return ClockWitness::Takeoff {
+                a: open_left.at_ms,
+                b: open_right.at_ms,
+                first: span_left,
+                second: span_right,
+                openings: (opening_a, opening_b),
+                gap: span_left.abs_diff(span_right),
+            };
+        }
+        ClockWitness::Opening {
+            a: opening_a,
+            b: opening_b,
+            gap: signed_ms(first.at_ms)
+                .saturating_sub(signed_ms(opening_a))
+                .abs_diff(signed_ms(second.at_ms).saturating_sub(signed_ms(opening_b))),
+        }
+    }
+}
+
 /// One matched event, judged against the row its kind reaches.
 ///
 /// The pair comes from [`pair_events`], which matches on [`Moment::key`], so both
@@ -2031,7 +2247,14 @@ recordings and neither witness certifies it; against {row}"
 /// side's list, which is what let the argument order pick the row: a flat landing
 /// on one side and a ramp contact on the other were matched by ordinal, and the
 /// ordinal differed when the files were exchanged.
-fn judge_moment(report: &mut Report, a: &Recording, b: &Recording, left: &Moment, right: &Moment) {
+fn judge_moment(
+    report: &mut Report,
+    a: &Recording,
+    b: &Recording,
+    left: &Moment,
+    right: &Moment,
+    clock: ClockWitness,
+) {
     let (side_a, side_b) = labels(a, b);
     // Borrowed and not owned: one report names each side in several lines, and a
     // `String` would move out of itself the first time one of them read it.
@@ -2040,30 +2263,17 @@ fn judge_moment(report: &mut Report, a: &Recording, b: &Recording, left: &Moment
     let gap = i64::try_from(left.at)
         .unwrap_or(0)
         .abs_diff(i64::try_from(right.at).unwrap_or(0));
-    // The clock witness, and it reads each side's stamp from that recording's own
-    // opening block and not from the raw pair of stamps. A stamp is
-    // `armed.elapsed()` at `tools/bot/src/scenario/observer.rs` 217, so the two
-    // recordings' stamps come from two armings that are not the same instant, and
-    // the constant skew between them is a property of the harness and not of the
-    // run: read raw, a pair of recordings whose servers agreed exactly and whose
-    // watchers armed 400 ms apart puts the clock witness 400 ms wide on every
-    // event, which both turns an identical landing unjudged and - once any other
-    // difference moves the sample count - agrees with the count witness on a number
-    // neither server produced and fails the row on it. Both files open on the
-    // arrival (`Recording::origin`) and [`arrival`] compares the two openings
-    // exactly, so the opening is the course event the two recordings share and each
-    // stamp read from it is the time that side took from its arrival to its
-    // transition. The skew is not thrown away: it is named on the line beside the
-    // two openings it was read from, so a reader meeting "0 ms apart" under stamps
+    // The clock witness, and what it is read from is decided by the event and not by
+    // this function: [`Events::clock`] reads every event but a landing from each
+    // recording's own opening block, and a landing from the takeoff its own flight
+    // began at, because the two recordings' openings are 403 ms apart on the captured
+    // pair while their flight phases are the same length and a landing read from the
+    // opening is failed on that pre-existing difference. The skew the openings carry
+    // is named on the line beside them, so a reader meeting "0 ms apart" under stamps
     // 400 ms apart can see which reference moved and by how much.
-    let (origin_a, origin_b) = (a.origin(), b.origin());
-    let clock = signed_ms(left.at_ms)
-        .saturating_sub(signed_ms(origin_a))
-        .abs_diff(signed_ms(right.at_ms).saturating_sub(signed_ms(origin_b)));
     let detail = format!(
         "moment: side {} {} at sample {} ({} ms) and side {} {} at sample {} ({} ms), the same \
-transition on both sides - {} before and {} after - {} sample(s) and {} ms apart, the clock read \
-from each recording's own opening block ({} ms and {} ms){}",
+transition on both sides - {} before and {} after - {}{}",
         side_a,
         left.event.name(),
         sample,
@@ -2074,10 +2284,7 @@ from each recording's own opening block ({} ms and {} ms){}",
         right.at_ms,
         left.from.name(),
         left.to.name(),
-        gap,
-        clock,
-        origin_a,
-        origin_b,
+        clock.clause(gap),
         left.state()
     );
     // The row a step and a landing reach, and the two the table splits apart.
@@ -2175,8 +2382,25 @@ and not the moment one ends"
 
 /// The verdict and line a row whose criterion is the timing produces, from the two
 /// witnesses of one matched event.
-fn timed(detail: &str, row: &str, gap: u64, clock: u64) -> (Verdict, String) {
-    match timing(gap, clock) {
+///
+/// A clock witness the recordings cannot establish leaves the row unjudged and
+/// reported rather than failed on the one witness that is. The sample count is a
+/// count of what the watching circuit received, and the clock is a difference of two
+/// stopwatches; a row whose criterion neither of them can settle is a finding about
+/// the two recordings and not about either server, and failing it on the count alone
+/// would decide on the witness this module has already found least able to carry a
+/// verdict by itself.
+fn timed(detail: &str, row: &str, gap: u64, clock: ClockWitness) -> (Verdict, String) {
+    let Some(clock_ms) = clock.clock_ms() else {
+        return (
+            Verdict::Report,
+            format!(
+                "{detail}; the row's heartbeat criterion is left unjudged and not failed, against \
+{row}"
+            ),
+        );
+    };
+    match timing(gap, clock_ms) {
         Timing::Outside => (
             Verdict::Fail,
             format!(
@@ -4476,6 +4700,224 @@ phases:\n{text}"
                     && line.contains("has no such change")),
             "the ramp contact one side made alone is not reported by side:\n{text}"
         );
+        dir.assert_removed();
+    }
+
+    /// **The landing's clock is read from the takeoff its own flight began at, and
+    /// an extra airborne receipt cannot turn an identical flight into a failure.**
+    ///
+    /// The review's finding on this round, reproduced with its own rows. Both legs
+    /// take off 203 ms after their last ground observation and land 406 ms after it,
+    /// so both flights lasted 203 ms; the second leg then receives two more
+    /// observations of the unchanged airborne pose, 51 and 102 ms after its takeoff.
+    /// The two captured C# legs are already 403 ms apart at that point -
+    /// [`CSHARP_ROWS`] and [`CSHARP_OTHER_ROWS`] carry identical positions on five of
+    /// the seven samples with the second leg's stamps behind from sample 3 on, because
+    /// the course is placed and confirmed between the arrival and the walk
+    /// (`tools/bot/src/scenario/physics_course.rs` 204) - and a clock read from each
+    /// recording's own opening carried that pre-existing difference into the landing:
+    /// two samples on the count and 403 ms on the clock, the two witnesses agreeing on
+    /// a number neither server produced, and the landing failed in both argument
+    /// orders.
+    ///
+    /// Read from the matched takeoffs the clock is the difference of two 203 ms
+    /// intervals and is 0 ms. The witnesses part - two samples against zero
+    /// milliseconds - and the row is reported as one these recordings cannot decide.
+    /// The takeoff's own moment still reads from the openings and still names the
+    /// 403 ms, because a contact ending reaches no row of the table and is reported
+    /// beside the ones that do.
+    ///
+    /// Source of the expectation: Q153d's row as `docs/found/Q834.md` 22 carries it,
+    /// "the sample at which the transition happens either side by one heartbeat", read
+    /// against the pin's frame time at
+    /// `Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini` 204; the
+    /// rows are the two captured C# legs with the review's own takeoff, landing and
+    /// two unchanged airborne receipts after them.
+    #[test]
+    fn a_landing_is_read_from_the_takeoff_its_own_flight_began_at() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-flight-interval");
+        // The reviewer's suffixes: the same takeoff pose and the same landing pose on
+        // both legs, 203 ms and 406 ms after each leg's final ground observation, and
+        // two further receipts of the unchanged airborne pose on the second leg.
+        let takeoff = |at_ms: u64| format!("{at_ms} 130.4236 128.0953 26.1987 {AIRBORNE}\n");
+        let touchdown = |at_ms: u64| format!("{at_ms} 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n");
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording(
+                "csharp",
+                &format!("{CSHARP_ROWS}{}{}", takeoff(4867), touchdown(5070)),
+            ),
+            &recording(
+                "csharp",
+                &format!(
+                    "{CSHARP_OTHER_ROWS}{}{}{}{}",
+                    takeoff(5270),
+                    takeoff(5321),
+                    takeoff(5372),
+                    touchdown(5473)
+                ),
+            ),
+        );
+        assert_eq!(
+            report.failures,
+            0,
+            "a landing whose flight took the same time on both sides was failed on the pair's own \
+pre-existing difference:\n{}",
+            transcript(&report)
+        );
+        let line = selected(&report, "REPORT", "contact moment")
+            .into_iter()
+            .find(|line| line.contains("met a support"))
+            .unwrap_or_else(|| panic!("no landing was reported:\n{}", transcript(&report)));
+        for expected in [
+            "2 sample(s) and 0 ms apart",
+            "the takeoff each recording's own flight began at (4867 ms and 5270 ms)",
+            "the two airborne intervals it gives (203 ms and 203 ms)",
+            "cannot be judged",
+        ] {
+            assert!(
+                line.contains(expected),
+                "the landing does not carry {expected:?}:\n{line}"
+            );
+        }
+        assert!(
+            !line.contains("403 ms apart"),
+            "the pair's pre-existing 403 ms is still read as the landing's clock:\n{line}"
+        );
+        dir.assert_removed();
+    }
+
+    /// **A landing that follows no flight leaves its heartbeat unjudged.**
+    ///
+    /// The review's other half - "leave the heartbeat unjudged when the recordings
+    /// cannot establish it". Both sides walk onto the ramp and back down to flat
+    /// ground, so each landing is preceded by a ramp contact and not by an airborne
+    /// observation: neither side left a support to land on this one, and an interval
+    /// taken from a takeoff further back would span that contact and is not an
+    /// airborne interval. There is no clock to read, so the row's heartbeat criterion
+    /// is left unjudged and reported rather than read from the openings, where the
+    /// pair's own 403 ms drift puts it outside the window beside a sample count and
+    /// fails a landing neither server took late.
+    ///
+    /// Source of the expectation: Q153d's row as `docs/found/Q834.md` 22 carries it,
+    /// and the ramp and landing planes are [`RAMP_FACE`] and [`landing`]'s own, on the
+    /// two captured C# legs.
+    #[test]
+    fn a_landing_after_no_flight_leaves_its_heartbeat_unjudged() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-no-flight");
+        let ramp = |at_ms: u64| format!("{at_ms} 130.3000 128.0940 26.1000 {RAMP_FACE}\n");
+        let touchdown = |at_ms: u64| format!("{at_ms} 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n");
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording(
+                "csharp",
+                &format!("{CSHARP_ROWS}{}{}", ramp(4867), touchdown(5070)),
+            ),
+            &recording(
+                "csharp",
+                &format!("{CSHARP_OTHER_ROWS}{}{}", ramp(5270), touchdown(5473)),
+            ),
+        );
+        assert_eq!(
+            report.failures,
+            0,
+            "a landing no flight preceded was failed on a clock the recordings cannot read:\n{}",
+            transcript(&report)
+        );
+        let line = selected(&report, "REPORT", "contact moment")
+            .into_iter()
+            .find(|line| line.contains("met a support"))
+            .unwrap_or_else(|| panic!("no landing was reported:\n{}", transcript(&report)));
+        for expected in [
+            "0 sample(s) and no clock at all",
+            "the event before it is not an airborne one on both sides",
+            "left unjudged and not failed",
+        ] {
+            assert!(
+                line.contains(expected),
+                "the landing does not carry {expected:?}:\n{line}"
+            );
+        }
+        dir.assert_removed();
+    }
+
+    /// **A landing whose takeoff the other side did not make leaves its heartbeat
+    /// unjudged, and the two unmatched takeoffs are reported beside it.**
+    ///
+    /// The pairing decides the reading, and this is the case where the two landings
+    /// match while the two flights they came off do not: side a leaves the ground it
+    /// arrived on and side b leaves the ramp, so their airborne moments carry
+    /// different keys and [`pair_events`] matches neither with the other, while the
+    /// landings - both a contact onto flat ground out of no plane - match. Reading
+    /// the clock from "the airborne moment before the landing" on each side here would
+    /// take two intervals of two flights that were never matched with each other and
+    /// call their difference a difference between the servers, so the witness is
+    /// unestablished, the row is reported unjudged, and both unmatched takeoffs are
+    /// named by side as the reason.
+    ///
+    /// Source of the expectation: Q153d's row as `docs/found/Q834.md` 22 carries it,
+    /// and the rows are the two captured C# legs with [`approach`], an unchanged
+    /// airborne receipt, [`RAMP_FACE`] and [`landing`]'s own plane after them.
+    #[test]
+    fn a_landing_from_takeoffs_the_pairing_did_not_match_is_unjudged() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q834-unmatched-takeoff");
+        let takeoff = |at_ms: u64| format!("{at_ms} 130.4236 128.0953 26.1987 {AIRBORNE}\n");
+        let ramp = format!("5168 130.3000 128.0940 26.1000 {RAMP_FACE}\n");
+        let touchdown = |at_ms: u64| format!("{at_ms} 130.5942 128.0960 26.0487 {FLAT_ABOVE}\n");
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording(
+                "csharp",
+                &format!(
+                    "{CSHARP_ROWS}{}{}{}",
+                    takeoff(4867),
+                    takeoff(4918),
+                    touchdown(5070)
+                ),
+            ),
+            &recording(
+                "csharp",
+                &format!(
+                    "{CSHARP_OTHER_ROWS}{ramp}{}{}",
+                    takeoff(5270),
+                    touchdown(5473)
+                ),
+            ),
+        );
+        assert_eq!(
+            report.failures,
+            0,
+            "a landing between two unmatched flights was failed on an interval neither side took:\n\
+{}",
+            transcript(&report)
+        );
+        let line = selected(&report, "REPORT", "contact moment")
+            .into_iter()
+            .find(|line| line.contains("met a support"))
+            .unwrap_or_else(|| panic!("no landing was reported:\n{}", transcript(&report)));
+        assert!(
+            line.contains("0 sample(s) and no clock at all")
+                && line.contains("left unjudged and not failed"),
+            "the landing is not reported unjudged:\n{line}"
+        );
+        // The reason the clock is unestablished has to be visible on the page: each
+        // side's takeoff is an event the other side did not make, and a reader who
+        // cannot see that has no way to tell an unjudged row from a dropped one.
+        let alone = selected(&report, "REPORT", "contact moment");
+        for (side, sample, stamp, other) in [
+            ("a (csharp)", 7, "4867 ms", "b (csharp)"),
+            ("b (csharp)", 8, "5270 ms", "a (csharp)"),
+        ] {
+            assert!(
+                alone.iter().any(|line| line.contains(&format!(
+                    "side {side} changes to no plane computed at sample {sample} ({stamp}) and \
+side {other} has no such change"
+                ))),
+                "side {side}'s takeoff at {stamp} ms, which the other side did not make, is not \
+reported by side:\n{}",
+                transcript(&report)
+            );
+        }
         dir.assert_removed();
     }
 }
