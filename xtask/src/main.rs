@@ -557,6 +557,15 @@ mod region_split;
 mod regionstore;
 mod remote_admin;
 mod schema;
+// Q895: the scripted-object sets a grid run installs into the home region
+// before the servers start. Every caller is in `grid.rs` behind
+// `#[cfg(target_os = "linux")]`, the gate `store_handoff.rs` and
+// `memory_run.rs` already carry there, so the module carries it too rather
+// than a single `#[allow(dead_code)]`: ungated it compiles on every target and
+// is dead on the one with no live grid, which `cargo xtask check`'s Windows
+// leg reports as 54 `never used` errors on the bin and one on its test target
+// instead of as the gate it is.
+#[cfg(target_os = "linux")]
 mod scripted_objects;
 mod sculpt_j2k;
 mod session_zone;
