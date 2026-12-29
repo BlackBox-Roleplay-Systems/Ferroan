@@ -77,7 +77,7 @@
 //! `ScheduleFullUpdate`'s sides live in the frame's handlers over the stored
 //! scene's own paths, as Q501's eight rules and Q497's pose handlers do.
 
-use ferroan_scripting::{ListValue, convert_to_number_body, try_parse_double_convert};
+use ferroan_scripting::{ListValue, convert_to_double, convert_to_number_body};
 use std::num::IntErrorKind;
 use uuid::Uuid;
 
@@ -1168,18 +1168,24 @@ fn type_vector(value: &ListValue) -> Result<[f32; 3], String> {
 /// outcome of its own.
 ///
 /// Measured: an integer and a float carry; a string carries the
-/// `Convert.ToDouble` of it, which is [`try_parse_double_convert`]'s measured
-/// boundary and grammar, and refuses `"0x10"` and `"Infinity"`; the null carries
-/// zero; a float outside the range and `NaN` carry, because `Convert.ToDouble`
-/// answers the double and only the `Int32` conversion overflows. A key, a
-/// vector, a rotation or a list throws `InvalidCastException`.
+/// `Convert.ToDouble` of it, which is [`convert_to_double`]'s measured boundary
+/// and grammar over both of its arms, and refuses `"0x10"`, `"Infinity"` and a
+/// Unicode white beside a digit; the null carries zero; a float outside the
+/// range and `NaN` carry, because `Convert.ToDouble` answers the double and only
+/// the `Int32` conversion overflows. A key, a vector, a rotation or a list
+/// throws `InvalidCastException`.
+///
+/// The narrowing stays the pin's own `(float)` cast and not
+/// [`convert_to_single`]: the two agree on every row the `convert-numbers`
+/// recording carries, but the cast rounds a double that was itself rounded from
+/// the text, and that is what 8410 does.
 fn type_double(value: &ListValue) -> Result<f32, String> {
     match value {
         ListValue::Int(i) => Ok(*i as f32),
         ListValue::Float(f) => Ok(*f),
         ListValue::Text(bytes) => {
             let text = String::from_utf8_lossy(bytes);
-            try_parse_double_convert(&text)
+            convert_to_double(&text)
                 .map(|value| value as f32)
                 .ok_or_else(|| not_in_a_correct_format(&text))
         }
