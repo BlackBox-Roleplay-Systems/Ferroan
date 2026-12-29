@@ -915,9 +915,11 @@ const ADJUST_DAMAGE_THEN_CHAT: &str =
 /// pause belongs to the wrapper `ScriptShoutError` (269-272) whose `ChatSleep`
 /// is `if (ChatThrottle) ScriptSleep(15)` (257-261). This is the shape the four
 /// region-say runs above are, and the pin's own rig says the same for the bare
-/// form: `ErrorPauseTests.cs` 288-299
-/// (`AnErrorHalcyonDidNotPauseOnIsUnchanged`) asserts an error that does not
-/// pause reads the same wake with the switch on and with it off.
+/// form: `ErrorPauseTests.cs` 291-303, the whole of
+/// `AnErrorHalcyonDidNotPauseOnIsUnchanged`, asserts an error that does not
+/// pause reads the same wake with the switch on and with it off — the
+/// comparison is `Assert.Equal(off.Ms, on.Ms)` at 300, and the run pairs the
+/// two settings at 296-297.
 #[test]
 fn the_damage_denial_does_not_park_with_the_chat_throttle_on() {
     let (mut run, outcome) = region_say_start(
