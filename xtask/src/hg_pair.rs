@@ -457,10 +457,26 @@ fn grid_info_call() -> String {
 /// The XML-RPC `link_region` call with one `region_name` member — the shape
 /// the pin's own connector sends (`GatekeeperServiceConnector.cs` 84-95:
 /// one Hashtable with `region_name`, one param, method `link_region`).
+///
+/// An empty name is spelled the way the pin's request writer spells one: the
+/// sixteen captured `region_name` members in `fixtures/grid/linker.json` that
+/// carry no name write `<value><string /></value>`, the writer self-closing the
+/// empty string the way its response writer does. `<string></string>` and
+/// `<string />` are one element to any XML reader, so the pin's deserializer
+/// boxes both as `null` — Q36a recorded that rule from
+/// `fixtures/login/request-types.json`'s `empty` case — and the reply this
+/// probe records does not move with the spelling. What moves is the request,
+/// which now matches what `ferroan_services::gatekeeper_connector` posts for
+/// the same name rather than a form the pin's serializer never writes.
 fn link_region_call(region_name: &str) -> String {
+    let member = if region_name.is_empty() {
+        "<value><string /></value>".to_string()
+    } else {
+        format!("<value><string>{region_name}</string></value>")
+    };
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodCall><methodName>link_region</methodName>\
-         <params><param><value><struct><member><name>region_name</name><value><string>{region_name}</string></value></member></struct></value></param></params></methodCall>"
+         <params><param><value><struct><member><name>region_name</name>{member}</member></struct></value></param></params></methodCall>"
     )
 }
 
@@ -2387,6 +2403,56 @@ mod tests {
             link_region_call("Ferroan HG"),
             "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodCall><methodName>link_region</methodName><params><param><value><struct><member><name>region_name</name><value><string>Ferroan HG</string></value></member></struct></value></param></params></methodCall>"
         );
+        // The empty name's member is the one the pin's request writer
+        // self-closes, counted at sixteen in `fixtures/grid/linker.json`.
+        assert_eq!(
+            link_region_call(""),
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodCall><methodName>link_region</methodName><params><param><value><struct><member><name>region_name</name><value><string /></value></member></struct></value></param></params></methodCall>"
+        );
+    }
+
+    /// The six gatekeeper probes the committed recording carries are the bytes
+    /// [`link_region_call`] builds for the six names, so the record and the
+    /// harness cannot drift apart without this reddening. The recording's own
+    /// `body` field is the harness's request echoed at record time
+    /// ([`xmlrpc_step`]'s `("body", json!(hex(request_body.as_bytes())))`), not
+    /// a capture of the pin's serializer, which is why the empty name's spelling
+    /// here is the harness's and why [`the_request_bodies_are_the_pins_shapes`]
+    /// is the test that says what that spelling is.
+    #[test]
+    fn the_recorded_gatekeeper_bodies_are_what_the_harness_builds() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/hg-baseline/baselines.json");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()));
+        let value: Value =
+            serde_json::from_str(&text).expect("the recording is json");
+        let grids = value["grids"].as_array().expect("two grids");
+        assert_eq!(grids.len(), 2, "the recording carries two grids");
+        let mut checked = 0;
+        for grid in grids {
+            let probes = grid["gatekeeper"].as_array().expect("six probes");
+            assert_eq!(probes.len(), 3, "each grid carries three probes");
+            for (index, name) in [
+                grid["regionName"].as_str().expect("a region name"),
+                "No Such Region",
+                "",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let step = &probes[index];
+                assert_eq!(
+                    step["label"].as_str().expect("a label"),
+                    ["link_region known name", "link_region unknown name", "link_region empty name"][index],
+                    "probe {index}'s label"
+                );
+                let recorded = step["body"].as_str().expect("a recorded body");
+                let built = hex(link_region_call(name).as_bytes());
+                assert_eq!(recorded, built, "grid {}'s probe {index}", grid["side"].as_str().expect("a side"));
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 6, "six probes across two grids");
     }
 
     #[test]
