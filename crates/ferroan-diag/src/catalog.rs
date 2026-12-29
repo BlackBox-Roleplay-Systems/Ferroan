@@ -2301,6 +2301,29 @@ pub const SCRIPT_REGION_PUMP_DRIVES: &str = "script.region-pump-drives";
 /// the lockout it arms as the configured value and the milliseconds of it
 /// still running when the call was refused as the observed one.
 pub const SCRIPT_TELEPORT_THROTTLE_LOCKOUT: &str = "script.teleport-throttle-lockout";
+/// Refused clamped velocities per minute the two local-teleport doors may drop a
+/// clamped velocity for holding a non-finite component, counted once per call
+/// and not once per component, since the guard tests the three components and
+/// refuses the vector once (Q511c). The bound is **zero** and the id is not a
+/// capacity, in the family of [`SCRIPT_TARGETS_NONFINITE_POST`]:
+/// `ScenePresence.LocalTeleport` clamps the caller's velocity at the region edge
+/// (`ScenePresence.cs` 1914-1938 at Pin10 `7dbaf74dd6`) and that clamp does not
+/// filter one — `NaN < 0` and `NaN > 0` are both false, so neither 1917 nor 1923
+/// fires — and 1996 then stores it and 1999 sends it. Ferroan refuses it to
+/// `[0.0; 3]` for the pose and the walking stand-in, because
+/// `walk::fail_border` doubles the velocity (`crates/ferroan-scene/src/walk.rs`
+/// 135-142) and an infinity left in one leaves an infinite position behind, and
+/// a position does reach the wire. That is a divergence from the pin and the row
+/// records it as one. The Jolt carry takes the **raw** clamped value instead and
+/// its own `NonFiniteGuard` refuses and counts it, so the three bodies disagree
+/// about a non-finite row on purpose. `configured` is 0, the bound, and
+/// `observed` is 1, the arrival that crossed it; [`drop_bound`] logs the first in
+/// full and counts the rest of the minute. The two doors are told apart by the
+/// route the call names: `os-local-teleport-agent`, which a script can reach
+/// through the call's own velocity vector, and `teleport-local`, the viewer's
+/// door whose one production caller still hardcodes `[0.0; 3]`
+/// (`crates/ferroan-region/src/scene_call.rs` 172) and so cannot reach it today.
+pub const SCRIPT_TELEPORT_NONFINITE_VELOCITY: &str = "script.teleport-nonfinite-velocity";
 
 /// Entries in the source list one `llListSort` or `llSortListStrided` call sorts.
 pub const SCRIPT_SORT_ITEMS: &str = "script.sort-items";
