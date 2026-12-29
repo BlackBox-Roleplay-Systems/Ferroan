@@ -2275,15 +2275,18 @@ pub(crate) type ScriptEnd = (u32, Uuid);
 /// batch itemised — one `Command::EndScripts` naming every item and the marking
 /// decision each one's departure answered — only while the
 /// batch is within the figure and the command queue takes it; past the figure, or
-/// on a refused post, the same ends go as one
-/// [`ScriptThread::retire_marked`](ferroan_scripting::ScriptThread::retire_marked)
-/// sweep, which retires **exactly the ends the record owes** and not every item
-/// the region has let go: it reads the owed number per item and takes off that
-/// number, so an end whose batch is still queued is answered by that batch and
-/// not twice, and an end whose departure raised no count is owed nothing and the
-/// sweep passes it. The
-/// sweep is the pin's own
-/// record rather than a second list: `PhloxEngine.m_LetGo` (`PhloxEngine.cs`
+/// on a refused post, the same ends go as one retirement debt owed on
+/// [`SharedRuntime`](ferroan_scripting::SharedRuntime) through
+/// `owe_retirement_sweep`, which retires **exactly the ends the record owes** and
+/// not every item the region has let go: it reads the owed number per item and
+/// takes off that number, so an end whose batch is still queued is answered by
+/// that batch and not twice, and an end whose departure raised no count is owed
+/// nothing and the sweep passes it. The debt is a flag beside the record and not
+/// a command of the script thread's own channel (Q841's sixth review): the worker
+/// reads and clears it at the top of every pass, before it takes a command, so no
+/// producer posting loads can take the slot a retry needs and a full queue
+/// guarantees passes rather than refusals. The sweep is the pin's own record
+/// rather than a second list: `PhloxEngine.m_LetGo` (`PhloxEngine.cs`
 /// 874-906 at Pin10 `7dbaf74dd6`) is what `HasLetGo` answers from, and the pin's
 /// unload list beside it is unbounded — `PostUnloadRequest`
 /// (`PhloxScriptLoader.cs` 277-284 at Pin10 `7dbaf74dd6`) appends under a lock
@@ -2294,13 +2297,13 @@ pub(crate) type ScriptEnd = (u32, Uuid);
 /// ends are the group's own row count, the pin raises `RemoveScript` for every LSL
 /// row of every part the same way
 /// (`SceneObjectPartInventory.RemoveScriptInstances`, 413-429 at Pin10
-/// `7dbaf74dd6`), and a batch past the figure is the sweep's, not a shorter
+/// `7dbaf74dd6`), and a batch past the figure is the debt's, not a shorter
 /// post's. The list therefore holds only the ends recorded since the last drain,
-/// and a refused post leaves it empty with one sweep owed
-/// ([`Self::script_retire_sweep`]) rather than a backlog that grows with every
-/// departure the queue refuses. `ferroan_diag::observe` reports the recorded
-/// length against the figure as a high water: it warns once at four fifths and
-/// re-opens only after the length falls back below.
+/// and a refused post leaves it empty with one debt owed beside the record rather
+/// than a backlog that grows with every departure the queue refuses.
+/// `ferroan_diag::observe` reports the recorded length against the figure as a
+/// high water: it warns once at four fifths and re-opens only after the length
+/// falls back below.
 pub(crate) const MAX_PENDING_SCRIPT_ENDS: usize = 64;
 
 #[derive(Default)]
@@ -2371,18 +2374,6 @@ pub(crate) struct StoredScene {
     /// frame's loop drains the list, releases what the frame thread owns and
     /// posts the rest to the script thread (D39).
     script_pending: Mutex<VecDeque<ScriptEnd>>,
-    /// A retirement sweep the frame owes the script thread (Q841): an itemised
-    /// post came back refused, or the batch was past
-    /// [`MAX_PENDING_SCRIPT_ENDS`], so the ends it named are not on
-    /// [`Self::script_pending`] any more and the one command
-    /// [`ScriptThread::retire_marked`](ferroan_scripting::ScriptThread::retire_marked)
-    /// carries them all. It is a flag and not a list because the marks on the
-    /// shared runtime are the record of them: the drain writes every mark before
-    /// it posts, so nothing the ends name can be lost by dropping the batch, and
-    /// a sweep already outstanding covers an end recorded after it. One `bool`
-    /// therefore bounds the retirement work a queue that refuses keeps, however
-    /// many departures arrive while it refuses.
-    script_retire_sweep: AtomicBool,
     /// How many times [`Self::take_copy_prepare`] ran. Test builds only: the
     /// take refusal tests read it to prove a refused call copies no group.
     #[cfg(test)]
@@ -3289,7 +3280,6 @@ impl StoredScene {
             actor_overrides: Mutex::new(ActorOverrides::default()),
             clock: viewer_cache::Clock::default(),
             script_pending: Mutex::new(VecDeque::new()),
-            script_retire_sweep: AtomicBool::new(false),
             #[cfg(test)]
             take_prepared: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -10830,9 +10820,8 @@ impl StoredScene {
     /// The pin raises `RemoveScript` for every LSL row of every part the same
     /// way, so the batch is the group's own row count and there is no figure
     /// to size a cap against: the figure bounds the itemised post, and a batch
-    /// past it goes as one retirement sweep
-    /// ([`Self::owe_script_retire_sweep`]), which carries every end the marks
-    /// name and so truncates nothing.
+    /// past it goes as one retirement debt owed on the shared runtime, whose
+    /// pass carries every end the record names and so truncates nothing.
     ///
     /// The recorded length is the readout. It is a high water against the figure
     /// and not a count of a backlog the store retains: the list holds only the
@@ -10885,59 +10874,6 @@ impl StoredScene {
             .iter()
             .copied()
             .collect()
-    }
-
-    /// Owe the script thread a retirement sweep (Q841): an itemised post came
-    /// back refused, or the batch was past [`MAX_PENDING_SCRIPT_ENDS`], so the
-    /// ends that batch named are not on [`Self::script_pending`] and one
-    /// [`ScriptThread::retire_marked`](ferroan_scripting::ScriptThread::retire_marked)
-    /// carries every one of them.
-    ///
-    /// Nothing is lost by not retaining the batch, which is what makes the sweep
-    /// a bound and the old put-back not one. The drain marks every end let go on
-    /// the shared runtime *before* it posts, and that mark is the pin's own record
-    /// of an outstanding end (`PhloxEngine.m_LetGo`, `PhloxEngine.cs` 874-906 at
-    /// Pin10 `7dbaf74dd6`) — so an end the batch named is already recoverable
-    /// from the record, and the sweep retires every session it names however many
-    /// batches were refused. Setting this flag is therefore idempotent: a sweep
-    /// already outstanding covers the new ends too, and a second departure while
-    /// the queue refuses costs one `bool` and not one row per item.
-    ///
-    /// The pin has no counterpart. `PostUnloadRequest`
-    /// (`PhloxScriptLoader.cs` 277-284 at Pin10 `7dbaf74dd6`) appends to
-    /// `m_PendingUnloads` under a lock and never refuses, so the pin retains
-    /// every end without a bound and Ferroan retains one flag and reads the rest
-    /// off the marks; `RemoveScriptInstances`
-    /// (`SceneObjectPartInventory.cs` 413-429) posts one unload per row of every
-    /// part the group holds either way.
-    pub(crate) fn owe_script_retire_sweep(&self) {
-        self.script_retire_sweep
-            .store(true, std::sync::atomic::Ordering::Release);
-    }
-
-    /// Claim the owed retirement sweep (Q841), clearing it, so the drain posts
-    /// one command per iteration and not one per reader. The drain owes it again
-    /// when the command comes back refused. A test that wants to see a refusal
-    /// leave the sweep owed claims it here: the claim is the drain's own read, so
-    /// a `true` answer is the state the drain found and not a state the test
-    /// arranged.
-    pub(crate) fn take_script_retire_sweep(&self) -> bool {
-        self.script_retire_sweep
-            .swap(false, std::sync::atomic::Ordering::AcqRel)
-    }
-
-    /// Whether a retirement sweep is outstanding (Q841), without claiming it.
-    ///
-    /// Test-only, and for the reason [`Self::pending_script_ends`] is test-only:
-    /// a refusal's witness is that the sweep is owed *after* the drain that could
-    /// not ship it, and a read that claims the flag to look at it consumes the
-    /// very thing the run is watching — the next drain would then find nothing
-    /// owed and post nothing. `frame/tests/script_end_post_replay` is the
-    /// caller; nothing in a production build reaches it.
-    #[cfg(test)]
-    pub(crate) fn retire_sweep_owed(&self) -> bool {
-        self.script_retire_sweep
-            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// [`Self::retire_group`]'s body, with the script end split out into
@@ -20570,13 +20506,18 @@ mod script_end_tests {
     }
 
     /// The drain side: `take_script_ends` hands the batch over once and empties
-    /// the list, and a post the frame could not ship leaves one sweep owed
-    /// instead of the batch back on the list (Q841). The sweep is claimed once
-    /// per iteration and re-owed while the queue refuses, so an end recorded
-    /// after the refusal is still on the list for the next itemised post and the
-    /// refused batch's ends are carried by the sweep and not lost.
+    /// the list, and an end recorded afterwards waits on the list for the next
+    /// post rather than arriving inside the one already taken (Q841).
+    ///
+    /// What a post the frame could not ship leaves behind is *not* here any more.
+    /// The store used to owe a `script_retire_sweep` flag of its own for that; the
+    /// debt now lives beside the record, one atomic flag on the shared runtime,
+    /// and the frame's refused-post replay in
+    /// `src/frame/tests/script_end_post_replay.rs` is the run that reads it. This
+    /// test keeps the store's own half, which is the order and the emptiness and
+    /// nothing else.
     #[test]
-    fn the_batch_is_handed_over_once_and_a_refusal_owes_the_sweep() {
+    fn the_batch_is_handed_over_once_and_a_later_end_waits_on_the_list() {
         let (scene, local, script, _note) = scene_with_rows();
         let held = Uuid::from_u128(0x841_0206);
         let later = Uuid::from_u128(0x841_0207);
@@ -20592,27 +20533,17 @@ mod script_end_tests {
             scene.take_script_ends().is_empty(),
             "the list is empty after the drain"
         );
-        assert!(
-            !scene.take_script_retire_sweep(),
-            "nothing is owed before a refusal"
-        );
 
-        // The refusal, then a later end recorded while the sweep is owed. The
-        // refused batch is not put back: `first`'s ends are on the marks the
-        // drain wrote before it posted, and the sweep reads them from there.
-        scene.owe_script_retire_sweep();
+        // A later end, recorded after the batch was taken: it waits on the list
+        // for the next post and does not arrive inside the one already taken.
         scene.record_script_ends(std::iter::once((local, later)));
         assert!(
             scene.take_script_ends() == vec![(local, later)],
             "the later end waits on the list for the next itemised post"
         );
         assert!(
-            scene.take_script_retire_sweep(),
-            "the refusal leaves one sweep owed, claimed once"
-        );
-        assert!(
-            !scene.take_script_retire_sweep(),
-            "a claimed sweep is not claimed twice, and re-owing is what puts it back"
+            scene.take_script_ends().is_empty(),
+            "and that post empties the list too"
         );
     }
 
@@ -20724,21 +20655,21 @@ mod script_end_tests {
             .unwrap_or(0)
     }
 
-    /// The readout and the bound a refused post leaves behind (Q841): the
+    /// The readout and what the figure means (Q841): the
     /// recorded length is what `script.exit-pending` reports as a high water
-    /// against [`MAX_PENDING_SCRIPT_ENDS`], a batch past the figure is recorded
-    /// whole and not truncated, and a departure recorded while a sweep is owed
-    /// costs the store one flag and not one row per item.
+    /// against [`MAX_PENDING_SCRIPT_ENDS`], and a batch past the figure is
+    /// recorded whole and not truncated.
     ///
     /// The figure bounds the itemised post and not the record, so nothing is
     /// dropped for crossing it — a cap at record time is the fault this row
     /// exists to remove, because the end it cut names a session the script thread
     /// never retires. What the bound is: the list holds only the ends recorded
-    /// since the last drain, and a refusal replaces the batch with one sweep that
-    /// reads every mark, so successive departures against a queue that keeps
-    /// refusing leave one flag and no rows.
+    /// since the last drain, and each drain takes one departure's ends and no
+    /// more, so successive departures leave no rows however many arrive. What a
+    /// refused post leaves behind is the debt beside the record rather than a flag
+    /// on the store, and the frame's refused-post replay reads it.
     #[test]
-    fn the_readout_reports_the_batch_and_a_refusal_owes_one_sweep() {
+    fn the_readout_reports_the_batch_past_the_figure_whole() {
         let _gate = hold_high_water_gate();
         let (scene, local, _script, _note) = scene_with_rows();
         let batch = |base: u128| -> Vec<ScriptEnd> {
@@ -20782,10 +20713,10 @@ mod script_end_tests {
             after
         );
 
-        // Successive departures, each refused: the list never holds more than
-        // one departure's ends and the refusal is one flag however many arrive.
+        // Successive departures, each past the figure: every one records its
+        // batch whole, and every drain takes exactly that one, so the list never
+        // holds more than one departure's ends however many arrive.
         for round in 0..4u128 {
-            scene.owe_script_retire_sweep();
             let round_ends = batch(0x841_6000 + round * 100);
             scene.record_script_ends(round_ends.iter().copied());
             assert_eq!(
@@ -20795,12 +20726,8 @@ mod script_end_tests {
             );
         }
         assert!(
-            scene.take_script_retire_sweep(),
-            "the owed sweep is still one, however many departures arrived"
-        );
-        assert!(
             scene.pending_script_ends().is_empty(),
-            "the refused departures left no rows on the list"
+            "the four departures left no rows on the list"
         );
     }
 }

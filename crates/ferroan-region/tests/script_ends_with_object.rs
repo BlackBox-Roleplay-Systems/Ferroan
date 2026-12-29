@@ -27,8 +27,10 @@
 //! rows than `MAX_PENDING_SCRIPT_ENDS`, with one speaker in the root's first
 //! row and one in the child's last, and asks whether both end. The thread here
 //! takes commands, so the batch is not refused; what the run reaches is the
-//! drain's other route past the figure, one `retire_marked` sweep carrying
-//! every row's end in a single command instead of an itemised post.
+//! drain's other route past the figure, where the ends go as one retirement debt
+//! and the script thread's own pass — which reads that debt at the top of every
+//! pass and costs no slot of the queue — carries every row's end instead of an
+//! itemised post.
 //!
 //! The verdicts, and what a wrong implementation does instead:
 //!

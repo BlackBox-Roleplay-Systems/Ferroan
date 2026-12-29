@@ -9,7 +9,7 @@
 //! non-blocking send, and a full queue comes back `StatsError::Backlog`. That
 //! arm is the only thing that keeps an end from being dropped while the script
 //! thread takes no command at all, and nothing else in the tree drove it: the
-//! store's own `the_batch_is_handed_over_once_and_a_refusal_owes_the_sweep`
+//! store's own `the_batch_is_handed_over_once_and_a_later_end_waits_on_the_list`
 //! calls the store's doors directly and never exercises the drain's shipping
 //! path, so deleting the arm left every test green.
 //!
@@ -23,38 +23,40 @@
 //! implementation does instead:
 //!
 //! - the first drain takes the end off the list, cannot post it, marks the item
-//!   let go and owes one retirement sweep. The list is **empty** afterwards,
+//!   let go and owes one retirement debt. The list is **empty** afterwards,
 //!   which is the witness that the refused batch was not retained: a drain that
 //!   put it back leaves a row here, and a drain that dropped the end leaves the
 //!   mark and the session below standing;
-//! - a **second** drain over the still-full queue owes the sweep again and
-//!   retains nothing, so the end waits rather than being posted or dropped while
-//!   the thread takes nothing at all;
-//! - once the worker is released and has worked through the queue, the session
-//!   is **still held** and the mark still stands — a refusal ended nothing;
-//! - a third drain posts the owed sweep, nothing is owed afterwards, the session
-//!   is gone from the thread's own record and the mark is off, so the end that
-//!   survived the refusal was applied and not merely owed.
+//! - a **second** drain over the still-full queue retains nothing and leaves the
+//!   debt standing, so the end waits rather than being posted or dropped while
+//!   the thread takes nothing at all. The debt is a flag beside the record and
+//!   not a command, so there is no post here to be refused and nothing for a
+//!   producer to win against;
+//! - once the worker is released, its **first pass** answers the debt — the flag
+//!   is read at the top of every pass and before it takes a command — so the
+//!   session is gone and the mark is off by the time the queue takes a read
+//!   again. A debt that cost a slot of the queue the refusal had just filled
+//!   would still be standing here, and this is the reading that says so.
 //!
 //! The second run,
 //! `repeated_departures_against_a_refusing_queue_end_once_capacity_returns`, is
 //! the review's own bound: three departures against the same refusing queue, each
 //! a different item id, and the cleanup once capacity returns. It witnesses both
-//! halves — the store retains no rows and owes one sweep however many departures
-//! arrive while the queue refuses, and every one of the three sessions ends with
-//! its mark off once the queue takes that one sweep. A retained backlog grows
-//! instead: each refusal put its whole batch back ahead of whatever was recorded
-//! since, so the list held every id that had departed, each retry copied all of
-//! them, and the figure reported the length without bounding it.
+//! halves — the store retains no rows and the debt stands as one however many
+//! departures arrive while the queue refuses, and every one of the three sessions
+//! ends with its mark off in the one pass the release brings. A retained backlog
+//! grows instead: each refusal put its whole batch back ahead of whatever was
+//! recorded since, so the list held every id that had departed, each retry copied
+//! all of them, and the figure reported the length without bounding it.
 //!
-//! Every reading is of the store's own list and of the runtime's own mark cell,
-//! through the `cfg(test)` `pending_script_ends` and `retire_sweep_owed`
-//! read-outs, and not of a counter. `ferroan_diag`'s refusal counts are
-//! process-global and every other test in this binary shares them, so an exact
-//! delta read would be a race against them; the list and the marks belong to this
-//! run alone. The premise the run stands on — that the queue is full at the
-//! moment the drain posts — is `park_and_fill`'s own probe, read off the thread
-//! and not off a counter either.
+//! Every reading is of the store's own list and of the runtime's own cells — the
+//! mark cell through `pending_script_ends`'s crate beside it, and the debt
+//! through `SharedRuntime::retire_sweep_owed` — and not of a counter.
+//! `ferroan_diag`'s refusal counts are process-global and every other test in
+//! this binary shares them, so an exact delta read would be a race against them;
+//! the list and the marks belong to this run alone. The premise the run stands
+//! on — that the queue is full at the moment the drain posts — is `park_and_fill`'s
+//! own probe, read off the thread and not off a counter either.
 //!
 //! The second run, `a_retired_item_refuses_a_late_listen`, is the review's own
 //! reproduction and needs the same harness: a script that removed its own item
@@ -98,13 +100,18 @@
 //! bound costs nothing, which is the other half of the review's point.
 //!
 //! The sixth run, `a_queued_load_that_was_let_go_is_ended_and_not_run`, is the
-//! race the record has to close: the poster of a load records
-//! the admission before the queue takes it, so an item let go while its load
-//! still waits is kept, and the end that survived the refusal ends it. Without
-//! the record the id would be let go with nothing kept, the load would then be
-//! admitted and the session would run with its timers, its listens and its taken
-//! controls — this row's own fault, and the one a bound on the set could not
-//! fix without dropping an end.
+//! race the record has to close and the manager's second required case for the
+//! sixth review: an owed end whose load is still queued, where the script never
+//! runs its first slice. The poster of a load records the admission before the
+//! queue takes it, so an item let go while its load still waits is kept, and the
+//! end that survived the refusal ends it. Without the record the id would be let
+//! go with nothing kept, the load would then be admitted and the session would
+//! run with its timers, its listens and its taken controls — this row's own
+//! fault, and the one a bound on the set could not fix without dropping an end.
+//! The order the ruling keeps is read here too: the end stands owed **and** the
+//! load is still posted, so the pass the release brings skips the item and puts
+//! the debt back, and the load's own command is what brings the pass that
+//! answers it.
 //!
 //! The seventh run, `a_routing_less_restore_is_admitted_and_can_be_let_go`, is
 //! the other half of the same record: a restore outside a region restart seats
@@ -113,12 +120,26 @@
 //! restored script keeps its host for its life, so the mark belongs to it from
 //! the moment it comes back whatever routing it came back with.
 //!
-//! What a refusal leaves on the store is witnessed separately, in the store's own
-//! `the_readout_reports_the_batch_and_a_refusal_owes_one_sweep`, which needs no
-//! thread. What none of these runs does is a viewer's message: that is
-//! `crates/ferroan-region/tests/script_ends_with_object.rs`, and this is the
+//! What a batch past the figure leaves on the store is witnessed separately, in
+//! the store's own `the_readout_reports_the_batch_past_the_figure_whole`, which
+//! needs no thread; the debt itself belongs to the runtime now and is read off
+//! it everywhere below. What none of these runs does is a viewer's message: that
+//! is `crates/ferroan-region/tests/script_ends_with_object.rs`, and this is the
 //! half of the drain it cannot reach, because a frame whose script thread is
 //! taking commands never sees a refusal.
+//!
+//! One run went out with the design the sixth review replaced.
+//! `an_owed_sweep_takes_the_one_slot_a_batch_would_have_taken` asked which of two
+//! posts the drain made when the queue had one slot to give, and it needed
+//! `repark_with_one_slot_free` to build that state; both are gone. The drain
+//! makes one post and never a second, because the debt is a flag beside the
+//! record and costs no slot of the channel, so there is no precedence between a
+//! batch and a sweep left to take and the question has no answer to give. Its
+//! successor is the manager's first required case,
+//! `queue_pressure_does_not_grow_the_record_by_one_id_per_failed_load` in
+//! `crates/ferroan-scripting/src/thread.rs`: Codex's own shape, 63 resets and
+//! one new load before every attempt over 512 failed loads, read against the
+//! bound the ruling names — posted loads plus held sessions.
 
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -402,19 +423,34 @@ fn park_with_queued_load(
     }
 }
 
+/// Q841's sixth review's own shape, driven through the drain: a refusal leaves a
+/// debt beside the record rather than a post competing for a slot, and the
+/// worker's next pass answers it.
+///
+/// The manager's ruling is that the debt must not need a slot of
+/// `script.command-queue` at all, because as long as it competes for one some
+/// producer can win. This run is the reading that says which of the two designs
+/// the code has. On the design it replaced the refusal owed a sweep the drain had
+/// to post, the post was refused along with the batch beside it, and the session
+/// was **still held** after the worker was released — the end waited for a later
+/// frame iteration that had to win a slot of the queue the refusal had just
+/// filled. Here the worker is released and its first pass answers the debt before
+/// it takes any command, so the session is gone by the time the queue takes a
+/// read again and no later iteration is part of the answer.
 #[test]
-fn a_refused_post_owes_one_sweep_and_a_later_iteration_applies_it() {
+fn a_refused_post_owes_a_debt_the_workers_next_pass_answers() {
     let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
     hold_one(&thread, PART, ITEM, ASSET);
+    let runtime = thread.shared_runtime();
 
     let (mut scene, root) = one_script_scene(PART, ITEM);
     // Both halves of the frame's script state, as `frame/run.rs` sets them
     // together: the thread the drain posts to and the runtime cell the drain
-    // marks on. The mark is what a refused post leaves behind, so a run that set
-    // only the thread would have the drain mark nothing and the sweep retire
-    // nothing.
+    // marks on and owes the debt beside. The mark is what a refused post leaves
+    // behind, so a run that set only the thread would have the drain mark nothing
+    // and the pass retire nothing.
     scene.script_clock.thread = Some(Arc::clone(&thread));
-    scene.script_runtime = Some(thread.shared_runtime());
+    scene.script_runtime = Some(Arc::clone(&runtime));
     let item = Uuid::from_u128(ITEM);
     assert_eq!(
         scene.objects.remove_task_items(root, &[item]),
@@ -424,74 +460,69 @@ fn a_refused_post_owes_one_sweep_and_a_later_iteration_applies_it() {
 
     // The premise the whole run turns on: the drain empties this list before it
     // posts, so anything still in it afterwards was retained. The list holds this
-    // end and nothing else before any drain runs, and no sweep is owed yet.
+    // end and nothing else before any drain runs, and no debt is owed yet.
     assert_eq!(
         scene.objects.pending_script_ends(),
         [(root, item)],
         "the contents door recorded the end and no other"
     );
     assert!(
-        !scene.objects.retire_sweep_owed(),
+        !runtime.retire_sweep_owed(),
         "nothing is owed before a drain runs"
     );
 
     let release = park_and_fill(&thread);
 
     // The first drain: the item is marked let go and the two frame-side releases
-    // run, the post is refused, and the batch is not put back — one sweep is owed
-    // instead, and the mark is the record of the end that sweep retires.
+    // run, the post is refused, and the batch is not put back — one debt is owed
+    // beside the record instead, and the mark is the record of the end that debt
+    // retires.
     drain_script_ends(&mut scene);
     assert!(
         scene.objects.pending_script_ends().is_empty(),
         "the refused batch is not retained on the store's list"
     );
     assert!(
-        scene.objects.retire_sweep_owed(),
-        "the refusal leaves one retirement sweep owed"
+        runtime.retire_sweep_owed(),
+        "the refusal leaves one retirement debt owed"
     );
     assert!(
-        thread.shared_runtime().has_let_go(item),
-        "the end is marked before the post, which is what the sweep reads"
+        runtime.has_let_go(item),
+        "the end is marked before the post, which is what the pass reads"
     );
 
-    // The second drain finds the queue still full and owes the sweep again: the
-    // end waits rather than being posted or dropped while the thread takes
-    // nothing at all, and the list stays empty rather than growing.
+    // The second drain finds the queue still full, retains nothing, and leaves the
+    // debt standing: the end waits rather than being posted or dropped while the
+    // thread takes nothing at all. There is no post here to be refused, which is
+    // the difference — a debt is a flag beside the record and not a command, so
+    // no producer's post stands between it and the pass that reads it.
     drain_script_ends(&mut scene);
     assert!(
         scene.objects.pending_script_ends().is_empty(),
         "a second drain over a full queue retains nothing on the list"
     );
     assert!(
-        scene.objects.retire_sweep_owed(),
-        "a second drain over a full queue leaves the sweep owed"
+        runtime.retire_sweep_owed(),
+        "a second drain over a full queue leaves the debt owed"
     );
 
-    // Let the worker go and work through the queue. The session is still held:
-    // the refusal ended nothing, the fillers named no session, and the sweep has
-    // not been posted because no drain has run since the queue took room.
+    // The worker runs, and its first pass reads the debt at the top and before it
+    // takes any command, so the end that survived the refusal is applied here and
+    // not by a later iteration. The read below is behind the fillers on the same
+    // channel and so cannot answer before that pass has run: the session is gone,
+    // the mark is off, and the debt is claimed.
     release.send(()).expect("the worker is released");
     assert!(
-        session_held(&thread, item),
-        "the refused end did not end the session"
-    );
-
-    // The later iteration: the queue has room, the owed sweep is admitted, and
-    // the end that survived the refusal is the one applied — retired from the
-    // mark and not from a list the store retained. The read is behind the sweep
-    // on the same channel, so it cannot answer before the worker has handled it.
-    drain_script_ends(&mut scene);
-    assert!(
-        !scene.objects.retire_sweep_owed(),
-        "the sweep was admitted, so nothing is owed"
-    );
-    assert!(
         !session_held(&thread, item),
-        "the sweep ended the session on the thread's own record"
+        "the worker's first pass left the refused end's session standing"
     );
     assert!(
-        !thread.shared_runtime().has_let_go(item),
-        "the sweep's unload took the mark off, as the pin's does"
+        !runtime.has_let_go(item),
+        "the pass's unload took the mark off, as the pin's does"
+    );
+    assert!(
+        !runtime.retire_sweep_owed(),
+        "the pass claimed the debt, so nothing is owed"
     );
 }
 
@@ -513,18 +544,19 @@ const ROUND_ASSET: u128 = 0x841_0310;
 /// held every id that had departed while the queue refused, each retry copied all
 /// of them, and the figure reported the length without bounding it. The run
 /// witnesses the other half — that the bound costs nothing: every one of the
-/// three sessions ends, and every mark comes off, once the queue takes the one
-/// sweep the refusals left owed.
+/// three sessions ends, and every mark comes off, in the one pass the release
+/// brings.
 #[test]
 fn repeated_departures_against_a_refusing_queue_end_once_capacity_returns() {
     let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
+    let runtime = thread.shared_runtime();
     for item in ROUND_ITEMS {
         hold_one(&thread, ROUND_PART, item, ROUND_ASSET);
     }
 
     let (mut scene, root) = script_rows_scene(ROUND_PART, &ROUND_ITEMS);
     scene.script_clock.thread = Some(Arc::clone(&thread));
-    scene.script_runtime = Some(thread.shared_runtime());
+    scene.script_runtime = Some(Arc::clone(&runtime));
 
     // The queue is full before the first departure, and stays full: the worker is
     // parked inside one command and the fillers have not been taken up.
@@ -543,244 +575,45 @@ fn repeated_departures_against_a_refusing_queue_end_once_capacity_returns() {
             "round {round}: the refused batch left no rows on the store's list"
         );
         assert!(
-            scene.objects.retire_sweep_owed(),
-            "round {round}: the refusal left one sweep owed, and it is still one"
+            runtime.retire_sweep_owed(),
+            "round {round}: the refusal left one debt owed, and it is still one"
         );
         // The mark stands, and only an unload takes one off, so this also says
-        // that no batch or sweep has been handled since: the session is still
+        // that no batch or pass has been handled since: the session is still
         // there, however many departures have arrived. It cannot be read off the
         // thread while the queue refuses a read, and the mark is the same record
-        // the sweep will retire from.
+        // the debt retires from.
         assert!(
-            thread.shared_runtime().has_let_go(item),
+            runtime.has_let_go(item),
             "round {round}: the end is marked and nothing has retired it"
         );
     }
 
-    // Capacity returns: the worker is released and works through the fillers.
+    // Capacity returns. The worker's first pass reads the debt at the top and
+    // before it takes any command, so all three ends are answered there and not
+    // by a later drain: the debt carries every end the marks name and not the one
+    // recorded last. Each read below is behind the fillers on the same channel,
+    // so none can answer before that pass has run, and the debt's own reading is
+    // taken after them for the same reason.
     release.send(()).expect("the worker is released");
-    // Every session is still held at the moment the queue takes a read again —
-    // the refusals ended nothing, the fillers named no session, and no sweep has
-    // been posted because no drain has run since the queue took room.
-    for item_id in ROUND_ITEMS {
-        assert!(
-            session_held(&thread, Uuid::from_u128(item_id)),
-            "a refused departure ended the session of {item_id:#x} without retiring it"
-        );
-    }
-
-    // Now the sweep. The queue takes it, and every one of the three ends and
-    // every mark comes off; each read below is behind the sweep on the same
-    // channel, so none can answer before the worker has retired all three.
-    drain_until_sweep_settled(&mut scene);
-    assert!(
-        !scene.objects.retire_sweep_owed(),
-        "the sweep was admitted, so nothing is owed"
-    );
-    assert!(
-        scene.objects.pending_script_ends().is_empty(),
-        "the cleanup left nothing waiting on the store"
-    );
     for item_id in ROUND_ITEMS {
         let item = Uuid::from_u128(item_id);
         assert!(
             !session_held(&thread, item),
-            "the sweep did not end the session of {item_id:#x}"
+            "the debt left the session of {item_id:#x} standing"
         );
         assert!(
-            !thread.shared_runtime().has_let_go(item),
-            "the sweep's unload left the mark of {item_id:#x} standing"
+            !runtime.has_let_go(item),
+            "the pass's unload left the mark of {item_id:#x} standing"
         );
     }
-}
-
-/// Park the worker again with the command queue exactly one slot short of full.
-///
-/// This is the state the sweep-precedence run below needs, and the only one that
-/// can decide anything: with the queue full both of the drain's posts are
-/// refused and the choice between them is invisible, and with the queue clear
-/// both are admitted and the choice is invisible again. With one slot free the
-/// single post the drain makes is the one that reaches the thread, and the other
-/// comes back refused — so which post the drain makes is the whole of the
-/// verdict.
-///
-/// The caller releases the first hold before calling this, so the worker works
-/// through the fillers already on the channel and then parks inside the hold
-/// posted here. The park is waited for rather than assumed: the fillers below
-/// are command-slot posts and are refused while the old fillers still hold the
-/// queue, so posting them before the park would fill the run's premise with
-/// refusals instead.
-fn repark_with_one_slot_free(thread: &ScriptThread) -> mpsc::Sender<()> {
-    let (entered_tx, entered_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    thread
-        .hold_worker(entered_tx, release_rx)
-        .expect("the second hold is admitted on the mailbox, not the command queue");
-    entered_rx
-        .recv_timeout(BOUND)
-        .expect("the worker reaches the second park behind the fillers");
-    // As in `park_and_fill`: the fillers name an item the thread holds no
-    // session for, so each carries the `unmarked` decision the frame's drain
-    // would have made for it (Q841's review FIX 1).
-    let filler = ScriptUnload::unmarked(Uuid::from_u128(FILLER));
-    for n in 0..COMMAND_QUEUE - 2 {
-        thread
-            .end_scripts(&[filler])
-            .unwrap_or_else(|error| panic!("filler {n} was not admitted: {error:?}"));
-    }
-    // The last one is the premise and not another filler: it is admitted because
-    // the queue is one short of `COMMAND_QUEUE`, and it leaves the queue at
-    // `COMMAND_QUEUE - 1` with the one slot below the bound free.
-    thread.end_scripts(&[filler]).unwrap_or_else(|error| {
-        panic!(
-            "the queue was not one slot short of full at {}: {error:?}",
-            COMMAND_QUEUE - 1
-        )
-    });
-    release_tx
-}
-
-/// The ids of the sweep-precedence run: one part, three rows, the first two
-/// departing either side of the witness drain and the third never departing, so
-/// a run that left a session behind would be read off the record and not only
-/// off the queue.
-const SWEEP_PART: u128 = 0x841_0019;
-const SWEEP_ITEMS: [u128; 3] = [0x841_0280, 0x841_0281, 0x841_0282];
-const SWEEP_ASSET: u128 = 0x841_0316;
-
-/// Q841's fifth review's FIX 2, driven through the drain: an owed sweep takes
-/// the one slot the batch would have taken, and the batch it skips is carried by
-/// the sweep rather than dropped.
-///
-/// The review's finding is that the sweep retry "competes for queue space on
-/// every frame". It does: the batch and the sweep each cost one slot of the same
-/// channel, the batch is posted first, and on a queue that frees a slot every
-/// now and then the fresh batch takes every one of them and the sweep is
-/// refused forever. The departures recorded in between stand in the record with
-/// no session and no posting behind them, which is the 512 the review counted,
-/// and the per-item figure cannot bound them because the figure is per item.
-///
-/// So the run builds the state the finding needs and reads the one thing that
-/// decides it. The queue is filled to the bound and a departure is refused for
-/// real, which is what puts the sweep on the store's flag; the worker is then
-/// re-parked with the queue exactly one slot short of full; and a second,
-/// distinct item departs. What the drain posts with one slot to give is the
-/// whole of the verdict, and two readings say which it posted:
-///
-/// * the store's flag. An admitted sweep clears it and a refused one owes it
-///   again, so `retire_sweep_owed` answering false says the sweep reached the
-///   thread. On the code before the fix the batch takes the slot, the sweep is
-///   refused and the flag is still owed.
-/// * the record's owed figures. The skipped batch's end is recorded as owed
-///   before the sweep is posted, so both departures are owed; on the code before
-///   the fix the batch carries the second end and it is owed nothing, because an
-///   end whose batch is still queued is answered by that batch and not by the
-///   sweep.
-///
-/// The second half is the cost of the swap: once the worker runs, both sessions
-/// end and both marks come off, so the end the drain did not post was carried and
-/// not lost. The pin reaches no such trade, `m_PendingUnloads` taking every
-/// request and never dropping one (`PhloxScriptLoader.cs` 277-284 at Pin10
-/// `7dbaf74dd6`), so what is witnessed here is Ferroan's own bound and its cost.
-#[test]
-fn an_owed_sweep_takes_the_one_slot_a_batch_would_have_taken() {
-    let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
-    let runtime = thread.shared_runtime();
-    for item in SWEEP_ITEMS {
-        hold_one(&thread, SWEEP_PART, item, SWEEP_ASSET);
-    }
-    let (mut scene, root) = script_rows_scene(SWEEP_PART, &SWEEP_ITEMS);
-    scene.script_clock.thread = Some(Arc::clone(&thread));
-    scene.script_runtime = Some(Arc::clone(&runtime));
-
-    // The refusal that puts the sweep on the store's flag, through the drain's
-    // own door and not by setting it by hand: the queue is full, the batch naming
-    // the first departure comes back refused, and the drain owes the sweep.
-    let release = park_and_fill(&thread);
-    let first = Uuid::from_u128(SWEEP_ITEMS[0]);
-    let second = Uuid::from_u128(SWEEP_ITEMS[1]);
-    assert_eq!(
-        scene.objects.remove_task_items(root, &[first]),
-        1,
-        "the contents door removed the first row and recorded its end"
-    );
-    drain_script_ends(&mut scene);
     assert!(
-        scene.objects.retire_sweep_owed(),
-        "the refusal left one retirement sweep owed"
+        !runtime.retire_sweep_owed(),
+        "the pass claimed the debt, so nothing is owed"
     );
-    assert!(
-        runtime.has_let_go(first),
-        "the first departure is marked and owed to the sweep"
-    );
-    assert_eq!(
-        runtime.let_go_owed_marks(),
-        [(first, 1)],
-        "the first departure is owed to the sweep alone"
-    );
-
-    // Capacity returns for exactly one command and then stops.
-    release.send(()).expect("the worker is released");
-    let release = repark_with_one_slot_free(&thread);
-
-    // The witness: a second, distinct item departs against a queue that can
-    // admit one post and no more, with the sweep already owed.
-    assert_eq!(
-        scene.objects.remove_task_items(root, &[second]),
-        1,
-        "the contents door removed the second row and recorded its end"
-    );
-    drain_script_ends(&mut scene);
     assert!(
         scene.objects.pending_script_ends().is_empty(),
-        "the drain left nothing waiting on the store's list"
-    );
-    assert!(
-        !scene.objects.retire_sweep_owed(),
-        "the owed sweep did not take the one slot the queue offered, so the \
-         batch did: the sweep is refused again and the record keeps growing"
-    );
-    let mut owed = runtime.let_go_owed_marks();
-    owed.sort_unstable();
-    assert_eq!(
-        owed,
-        [(first, 1), (second, 1)],
-        "the end the sweep carried was not recorded as owed, so a batch was \
-         posted beside it and the two compete for one slot"
-    );
-    let mut standing = runtime.let_go_marks();
-    standing.sort_unstable();
-    assert_eq!(
-        standing,
-        vec![first, second],
-        "both departures still stand in the record: nothing has run"
-    );
-
-    // The cost of the swap, read once the worker runs the fillers and the sweep.
-    release.send(()).expect("the worker is released");
-    assert!(
-        !session_held(&thread, first),
-        "the sweep did not end the session of {first:#x}, which is the end the \
-         drain skipped the batch for"
-    );
-    assert!(
-        !session_held(&thread, second),
-        "the sweep did not end the session of {second:#x}"
-    );
-    assert!(
-        runtime.let_go_marks().is_empty(),
-        "{} let-go entries stand after the sweep answered every one of them",
-        runtime.let_go_marks().len()
-    );
-    assert!(
-        !scene.objects.retire_sweep_owed(),
-        "the sweep was admitted, so nothing is owed"
-    );
-    // The third row never departed, so it is still held and the run retired
-    // exactly the two ends it recorded.
-    assert!(
-        session_held(&thread, Uuid::from_u128(SWEEP_ITEMS[2])),
-        "the sweep retired an item that never departed"
+        "the cleanup left nothing waiting on the store"
     );
 }
 
@@ -807,18 +640,19 @@ const SWEPT_ASSET: u128 = 0x841_0311;
 #[test]
 fn a_row_the_thread_never_held_is_let_go_with_no_record() {
     let thread = Arc::new(ScriptThread::start().expect("the script thread starts"));
+    let runtime = thread.shared_runtime();
     // One of the two rows gets a session; the other is a row the store holds and
     // the thread was never started for.
     hold_one(&thread, SWEPT_PART, SWEPT_HELD, SWEPT_ASSET);
 
     let (mut scene, root) = script_rows_scene(SWEPT_PART, &[SWEPT_HELD, SWEPT_NEVER]);
     scene.script_clock.thread = Some(Arc::clone(&thread));
-    scene.script_runtime = Some(thread.shared_runtime());
+    scene.script_runtime = Some(Arc::clone(&runtime));
     let held = Uuid::from_u128(SWEPT_HELD);
     let never = Uuid::from_u128(SWEPT_NEVER);
 
-    // The queue refuses, so both ends go as the sweep and neither is put back:
-    // the drain lets both items go before it posts anything, and the sweep reads
+    // The queue refuses, so both ends go as the debt and neither is put back:
+    // the drain lets both items go before it posts anything, and the pass reads
     // what it kept from the runtime and not from the list.
     let release = park_and_fill(&thread);
     assert_eq!(
@@ -828,63 +662,49 @@ fn a_row_the_thread_never_held_is_let_go_with_no_record() {
     );
     drain_script_ends(&mut scene);
     assert!(
-        scene.objects.retire_sweep_owed(),
-        "the refusal left one sweep owed"
+        runtime.retire_sweep_owed(),
+        "the refusal left one debt owed"
     );
     assert!(
         scene.objects.pending_script_ends().is_empty(),
         "neither row is retained on the store's list"
     );
     assert!(
-        thread.shared_runtime().has_let_go(held),
+        runtime.has_let_go(held),
         "the row the thread holds is admitted, so its end is kept"
     );
     assert!(
-        !thread.shared_runtime().has_let_go(never),
+        !runtime.has_let_go(never),
         "the row the thread never held is not admitted, so nothing is kept for it"
     );
     assert!(
-        thread
-            .shared_runtime()
-            .runtime_s(SessionId::Item(never))
-            .is_none(),
+        runtime.runtime_s(SessionId::Item(never)).is_none(),
         "and the departure left no admission record behind either"
     );
 
-    // Capacity returns and the sweep is admitted. The held session ends and its
-    // mark comes off with it; the row that was never kept has nothing to end and
-    // nothing to clear, which the run reads as what it always was: no record.
+    // Capacity returns and the worker's first pass answers the debt, before it
+    // takes any command. The held session ends and its mark comes off with it;
+    // the row that was never kept has nothing to end and nothing to clear, which
+    // the run reads as what it always was: no record. Every read below is behind
+    // the fillers on the same channel, so none can answer before that pass has
+    // run, and the debt's own reading is taken after them for the same reason.
     release.send(()).expect("the worker is released");
-    drain_until_sweep_settled(&mut scene);
     assert!(
         !session_held(&thread, held),
-        "the sweep ended the session it held"
+        "the debt left the session it held standing"
     );
     assert!(
-        !thread.shared_runtime().has_let_go(held),
+        !runtime.has_let_go(held),
         "the held row's mark came off with its unload"
     );
     assert!(
-        thread.shared_runtime().let_go_marks().is_empty(),
-        "the sweep left the set empty, both rows included"
+        runtime.let_go_marks().is_empty(),
+        "the pass left the set empty, both rows included"
     );
-}
-
-/// Run the drain until the owed sweep is no longer owed, or the bound expires.
-/// A sweep posted while the queue is still full comes back refused and is owed
-/// again, so the run repeats it rather than reading a refusal as the answer; the
-/// bound is the same one every other wait in this file uses, and it bounds a
-/// thread hand-off and not work.
-fn drain_until_sweep_settled(scene: &mut Scene) {
-    let started = Instant::now();
-    while scene.objects.retire_sweep_owed() {
-        drain_script_ends(scene);
-        assert!(
-            started.elapsed() < BOUND,
-            "the command queue never took the retirement sweep"
-        );
-        std::thread::sleep(Duration::from_millis(2));
-    }
+    assert!(
+        !runtime.retire_sweep_owed(),
+        "the pass claimed the debt, so nothing is owed"
+    );
 }
 
 /// One `llListen` on the part's item, in the shape the generated arm builds and
@@ -927,8 +747,10 @@ fn a_retired_item_refuses_a_late_listen() {
     scene.script_clock.thread = Some(Arc::clone(&thread));
     // The runtime the drain marks through and the door reads back is the
     // thread's own cell, installed here as `frame/run.rs` installs it when the
-    // frame starts its thread.
-    scene.script_runtime = Some(thread.shared_runtime());
+    // frame starts its thread. The run reads the same cell back below, which is
+    // what makes the debt and the mark one reading and not two.
+    let runtime = thread.shared_runtime();
+    scene.script_runtime = Some(Arc::clone(&runtime));
     let item = Uuid::from_u128(ITEM);
 
     // The listen a live script raises, through the production door.
@@ -946,7 +768,9 @@ fn a_retired_item_refuses_a_late_listen() {
     let release = park_and_fill(&thread);
 
     // The drain: the item is let go, the two releases run, and the post is
-    // refused, so the batch and the mark both stand.
+    // refused, so the mark stands on the runtime and the end stands as a debt
+    // beside it (Q841's sixth review: the debt takes no slot of the queue, so a
+    // refused post costs the frame nothing it has to put back and retry).
     drain_script_ends(&mut scene);
     assert_eq!(
         scene.listens.listen_count(),
@@ -954,8 +778,12 @@ fn a_retired_item_refuses_a_late_listen() {
         "the drain forgot the listen the live script raised"
     );
     assert!(
-        thread.shared_runtime().has_let_go(item),
+        runtime.has_let_go(item),
         "the item is let go while its post is refused"
+    );
+    assert!(
+        runtime.retire_sweep_owed(),
+        "the refused post left the end owed to the runtime's debt"
     );
 
     // The late call, which is the review's own: the same item, the same part,
@@ -975,44 +803,43 @@ fn a_retired_item_refuses_a_late_listen() {
         "the refusal registered nothing"
     );
 
-    // The mark survives the retry, so a second drain over the still-full queue
-    // refuses the call again rather than opening the door while the batch
-    // waits.
+    // The mark survives the retry, so a second drain refuses the call again
+    // rather than opening the door while the end is still owed. What stands
+    // across the retry is the debt and not a row: the first drain took every row
+    // off the store's list in the iteration that raised the debt, so this one
+    // finds it empty and posts nothing at all.
     drain_script_ends(&mut scene);
     assert_eq!(
         handle(scene.scene_listen(&listen_call(73))),
         0,
         "the mark stands across a refused retry"
     );
+    assert!(
+        runtime.retire_sweep_owed(),
+        "the retry carried no end and left the debt standing"
+    );
 
-    // Let the worker go and work through the queue, then post the batch that
-    // survived: the unload runs and the mark comes off, as the pin's
-    // `PerformUnload` clears it (`PhloxScriptLoader.cs` 437-441). The item's
-    // row is gone from the store, so nothing registers a listen for it again
-    // here; what is read is the cell the drain wrote.
+    // Let the worker go. Its first pass reads the debt at the top of the pass
+    // and before it takes a command, so the fillers standing on the queue are no
+    // obstacle: the sweep runs, the session ends and the unload takes the mark
+    // off, as the pin's `PerformUnload` clears it in the `finally` of the unload
+    // it ran (`PhloxScriptLoader.cs` 425-441 at Pin10 `7dbaf74dd6`). The read
+    // below rides the same queue behind the fillers, so its answer is the point
+    // at which that pass has run. The item's row is gone from the store, so
+    // nothing registers a listen for it again here; what is read is the cell the
+    // drain wrote and the pass cleared.
     release.send(()).expect("the worker is released");
     assert!(
-        session_held(&thread, item),
-        "the refused end did not end the session"
-    );
-    drain_script_ends(&mut scene);
-    assert!(
-        scene.objects.pending_script_ends().is_empty(),
-        "the post was admitted, so nothing is waiting on the list"
-    );
-    // Admitted is not applied: the handler runs on the script thread, so the run
-    // waits on the thread's own record. `session_state` rides the same command
-    // queue in order, so its answer is the point at which the `EndScripts` above
-    // has run — and that command takes the mark off in the same iteration, after
-    // `end_session`, as the pin's `PerformUnload` clears it in the `finally` of
-    // the unload it ran (425-441 at Pin10 `7dbaf74dd6`).
-    assert!(
         !session_held(&thread, item),
-        "the retried post ended the session on the thread's own record"
+        "the worker's first pass answered the debt with the queue full"
     );
     assert!(
-        !thread.shared_runtime().has_let_go(item),
-        "the unload took the mark off the item"
+        !runtime.has_let_go(item),
+        "the pass's unload took the mark off the item"
+    );
+    assert!(
+        !runtime.retire_sweep_owed(),
+        "the pass claimed the debt, so nothing is owed"
     );
 }
 
@@ -1115,8 +942,10 @@ fn a_retired_item_refuses_a_late_regex_listen() {
     scene.script_clock.thread = Some(Arc::clone(&thread));
     // The runtime the drain marks through and the door reads back is the
     // thread's own cell, installed here as `frame/run.rs` installs it when the
-    // frame starts its thread.
-    scene.script_runtime = Some(thread.shared_runtime());
+    // frame starts its thread. The run reads the same cell back below, which is
+    // what makes the debt and the mark one reading and not two.
+    let runtime = thread.shared_runtime();
+    scene.script_runtime = Some(Arc::clone(&runtime));
     let item = Uuid::from_u128(REGEX_ITEM);
 
     // The registration a live script raises, through the production door, with
@@ -1137,7 +966,9 @@ fn a_retired_item_refuses_a_late_regex_listen() {
     let release = park_and_fill(&thread);
 
     // The drain: the item is let go, the two releases run, and the post is
-    // refused, so the batch and the mark both stand.
+    // refused, so the mark stands on the runtime and the end stands as a debt
+    // beside it (Q841's sixth review: the debt takes no slot of the queue, so a
+    // refused post costs the frame nothing it has to put back and retry).
     drain_script_ends(&mut scene);
     assert_eq!(
         scene.listens.listen_count(),
@@ -1145,8 +976,12 @@ fn a_retired_item_refuses_a_late_regex_listen() {
         "the drain forgot the listen the live script raised"
     );
     assert!(
-        thread.shared_runtime().has_let_go(item),
+        runtime.has_let_go(item),
         "the item is let go while its post is refused"
+    );
+    assert!(
+        runtime.retire_sweep_owed(),
+        "the refused post left the end owed to the runtime's debt"
     );
 
     // The late call the review names: the same item, the same part, after the
@@ -1203,8 +1038,11 @@ fn a_retired_item_refuses_a_late_regex_listen() {
         "the pin's own refusal registered nothing either"
     );
 
-    // The mark survives the retry, so a second drain over the still-full queue
-    // refuses the call again rather than opening the door while the batch waits.
+    // The mark survives the retry, so a second drain refuses the call again
+    // rather than opening the door while the end is still owed. What stands
+    // across the retry is the debt and not a row: the first drain took every row
+    // off the store's list in the iteration that raised the debt, so this one
+    // finds it empty and posts nothing at all.
     drain_script_ends(&mut scene);
     assert_eq!(
         regex_handle(
@@ -1213,27 +1051,30 @@ fn a_retired_item_refuses_a_late_regex_listen() {
         0,
         "the mark stands across a refused retry"
     );
+    assert!(
+        runtime.retire_sweep_owed(),
+        "the retry carried no end and left the debt standing"
+    );
 
-    // Let the worker go and work through the queue, then post the batch that
-    // survived: the unload runs and the mark comes off, as the pin's
-    // `PerformUnload` clears it (`PhloxScriptLoader.cs` 437-441).
+    // Let the worker go. Its first pass reads the debt at the top of the pass
+    // and before it takes a command, so the fillers standing on the queue are no
+    // obstacle: the sweep runs, the session ends and the unload takes the mark
+    // off, as the pin's `PerformUnload` clears it in the `finally` of the unload
+    // it ran (`PhloxScriptLoader.cs` 425-441 at Pin10 `7dbaf74dd6`). The read
+    // below rides the same queue behind the fillers, so its answer is the point
+    // at which that pass has run.
     release.send(()).expect("the worker is released");
     assert!(
-        session_held(&thread, item),
-        "the refused end did not end the session"
-    );
-    drain_script_ends(&mut scene);
-    assert!(
-        scene.objects.pending_script_ends().is_empty(),
-        "the post was admitted, so nothing is waiting on the list"
-    );
-    assert!(
         !session_held(&thread, item),
-        "the retried post ended the session on the thread's own record"
+        "the worker's first pass answered the debt with the queue full"
     );
     assert!(
-        !thread.shared_runtime().has_let_go(item),
-        "the unload took the mark off the item"
+        !runtime.has_let_go(item),
+        "the pass's unload took the mark off the item"
+    );
+    assert!(
+        !runtime.retire_sweep_owed(),
+        "the pass claimed the debt, so nothing is owed"
     );
 }
 
@@ -1247,9 +1088,9 @@ fn a_retired_item_refuses_a_late_regex_listen() {
 /// its own. How many entries **stand** is a different question and this run does
 /// not read it: an entry outlives both the session and the posting, because
 /// nothing but an unload lowers the count, so a carrier a queue refuses leaves it
-/// standing and only a sweep answers it — which is Q841's fifth review's FIX 2,
-/// and `an_owed_sweep_takes_the_one_slot_a_batch_would_have_taken` below is that
-/// run.
+/// standing and only a pass that owes a debt answers it — which is Q841's fifth
+/// review's FIX 2, and `a_refused_post_owes_a_debt_the_workers_next_pass_answers`
+/// above is that run.
 ///
 /// The run is the review's two halves in one. Fresh ids go over repeated
 /// refusals and the set does not grow — it stays empty, which is the sharper
@@ -1301,8 +1142,8 @@ fn the_retained_set_holds_admitted_items_only_across_refusals() {
             "round {round}: the refused batch left no rows on the store's list"
         );
         assert!(
-            scene.objects.retire_sweep_owed(),
-            "round {round}: the refusal left one sweep owed"
+            runtime.retire_sweep_owed(),
+            "round {round}: the refusal left one debt owed"
         );
         assert!(
             !runtime.has_let_go(item),
@@ -1343,37 +1184,32 @@ fn the_retained_set_holds_admitted_items_only_across_refusals() {
         "the set holds the admitted items and nothing else"
     );
 
-    // Capacity returns. The refusals ended nothing, so every session is still
-    // held at the moment the queue takes a read again, and the one sweep the
-    // refusals left owed applies every end: each session is retired, each
-    // admission record is cleared, and the set is empty.
+    // Capacity returns. The refusals ended nothing, and the worker's first pass
+    // answers the debt the eleven refusals left standing — one debt, however many
+    // ends it carries — so every session is retired, every admission record is
+    // cleared and the set is empty, all in that one pass and before it takes any
+    // command. Each read below is behind the fillers on the same channel, so
+    // none can answer before it has run.
     release.send(()).expect("the worker is released");
-    for item_id in SET_HELD {
-        assert!(
-            session_held(&thread, Uuid::from_u128(item_id)),
-            "a refused departure ended the session of {item_id:#x} without retiring it"
-        );
-    }
-    drain_until_sweep_settled(&mut scene);
-    assert!(
-        !scene.objects.retire_sweep_owed(),
-        "the sweep was admitted, so nothing is owed"
-    );
     for item_id in SET_HELD {
         let item = Uuid::from_u128(item_id);
         assert!(
             !session_held(&thread, item),
-            "the sweep did not end the session of {item_id:#x}"
+            "the debt left the session of {item_id:#x} standing"
         );
         assert!(
             !runtime.has_let_go(item),
-            "the sweep's unload left the mark of {item_id:#x} standing"
+            "the pass's unload left the mark of {item_id:#x} standing"
         );
         assert!(
             runtime.runtime_s(SessionId::Item(item)).is_none(),
-            "the sweep left the admission record of {item_id:#x} standing"
+            "the pass left the admission record of {item_id:#x} standing"
         );
     }
+    assert!(
+        !runtime.retire_sweep_owed(),
+        "the pass claimed the debt, so nothing is owed"
+    );
     assert!(
         runtime.let_go_marks().is_empty(),
         "the set is empty once every admitted end has run"
@@ -1394,11 +1230,13 @@ fn the_retained_set_holds_admitted_items_only_across_refusals() {
 /// bound follows from it.
 ///
 /// What the run reads is the whole of it: the record stands while the load
-/// waits, the end survives the refusal, and once capacity returns the session
-/// the load admitted is retired and nothing is left held. The load itself is
-/// taken up — the queue took it, and refusing it would be the pin's own hazard,
-/// a re-rezzed item whose unload has not run never starting — so the point is
-/// that it is admitted into an end that is already owed.
+/// waits, the end survives the refusal and stands owed beside a load that is
+/// still posted, and once capacity returns the session the load admitted is
+/// retired and nothing is left held. The load itself is taken up — the queue
+/// took it, and refusing it would be the pin's own hazard, a re-rezzed item
+/// whose unload has not run never starting — so the point is that it is admitted
+/// into an end that is already owed, and that the debt is answered on the pass
+/// the load's own command brings and not on the one that skipped it.
 ///
 /// The review's FIX 3 adds the script's own output to that witness. The row was
 /// marked let go before the load reached the worker, and the pin drops a marked
@@ -1437,7 +1275,7 @@ fn a_queued_load_that_was_let_go_is_ended_and_not_run() {
     // command, and the queue this run fills is what refuses it — and it does not
     // have to be: the worker is parked inside one command, so it has taken
     // nothing off the queue, and the first read of the session is taken after
-    // the release below, behind the sweep.
+    // the release below, behind the fillers.
     assert!(
         runtime.runtime_s(SessionId::Item(item)).is_some(),
         "the poster recorded no admission for the load it posted"
@@ -1458,8 +1296,8 @@ fn a_queued_load_that_was_let_go_is_ended_and_not_run() {
         "the refused batch left no rows on the store's list"
     );
     assert!(
-        scene.objects.retire_sweep_owed(),
-        "the refusal left one sweep owed"
+        runtime.retire_sweep_owed(),
+        "the refusal left one debt owed"
     );
     assert!(
         runtime.has_let_go(item),
@@ -1470,20 +1308,37 @@ fn a_queued_load_that_was_let_go_is_ended_and_not_run() {
         [item],
         "the set holds the one admitted item and nothing else"
     );
+    // The condition the ruling's order turns on, read off the runtime and not
+    // assumed: the end is owed **and** the load is still posted, so the pass the
+    // release brings has to skip this item and put the debt back rather than take
+    // a count off an item whose session does not exist yet.
+    assert!(
+        runtime.posted_load_outstanding(item),
+        "the load is no longer posted, so this run no longer holds the condition \
+         the ruling's order turns on"
+    );
+    assert_eq!(
+        runtime.let_go_owed_marks(),
+        [(item, 1)],
+        "the end is owed to the debt and not to a batch the queue took"
+    );
 
-    // Capacity returns. The worker takes the load up and admits the session,
-    // then works through the fillers, and the sweep the refusal left owed
-    // retires it. Each read below is behind the sweep on the same channel, so
-    // none can answer before the worker has handled it.
+    // Capacity returns. The worker's first pass reads the debt, skips the item
+    // because its load is still posted, and puts the debt back; then it takes the
+    // load's own command, which is what brings the next pass, and that one
+    // answers the end and retires the session the load admitted.
     queued.release.send(()).expect("the worker is released");
 
-    // FIX 3's witness, read before the sweep because it is the load's own
-    // answer and not the sweep's: the load was taken up after the object left,
-    // so the pin's rule reaches its first slice and the session is admitted and
-    // held into an end already owed and says nothing. The completion is the
-    // barrier — it runs on the script thread at the end of the load's own
-    // command, behind that command's `hand_says` — so the empty read is a
-    // verdict and not a timeout that expired.
+    // FIX 3's witness, and the ruling's own words for it — the script never runs
+    // its first slice. The row was marked let go before the load reached the
+    // worker and the skip kept the mark standing across the pass that skipped, so
+    // the pin's rule reaches its first slice and the session is admitted into an
+    // end already owed and says nothing. Without the skip that same pass would
+    // have taken the count off an item whose session does not exist yet, the mark
+    // would have been gone by the time the engine asked, and the line below would
+    // have been spoken. The completion is the barrier: it runs on the script
+    // thread at the end of the load's own command, behind that command's
+    // `hand_says`, so the empty read is a verdict and not a timeout that expired.
     let (done, notes) = load_outcome(&queued);
     assert!(
         done.is_ok(),
@@ -1494,26 +1349,28 @@ fn a_queued_load_that_was_let_go_is_ended_and_not_run() {
         "a script the region let go spoke from its queued load: {notes:?}"
     );
 
-    drain_until_sweep_settled(&mut scene);
-    assert!(
-        !scene.objects.retire_sweep_owed(),
-        "the sweep was admitted, so nothing is owed"
-    );
+    // The pass the load's own command brought. The read below is behind the
+    // fillers on the same channel, so it cannot answer before that pass has run,
+    // and the debt's own reading is taken after it for the same reason.
     assert!(
         !session_held(&thread, item),
         "the session the queued load admitted outlived the end that was owed for it"
     );
     assert!(
         !runtime.has_let_go(item),
-        "the sweep's unload left the mark standing"
+        "the pass's unload left the mark standing"
     );
     assert!(
         runtime.runtime_s(SessionId::Item(item)).is_none(),
-        "the sweep left the admission record standing"
+        "the pass left the admission record standing"
     );
     assert!(
         runtime.let_go_marks().is_empty(),
         "the set is empty once the queued load's end has run"
+    );
+    assert!(
+        !runtime.retire_sweep_owed(),
+        "the pass claimed the debt, so nothing is owed"
     );
 }
 
@@ -1545,7 +1402,7 @@ fn the_same_queued_load_speaks_where_nothing_was_let_go() {
     );
     assert!(
         session_held(&thread, Uuid::from_u128(CONTROL_ITEM)),
-        "the control's session is held, as the run above's was before its sweep"
+        "the control's session is held, as the run above's was before its debt was answered"
     );
 }
 
@@ -1616,7 +1473,7 @@ fn a_routing_less_restore_is_admitted_and_can_be_let_go() {
         "the routing-less restore holds a session"
     );
 
-    // The departure, against a queue that refuses the post, and the sweep that
+    // The departure, against a queue that refuses the post, and the pass that
     // ends the restored session once capacity returns.
     let (mut scene, root) = script_rows_scene(RESTORE_PART, &[RESTORE_ITEM]);
     scene.script_clock.thread = Some(Arc::clone(&thread));
@@ -1629,29 +1486,36 @@ fn a_routing_less_restore_is_admitted_and_can_be_let_go() {
     );
     drain_script_ends(&mut scene);
     assert!(
-        scene.objects.retire_sweep_owed(),
-        "the refusal left one sweep owed"
+        runtime.retire_sweep_owed(),
+        "the refusal left one debt owed"
     );
     assert!(
         runtime.has_let_go(item),
         "the routing-less restore's item is admitted, so its end is kept"
     );
+    // The restore's own posting has already left `posted` — its completion ran
+    // above — so this is the case with no load outstanding and the worker's first
+    // pass answers the debt. The read below is behind the fillers on the same
+    // channel, so it cannot answer before that pass has run.
     release.send(()).expect("the worker is released");
-    drain_until_sweep_settled(&mut scene);
     assert!(
         !session_held(&thread, item),
-        "the sweep did not end the restored session"
+        "the debt left the restored session standing"
     );
     assert!(
         !runtime.has_let_go(item),
-        "the sweep's unload left the mark standing"
+        "the pass's unload left the mark standing"
     );
     assert!(
         runtime.runtime_s(SessionId::Item(item)).is_none(),
-        "the sweep left the restored session's admission record standing"
+        "the pass left the restored session's admission record standing"
     );
     assert!(
         runtime.let_go_marks().is_empty(),
         "the set is empty once the restored session's end has run"
+    );
+    assert!(
+        !runtime.retire_sweep_owed(),
+        "the pass claimed the debt, so nothing is owed"
     );
 }

@@ -39,25 +39,26 @@ use ferroan_scripting::{ScriptUnload, StatsError};
 ///
 /// A post that comes back [`StatsError::Backlog`], and a batch past
 /// `MAX_PENDING_SCRIPT_ENDS`, is not put back on the store's list: the ends go
-/// as one [`ScriptThread::retire_marked`](ferroan_scripting::ScriptThread::retire_marked)
-/// sweep, owed on the store and retried on the next iteration, which is one the
-/// frame loop runs every frame. Nothing is lost by dropping the batch, and that
-/// is what makes the sweep a bound where a put-back was not. The drain lets
-/// every end go above, before any post, and the record it keeps is the pin's own
-/// (`PhloxEngine.m_LetGo`, `PhloxEngine.cs` 874-906 at Pin10 `7dbaf74dd6`) — so
-/// the thread recovers the ends from the record rather than from a second list,
-/// and a departure recorded while the queue refuses costs the store one flag and
-/// not one row per item.
+/// as one retirement debt owed on the shared runtime through
+/// [`SharedRuntime::owe_retirement_sweep`], which the worker reads and clears at
+/// the top of every pass of its own and before it takes a command, so a full
+/// queue guarantees passes rather than refusals. Nothing is lost by dropping the
+/// batch, and that is what makes the debt a bound where a put-back was not. The
+/// drain lets every end go above, before any post, and the record it keeps is the
+/// pin's own (`PhloxEngine.m_LetGo`, `PhloxEngine.cs` 874-906 at Pin10
+/// `7dbaf74dd6`) — so the thread recovers the ends from the record rather than
+/// from a second list, and a departure recorded while the queue refuses costs the
+/// runtime one flag and not one row per item.
 ///
 /// That record is a count per item and not a set, and the count is what closes
 /// Q841's fourth round. `SharedRuntime::let_go` raises the item's number by one
 /// per end and is the only thing that raises it, so two departures of one item
 /// with one unload between them leave one standing where a set lost it; and
 /// where the post was refused the drain raises [`SharedRuntime::let_go_unposted`]
-/// beside it, so the sweep takes off exactly the ends it is owed and never an
-/// end a queued batch will answer. The store's flag and the record's number are
-/// different questions — the flag says a sweep must run, the number says what it
-/// owes — and neither grows with every departure.
+/// beside it, so the pass takes off exactly the ends it is owed and never an end
+/// a queued batch will answer. The debt and the record's number are different
+/// questions — the flag says a pass must run, the number says what it owes — and
+/// neither grows with every departure.
 ///
 /// What the drain records is the pin's decision and not only the item (Q841's
 /// fifth review's FIX 1). [`SharedRuntime::let_go`] answers whether this
@@ -74,21 +75,33 @@ use ferroan_scripting::{ScriptUnload, StatsError};
 /// number — a replacement's only mark — and the object's script then runs its
 /// first slice with the region having let it go.
 ///
-/// One post per iteration, and the sweep wins the slot when it is owed (Q841's
-/// fifth review's FIX 2): the batch and the sweep cost one slot each of the same
-/// channel, so a batch posted beside an owed sweep takes the slot and leaves the
-/// sweep to be refused again by the next iteration's fresh batch, and the
-/// departures recorded in between stand in the record with no session and no
-/// posting behind them. The reasoning, and what the swap does not bound, is at
-/// the post itself.
+/// One post per iteration, and no second post beside it (Q841's sixth review).
+/// This file gave an owed sweep the slot a batch would have taken, on the
+/// reasoning that a batch posted beside it took every slot a queue that freed one
+/// now and then offered and left the sweep refused forever, and the departures
+/// recorded in between stood in the record with no session and no posting behind
+/// them. That was a priority between two posts on one channel, and the ruling is
+/// that the debt must not be on the channel at all: as long as it competes for a
+/// slot, some producer can win. So the frame posts the batch and nothing else,
+/// and the debt is a flag beside the record which costs no slot, cannot be
+/// refused, and is read by the worker at the top of every pass before it takes a
+/// command.
 ///
-/// The sweep is not "every item the region has let go", which is what the
+/// The pass is not "every item the region has let go", which is what the
 /// paragraph in `crates/ferroan-scene/README.md` above this module's list says
 /// and what this file said of it before: it reads the owed number per item and
-/// takes off exactly that, in the `Command::RetireMarked` arm of
+/// takes off exactly that, in `retire_owed_scripts` in
 /// `crates/ferroan-scripting/src/thread.rs`, so an end whose batch is still
 /// queued is answered by that batch and not twice, and an end whose departure
-/// raised nothing is owed nothing and the sweep passes it.
+/// raised nothing is owed nothing and the pass passes it. One order is kept from
+/// the route it replaced. A sweep that ran as a command ran behind the loads
+/// posted before it, and one that runs at the top of a pass runs ahead of them,
+/// so an owed end of an item that still has a load posted stays owed and puts the
+/// flag back — [`SharedRuntime::posted_load_outstanding`] is the question it puts
+/// to every item before it answers it — and the load's own command brings the
+/// next pass. Answering it there would take a count off an item whose session
+/// does not exist yet, and the object's script would then run its first slice
+/// with the region having let it go.
 ///
 /// What bounds the record is the carrier and not the admission (Q841's fifth
 /// review's FIX 2), and the two claims have to be kept apart. [`SharedRuntime::let_go`]
@@ -101,9 +114,11 @@ use ferroan_scripting::{ScriptUnload, StatsError};
 /// because nothing but an unload lowers the count, so a load the queue refused
 /// leaves its departure standing with neither behind it. A queue that keeps
 /// refusing therefore grows the record with each departure the drain could not
-/// post, and the only thing that answers them is the sweep. So the sweep is the
-/// post this iteration makes whenever it is owed, below, and the record's length
-/// is the retirement work outstanding and not the sessions held.
+/// post, and the only thing that answers them is a pass that reads the debt. The
+/// debt costs no slot of the queue a producer keeps full, so a pass is
+/// guaranteed and the record's standing length is bounded by posted loads plus
+/// held sessions — the bound the ruling names, and the one
+/// `docs/limits/script.exit-pending.md` states.
 ///
 /// The pin's own list is
 /// unbounded, `m_PendingUnloads` taking every `PostUnloadRequest` and never
@@ -119,12 +134,12 @@ use ferroan_scripting::{ScriptUnload, StatsError};
 /// frame's own release has already run and the marks go with the runtime.
 pub(super) fn drain_script_ends(scene: &mut Scene) {
     let ends = scene.objects.take_script_ends();
-    // Claimed here rather than read, so one iteration posts one sweep and not
-    // one per reader, and owed again below if the command is refused. A frame
-    // with no ends recorded can still owe one: the sweep is retried on the
-    // iteration after the refusal and not only after the next departure.
-    let owed = scene.objects.take_script_retire_sweep();
-    if ends.is_empty() && !owed {
+    // This iteration's ends and nothing else. A debt an earlier iteration owes
+    // is not a reason to run here: the script thread reads it at the top of
+    // every pass of its own and answers it there, with no slot of the command
+    // channel and no frame iteration behind it (Q841's sixth review), so a
+    // frame with no ends recorded has nothing to do and nothing to post.
+    if ends.is_empty() {
         return;
     }
     // The item is let go before anything is released, in the pin's own order:
@@ -213,95 +228,111 @@ pub(super) fn drain_script_ends(scene: &mut Scene) {
     }
     let Some(thread) = scene.script_clock.thread.as_ref() else {
         // No script thread: the region's frame did not start one, so no
-        // session was ever held and there is nothing to end, and the sweep
-        // claimed above goes with the region. The frame's own two releases
-        // have run above.
+        // session was ever held and there is nothing to end. The frame's own
+        // two releases have run above.
         return;
     };
     // The same cell `let_go` above wrote, and set beside `thread` at the one
     // place the frame installs both, so a thread in hand always has the record
     // beside it.
     let runtime = scene.script_runtime.clone();
-    // One post per iteration, and the owed sweep wins it (Q841's fifth review's
-    // FIX 2). The batch and the sweep each cost a single slot of the same
-    // channel, so posting a batch beside an owed sweep is two claims on one
-    // place: the batch takes the slot the frame loop offered and the sweep is
-    // refused, the flag goes back on the store, and the next iteration offers a
-    // fresh batch to the same one slot. A queue that frees a slot every now and
-    // then therefore admits batches forever and never the sweep, and every
-    // departure recorded in between stands in the record with no session and no
-    // posting behind it — the growth the review measured at 512 distinct failed
-    // loads. So the sweep is the post this iteration makes whenever it is owed,
-    // and the batch is not posted beside it: the ends it would have carried are
-    // recorded as owed first, and the sweep reads them, ends each session and
-    // takes each number off. Nothing is dropped by the swap, because the sweep
-    // is the same unload for the same items — `end_session` per owed item and
-    // `let_go_unloaded_n` for the number read — and an unmarked end raised no
-    // count and holds no session, so there is nothing for it to answer.
-    //
-    // That is the progress guarantee: the owed sweep is the post that takes any
-    // slot the queue offers, so the record is answered at the first iteration
-    // the queue is not full rather than at the first iteration a batch happens
-    // not to be. What it does not do is bound the number of ids while the queue
-    // is continuously full, and no cap on the record can: `let_go` keeps an item
-    // only where an admission or a posted load stands, so a refused cap answers
-    // `false`, the end travels unmarked, and an item whose session is held and
-    // whose batch is refused too is then owed nothing and unknown to the sweep —
-    // a script left running with its timers, its listens and its taken controls.
-    // The bound that would hold is on admission, and it belongs to the row that
-    // owns admission rather than to this drain.
-    let mut sweep = owed;
-    if !unloads.is_empty() {
-        if sweep || unloads.len() > crate::stored_scene::MAX_PENDING_SCRIPT_ENDS {
-            // Past the figure the batch goes as the sweep and not as an
-            // itemised post: the figure bounds the post and the copy of the ids
-            // it costs, and one sweep carries every end this batch recorded in a
-            // single queue slot. The store's flag says a sweep must run; the
-            // record now says which ends it is owed, per item, and that is the
-            // half the sweep reads. Without it the sweep would take every marked
-            // item — including the ends a queued batch from an earlier iteration
-            // is still owed — and that batch's own take-off would then land on a
-            // count no end raised.
-            if let Some(runtime) = runtime.as_ref() {
-                runtime.let_go_unposted(&unloads);
-            }
-            sweep = true;
-        } else {
-            match thread.end_scripts(&unloads) {
-                Ok(()) => {}
-                // `send_reserved` already refused and reported
-                // `script.command-queue` for this attempt. The batch is not put
-                // back on the store's list: the record above is of it and the
-                // sweep below carries it, so a queue that keeps refusing leaves
-                // one flag owed on the store and one number owed per item, and
-                // neither grows with every departure. The per-item number is the
-                // sweep's reading of what it owes; the flag is only that a sweep
-                // must run. `frame/tests/script_end_post_replay.rs` drives this
-                // arm through a real refusal.
-                Err(StatsError::Backlog) => {
-                    if let Some(runtime) = runtime.as_ref() {
-                        runtime.let_go_unposted(&unloads);
-                    }
-                    sweep = true;
-                }
-                Err(StatsError::Closed) => {
-                    sweep = false;
-                    log::debug!(
-                        "ferroan-scene: the script thread has stopped; {unloads:?} end with it"
-                    );
-                }
-            }
-        }
+    // Nothing recorded, so nothing posted: a debt an earlier iteration owes is
+    // not a reason to run here, because the script thread reads it at the top of
+    // every pass of its own and answers it there, with no slot of the command
+    // channel and no frame iteration behind it (Q841's sixth review).
+    if unloads.is_empty() {
+        return;
     }
-    if sweep {
-        match thread.retire_marked() {
+    // One post per iteration, and the debt owed beside the record rather than
+    // as a command of the same channel (Q841's sixth review).
+    //
+    // The batch is the one post this drain makes, and the sweep is not a post at
+    // all: it is one atomic flag in the shared runtime, which the script thread
+    // reads and clears at the top of every pass of its own. That is the whole of
+    // the fix. The sweep used to be `ScriptThread::retire_marked`, a command
+    // costing a slot of the very channel the batch competes on, and the frame
+    // processes its inbound work — loads and starts included — before this drain
+    // runs, so a producer that keeps posting took the slot the retry needed and
+    // the sweep was refused for as long as the queue stayed full. The review
+    // measured it at 512 failed loads and 512 refused attempts leaving 512
+    // distinct ids in the record. A flag needs no slot, so no producer can win
+    // against it and a full queue guarantees passes.
+    //
+    // The order the queued command kept for free is given back deliberately.
+    // That sweep ran behind the loads already on the channel; this one runs
+    // ahead of them, so an owed end whose item still has a load posted stays
+    // owed — the sweep skips it and puts the flag back — and the load's own
+    // command brings the pass that answers it. `retire_owed_scripts` in
+    // `crates/ferroan-scripting/src/thread.rs` is where that rule lives.
+    //
+    // The record is raised *before* the flag, and the order matters: a pass that
+    // ran in between would find the owed figure and answer it, and a flag raised
+    // first would then be cleared with the debt still standing and no second
+    // raise to put it back. Both halves are idempotent, so a sweep already owed
+    // covers the ends a later refusal records too.
+    //
+    // Nothing is put back on the store's list. The ends go as the debt and the
+    // debt costs one `bool` beside the record and not one row per item, which is
+    // what makes it a bound where the old put-back was not. `script.command-queue`
+    // is the readout that says a queue is wedged; this is not a second one.
+    //
+    // What the drain does **not** do is cap the record. `let_go` keeps an item
+    // only where an admission record or a posted load stands, so a refused cap
+    // would answer `false`, the end would travel unmarked, and an item whose
+    // session is held and whose batch is refused too would then be owed nothing
+    // and unknown to the pass — a script left running with its timers, its
+    // listens and its taken controls. The bound that would hold is on admission,
+    // and it belongs to the row that owns admission rather than to this drain.
+    let owed = |runtime: &ferroan_scripting::SharedRuntime| {
+        runtime.let_go_unposted(&unloads);
+        runtime.owe_retirement_sweep();
+    };
+    if unloads.len() > crate::stored_scene::MAX_PENDING_SCRIPT_ENDS {
+        // Past the figure the batch goes as the debt and not as an itemised
+        // post: the figure bounds the post and the copy of the ids it costs, and
+        // one sweep carries every end this batch recorded. The record says which
+        // ends are owed, per item, and that is the half the sweep reads — without
+        // it the sweep would take every marked item, including the ends a queued
+        // batch from an earlier iteration is still owed, and that batch's own
+        // take-off would then land on a count no end raised.
+        match runtime.as_ref() {
+            Some(runtime) => owed(runtime),
+            // A thread in hand always has the record beside it, installed at the
+            // one place the frame sets both, so this arm is unreachable by
+            // construction and said rather than dropped: without a record there
+            // is no debt to owe and no pass to read it, so these ends would
+            // never be answered.
+            None => log::error!(
+                "ferroan-scene: a script thread is installed with no shared runtime \
+                 beside it, so the {} ends of a batch past {} cannot be owed to a \
+                 retirement debt and will never be answered",
+                unloads.len(),
+                crate::stored_scene::MAX_PENDING_SCRIPT_ENDS
+            ),
+        }
+    } else {
+        match thread.end_scripts(&unloads) {
             Ok(()) => {}
-            // Still owed: the queue is full, so the sweep is retried on the next
-            // iteration of the frame loop, which runs this every frame. The
-            // batch's ends go with it rather than being posted beside it, so the
-            // retry competes with nothing this drain itself put on the channel.
-            Err(StatsError::Backlog) => scene.objects.owe_script_retire_sweep(),
-            Err(StatsError::Closed) => {}
+            // `send_reserved` already refused and reported `script.command-queue`
+            // for this attempt. The batch is not put back on the store's list:
+            // the record above is of it and the debt below carries it.
+            Err(StatsError::Backlog) => match runtime.as_ref() {
+                Some(runtime) => owed(runtime),
+                // Unreachable by construction, for the reason the arm above
+                // gives, and said for the same reason: a refused batch with no
+                // record beside the thread is an end this drain cannot carry.
+                None => log::error!(
+                    "ferroan-scene: a script thread is installed with no shared \
+                     runtime beside it, so the {} refused ends cannot be owed to \
+                     a retirement debt and will never be answered",
+                    unloads.len()
+                ),
+            },
+            Err(StatsError::Closed) => {
+                log::debug!(
+                    "ferroan-scene: the script thread has stopped; {unloads:?} end with it"
+                );
+            }
         }
     }
 }

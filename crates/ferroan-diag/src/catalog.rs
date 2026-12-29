@@ -1998,10 +1998,11 @@ pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
 /// iteration they arrived in. The frame never waits for the script thread, and
 /// nothing is retained across the frames a post is refused: a batch past the
 /// figure, and any post the command queue refuses with a backlog, goes as one
-/// `ScriptThread::retire_marked` sweep carrying no ids at all, which owes the
-/// store one flag rather than one row per end, and whose ends the thread
-/// recovers from the shared runtime's record of admitted items and not
-/// from a second copy. It is therefore a **soft** readout and not a bound: no
+/// retirement debt — a single atomic flag on the shared runtime rather than one
+/// row per end and not one slot of the command queue (Q841's sixth review) —
+/// which the worker reads and clears at the top of every pass of its own and
+/// before it takes a command, and whose ends the thread recovers from the
+/// shared runtime's record of admitted items and not from a second copy. It is therefore a **soft** readout and not a bound: no
 /// end is lost for crossing the figure, `observe` reports the recorded length
 /// against it as a high water under `action="high-water"`, and what stops the
 /// list growing without end is the store's own contents,
@@ -2029,14 +2030,24 @@ pub const SCRIPT_EXIT_PENDING: &str = "script.exit-pending";
 /// operations, so the figure here is a **soft** readout and not a bound: no end
 /// is dropped for crossing it, `observe` reports the largest per-item count
 /// after each raise under `action="high-water"`, and what keeps the map from
-/// growing without end is the entry's own admission — `let_go` keeps an id only
-/// where an admission record or a posted load stands, so the map never holds
-/// more items than the thread holds sessions (`script.region-held`) or has loads
-/// outstanding for (`script.command-queue`, `script.thread-mailbox`). The
+/// growing without end is the pass over the debt (Q841's sixth review). A
+/// refusal raises one atomic flag beside the record rather than a command on the
+/// channel, so no producer that keeps posting can take the slot the sweep needs;
+/// the worker reads and clears that flag at the top of every pass and before it
+/// takes a command, and every pass takes off exactly the owed number it read for
+/// every item whose load is not still posted. The map's standing length is
+/// therefore bounded by posted loads plus held sessions — the thread holds no
+/// more sessions than `script.region-held` reports and has no more loads
+/// outstanding for than `script.command-queue` and `script.thread-mailbox`
+/// report — and an entry with neither behind it stands only until the next pass,
+/// which a full queue still guarantees. The admission bound is the other half
+/// and bounds something else: `let_go` keeps an id only where an admission
+/// record or a posted load stands, so the map never holds an item the region
+/// never admitted. The
 /// per-item count is bounded by the carrier guarantee rather than by a figure:
 /// the frame's drain records every end it takes and then answers it exactly
-/// once, as one `ScriptThread::end_scripts` batch or as the owed
-/// `ScriptThread::retire_marked` sweep, so an entry stands exactly while an end
+/// once, as one `ScriptThread::end_scripts` batch or as the number the pass over
+/// the owed debt takes off, so an entry stands exactly while an end
 /// of that item is outstanding and the count is the number of those ends. A
 /// wedge therefore holds the count up for as long as the region keeps recording
 /// ends of one item, which is the store's own contents and not a size the

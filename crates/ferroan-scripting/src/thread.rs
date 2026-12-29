@@ -678,6 +678,18 @@ const JOB_SLOTS: usize = MAILBOX + COMMAND_QUEUE;
 /// keeps that extra place enough.
 const LANE_WAKE_SLOT: usize = 1;
 
+/// The one slot the retirement debt's wake holds besides [`JOB_SLOTS`] and
+/// [`LANE_WAKE_SLOT`] (Q841's sixth review), for the same reason and on the same
+/// terms: `Command::RetireWake` is not a reserved command, it occupies no
+/// `script.command-queue` slot and is never refused on one, so the channel
+/// carries one more place than the published bound and the bound itself stays
+/// what `reserve` admits. The debt is coalesced by its own flag
+/// (`SharedRuntime::owe_retirement_sweep`), so at most one wake stands at a time
+/// and that extra place is enough. It is a second place and not a share of the
+/// lane's because the two debts are raised independently and either can be the
+/// one standing when the other is posted.
+const RETIRE_WAKE_SLOT: usize = 1;
+
 /// Why a script was parked.
 ///
 /// Phlox `WakeEvent`. Only [`Self::None`] returns to the run queue on its
@@ -1490,36 +1502,6 @@ enum Command {
     EndScripts {
         unloads: Vec<ScriptUnload>,
     },
-    /// Retire every session the thread holds whose item the region has let go
-    /// and whose unload the command queue never took up (Q841) — one command in
-    /// place of the itemised list the frame would otherwise have to carry across
-    /// every refusal of [`Command::EndScripts`].
-    ///
-    /// The frame's drain records each end on the shared runtime before it posts
-    /// anything, and that record is the pin's own of an outstanding end
-    /// (`PhloxEngine.m_LetGo`, `PhloxEngine.cs` 874-906 at Pin10
-    /// `7dbaf74dd6`), so the thread can recover the work from the record instead
-    /// of from a second list the store has to retain. It reads
-    /// [`SharedRuntime::let_go_owed_marks`] and not
-    /// [`SharedRuntime::let_go_marks`], and that narrowing is the whole of the
-    /// command: an end whose batch was queued is answered by that batch taking
-    /// one off the count per named item, and a sweep that took those ends too
-    /// would leave the batch's own take-off landing on a count no end raised —
-    /// clearing a later departure of the same item, which is Q841's fourth round
-    /// first finding. So the sweep ends every session it holds for an item it
-    /// owes an unload and takes off exactly the number it read, including for an
-    /// inventory row whose item never had a session.
-    ///
-    /// The pin has no counterpart command — `PhloxScriptLoader.m_PendingUnloads`
-    /// (`PhloxScriptLoader.cs` 277-284 at Pin10 `7dbaf74dd6`) is an unbounded
-    /// list that takes every request and never drops one — so this is Ferroan's
-    /// own bound on work it would otherwise retain without end, and it costs
-    /// nothing the pin's list carries: an end the sweep retires is an end
-    /// `DoUnload` would have retired, and one it skips is an end a queued batch
-    /// is still owed. Like [`Command::EndScripts`] it carries no reply and no
-    /// completion, and it is idempotent: a session already ended answers nothing
-    /// to `end_session`, and an entry already cleared is not in the snapshot.
-    RetireMarked,
     /// One region frame: fold the measured time and store the frame's
     /// dilation, and its sim FPS when it carries one. The frame does not
     /// wait for it.
@@ -1625,6 +1607,14 @@ enum Command {
     /// of every pass, so a wake the command queue refuses is picked up on the
     /// next pass anyway.
     LaneWake,
+    /// A retirement sweep is owed and the worker has not run one yet (Q841's
+    /// sixth review). The debt itself is the flag in the shared runtime and not
+    /// this command: this only rouses a worker that is blocked waiting for a
+    /// command, the way [`Command::LaneWake`] rouses one for the lane. Best
+    /// effort and coalesced by that flag, so a wake the channel refuses is
+    /// picked up on the next pass whatever brought it — and the next pass is
+    /// the one that reads the flag, before this command is even taken.
+    RetireWake,
     /// Park the worker inside one command (`test-hooks`, Q841).
     #[cfg(any(test, feature = "test-hooks"))]
     Hold {
@@ -4731,6 +4721,77 @@ fn end_session(
     // the pin's `DoUnload` carries no shout and no note.
 }
 
+/// Run one retirement sweep over the ends the record owes (Q841), and answer
+/// whether the debt stands afterwards.
+///
+/// The sweep reads the record the frame writes and not a list the store
+/// retained, and it reads the owed half of it and not the whole: an end whose
+/// batch was queued is answered by that batch taking one off the count per named
+/// item, so taking those ends off here too would leave the batch's own take-off
+/// landing on a count no end raised and clearing a later departure of the same
+/// item. The snapshot is taken once, so the figures below are not the collection
+/// being emptied while the loop walks it, and an end recorded while the sweep
+/// runs is not in it — the debt is owed again and the next pass answers it.
+///
+/// # The order a queued sweep kept for free
+///
+/// This sweep used to run as a command, and a command runs behind every load
+/// already on the channel. Driven from the debt's flag at the top of a pass it
+/// runs *ahead* of them, and that inversion is the one thing the flag has to
+/// give back. An item whose load is still posted would have its end answered
+/// before the load installed the session the end belongs to: the count comes
+/// off, the entry goes, [`SharedRuntime::has_let_go`] answers false when the
+/// load's first slice asks it, and the object's script runs with the region
+/// having let it go — the fault this row exists to remove, arrived at from the
+/// other side. So an owed item with a posted load stands: it is skipped, its
+/// owed figure is left where it is, and the caller re-arms the debt.
+///
+/// The re-arm is answered without a rouse, and that is worth stating because it
+/// looks like the hole it is not. The pass that skips an item runs *before* the
+/// command that skips it for, and the worker's loop reads the flag at the top of
+/// every pass and takes its command at the bottom, so the load's own arm ends
+/// and the loop comes straight back to the flag with the posting already taken
+/// out from under the debt. The load installs the session, its first slice is
+/// refused by the mark still standing, and the pass after that answers the end.
+/// No command is needed to bring it and sending one would spin: the flag would
+/// be raised and cleared again on every pass against an item that cannot be
+/// answered until its load settles.
+///
+/// The answer is therefore not "did the sweep run" but "does a debt stand", and
+/// the caller is the one that decides what to do with a standing one.
+fn retire_owed_scripts(
+    lane: &mut Lane,
+    started: &mut HashMap<Uuid, RegionHeld>,
+    region_host: &mut Host,
+    runtime: &SharedRuntime,
+) -> bool {
+    let mut stands = false;
+    for (item, owed) in runtime.let_go_owed_marks() {
+        if runtime.posted_load_outstanding(item) {
+            // The load is on the channel and will bring the next pass, so no
+            // rouse is sent with the debt: see
+            // [`SharedRuntime::rearm_retirement_sweep`].
+            stands = true;
+            continue;
+        }
+        end_session(lane, started, region_host, runtime, item);
+        // The ends come off whether or not the thread held the session, as they
+        // do per item in `Command::EndScripts` above, and after `end_session`
+        // and not before: the pin runs its `LetGoUnloaded` in the `finally` of
+        // `PerformUnload` (`PhloxScriptLoader.cs` 437-441 at Pin10
+        // `7dbaf74dd6`), so the work runs whether or not the record is still
+        // standing. An inventory row that left its prim without ever starting a
+        // script has an end and no session, and leaving the entry behind would
+        // keep a door shut on an id the region may rez again. Exactly `owed` of
+        // them, never more: the figure is what the frame recorded the queue as
+        // refusing, and a batch that ran between this reading and the take-off
+        // has already answered one, which the clamp in
+        // [`SharedRuntime::let_go_unloaded_n`] absorbs.
+        runtime.let_go_unloaded_n(item, owed);
+    }
+    stands
+}
+
 /// Fold one drive's minimum event delay observations into the session's
 /// [`DelayState`] (P4.10), as the pin's scheduler keeps its state across
 /// the drives: the floor the script left, the deadline its handler starts
@@ -5770,7 +5831,7 @@ impl ScriptThread {
     }
 
     fn start_with(lane_clock: Option<LaneClock>) -> Result<Self, ThreadError> {
-        let (tx, rx) = mpsc::sync_channel(JOB_SLOTS + LANE_WAKE_SLOT);
+        let (tx, rx) = mpsc::sync_channel(JOB_SLOTS + LANE_WAKE_SLOT + RETIRE_WAKE_SLOT);
         // The lane's wake: a posted return rouses the script loop, the pin's
         // `m_WorkArrived` (`PostSyscallReturn` 1116). Best effort — the
         // command queue may be full, and the loop runs the lane step at the
@@ -5781,6 +5842,13 @@ impl ScriptThread {
         let core = LaneCore::new(Arc::new(move || {
             wake_tx.try_send(Command::LaneWake).is_ok()
         }));
+        // The retirement debt's wake (Q841's sixth review), on the same terms
+        // and for the same reason: best effort, because the loop reads the debt
+        // at the top of every pass and a channel full of commands means the
+        // worker is inside one and not blocked. Its own clone of the sender, so
+        // the two wakes are coalesced by their own flags and neither can spend
+        // the other's place.
+        let retire_wake_tx = tx.clone();
         let (ready_tx, ready_rx) = mpsc::channel();
         let waiting = Arc::new(Mutex::new(Waiting {
             mailbox: 0,
@@ -5795,6 +5863,12 @@ impl ScriptThread {
         // thread reports moves, and the lane's monotonic clock shares it in
         // `script_main`'s `Lane::new` exactly as it shared the worker's own.
         let runtime = SharedRuntime::new(Instant::now());
+        // Installed before the spawn, so a frame that holds the runtime can owe
+        // a sweep the moment the thread exists and the rouse reaches a worker
+        // that is already blocked rather than one still starting.
+        runtime.set_retire_wake(Arc::new(move || {
+            let _ = retire_wake_tx.try_send(Command::RetireWake);
+        }));
         let worker_runtime = Arc::clone(&runtime);
         let thread = std::thread::Builder::new()
             .name(THREAD_NAME.to_owned())
@@ -8128,9 +8202,11 @@ impl ScriptThread {
     /// place a group leaves the scene and at the one place a script item
     /// leaves a prim's contents, and it never waits: the post is the command
     /// channel's non-blocking send, so a full queue comes back as
-    /// [`StatsError::Backlog`] and the caller owes [`Self::retire_marked`] for
-    /// the ends it could not name rather than keeping them on a list. An empty
-    /// `unloads` posts nothing.
+    /// [`StatsError::Backlog`] and the caller owes the ends it could not name on
+    /// the shared runtime — [`SharedRuntime::let_go_unposted`] for the numbers
+    /// and [`SharedRuntime::owe_retirement_sweep`] for the debt that says they
+    /// are owed — rather than keeping them on a list. An empty `unloads` posts
+    /// nothing.
     ///
     /// Each [`ScriptUnload`] is the frame's own end of the pin's
     /// `PhloxUnloadRequest`: the item, and the marking decision
@@ -8150,6 +8226,17 @@ impl ScriptThread {
     /// refusal — a batch past `MAX_PENDING_SCRIPT_ENDS`, which is never posted
     /// at all — records the same way and one place saying it is easier to keep
     /// true than two.
+    ///
+    /// There is no second route to the same work and there used to be. The
+    /// sweep that answers an owed end is not a command at all: it is one atomic
+    /// flag beside the record, read and cleared at the top of every pass of the
+    /// worker below, so it competes for no slot of this channel and no producer
+    /// posting loads can starve it (Q841's sixth review, which measured a
+    /// slot-costing sweep refused 512 times running and 512 distinct ids left
+    /// standing). What that flag used to be posted as —
+    /// `ScriptThread::retire_marked` — is gone rather than left beside it,
+    /// because a public method that costs a slot to run the owed sweep is the
+    /// hazard the flag was put in place of.
     pub fn end_scripts(&self, unloads: &[ScriptUnload]) -> Result<(), StatsError> {
         if unloads.is_empty() {
             return Ok(());
@@ -8157,26 +8244,6 @@ impl ScriptThread {
         self.submit_stats(Command::EndScripts {
             unloads: unloads.to_vec(),
         })
-    }
-
-    /// Retire every held session whose item the region owes an unload (Q841):
-    /// one command carrying every outstanding end whose batch never reached the
-    /// queue, in place of the itemised list the frame would have to retain across
-    /// every refusal of [`Self::end_scripts`].
-    ///
-    /// The frame's drain records an end on the shared runtime before it posts
-    /// anything, so that record is the whole of what is outstanding and the
-    /// thread reads it from there — see [`Command::RetireMarked`], and the
-    /// narrowing to the owed ends it reads rather than to every recorded one.
-    /// The call never waits either, and a full queue comes back as
-    /// [`StatsError::Backlog`] for the caller to owe again on the next iteration;
-    /// unlike an itemised post it costs one queue slot however many ends are
-    /// outstanding, which is what bounds the retirement work a wedged or merely
-    /// busy script thread can leave behind. Owning it again costs nothing here:
-    /// the sweep reads the record, and an end a batch answered in between is
-    /// not in it.
-    pub fn retire_marked(&self) -> Result<(), StatsError> {
-        self.submit_stats(Command::RetireMarked)
     }
 
     /// Puts `gate` in front of every `os*` name the scripts on this thread
@@ -8881,6 +8948,23 @@ fn script_main(
     );
     let mut account = ScriptAccount::new();
     loop {
+        // The retirement debt is read and cleared at the top of every pass and
+        // before the worker takes a command (Q841's sixth review). This is what
+        // makes a full command queue harmless: the sweep needs no slot of the
+        // channel, so a producer that keeps posting loads cannot starve it the
+        // way it starved the post this used to be, and every pass
+        // answers every debt the record owes.
+        //
+        // The flag is claimed before the sweep and not read, so one pass answers
+        // every debt and not one per reader, and a debt the sweep cannot answer
+        // — an owed item whose load is still posted — is put back for the pass
+        // that load brings. It is raised again with no rouse, because the load is
+        // on the channel and the worker is not blocked.
+        if runtime.take_retirement_sweep()
+            && retire_owed_scripts(&mut lane, &mut started, &mut region_host, &runtime)
+        {
+            runtime.rearm_retirement_sweep();
+        }
         // The pin's master scheduler loop (`PhloxMasterScheduler.cs`
         // `WorkLoop`): the lane step first — the deadline sweep and the
         // guarded apply, as `WorkLoop` runs
@@ -8938,7 +9022,10 @@ fn script_main(
         let Some(command) = next else {
             continue;
         };
-        if !matches!(command, Command::Stop | Command::LaneWake) {
+        if !matches!(
+            command,
+            Command::Stop | Command::LaneWake | Command::RetireWake
+        ) {
             release_slot(&waiting, is_mailbox(&command));
         }
         match command {
@@ -10984,37 +11071,6 @@ fn script_main(
                     }
                 }
             }
-            Command::RetireMarked => {
-                note(&ran);
-                // The sweep reads the record the frame writes and not a list the
-                // store retained, and it reads the owed half of it and not the
-                // whole: an end whose batch was queued is answered by that batch
-                // taking one off the count per named item, so taking those ends
-                // off here too would leave the batch's own take-off landing on a
-                // count no end raised and clearing a later departure of the same
-                // item. The snapshot is taken once, so the figures below are not
-                // the collection being emptied while the loop walks it, and an
-                // end recorded while the sweep runs is not in it — the frame
-                // owes another sweep for it and posts one on the next iteration.
-                for (item, owed) in runtime.let_go_owed_marks() {
-                    end_session(&mut lane, &mut started, &mut region_host, &runtime, item);
-                    // The ends come off whether or not the thread held the
-                    // session, as they do per item in `Command::EndScripts`
-                    // above, and after `end_session` and not before: the pin runs
-                    // its `LetGoUnloaded` in the `finally` of `PerformUnload`
-                    // (`PhloxScriptLoader.cs` 437-441 at Pin10 `7dbaf74dd6`), so
-                    // the work runs whether or not the record is still standing.
-                    // An inventory row that left its prim without ever starting a
-                    // script has an end and no session, and leaving the entry
-                    // behind would keep a door shut on an id the region may rez
-                    // again. Exactly `owed` of them, never more: the figure is
-                    // what the frame recorded the queue as refusing, and a batch
-                    // that ran between this reading and the take-off has already
-                    // answered one, which the clamp in
-                    // [`SharedRuntime::let_go_unloaded_n`] absorbs.
-                    runtime.let_go_unloaded_n(item, owed);
-                }
-            }
             Command::RezStartParam { id, reply } => {
                 let _ = reply.send(rez_starts.get(&id).copied());
             }
@@ -11118,6 +11174,11 @@ fn script_main(
             // loop again — a return posted while the flag stood is already on
             // the queue this pass drains, so it needs no wake of its own.
             Command::LaneWake => lane.core().clear_wake(),
+            // The debt is not in this command, so there is nothing to clear
+            // here: the pass that begins after this one reads the flag at its
+            // top and answers it. The command only roused a worker that was
+            // blocked waiting for one.
+            Command::RetireWake => {}
             Command::Grow {
                 requested,
                 source,
@@ -16943,7 +17004,8 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// this run answers for also asked that the script run again once the mark is
     /// cleared, and that is not a state the tree can reach. `SharedRuntime::
     /// let_go_unloaded` has exactly two callers, the `Command::EndScripts` arm and
-    /// the `Command::RetireMarked` arm, and each sits in a loop body that calls
+    /// `retire_owed_scripts` — the sweep the debt's flag runs at the top of every
+    /// pass — and each sits in a loop body that calls
     /// `end_session` first, so the mark comes off only with the session gone and
     /// no path clears it while a script is still driven. The clearing itself is
     /// witnessed on the frame's side, by
@@ -17069,9 +17131,9 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// with no session and no posting behind them and the record holds one per
     /// departure the region recorded and no carrier has answered. That is the
     /// growth FIX A bounded, and it is bounded by the carrier rather than by
-    /// the refusal — one sweep, one queue slot, reads all [`PROBE`] and leaves
-    /// the record empty, which is what [`SharedRuntime::let_go_owed_marks`]
-    /// costs and what [`ScriptThread::retire_marked`] bounds. The third
+    /// the refusal — one sweep, no queue slot at all, reads all [`PROBE`] and
+    /// leaves the record empty, which is what [`SharedRuntime::let_go_owed_marks`]
+    /// costs and what the debt's flag bounds. The third
     /// self-review pass read the same probe as the other way round and its
     /// reclaim is what the fourth round removed, because a reclaim beside the
     /// count is a third thing touching it that the pin has no answer for.
@@ -17199,10 +17261,10 @@ print(ll.UnescapeURL(\"%FF%41\"))
             "the record is not one entry per unanswered departure"
         );
 
-        // One sweep, one queue slot, and every one of them answered. The read
-        // is a command behind the sweep on the same channel, so it cannot
-        // answer before the sweep has run.
-        thread.retire_marked().expect("the sweep is admitted");
+        // One sweep, no queue slot at all, and every one of them answered. The
+        // debt's rouse went onto the same channel first, so the read below
+        // rides behind the pass that answers it.
+        runtime.owe_retirement_sweep();
         thread
             .session_state(item(800_000 + (PROBE - 1) as u128))
             .expect("the thread answers behind the sweep");
@@ -17211,6 +17273,190 @@ print(ll.UnescapeURL(\"%FF%41\"))
             swept.is_empty(),
             "{} let-go entries stand after the sweep answered every one of them",
             swept.len()
+        );
+        assert!(
+            held_limit_is_full(&thread, source),
+            "the probe held nothing: the limit is no longer full"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// Q841's sixth review: a producer that keeps the command queue full no
+    /// longer grows the record by one id per failed load, because the sweep the
+    /// drain owes needs no slot of the channel it competes on.
+    ///
+    /// The review's shape, run for real. Each of the 512 iterations parks the
+    /// worker, posts one new load and the resets that fill the rest of
+    /// [`COMMAND_QUEUE`] beside it, records the departure the way the frame's
+    /// drain records one whose batch came back refused, and then owes the sweep
+    /// the way the drain owes it. The worker makes progress on every iteration,
+    /// so this is not a wedged thread but a healthy one whose queue a producer
+    /// keeps full — and on the code before the fix the drain's sweep was a
+    /// command, every one of the 512 attempts came back refused, and 512
+    /// distinct ids stood in the record afterwards with a count of one each and
+    /// no session and no posting behind any of them.
+    ///
+    /// What the probe reads is the record's length once the queue has taken a
+    /// read of the last iteration's posts, and the bound it reads against is the
+    /// one the ruling names: posted loads plus held sessions. At the end of the
+    /// loop no load is posted and no held session has an end recorded for it, so
+    /// the bound is zero and the record is expected to be empty.
+    ///
+    /// The wake is part of the case and not incidental to it. The channel stands
+    /// at the bound when the debt is raised, so the coalesced rouse
+    /// `SharedRuntime::owe_retirement_sweep` sends is refused — and the debt is
+    /// still answered, because the worker is inside a command rather than blocked
+    /// and the next pass reads the flag whatever brought it. That is the whole
+    /// of the fix: a debt that needs a slot can be starved by a producer, and a
+    /// debt that needs no slot cannot.
+    #[test]
+    fn queue_pressure_does_not_grow_the_record_by_one_id_per_failed_load() {
+        /// The review's count: enough that a record which grows by one per
+        /// departure is plainly bounded by its carrier rather than off by one.
+        const PROBE: usize = 512;
+        /// The resets beside the one load, so the two together fill the queue to
+        /// [`COMMAND_QUEUE`] and the itemised post below is refused for real.
+        const FILLERS: usize = COMMAND_QUEUE - 1;
+        let mut thread = ScriptThread::start().unwrap();
+        let runtime = thread.shared_runtime();
+        let source = b"default { state_entry() { } }";
+
+        // The held limit, filled with parcel-paused starts, so every probe load
+        // below is refused and leaves no session behind it.
+        for n in 0..REGION_HELD as u128 {
+            thread
+                .region_start(
+                    item(700_000 + n),
+                    asset(700_000 + n),
+                    source,
+                    executor::CHANGED_REGION_START,
+                    false,
+                    none(),
+                    test_routing(),
+                    None,
+                )
+                .unwrap_or_else(|error| panic!("filler {n} was not admitted: {error:?}"));
+        }
+        assert!(
+            held_limit_is_full(&thread, source),
+            "the held limit is full before the probe"
+        );
+
+        // The resets that fill the queue beside the load. They name an item the
+        // thread holds no session for, so each carries the `unmarked` decision
+        // the frame's drain would have made for it and each answers nothing.
+        let filler = ScriptUnload::unmarked(item(0x841_0900));
+        let mut refusals = 0usize;
+        for n in 0..PROBE {
+            let id = item(800_000 + n as u128);
+            // The worker is parked so the posts below fill the queue instead of
+            // being taken up as they arrive. The hold rides the mailbox and so
+            // costs no command slot, and reaching it is the barrier that says
+            // the previous iteration's posts have all been taken.
+            let (entered_tx, entered_rx) = mpsc::channel();
+            let (release_tx, release_rx) = mpsc::channel();
+            thread
+                .hold_worker(entered_tx, release_rx)
+                .expect("the hold is admitted on the mailbox, not the command queue");
+            entered_rx
+                .recv_timeout(NOTE_WAIT)
+                .expect("the worker reaches the park behind the previous iteration");
+            // The one new load, which takes a command slot and stands under the
+            // item in `posted` until the thread takes it up.
+            let (done_tx, done_rx) = mpsc::channel();
+            thread
+                .region_start_async(
+                    id,
+                    asset(800_000 + n as u128),
+                    source,
+                    executor::CHANGED_REGION_START,
+                    false,
+                    0,
+                    true,
+                    none(),
+                    test_routing(),
+                    None,
+                    None,
+                    None,
+                    Box::new(move |result| {
+                        let _ = done_tx.send(result);
+                    }),
+                )
+                .expect("the load is posted while the worker is parked");
+            for k in 0..FILLERS {
+                thread.end_scripts(&[filler]).unwrap_or_else(|error| {
+                    panic!("filler {k} of iteration {n} was not admitted: {error:?}")
+                });
+            }
+            // The frame's departure. `let_go` answers whether this one raised a
+            // count, and it does: the load above stands under the item in
+            // `posted` until the thread takes it up.
+            let marked = runtime.let_go(id);
+            assert!(
+                marked,
+                "departure {n} of an item with a load still posted raised nothing"
+            );
+            // The drain's own act on a refusal, and the queue's state that
+            // makes it the review's case: the channel is at the bound, so the
+            // itemised post the drain would have made is refused and the sweep
+            // goes as this debt instead.
+            assert!(
+                matches!(
+                    thread.end_scripts(&[ScriptUnload::marked(id)]),
+                    Err(StatsError::Backlog)
+                ),
+                "the itemised post of iteration {n} was admitted, so the queue \
+                 was not full and the probe proves nothing"
+            );
+            runtime.let_go_unposted(&[ScriptUnload { item: id, marked }]);
+            runtime.owe_retirement_sweep();
+            assert!(
+                runtime.retire_sweep_owed(),
+                "the debt of iteration {n} was not owed while the worker is \
+                 parked, so no pass could answer it"
+            );
+            refusals += 1;
+            // Capacity returns and the worker makes progress on every iteration.
+            release_tx.send(()).expect("the worker is released");
+            match done_rx.recv_timeout(NOTE_WAIT) {
+                Ok(Err(ScheduleError::Held)) => {}
+                Ok(other) => panic!("departure {n} was not refused by the hold: {other:?}"),
+                Err(error) => panic!("departure {n}'s completion never ran: {error}"),
+            }
+        }
+        assert_eq!(
+            refusals, PROBE,
+            "every iteration met a full queue, so the probe is the review's case"
+        );
+
+        // The barrier: a read of the session queue is a command behind the last
+        // iteration's resets on the same channel, so once it answers a pass has
+        // run after every one of them.
+        let started = Instant::now();
+        loop {
+            match thread.session_state(item(800_000 + (PROBE - 1) as u128)) {
+                Ok(_) => break,
+                Err(ScheduleError::Backlog) => {}
+                Err(other) => panic!("the thread stopped answering while the run waited: {other}"),
+            }
+            assert!(
+                started.elapsed() < NOTE_WAIT,
+                "the command queue never took a read of the last iteration"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+
+        // The record the review counted, read against the bound its ruling
+        // names: posted loads plus held sessions, and at the end of the loop
+        // neither stands behind an unanswered end.
+        let left = runtime.let_go_marks();
+        assert!(
+            left.is_empty(),
+            "{} distinct ids stand in the record after {PROBE} failed loads and \
+             {refusals} itemised posts the queue refused, where the bound of \
+             posted loads plus held sessions is zero and no session is held for \
+             any of them",
+            left.len()
         );
         assert!(
             held_limit_is_full(&thread, source),
@@ -17393,9 +17639,10 @@ print(ll.UnescapeURL(\"%FF%41\"))
             thread.session_state(item_id).unwrap().is_some(),
             "the queued start was admitted and is held"
         );
-        thread.retire_marked().expect("the sweep is admitted");
-        // The read is a command behind the sweep on the same channel, so it
-        // cannot answer before the sweep has run.
+        runtime.owe_retirement_sweep();
+        // The debt's rouse went onto the same channel first, so the read below
+        // rides behind the pass that answers it and cannot reply before the
+        // sweep has run.
         assert!(
             thread.session_state(item_id).unwrap().is_none(),
             "the replacement session outlived the object that replaced it"
@@ -17579,9 +17826,10 @@ print(ll.UnescapeURL(\"%FF%41\"))
             }
         }
 
-        thread.retire_marked().expect("the sweep is admitted");
-        // The read is a command behind the sweep on the same channel, so it
-        // cannot answer before the sweep has run.
+        runtime.owe_retirement_sweep();
+        // The debt's rouse went onto the same channel first, so the read below
+        // rides behind the pass that answers it and cannot reply before the
+        // sweep has run.
         thread
             .session_state(item_id)
             .expect("the thread answers behind the sweep");
@@ -17730,9 +17978,10 @@ print(ll.UnescapeURL(\"%FF%41\"))
         }
         let departure_stood = runtime.has_let_go(item_id);
 
-        thread.retire_marked().expect("the sweep is admitted");
-        // The read is a command behind the sweep on the same channel, so it
-        // cannot answer before the sweep has run.
+        runtime.owe_retirement_sweep();
+        // The debt's rouse went onto the same channel first, so the read below
+        // rides behind the pass that answers it and cannot reply before the
+        // sweep has run.
         thread
             .session_state(item_id)
             .expect("the thread answers behind the sweep");
@@ -17992,11 +18241,12 @@ print(ll.UnescapeURL(\"%FF%41\"))
             .expect("the thread answers behind the third park");
 
         // The frame's batch for this end was refused, so the end is owed and the
-        // sweep is what takes it off — one queue slot for both refusals. The
+        // sweep is what takes it off — and the sweep costs no queue slot, so
+        // neither refusal stands between the two. The
         // entry stands and the departure raised it, so the end is a marked one
         // and the sweep's unload answers it (Q841's review FIX 1).
         runtime.let_go_unposted(&[ScriptUnload::marked(item_id)]);
-        thread.retire_marked().expect("the sweep is admitted");
+        runtime.owe_retirement_sweep();
         thread
             .session_state(item_id)
             .expect("the thread answers behind the sweep");
@@ -18007,9 +18257,9 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
-    /// One order the frame gives one item's scripts. These six are the whole of
+    /// One order the frame gives one item's scripts. These five are the whole of
     /// what Q841's fourth round's count has to carry: two that put a load on the
-    /// thread, two that record an end, and the two that answer one.
+    /// thread, two that record an end, and the one that answers both of them.
     #[derive(Clone, Copy, Debug)]
     enum Order {
         /// The frame posts a load for the item and the thread takes it up, so a
@@ -18029,19 +18279,31 @@ print(ll.UnescapeURL(\"%FF%41\"))
         /// would race the worker.
         End,
         /// The frame records the end and the queue refuses the batch, so the
-        /// number is owed to the sweep and not to a batch. The sweep is posted
-        /// in the same iteration and refused with it — a refused post is
-        /// dropped and not put back — and the queue drains before the order
-        /// returns, which is the next frame iteration.
+        /// number is owed to the sweep and not to a batch. The order leaves the
+        /// worker **parked** and the queue full, which is the whole of its value
+        /// since Q841's sixth review: the debt is one flag beside the record and
+        /// not a command, so there is no refused post to drop and no next frame
+        /// iteration to carry it, and the worker answers the debt at the top of
+        /// its next pass — which a parked worker has not reached. The readings
+        /// below therefore catch the end standing owed, and the order after
+        /// this one is the one that lets the worker run.
         RefusedEnd,
-        /// The worker runs the unload an [`Order::End`] queued: the pin's
-        /// `PerformUnload` and its `finally`, which is the engine's one lower
-        /// of the count (`PhloxScriptLoader.cs` 437-441 at Pin10
-        /// `7dbaf74dd6`).
+        /// The worker runs: its pass reads the retirement debt at the top, before
+        /// it takes any command, and then takes what the queue holds. So this one
+        /// order answers both the unload an [`Order::End`] queued — the pin's
+        /// `PerformUnload` and its `finally`, which is the engine's one lower of
+        /// the count (`PhloxScriptLoader.cs` 437-441 at Pin10 `7dbaf74dd6`) — and
+        /// the end an [`Order::RefusedEnd`] left owed, taking off exactly the
+        /// number it is owed and not the ends whose batches are still queued
+        /// (Q841's sixth review).
+        ///
+        /// It was two orders until that review. The second was the frame's owed
+        /// sweep posted as a command of its own, refused along with the batch
+        /// beside it, because a command competes for a slot of the channel the
+        /// frame's loads compete on; the debt is a flag beside the record now and
+        /// the frame posts nothing, so what is left is one act — letting the
+        /// worker run — and the two names would have been one arm written twice.
         Unload,
-        /// The frame's owed retirement sweep runs, taking off exactly the number
-        /// it is owed and not the ends whose batches are still queued.
-        Sweep,
     }
 
     /// One row of the orders table: a name for the failure message, the
@@ -18141,6 +18403,28 @@ print(ll.UnescapeURL(\"%FF%41\"))
             release.send(()).unwrap_or_else(|_| {
                 panic!("{name}: the parked worker is gone and the queue cannot drain")
             });
+        }
+    }
+
+    /// Read the session behind whatever the command queue still holds (Q841). A
+    /// read posted into a full queue is refused, so it is retried until the
+    /// bound, and it rides behind the orders already posted on the one channel —
+    /// the fillers of a [`Order::RefusedEnd`] and the retirement debt's rouse
+    /// included — so its answer says every one of them has run.
+    fn drain_read(thread: &ScriptThread, item: Uuid, at: &str) {
+        let started = Instant::now();
+        loop {
+            match thread.session_state(item) {
+                Ok(_) => return,
+                Err(ScheduleError::Backlog) => {
+                    assert!(
+                        started.elapsed() < NOTE_WAIT,
+                        "{at}: the command queue never took the drain read"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => panic!("{at}: the queue never drained: {error:?}"),
+            }
         }
     }
 
@@ -18257,48 +18541,31 @@ print(ll.UnescapeURL(\"%FF%41\"))
                         item: item_id,
                         marked,
                     }]);
-                    match thread.retire_marked() {
-                        Err(StatsError::Backlog) => {}
-                        other => panic!("{at}: the sweep was not refused: {other:?}"),
-                    }
-                    // The next iteration: the queue takes what the refusals left
-                    // in it and the owed flag survives, because a refused post is
-                    // dropped and not put back. The read is retried because the
-                    // fillers are still in the queue at this instant and a read
-                    // posted into a full one is refused too; it rides behind them
-                    // on the one channel, so its answer says every one has run.
-                    release_row(&mut hold, name);
-                    let started = Instant::now();
-                    loop {
-                        match thread.session_state(item_id) {
-                            Ok(_) => break,
-                            Err(ScheduleError::Backlog) => {
-                                assert!(
-                                    started.elapsed() < NOTE_WAIT,
-                                    "{at}: the command queue never took the drain read"
-                                );
-                                std::thread::sleep(Duration::from_millis(1));
-                            }
-                            Err(error) => panic!("{at}: the queue never drained: {error:?}"),
-                        }
-                    }
+                    // The debt, and the reading that says it stands. It costs no
+                    // slot of the queue that just refused a batch, so nothing
+                    // here can be refused and no producer's post stands between
+                    // it and the pass that reads it (Q841's sixth review). The
+                    // worker is parked and the queue is full, which is what makes
+                    // the reading below catch the end standing owed: the order
+                    // after this one is the one that lets the worker run.
+                    runtime.owe_retirement_sweep();
+                    assert!(
+                        runtime.retire_sweep_owed(),
+                        "{at}: the debt did not stand against a queue that refuses"
+                    );
                     spoken_total += spoken_so_far(&notes);
                     spoken_at_last_end = spoken_total;
                 }
                 Order::Unload => {
+                    // The worker runs. Its pass reads the retirement debt at the
+                    // top, before it takes any command, so an end an
+                    // [`Order::RefusedEnd`] left owed is answered here too and
+                    // not only the batch an [`Order::End`] queued. The read is
+                    // retried because a `RefusedEnd` leaves the queue full, and
+                    // it rides behind everything already posted on the one
+                    // channel, so its answer says every one of them has run.
                     release_row(&mut hold, name);
-                    thread.session_state(item_id).unwrap_or_else(|error| {
-                        panic!("{at}: the thread never answered behind the unload: {error:?}")
-                    });
-                }
-                Order::Sweep => {
-                    release_row(&mut hold, name);
-                    thread
-                        .retire_marked()
-                        .unwrap_or_else(|error| panic!("{at}: the sweep was refused: {error:?}"));
-                    thread.session_state(item_id).unwrap_or_else(|error| {
-                        panic!("{at}: the thread never answered behind the sweep: {error:?}")
-                    });
+                    drain_read(&thread, item_id, &at);
                 }
             }
             // The pin's count read after every order, and the row's own expected
@@ -18359,7 +18626,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// Q841's fourth round's own run, and the manager's instruction to go through
     /// the orders instead of one test per finding.
     ///
-    /// One item, the six [`Order`]s above, a table of sequences, and four
+    /// One item, the five [`Order`]s above, a table of sequences, and four
     /// readings after every finished one. The expected answers are the pin's
     /// counts and not Ferroan's arithmetic read back: `PhloxEngine.m_LetGo`
     /// (`PhloxEngine.cs` 874-906 at Pin10 `7dbaf74dd6`) is a `Dictionary<UUID,
@@ -18371,17 +18638,27 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// the run reads it back after every one, so a row that leaves an end owed
     /// says so at the order that left it and not only at the end.
     ///
-    /// Four rows are the findings the round closed and one is the shape the
-    /// review's FIX 2 named. `a queued end beside an owed sweep` is the second
-    /// finding's over-take: the sweep reads one owed and the batch queued behind
-    /// it answers the other, and a sweep taking off the whole count would answer
-    /// an end twice and leave the number it took off belonging to nobody. `two
-    /// departures and the one unload between them` is FIX 1's arithmetic with the
-    /// owed number carrying the second departure. `a failing start behind an
-    /// owed end` is FIX 2's own shape — a posting recorded while the old session
-    /// stood, then refused — and reads the count unchanged across it, which is
-    /// the rule the round set: nothing but an unload touches it. `an end of an
-    /// item the thread never held` is FIX A's, read at the count.
+    /// Three rows carry the findings the round closed. `two departures, one
+    /// queued batch and the debt beside it` is FIX 1's arithmetic with the owed
+    /// number carrying the second departure, and it carries the round's second
+    /// finding too: the debt answers the one end whose batch was refused and the
+    /// batch queued beside it answers the other, and a debt taking off the whole
+    /// count would answer an end twice and leave the number it took off belonging
+    /// to nobody. `a failing start changes neither the session nor the count` is
+    /// FIX 2's own shape — a posting recorded while the old session stood, then
+    /// refused — and reads the count unchanged across it, which is the rule the
+    /// round set: nothing but an unload touches it. `an end of an item the thread
+    /// never held` is FIX A's, read at the count.
+    ///
+    /// A fourth row went out with the design this review's FIX removed.
+    /// `a failing start behind an owed end` read an owed end standing across the
+    /// order after the one that left it owed, which a queued sweep made possible
+    /// and a debt does not: the worker answers the debt at the top of its first
+    /// pass and before it takes any command, so no order that follows a refusal
+    /// finds an end still standing owed. What the fix bought is exactly that the
+    /// debt needs no slot of the queue a refusal just filled, and
+    /// [`a_refused_load_leaves_its_departure_owed_to_one_sweep`] reads that
+    /// directly rather than through this table.
     ///
     /// What the count cannot carry is named here rather than built around. No
     /// order below needs a second record, and the one Ferroan order the pin has
@@ -18416,41 +18693,28 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 speaks: 0,
             },
             OrderRow {
-                name: "one end the queue refused and the sweep owed to it",
-                orders: &[Order::Start, Order::RefusedEnd, Order::Sweep],
+                name: "one end the queue refused and the pass that answers it",
+                orders: &[Order::Start, Order::RefusedEnd, Order::Unload],
                 wanted: &[(0, 0), (1, 1), (0, 0)],
                 held: false,
                 speaks: 0,
             },
             OrderRow {
-                name: "two ends owed to one sweep",
+                name: "two ends owed to one pass",
                 orders: &[
                     Order::Start,
                     Order::RefusedEnd,
                     Order::RefusedEnd,
-                    Order::Sweep,
+                    Order::Unload,
                 ],
                 wanted: &[(0, 0), (1, 1), (2, 2), (0, 0)],
                 held: false,
                 speaks: 0,
             },
             OrderRow {
-                name: "a queued end beside an owed sweep",
-                orders: &[Order::Start, Order::RefusedEnd, Order::End, Order::Sweep],
-                wanted: &[(0, 0), (1, 1), (2, 1), (0, 0)],
-                held: false,
-                speaks: 0,
-            },
-            OrderRow {
-                name: "two departures and the one unload between them",
-                orders: &[
-                    Order::Start,
-                    Order::End,
-                    Order::RefusedEnd,
-                    Order::Unload,
-                    Order::Sweep,
-                ],
-                wanted: &[(0, 0), (1, 0), (1, 1), (1, 1), (0, 0)],
+                name: "two departures, one queued batch and the debt beside it",
+                orders: &[Order::Start, Order::End, Order::RefusedEnd, Order::Unload],
+                wanted: &[(0, 0), (1, 0), (2, 1), (0, 0)],
                 held: false,
                 speaks: 0,
             },
@@ -18469,27 +18733,20 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 speaks: 0,
             },
             OrderRow {
-                name: "a failing start behind an owed end",
+                name: "two passes and the second reading nothing owed",
                 orders: &[
                     Order::Start,
                     Order::RefusedEnd,
-                    Order::FailingStart,
-                    Order::Sweep,
+                    Order::Unload,
+                    Order::Unload,
                 ],
-                wanted: &[(0, 0), (1, 1), (1, 1), (0, 0)],
-                held: false,
-                speaks: 0,
-            },
-            OrderRow {
-                name: "two sweeps and the second reading nothing owed",
-                orders: &[Order::Start, Order::RefusedEnd, Order::Sweep, Order::Sweep],
                 wanted: &[(0, 0), (1, 1), (0, 0), (0, 0)],
                 held: false,
                 speaks: 0,
             },
             OrderRow {
                 name: "an end of an item the thread never held",
-                orders: &[Order::End, Order::Sweep],
+                orders: &[Order::End, Order::Unload],
                 wanted: &[(0, 0), (0, 0)],
                 held: false,
                 speaks: 0,
