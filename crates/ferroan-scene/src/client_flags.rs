@@ -233,13 +233,15 @@ pub struct TargetPart {
 /// `the_gate_target_shares_the_snapshot_a_viewer_opened` holds it. A copy taken
 /// *inside* the body is past that channel: the body is handed the store's borrows
 /// either way, so reading the addresses delivered to it witnesses the hand-off and
-/// nothing downstream of it — not even a copy taken on the argument to
-/// [`TargetPart::from`] itself, which is one expression before the four words are
-/// read and leaves the name pointing at the store's part. What holds that copy is
-/// the row rather than the address: a clone of a part carries its `items` with it,
-/// and `crate::objects::item_copies` counts every copy of one under `cfg(test)`,
-/// which `a_refused_contents_request_copies_no_inventory_row` reads across a
-/// request the contents door's gate refuses.
+/// nothing downstream of it — not even a copy taken in the argument expression to
+/// [`TargetPart::from`] itself: a witness set on that expression records the
+/// allocation the copy is made *from*, one expression before the four words are
+/// read, so it still points at the store's part while the conversion reads the
+/// copy. What holds that copy is the row rather than the address: a clone of a part
+/// carries its `items` with it, and `crate::objects::item_copies` counts every copy
+/// of one under `cfg(test)`; the case that reads the count is
+/// `a_refused_contents_request_copies_no_inventory_row`, across a request the
+/// contents door's gate refuses.
 ///
 /// [`crate::object_permissions::ActionTarget`] naming this type instead of
 /// [`ObjectPart`] stays the witness the compiler already holds.
