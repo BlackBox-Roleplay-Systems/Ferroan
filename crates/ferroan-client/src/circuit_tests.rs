@@ -16868,12 +16868,27 @@ async fn a_removal_packet_naming_another_agent_posts_nothing() {
 /// viewer cannot tell the difference. Ferroan's worker then spends both requests
 /// anyway, one per event the packet raises and not one per id: the 284 decoder
 /// sets `folder_event` and `item_event` unconditionally (`circuit.rs`
-/// 4853-4867), so an idless packet still buys `DELETEFOLDERS` and `DELETEITEMS`,
-/// each carrying no list term and each answered `false` by the service, and the
-/// job carries on to the items. `fixtures/give/cases.json`'s `remove-no-ids`
-/// case records exactly that pair, and
-/// `a_removal_with_no_ids_spends_the_requests_its_events_raise` in
-/// `crates/ferroan-region/src/inventory_ops_drive.rs` asserts it.
+/// 5018-5056, the two literals at 5052-5053), so an idless packet still buys
+/// `DELETEFOLDERS` and `DELETEITEMS`, each carrying no list term and each
+/// answered `false` by the service, and the job carries on to the items.
+/// `fixtures/give/cases.json`'s `remove-no-ids` case records exactly that pair,
+/// and `a_removal_with_no_ids_spends_the_requests_its_events_raise` in
+/// `crates/ferroan-region/src/inventory_ops_drive.rs` asserts the worker's half.
+///
+/// This one asserts the two bits and not only the two empty lists, because an
+/// idless 284 is the one removal packet whose id count and whose list lengths
+/// disagree, and it is therefore the only packet that can tell the two readings
+/// apart. With the bits read off the lists instead — each literal becoming an
+/// `is_empty` call on the packet's own block list — every other removal test
+/// still passes, for one of the two reasons. The two that do reach the decoder
+/// carry non-empty lists, so both bits stay true under the mutation as well:
+/// the three-packet test above, and
+/// `a_packet_284_over_a_real_circuit_is_spent_by_a_running_inventory_worker`
+/// in `main.rs`. The frame's, `scene_call`'s and the worker's build their own
+/// `RemoveItems` or `RemoveJob` with the bits set in the test and never reach
+/// the decoder at all. So the pair of literals at `circuit.rs` 5052-5053 is the
+/// whole of what stands between the pin spending both requests and Ferroan
+/// spending neither, and this test is what reddens when it moves.
 #[tokio::test]
 async fn a_removal_packet_with_no_blocks_still_posts() {
     let expect = identity(Uuid::from_u128(1));
@@ -16900,6 +16915,12 @@ async fn a_removal_packet_with_no_blocks_still_posts() {
     let posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(posts.len(), 1, "an empty packet still posts one removal");
     assert!(posts[0].folders.is_empty() && posts[0].items.is_empty());
+    assert!(
+        posts[0].folder_event && posts[0].item_event,
+        "both of 10584's and 10589's events, with neither list to raise them \
+         from: `remove-no-ids` in `fixtures/give/cases.json` records the pin \
+         spending both over two empty lists"
+    );
 }
 
 /// Packet 271 (`ChangeInventoryItemFlags`, Unencoded) posts nothing, and the

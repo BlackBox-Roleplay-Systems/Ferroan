@@ -2179,4 +2179,47 @@ mod tests {
             "one call is one job and not one per list"
         );
     }
+
+    /// Q855, the arm's half of the idless packet: a removal whose two lists are
+    /// empty still travels with both event bits set, because the bits are the
+    /// packet's id's and not the lengths of the lists it carried. The populated
+    /// case above asserts those two bits as well, but over three folders and two
+    /// items, so it stays green when the arm decides them by asking the lists —
+    /// an emptiness check on each — and that reading spends neither request
+    /// where the pin spends both: `fixtures/give/cases.json`'s `remove-no-ids`
+    /// runs both pinned scene methods over two empty lists and records
+    /// `calls: ["deleteFolders", "deleteItems"]`. The frame's own copy of the
+    /// two fields is `crates/ferroan-scene/src/frame.rs` 8577-8578, which this
+    /// arm reaches, so this is the test that reddens when either moves.
+    #[test]
+    fn an_idless_removal_travels_the_arm_with_both_events_still_set() {
+        let frame = ferroan_scene::TerrainFrame::start_without_map().expect("the frame");
+        let mut inbox = frame
+            .inventory_op_inbox()
+            .expect("the frame hands out its inventory inbox");
+        let remover = uuid::Uuid::from_u128(0x855_0003);
+        let _answer = super::scene_call(
+            &frame,
+            remover,
+            ferroan_client::SceneCall::InventoryRemove(ferroan_scene::inventory_ops::RemoveItems {
+                folders: vec![],
+                items: vec![],
+                folder_event: true,
+                item_event: true,
+            }),
+        );
+        let job = inbox.try_recv().expect("the arm queued the idless removal");
+        let ferroan_scene::inventory_ops::OpJob::Remove(job) = job else {
+            panic!("an idless removal still queues a removal job");
+        };
+        assert_eq!(job.actor, remover, "the circuit's authenticated agent");
+        assert!(
+            job.folders.is_empty() && job.items.is_empty(),
+            "and both lists empty, the frame not filtering them"
+        );
+        assert!(
+            job.folder_event && job.item_event,
+            "both events still travel with no list to raise them from"
+        );
+    }
 }
