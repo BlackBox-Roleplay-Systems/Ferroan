@@ -353,3 +353,98 @@ async fn is_member(groups: &GroupsClient, agent: Uuid, group: Uuid) -> Result<bo
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Q762: the (366) arm hands this bridge the connector, the circuit's agent
+    /// and the packet's group, in that order, and the bridge hands the connector
+    /// the agent and the group in the order its signature names.
+    ///
+    /// A source-structure witness for the reason `startup.rs`'s
+    /// `stage_caps_builds_and_composes_the_group_member_data_cap` is, and no
+    /// stronger one is reachable here: the registered branch of this bridge needs
+    /// a groups connector answering over HTTP, the stub that stands in for one
+    /// lives in the library crate's own test module (`group_member_data.rs`) and
+    /// is not compiled into this target, and the region's real store needs the
+    /// sqlite enrolment the binary's own tests build. Both files are read with
+    /// their whitespace removed, so a reflow of a call cannot move a needle. What
+    /// the four needles between them pin is the one thing a byte comparison
+    /// cannot see and a deleted argument takes with it: which id goes to which
+    /// parameter. A bridge that asked for the members of the group named by the
+    /// agent's id, or that passed the packet's group as the requester, would
+    /// answer a full list for the wrong group and no test would redden.
+    #[test]
+    fn the_members_arm_passes_the_groups_id_and_the_bridges_narrows_every_row() {
+        let dispatch: String = include_str!("circuit_dispatch.rs")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let bridge: String = include_str!("group_bridge.rs")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+
+        assert!(
+            dispatch.contains(
+                "ifletSceneCall::GroupMembers(group)=call\
+                 {returngroup_members(groups.clone(),agent,group);}"
+            ),
+            "the (366) arm must post the packet's own group as the bridge's third \
+             argument, beside the connector and the circuit's agent, or the region \
+             answers the member list of another group"
+        );
+        assert!(
+            bridge.contains(
+                "pub(super)fngroup_members(groups:GroupsClient,agent:Uuid,group:Uuid)->SceneAnswer{"
+            ),
+            "the bridge's parameters are the connector, the requester and the group \
+             in that order, which is the order the arm above passes them"
+        );
+        assert!(
+            bridge.contains("groups.group_members(agent,group).await"),
+            "the bridge must ask the connector for the group the arm named, on \
+             behalf of the agent the circuit holds (`GroupsModule.GroupMembersRequest` \
+             834)"
+        );
+        assert!(
+            bridge.contains(
+                "Ok(SceneReply::GroupMembers(rows.into_iter().map(|row|SceneGroupMember{\
+                 agent_id:member_agent_id(&row.agent_id),contribution:row.contribution,\
+                 online_status:row.online_status,agent_powers:row.agent_powers,\
+                 title:row.title,is_owner:row.is_owner,}).collect(),))"
+            ),
+            "every one of the six fields `LLClientView.HandleGroupMembersRequest` \
+             copies into a MemberData block (11975-11980) must ride, and the \
+             principal must be narrowed by `member_agent_id` as both connectors \
+             narrow it (`ForeignImporter.ConvertGroupMembersData` 52)"
+        );
+    }
+
+    /// A region with no groups connector answers the (366) with no group and no
+    /// packet, as `HandleGroupMembersRequest`'s null-module return
+    /// (`LLClientView.cs` 11943-11944) does. The behavioural half of the needles
+    /// above, and the one part of this bridge a test can run without a connector:
+    /// [`GroupsClient::default`] registers none, and the guard answers `Missing`
+    /// rather than the empty list an unopened client's own `group_members` would
+    /// hand back, so the viewer sends no (367) at all (11952).
+    #[tokio::test]
+    async fn a_region_with_no_connector_answers_missing_for_the_members_request() {
+        let answer = group_members(GroupsClient::default(), requesting(), asked());
+        assert!(!answer.refused(), "the frame took the post");
+        let reply = answer.reply().await;
+        assert!(
+            matches!(reply, Ok(SceneReply::Missing)),
+            "an unregistered connector answers no group and not an empty list: {reply:?}"
+        );
+    }
+
+    fn requesting() -> Uuid {
+        Uuid::from_u128(0x762)
+    }
+
+    fn asked() -> Uuid {
+        Uuid::from_u128(0x366)
+    }
+}

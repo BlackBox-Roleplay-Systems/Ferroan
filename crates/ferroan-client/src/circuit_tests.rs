@@ -7965,17 +7965,18 @@ async fn the_parcel_freeze_and_eject_target_is_the_packets_own_id() {
 const DISTINCT_GROUP: Uuid = Uuid::from_u128(0x4444_4444_4444_4444_4444_4444_4444_4444);
 const DISTINCT_REQUEST: Uuid = Uuid::from_u128(0x5555_5555_5555_5555_5555_5555_5555_5555);
 
-/// The four UUID cells of a group finance or vote body, read by hand at the
-/// offsets the template's block order gives. `AgentData`'s AgentID and
-/// SessionID sit at 0 and 16 for all five. The third cell is the
-/// (353)/(355)/(357) `AgentData` GroupID or the (359)/(361) `GroupData`
-/// GroupID at 32: the two vote packets' `AgentData` stops at SessionID and
+/// The four UUID cells of a group request body, read by hand at the offsets
+/// the template's block order gives. `AgentData`'s AgentID and SessionID sit
+/// at 0 and 16 for all six. The third cell is the (353)/(355)/(357)
+/// `AgentData` GroupID or the (359)/(361)/(366) `GroupData` GroupID at 32:
+/// the two vote packets' and the (366)'s `AgentData` stops at SessionID and
 /// carries the group in its own `GroupData` block. The fourth is the
-/// (353)/(355)/(357) `MoneyData` RequestID or the (359)/(361)
-/// `TransactionData` TransactionID at 48 (`message_template.msg` 7744-7756,
-/// 7881-7895 and 7931-7945). `body_len` is the template's own: 72 for the
-/// three `MoneyData` requests, 64 for the two `TransactionData` ones.
-fn finance_body_uuids(body: &[u8], body_len: usize) -> [Uuid; 4] {
+/// (353)/(355)/(357) `MoneyData` RequestID, the (359)/(361) `TransactionData`
+/// TransactionID or the (366) `GroupData` RequestID at 48
+/// (`message_template.msg` 7744-7756, 7881-7895, 7931-7945 and 8029-8045).
+/// `body_len` is the template's own: 72 for the three `MoneyData` requests,
+/// 64 for the two `TransactionData` ones and for the (366).
+fn four_cell_body_uuids(body: &[u8], body_len: usize) -> [Uuid; 4] {
     assert_eq!(body.len(), body_len, "the body is the template's own");
     let mut ids = [DISTINCT_AGENT; 4];
     for (slot, offset) in ids.iter_mut().zip([0usize, 16, 32, 48]) {
@@ -8006,7 +8007,7 @@ async fn posts_for_finance(name: &str, number: u16, body_len: usize) -> Arc<Mute
         valid_packet_ids(&packet, &fill_expect()),
         "{name}'s ids match the circuit's"
     );
-    for (cell, id) in finance_body_uuids(&packet.body, body_len)
+    for (cell, id) in four_cell_body_uuids(&packet.body, body_len)
         .into_iter()
         .enumerate()
     {
@@ -8121,7 +8122,7 @@ async fn the_five_group_finance_and_vote_datagrams_post() {
 /// calls went to, with the four UUID cells read by hand before the circuit
 /// sees it: the agent, the session, the group and the request or transaction,
 /// all four different.
-async fn posts_for_distinct_finance<M: Msg>(
+async fn posts_for_distinct_group_request<M: Msg>(
     message: &M,
     expect: &CircuitExpect,
     body_len: usize,
@@ -8132,7 +8133,7 @@ async fn posts_for_distinct_finance<M: Msg>(
         valid_packet_ids(&packet, expect),
         "the packet's agent and session are the circuit's"
     );
-    let ids = finance_body_uuids(&packet.body, body_len);
+    let ids = four_cell_body_uuids(&packet.body, body_len);
     assert_eq!(
         ids[0], expect.agent_id,
         "the AgentID cell is the circuit's own agent"
@@ -8181,7 +8182,7 @@ async fn the_finance_posts_take_each_id_from_its_own_cell() {
     summary.money_data.request_id = request;
     summary.money_data.interval_days = 7;
     summary.money_data.current_interval = 1;
-    let seen = posts_for_distinct_finance(&summary, &expect, 72).await;
+    let seen = posts_for_distinct_group_request(&summary, &expect, 72).await;
     {
         let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
         assert_eq!(calls.len(), 1, "the summary packet posts once");
@@ -8201,7 +8202,7 @@ async fn the_finance_posts_take_each_id_from_its_own_cell() {
     details.money_data.request_id = request;
     details.money_data.interval_days = 7;
     details.money_data.current_interval = 1;
-    let seen = posts_for_distinct_finance(&details, &expect, 72).await;
+    let seen = posts_for_distinct_group_request(&details, &expect, 72).await;
     {
         let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
         assert_eq!(calls.len(), 1, "the details packet posts once");
@@ -8230,7 +8231,7 @@ async fn the_finance_posts_take_each_id_from_its_own_cell() {
     transactions.money_data.request_id = request;
     transactions.money_data.interval_days = 7;
     transactions.money_data.current_interval = 1;
-    let seen = posts_for_distinct_finance(&transactions, &expect, 72).await;
+    let seen = posts_for_distinct_group_request(&transactions, &expect, 72).await;
     {
         let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
         assert_eq!(calls.len(), 1, "the transactions packet posts once");
@@ -8257,7 +8258,7 @@ async fn the_finance_posts_take_each_id_from_its_own_cell() {
     proposals.agent_data.session_id = DISTINCT_SESSION;
     proposals.group_data.group_id = group;
     proposals.transaction_data.transaction_id = request;
-    let seen = posts_for_distinct_finance(&proposals, &expect, 64).await;
+    let seen = posts_for_distinct_group_request(&proposals, &expect, 64).await;
     {
         let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
         assert_eq!(calls.len(), 1, "the proposals packet posts once");
@@ -8284,7 +8285,7 @@ async fn the_finance_posts_take_each_id_from_its_own_cell() {
     history.agent_data.session_id = DISTINCT_SESSION;
     history.group_data.group_id = group;
     history.transaction_data.transaction_id = request;
-    let seen = posts_for_distinct_finance(&history, &expect, 64).await;
+    let seen = posts_for_distinct_group_request(&history, &expect, 64).await;
     {
         let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
         assert_eq!(calls.len(), 1, "the vote history packet posts once");
@@ -8305,6 +8306,185 @@ async fn the_finance_posts_take_each_id_from_its_own_cell() {
             other => panic!("expected a group vote history post, got {other:?}"),
         }
     }
+}
+
+/// A (366) through the circuit's own door and on to the channel the serve loop
+/// reads, with twenty-seven members behind it. The group, the request id and
+/// the rows are the three things a recorded datagram cannot tell apart, because
+/// every UUID cell of a recorded (366) holds one fill; `HandleGroupMembersRequest`
+/// (`LLClientView.cs` 11941-11985) reads `GroupData.GroupID` at 11965 and
+/// `GroupData.RequestID` at 11966 and tests no permission of any kind, so the
+/// group is the packet's third cell and nothing else, and the request id is read
+/// once and rides the answer back on `GroupRequest::Members`. The twenty-seven
+/// rows are what 11954-11956 cuts into a block of 25 and a block of 2.
+///
+/// The bytes of those two packets are the recording's own, witnessed by
+/// `every_recorded_packet_case_leaves_as_the_pins_datagram`; what is witnessed
+/// here is the join between the two halves — that one datagram's cells reach the
+/// answer the serve loop hands to `send_group_members`, and the number of
+/// packets that answer cuts into. `state.group_requests` is created here the way
+/// the serve loop creates it (`circuit.rs` 10144-10152) and is absent from
+/// [`recording_state`], whose circuits therefore stop at the post and post
+/// nothing at all for this arm.
+#[tokio::test(start_paused = true)]
+async fn a_group_members_request_reaches_the_bridge_with_its_own_group_and_rows() {
+    use ferroan_protocol::msgs::{GroupMembersReply, GroupMembersRequest};
+
+    let expect = distinct_expect();
+    let group = DISTINCT_GROUP;
+    let request_id = DISTINCT_REQUEST;
+
+    let mut request = GroupMembersRequest::default();
+    request.agent_data.agent_id = DISTINCT_AGENT;
+    request.agent_data.session_id = DISTINCT_SESSION;
+    request.group_data.group_id = group;
+    request.group_data.request_id = request_id;
+    let bytes = wire(&request, 2, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(
+        valid_packet_ids(&packet, &expect),
+        "the packet's agent and session are the circuit's"
+    );
+    let ids = four_cell_body_uuids(&packet.body, 64);
+    assert_eq!(
+        ids[0], expect.agent_id,
+        "the AgentID cell is the circuit's own agent"
+    );
+    assert_eq!(
+        ids[1], expect.session_id,
+        "the SessionID cell is the circuit's own session"
+    );
+    assert_eq!(ids[2], group, "the third cell is the GroupData GroupID");
+    assert_eq!(
+        ids[3], request_id,
+        "the fourth cell is the GroupData RequestID"
+    );
+    assert!(
+        ids.windows(2).all(|pair| pair[0] != pair[1])
+            && ids[0] != ids[2]
+            && ids[1] != ids[3]
+            && ids[0] != ids[3],
+        "the four UUID cells differ"
+    );
+
+    let members: Vec<SceneGroupMember> = (0..27_u32)
+        .map(|index| SceneGroupMember {
+            agent_id: Uuid::from_u128(0x100 + u128::from(index)),
+            contribution: index as i32,
+            online_status: "Online".to_string(),
+            agent_powers: 33554440,
+            title: if index == 26 { "Owner" } else { "Member" }.to_string(),
+            is_owner: index == 26,
+        })
+        .collect();
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let rows = Arc::new(members.clone());
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        let SceneCall::GroupMembers(posted) = call else {
+            panic!("expected a group members post, got {call:?}")
+        };
+        assert_eq!(posted, group, "the post is the packet's own group");
+        let result: crate::circuit::SceneResult = Ok(SceneReply::GroupMembers((*rows).clone()));
+        result.into()
+    }));
+    let (tx, mut rx) = mpsc::channel(MAX_GROUP_REQUESTS);
+    state.group_requests = Some(GroupRequests {
+        tx,
+        inflight: Arc::new(AtomicUsize::new(0)),
+    });
+
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+    // The bridge runs on a spawned task; its answer arrives on the channel the
+    // serve loop reads, as it does for the 386.
+    let answer = rx.recv().await.expect("the bridge answered");
+    let GroupRequest::Members {
+        group: answered_group,
+        request_id: echoed,
+        members: answered,
+    } = answer
+    else {
+        panic!("the bridge answered with another group request: {answer:?}");
+    };
+    assert_eq!(
+        answered_group, group,
+        "the answer carries the packet's group"
+    );
+    assert_eq!(
+        echoed, request_id,
+        "the answer carries the packet's request id, not its group"
+    );
+    assert_eq!(
+        answered, members,
+        "the answer carries the rows the scene gave"
+    );
+
+    state
+        .send_group_members(&expect, answered_group, echoed, answered)
+        .unwrap();
+    assert_eq!(
+        state.pending_task.len(),
+        2,
+        "twenty-seven members leave as a block of 25 and a block of 2 (11954-11956)"
+    );
+    state.advance_throttle(Duration::from_secs(600));
+    release_throttled(&mut state, &io).await;
+    let replies: Vec<GroupMembersReply> = io
+        .sent
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .iter()
+        .map(|bytes| parse_packet(bytes).unwrap())
+        .filter(|packet| packet.id == GroupMembersReply::ID)
+        .map(|packet| packet.decode::<GroupMembersReply>().unwrap())
+        .collect();
+    assert_eq!(
+        replies.len(),
+        2,
+        "the two blocks went out as two 367s and nothing else joined them"
+    );
+    for (index, reply) in replies.iter().enumerate() {
+        assert_eq!(reply.agent_data.agent_id, expect.agent_id, "block {index}");
+        assert_eq!(
+            reply.group_data.group_id, group,
+            "block {index} echoes the group"
+        );
+        assert_eq!(
+            reply.group_data.request_id, request_id,
+            "block {index} echoes the request id"
+        );
+        assert_eq!(
+            reply.group_data.member_count, 27,
+            "block {index}: the count is the whole list, not the block"
+        );
+        let want = if index == 0 { 25 } else { 2 };
+        assert_eq!(
+            reply.member_data.len(),
+            want,
+            "block {index} holds its own cut"
+        );
+    }
+    assert_eq!(
+        replies[0].member_data[0].agent_id,
+        Uuid::from_u128(0x100),
+        "the first block starts at the first member"
+    );
+    assert_eq!(
+        replies[1].member_data[1].agent_id,
+        Uuid::from_u128(0x11a),
+        "the second block ends at the twenty-seventh member"
+    );
+    assert!(
+        replies[1].member_data[1].is_owner,
+        "the last row is the owner's"
+    );
+    assert_eq!(
+        replies[1].member_data[1].title, b"Owner\0",
+        "the title is the row's own, through `Util.StringToBytes256`"
+    );
+    assert_eq!(replies[0].member_data[0].online_status, b"Online\0");
 }
 
 /// A foreign session drops the (355) at the generic id check before any arm,
