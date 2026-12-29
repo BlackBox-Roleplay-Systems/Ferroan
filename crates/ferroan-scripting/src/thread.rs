@@ -684,10 +684,15 @@ const LANE_WAKE_SLOT: usize = 1;
 /// `script.command-queue` slot and is never refused on one, so the channel
 /// carries one more place than the published bound and the bound itself stays
 /// what `reserve` admits. The debt is coalesced by its own flag
-/// (`SharedRuntime::owe_retirement_sweep`), so at most one wake stands at a time
-/// and that extra place is enough. It is a second place and not a share of the
-/// lane's because the two debts are raised independently and either can be the
-/// one standing when the other is posted.
+/// (`SharedRuntime::owe_retirement_sweep`) to one rouse per false-to-true
+/// transition, which is what keeps a producer from flooding the channel with
+/// wakes, and that extra place carries the coalesced case. The coalescing bounds
+/// the rate and **not the number standing**: a pass clears the flag at its top,
+/// so a raise that lands while an earlier wake is still queued sends a second,
+/// and the residue is a refusal and not a lost end — the argument is on the
+/// `retire_wake` field in `runtime.rs`. It is a second place and not a share of
+/// the lane's because the two debts are raised independently and either can be
+/// the one standing when the other is posted.
 const RETIRE_WAKE_SLOT: usize = 1;
 
 /// Why a script was parked.

@@ -506,9 +506,22 @@ pub struct SharedRuntime {
     /// the setter rouses it the way the service lane rouses its loop
     /// (`LaneCore::rouse`, for the pin's `m_WorkArrived` at
     /// `PhloxExecutionScheduler.cs` 1116 at Pin10 `7dbaf74dd6`): best effort,
-    /// and coalesced by the flag itself, so at most one wake stands at a time
-    /// and a refused one is picked up on the next pass whatever brought it.
-    /// The wake is `Command::RetireWake`, which reserves no
+    /// and coalesced by the flag itself to **one rouse per false-to-true
+    /// transition**. That is what keeps a producer from flooding the channel the
+    /// way the uncoalesced sweep before this one did, and
+    /// `a_deadline_sweep_does_not_crowd_out_a_reserved_command` in `thread.rs`
+    /// goes red on the flood.
+    ///
+    /// The coalescing bounds the rate and **not the number standing**.
+    /// [`Self::take_retirement_sweep`] clears the flag at the top of every pass,
+    /// so a raise that lands while an earlier wake is still queued finds the
+    /// flag false and sends a second, and two wakes can be buffered. The
+    /// residue is a refusal and not a lost end. A wake is refused only on a full
+    /// channel, a full channel means the worker is inside a command and not
+    /// blocked, and the next pass reads the flag whatever brought it; and a
+    /// reserved command that finds the channel one place short takes the
+    /// `ScheduleError::Backlog` every refused post takes, which its caller
+    /// answers. The wake is `Command::RetireWake`, which reserves no
     /// `script.command-queue` slot and is never refused on one.
     retire_wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -1207,8 +1220,12 @@ impl SharedRuntime {
     /// command's own completion brings — reads the flag anyway.
     pub fn owe_retirement_sweep(&self) {
         if !self.retire_owed.swap(true, Ordering::AcqRel) {
-            // The flag went from false to true, so no wake stands for this debt
-            // and one is owed. The guard ends with the statement below and not
+            // The flag went from false to true, so this debt owes a wake of its
+            // own and none has been sent for it. One rouse per transition is the
+            // whole of the coalescing: a wake an earlier cycle left queued is
+            // still queued beside it, and the number standing is bounded by
+            // nothing — the field's note says why that residue is a refusal and
+            // not a lost end. The guard ends with the statement below and not
             // with the call: the wake posts a command and takes no cell of this
             // one, so holding the guard across it would only widen the window
             // the frame thread keeps a lock the worker reads.
