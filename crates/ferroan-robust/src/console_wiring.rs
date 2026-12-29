@@ -66,12 +66,26 @@ pub fn register_grid_console_commands(
 /// `link-region` that follows; a console per command would give each its own.
 /// Each registration carries the table's words and help fragment, and the
 /// closure runs on a blocking thread, so it drives the command's future on the
-/// runtime handle captured here and the handler's `Output` lines join into the
-/// one entry the console shows.
+/// runtime handle captured here.
 ///
-/// The commands are the server's console only: nothing here is reachable over
-/// HTTP or through the remote admin, which carries no route to a console
-/// command.
+/// The four register on the **records** form, so each answer the pin's handler
+/// writes with one `Output` call becomes one scrollback entry with its own number
+/// (`RemoteConsole.cs` 223–250) and a record's own newlines stay inside it:
+/// `HandleShow` (516–545) writes a three-line header and one line per region, and
+/// joining those into one entry would lose the boundary the pin's line numbers
+/// carry (Q37a2b's finding 3).
+///
+/// The four live in the pin's one command table and are reached the pin reaches
+/// them: an authenticated remote console session, and nowhere else. The manager's
+/// ruling of 29 December 2026 withdrew this file's earlier sentence that they were
+/// "the server's console only" — `RemoteConsole.cs` 317 resolves every registered
+/// command for a session that logged in with `ConsoleUser` and `ConsolePass`
+/// (399–405), and `HypergridLinker.cs` 118–129 registers these four like any
+/// other, so the authenticated remote session is the pin's own surface and not a
+/// departure. What still holds is the other half: no HTTP route of this server's
+/// and no remote-admin route reaches a console command, and a session that has not
+/// logged in cannot dispatch one — `tests/console_hypergrid_registration.rs`
+/// witnesses both.
 pub fn register_hypergrid_console_commands(
     guard: &ferroan_log::Guard,
     service: Arc<GridService<dyn RegionStore, SystemClock>>,
@@ -88,8 +102,8 @@ pub fn register_hypergrid_console_commands(
         let command = entry.command;
         let console = Arc::clone(&console);
         let handle = handle.clone();
-        guard.register_console_command(entry.words, entry.help_xml, move |args| {
-            handle.block_on(console.run(command, args)).join("\n")
+        guard.register_console_records_command(entry.words, entry.help_xml, move |args| {
+            handle.block_on(console.run(command, args))
         });
     }
 }
