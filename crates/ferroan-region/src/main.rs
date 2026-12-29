@@ -4643,6 +4643,121 @@ mod tests {
         );
     }
 
+    /// The release the bound depends on when the frame **refused the post** - the
+    /// `Err` arm of `estate_experience_delta`, which the test above never reaches
+    /// because it keeps its frame alive - and with it the answer to the question
+    /// Q720's review round raised from the other end: what becomes of the bound
+    /// when the install at `circuit_dispatch.rs` 267 fails, which is the one way a
+    /// region ends up posting deltas to a frame that holds no door.
+    ///
+    /// The install cannot fail while the frame is still serving. `set_experience_door`
+    /// posts through [`TerrainFrame::request`], which fails only once the run loop
+    /// has returned and dropped its receiver (`frame.rs` 12148–12150), and the
+    /// deltas post through that same channel - so once the install failed, the post
+    /// fails too, and the place is given back at the call site instead of by the
+    /// frame's arm. This test walks exactly that state: the frame stopped, the
+    /// install refused with [`TerrainError::Stopped`], and then twenty deltas
+    /// posted - four past the bound of sixteen - each one answered `Applied`, none
+    /// reported under `estate.experience-inflight`, and the count back at zero
+    /// after every one of them.
+    ///
+    /// The test is not vacuous on the path it names: drop the `door.settle()` from
+    /// that arm and it reddens on its **first** delta, because the count then
+    /// climbs toward sixteen and the `in_flight` read below reads one. The delta
+    /// the gate routes is the sibling test's own - `experience_key_add` over
+    /// `EXPERIENCE_CIRCUIT`, which that test shows reaching `admit` - so a gate
+    /// that dropped this delta here could not hide a missing settle either.
+    ///
+    /// The expectation is Ferroan's and not the pin's, for the reason the bound
+    /// itself gives (`main.rs` 2201–2206): the pin's `BlockingCollection`
+    /// (`EstateManagementModule.cs` 1279 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) grows without limit, so it has
+    /// no refusal to witness. What the pin does fix is that a worker which is gone
+    /// takes no request at all, and nothing queues behind the refusal - the clause
+    /// a count at zero asserts here and a refusal count alone could not.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stopped_frame_gives_back_every_place_the_ingress_bound_took() {
+        let owner = Uuid::from_u128(0x721);
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame starts"));
+        let config = experience_config(owner);
+        let caps = CapsRegistry::new("http://127.0.0.1:9").expect("the registry builds");
+        let (sender, _receiver) = mpsc::channel(1);
+        let simulation = SimulationState::new(&config, caps, sender);
+        let door = ferroan_region::estate_experience_door::ExperienceDoor::new(
+            StaffGate::from_config(&config),
+            simulation,
+        );
+        let staff = StaffGate::from_config(&config);
+        let max = ferroan_region::estate_experience_door::MAX_ESTATE_EXPERIENCE_INFLIGHT;
+
+        // Stop the frame, then wait for its worker to be **gone** rather than
+        // draining: a probe that still posts has a live receiver, and only a
+        // refused one says the loop returned and took it with it. The wait is a
+        // bound on tries and not a sleep, so a loaded host is not a failure.
+        frame.stop();
+        let mut gone = false;
+        for _ in 0..400 {
+            if frame.set_experience_door(None).is_err() {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(gone, "the frame's worker never left its run loop");
+
+        // The install's own failure - the arm `circuit_dispatch.rs` 275–279 warns
+        // on - asked with the door it would have installed, and refused with the
+        // one error that channel produces.
+        let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        assert!(
+            matches!(
+                frame.set_experience_door(Some(installed)),
+                Err(ferroan_scene::TerrainError::Stopped)
+            ),
+            "a stopped frame refuses the install with Stopped, and with nothing else"
+        );
+
+        // Twenty deltas, four past the bound. Each takes a place, posts into a
+        // channel that refuses it, and gives the place back at the call site, so
+        // the count never approaches the bound and nothing is ever reported under
+        // it. The count is read inside the loop and not only at the end: a settle
+        // that ran once late would still leave the final read at zero.
+        let reported = {
+            let _serial = lock_diag_serial();
+            let before = limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop");
+            for attempt in 1..=(max + 4) {
+                let answer = estate_experience_delta(
+                    &frame,
+                    staff.clone(),
+                    owner,
+                    EXPERIENCE_CIRCUIT,
+                    experience_key_add(
+                        Uuid::from_u128(0x100 + attempt as u128),
+                        Uuid::from_u128(0x200 + attempt as u128),
+                    ),
+                    None,
+                    &door,
+                );
+                assert!(
+                    matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                    "delta {attempt} answers as applied, as the pin's dropped packet does"
+                );
+                assert_eq!(
+                    door.in_flight(),
+                    0,
+                    "delta {attempt} gave its place back at the call site"
+                );
+            }
+            limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop") - before
+        };
+        assert_eq!(
+            reported, 0,
+            "no delta was refused by the bound: the frame refused every post and \
+             every place came back, so the count never reached {max}"
+        );
+    }
+
     /// The real offline-IM service on a temporary copy of the fixture schema,
     /// as `hg_arrival.rs`'s own tests run it: the harness points the region's
     /// `[Messaging] OfflineMessageURL` at its address, so the arrival wiring's
