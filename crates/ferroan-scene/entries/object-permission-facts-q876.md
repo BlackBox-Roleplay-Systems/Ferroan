@@ -275,6 +275,31 @@ kill, and the three patched files' sha256 are read back before and after the las
 restore, so a failed revert is loud. Each mutation reddens exactly one case of
 the twenty-two, which is the property a mutation reddening three would not have.
 
+The review's delete regression is a behaviour and not a comment, so the entry
+carries it. FIX 3 moved the door's actor onto the viewer's live controller flag
+(`src/frame/scene_permission_facts.rs` 674), and the trash decision inside the
+same handler still read `Scene::is_god_mode` — the settings rule the region
+installs on the parcel map from `StaffGate::is_god_mode`, which folds
+`implicit_gods` and `automatic_gods` and does not move on a toggle
+(`ferroan-region`'s `staff.rs` 966–969). The pin reads one field at both of its
+delete sites, `PermissionsModule.cs` 1272 for the admission and
+`Scene.Inventory.cs` 2962 for the copy, so on a region with both mode keys off
+and `m_useTrashOnDelete` off an eligible viewer who enabled god mode was admitted
+as a god by the door and then had another owner's object removed with no
+inventory copy queued. `Scene::presence_is_god` is now the frame's one reader of
+that field and `derez_objects` binds it once per handler rather than per root,
+because nothing moves the flag inside the loop and a per-root read would let one
+delete answer the question twice within itself; `apply_god_mark`, which Q858's
+FIX 3 had already moved onto the same flag inline, names the same function, so
+the frame's two readers of the pin's one field name one source between them. Two
+production readers are left on `is_god_mode` and `is_god_mode`'s own doc names
+both: the object-owner walk (`src/frame/scene_object_owner.rs` 197, the pin's
+1214, which [Q858](../../../docs/found/Q858.md) leaves) and the return context
+(`PermissionsModule.cs` 1692), which asks the god flag beside the estate staff
+the context holds and belongs to Q657's family. The numbers this paragraph names
+are measured at the seventh hand-in's tip, and the note above about `5b880a1109`
+covers the first paragraph's numbers and not these.
+
 No viewer has run against this branch and the two-server compare stays pending,
 as [AGENTS.md](../../../AGENTS.md) §7 requires. What is left open is named in
 three places and not here: the friends' grants (Q862), the role change that
