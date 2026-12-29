@@ -555,8 +555,16 @@ impl Scene {
             // Keyed by agent **and** circuit, as the pin's dictionary is keyed by
             // the client object (1319): two circuits of one agent inside one
             // burst — two sessions, or a replayed admission that kept the
-            // session and replaced the circuit — are two entries and two
-            // replies, and neither answers the other's invoice.
+            // session and replaced the circuit — are two entries and not one,
+            // and neither answers the other's invoice. The flush asks each
+            // entry's own circuit again before it sends (1344–1345), so the
+            // retired circuit's entry is dropped there and the live one is
+            // answered alone: two clients at 1319, one reply on the wire that a
+            // viewer can still read.
+            // `a_replaced_circuit_of_one_agent_gets_its_own_reply_and_answers_alone`
+            // reads both halves off the viewer's feed, and a key that compared
+            // the session alone folds the two into one entry - which the flush
+            // then drops - and answers nobody.
             self.experience_batch.queue_reply(agent, circuit, invoice);
         }
         // Q720: the fan-out facts carry the administrator flag the gate computed

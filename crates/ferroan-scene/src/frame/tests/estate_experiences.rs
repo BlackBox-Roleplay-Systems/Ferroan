@@ -1307,9 +1307,9 @@ fn two_requests_in_one_burst_store_once_and_answer_once_with_the_later_invoice()
 }
 
 /// One distinct connection, for the reply bound's own flood: an entry is keyed by
-/// `(agent, session)` and the session is the circuit's and not the packet's, so
-/// bounding the list needs that many connections and not that many requests from
-/// one.
+/// the agent **and the circuit** the request arrived on - both halves of the pair,
+/// and neither of them parsed from the packet - so bounding the list needs that
+/// many connections and not that many requests from one.
 fn connection(index: usize) -> Uuid {
     Uuid::from_u128(0x4d00 + index as u128)
 }
@@ -2318,6 +2318,147 @@ fn a_circuit_replaced_under_the_same_session_before_the_flush_gets_no_reply() {
         "and neither is the raiser: the accepted edit is stored and raised for \
          the run that made it"
     );
+}
+
+/// **Two circuits of one agent are two clients, and the flush answers the live
+/// one alone** (Q720). The pin's `sendExperienceLists` is a
+/// `Dictionary<IClientAPI, UUID>` (1319) and its key is the **client object** the
+/// request arrived on (1271–1277), not the agent: an agent whose circuit was
+/// replaced inside one burst is two keys there, so both requests are recorded
+/// (1436, 1489) and the flush answers both (1344–1345), each on its own client's
+/// feed under its own invoice, through `SendEstateExperienceLists` 1305–1310
+/// which stamps that object's `AgentId` and `SessionId` (`LLClientView.cs`
+/// 6571–6572 at Pin10 `7dbaf74dd6`). One of the two clients is the retired
+/// circuit's and has no viewer to answer, so what the live viewer sees is **one**
+/// reply and not two: the live circuit's, under the invoice the live circuit sent.
+///
+/// A coalescing key that read the session alone never reaches the wire. It would
+/// fold the second request into the entry the first circuit asked for, and the
+/// flush would then drop that entry - the circuit seated in it is no longer
+/// current - and answer nothing, so the live viewer loses a reply it earned. The
+/// four asks below are the witness: the gate asked each request with the circuit
+/// it arrived on, and the flush asked each **entry** with the entry's own circuit,
+/// so four asks are two entries and not one.
+///
+/// The store is the other half of the pin's split and is asserted beside it.
+/// `changed` is keyed by **estate** (1318) and not by client, so the two circuits'
+/// edits are one admission (1338–1339) and ride ahead of the replies
+/// (1344–1345), and the one reply the live circuit gets carries both.
+#[test]
+fn a_replaced_circuit_of_one_agent_gets_its_own_reply_and_answers_alone() {
+    let door = Door::new(&[OWNER]);
+    let mut row = crate::estate_store::default_stored(120);
+    row.owner = OWNER;
+    row.managers = vec![MANAGER];
+    let mut inbox = door.inbox().expect("the frame owns one estate queue");
+    door.frame
+        .set_estate_base(Some(row.clone()))
+        .expect("the base posts")
+        .blocking_wait()
+        .expect("the base installs");
+    door.install(EstateInfo::from_stored(&row));
+    let spy = SpyDoor::new(true, None);
+    install_spy(&door.frame, &spy);
+
+    let first = Uuid::from_u128(0x79);
+    let second = Uuid::from_u128(0x7a);
+    let allowed = seeded_experience(3);
+
+    // The retired circuit's request: the gate passes on the circuit it arrived
+    // on, the branch commits, and the entry is keyed by that circuit.
+    let verdict = door.post(
+        OWNER,
+        &send(
+            Some(EstateExperienceListDelta {
+                invoice: first,
+                ..delta(true, false, ADDED)
+            }),
+            None,
+            None,
+        ),
+    );
+    assert!(verdict.key_add, "1419: the first branch committed");
+
+    // The replayed admission lands between the two requests, as the test above
+    // gives it: the session id kept and the generation moved, which is the only
+    // difference from a login that moved both halves.
+    assert_eq!(REPLAY_CIRCUIT.session, SESSION, "the session survived");
+    assert_ne!(REPLAY_CIRCUIT.generation, GENERATION, "the circuit did not");
+    spy.replace_circuit(REPLAY_CIRCUIT);
+
+    // The replacement's own request is a different client at 1319 and not the
+    // same agent asking twice, so it gets its own entry and overwrites nothing.
+    let verdict = door.post_on(
+        OWNER,
+        REPLAY_CIRCUIT,
+        &send(
+            None,
+            Some(EstateExperienceListDelta {
+                invoice: second,
+                ..delta(true, false, allowed)
+            }),
+            None,
+        ),
+    );
+    assert!(
+        verdict.allowed_add,
+        "1472: the second branch's loop ran, on the circuit the packet arrived on"
+    );
+
+    let queued = door.flushed(OWNER);
+    let (alerts, replies) = feed_parts(&queued);
+    assert!(alerts.is_empty(), "neither request alerted");
+    assert_eq!(
+        replies.len(),
+        1,
+        "two entries were queued and one was dropped: the retired circuit's"
+    );
+    assert_eq!(
+        replies[0].key,
+        run_bytes(&[ADDED]),
+        "the first circuit's edit"
+    );
+    assert_eq!(
+        replies[0].allowed,
+        run_bytes(&[allowed]),
+        "the second circuit's edit, read at send time (1305–1310)"
+    );
+    let packets: Vec<_> = queued
+        .iter()
+        .filter_map(|packet| match packet {
+            AvatarPacket::EstateExperienceList(packet) => Some(&**packet),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        packets[0].method_data.invoice, second,
+        "the invoice the live circuit sent (6573), and not the retired one's"
+    );
+    assert_eq!(packets[0].agent_data.agent_id, OWNER, "6571");
+    assert_eq!(
+        spy.asked_circuits(),
+        vec![CIRCUIT, REPLAY_CIRCUIT, CIRCUIT, REPLAY_CIRCUIT],
+        "the gate asked each request with the circuit it arrived on and the flush \
+         asked each entry with the entry's own circuit: four asks are two entries \
+         and not one, and the retired one answered no"
+    );
+
+    // 1318 keys `changed` by estate and not by client, so the two circuits' edits
+    // are one row and the raiser rides the flush (1341) ahead of the replies.
+    let job = inbox.try_recv().expect("one row for the one estate");
+    assert_eq!(job.row.estate_id, 120);
+    assert_eq!(
+        job.row.key_experiences,
+        vec![ADDED],
+        "the first circuit's edit, stored with the second's"
+    );
+    assert_eq!(
+        job.row.allowed_experiences,
+        vec![allowed],
+        "the second circuit's"
+    );
+    assert!(job.notify, "the raiser rides the flush (1341)");
+    assert!(inbox.try_recv().is_err(), "one estate stores once");
 }
 
 /// **The pin's dequeue gate, second question** (1376-1382): the requester who
