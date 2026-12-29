@@ -365,6 +365,14 @@ mod scene_state;
 // carries the `mod` line and the re-export beneath it.
 mod scene_ban_enforcement;
 pub use scene_ban_enforcement::BanLines;
+// Q511c (P4.G14.1c): the script door's own file, per the same busy-file rule.
+// `osLocalTeleportAgent` reaches `ScenePresence.LocalTeleport`
+// (`ScenePresence.cs` 1909-2000 at Pin10) and not the entity-transfer module
+// the six Q511 bodies ride, so the move, the land rule inside it and the spec
+// that carries its one packet all live here, and this file carries the `mod`
+// line, the `SCENE_LOCAL_TELEPORT_AGENT` import and the one dispatch arm below.
+// The rule itself is `scene_ban_enforcement.rs`'s and is not copied.
+mod scene_local_teleport;
 // Q458's own file, not a moved area: the ground textures and terrain edits
 // the P4.G7.6 row names, beside `scene_state` as the row's brief sets.
 mod scene_ground_textures_modify_land;
@@ -1706,12 +1714,16 @@ pub type ScriptEnginesWanted = Arc<dyn Fn(Uuid) -> bool + Send + Sync>;
 /// at 1993-1997 belong to `ScenePresence.LocalTeleport`, whose one caller in the
 /// pin is `Scene.RequestLocalTeleport` (`Scene.cs` 5365-5369), reached only from
 /// the two engines' `osLocalTeleportAgent` (`OSSL_Api.cs` 949,
-/// `LSLSystemAPI.cs` 13129) and not yet bound here. So every caller that exists
-/// today passes zero - which the clamp leaves zero and the gate writes as zero -
-/// and lands as before. A non-zero velocity arrives with the `osLocalTeleportAgent`
-/// binding, which is the parent row P4.G14.1's own line and follows all three of
-/// its parts; whether that binding shares this arm or takes one of its own is its
-/// decision. `docs/found/Q511b.md` records the pair.
+/// `LSLSystemAPI.cs` 13129). Q511c (P4.G14.1c) bound that name and took an arm
+/// of its own rather than this one, `src/frame/scene_local_teleport.rs`, because
+/// the two doors are not one door and the eight differences between them are
+/// recorded in that module's doc; the viewer's is the door that zeroes the
+/// velocity, so every caller of *this* arm still passes zero - which the clamp
+/// leaves zero and the gate writes as zero - and lands as before, while the
+/// non-zero velocity the pin's gate exists for arrives on the script's arm. The
+/// two doors share `finite_teleport_velocity`, so both report a non-finite
+/// component under one limit id and the route tells the two refusals apart.
+/// `docs/found/Q511b.md` records the pair and `docs/found/Q511c.md` the eight.
 #[derive(Clone, Copy, Debug)]
 pub struct LocalTeleport {
     pub position: [f32; 3],
@@ -10722,6 +10734,19 @@ impl TerrainFrame {
         self.push(Inbound::AlwaysRun { agent, always_run })
     }
 
+    /// The region's own crossing state for one avatar, raised when the hop
+    /// starts and cleared when it settles, and carried by neither event's
+    /// packet (Q511c). A missing avatar is left alone, as the always-run is.
+    /// One inbound slot, no answer.
+    ///
+    /// A movement update carries the same word. The circuit posts this behind
+    /// any update it is still holding, so the region's transition is the later
+    /// of the two and a viewer that stops moving leaves the flag neither stale
+    /// nor wrongly cleared.
+    pub fn set_in_transit(&self, agent: Uuid, transit: bool) -> Result<(), TerrainError> {
+        self.push(Inbound::InTransit { agent, transit })
+    }
+
     /// One forwarded `AgentSetAppearance` (`Client_OnSetAppearance`). A missing
     /// viewer is left alone, as C# logs and skips. One inbound slot, no answer.
     pub fn set_appearance(
@@ -14873,7 +14898,9 @@ fn answer(
             // either - the recording's `max-finite` row carries `3.4028235E+38`
             // back through the clamp unchanged - so bounding one here would
             // diverge from the reference rather than match it.
-            // `docs/found/Q511b.md` records the gap as open. The clamp keeps a
+            // `docs/found/Q511c.md` records the readout this now leaves: Q511b
+            // refused the value with no id, and Q511c gave the guard one name and
+            // both doors share it, the route telling them apart. The clamp keeps a
             // `NaN`, so the guard runs on the clamped value and not the request's.
             let clamped = clamp_teleport_velocity(
                 request.velocity,
@@ -14881,11 +14908,8 @@ fn answer(
                 request.size_x,
                 request.size_y,
             );
-            let velocity = if clamped.iter().all(|component| component.is_finite()) {
-                clamped
-            } else {
-                [0.0, 0.0, 0.0]
-            };
+            let velocity =
+                scene_local_teleport::finite_teleport_velocity(clamped, "teleport-local");
             let look_at = flatten_look(request.look_at);
             let mut flags = request.flags;
             if let Some(avatar) = scene.presences.get(&agent)
@@ -25101,6 +25125,12 @@ impl Scene {
             }
             SCENE_TELEPORT_OWNER_GRID => self.scene_os_teleport(call, OsTeleportForm::OwnerGrid),
             SCENE_TELEPORT_OWNER_POS => self.scene_os_teleport(call, OsTeleportForm::OwnerPos),
+            // Q511c's own handler, in its own module `scene_local_teleport`:
+            // the seventh name of the row, and the one whose destination is a
+            // presence move. It takes the map and the physics because
+            // `LocalTeleport`'s Z raise reads the ground and its momentum leg
+            // writes the Jolt character's carry.
+            SCENE_LOCAL_TELEPORT_AGENT => self.scene_local_teleport_agent(call, map, physics),
             SCENE_SET_PRIM_FLOAT_ON_WATER => self.scene_set_prim_float_on_water(call, physics),
             // The two `osMakeNotecard` forms share the pin's one gate name
             // and threat level — `OsslCheck(TlHigh, "osMakeNotecard")` at
@@ -36909,10 +36939,13 @@ impl Scene {
     /// The seventh name of the row, `osLocalTeleportAgent`, is not here. It
     /// ends at `World.RequestLocalTeleport` — `Scene.cs` 5365-5369, one line,
     /// `sp.LocalTeleport(position, vel, lookat, flags)` — which is a presence
-    /// move with no entity-transfer module behind it, and the three gaps in
-    /// front of it are the scene block's two vector slots against the
-    /// signature's three, the local request's missing velocity field and the
-    /// land-restriction refusal Ferroan has no counterpart of.
+    /// move with no entity-transfer module behind it. The three gaps Q511
+    /// recorded in front of it have all since closed and none of them here: the
+    /// scene block's two vector slots against the signature's three (#1069,
+    /// Q511a), the local request's missing velocity field (#1079, Q511b) and
+    /// the land-restriction refusal, which Q511c ports as
+    /// `Scene::test_land_restrictions` in `scene_ban_enforcement.rs` and
+    /// reaches from its own arm in `src/frame/scene_local_teleport.rs`.
     /// docs/found/Q511.md records the split.
     fn scene_os_teleport(&self, call: &SceneCall, form: OsTeleportForm) -> SceneAnswer {
         // The pin's answer for a null host, a null target and a refused gate:
@@ -41390,6 +41423,7 @@ mod tests {
     mod iw_notecard_remote_script_replay;
     mod iw_search_replay;
     mod keyframed_replay;
+    mod land_restriction_replay;
     // Q703's land console's own tests: `land clear` through the frame's door,
     // the two queues it offers and the rows a restart reads back. The name is
     // the row's and not a fixture's, as `parcel_join` (Q650) sets, and every
