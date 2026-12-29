@@ -290,7 +290,7 @@ const MAX_GROUP_REQUESTS: usize = 8;
 /// (169) gets no reply, which is the shape the pin's 5000-job drop has from the
 /// viewer at a far tighter figure. The bound is
 /// `client.avatar-properties`
-/// ([docs/limits/client.avatar-properties.md](../../../../docs/limits/client.avatar-properties.md)),
+/// ([docs/limits/client.avatar-properties.md](../../../docs/limits/client.avatar-properties.md)),
 /// and it counts a queue of its own and not [`MAX_GROUP_REQUESTS`] or
 /// [`MAX_PROFILE_REQUESTS`]: the pin's one engine carries all three, but each
 /// answers from a different place — the groups connector, the profile service and

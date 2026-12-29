@@ -39,14 +39,14 @@
 // `Utils.StringToBytes` for the (172)'s three texts (13430, 13432 and 13433)
 // and, in the arm, for the membership literal (1651), which reaches the packet
 // as a byte array (3389) and is cut by nothing. The one-argument overload caps
-// nothing and its whole shape is [TB298](../../../../docs/tranquillity-bugs/tb298-utils-stringtobytes-in-its.md),
+// nothing and its whole shape is [TB298](../../../docs/tranquillity-bugs/tb298-utils-stringtobytes-in-its.md),
 // captured at a second call site by
-// [TB354](../../../../docs/tranquillity-bugs/tb354-tb298s-shape-at-a-second-call-site.md)
+// [TB354](../../../docs/tranquillity-bugs/tb354-tb298s-shape-at-a-second-call-site.md)
 // and recorded at `fixtures/dialog-bytes/dialog-bytes.txt`; `Util.cs`'s two
 // methods above are thin wrappers over libopenmetaverse's and are not where that
 // rule is read. What is Ferroan's own — the four-per-circuit cap, the spawn and
 // the channel — is in [`MAX_AVATAR_PROPERTIES`]'s doc and in
-// [docs/limits/client.avatar-properties.md](../../../../docs/limits/client.avatar-properties.md).
+// [docs/limits/client.avatar-properties.md](../../../docs/limits/client.avatar-properties.md).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -196,7 +196,7 @@ impl State {
     /// all-or-nothing — a half pair would leave the viewer with a (171) and no
     /// (172), which the pin's two sends in a row never produce. A refusal drops
     /// the pair under `client.avatar-properties-outbound`
-    /// ([docs/limits/client.avatar-properties-outbound.md](../../../../docs/limits/client.avatar-properties-outbound.md))
+    /// ([docs/limits/client.avatar-properties-outbound.md](../../../docs/limits/client.avatar-properties-outbound.md))
     /// and the (169) goes unanswered, which is the shape the pin's own drops have
     /// from the viewer: a (171) the window cannot carry is no better than no
     /// (171). C# has no queue on this path to bound — `OutPacket`
@@ -297,7 +297,7 @@ impl State {
     /// `AgentID` is the viewer's own (13426) and `AvatarID` the asked-about bot's
     /// (13427). The three texts go through the **one-argument**
     /// `Utils.StringToBytes`, which caps nothing (13430, 13432, 13433) — the shape
-    /// [TB298](../../../../docs/tranquillity-bugs/tb298-utils-stringtobytes-in-its.md)
+    /// [TB298](../../../docs/tranquillity-bugs/tb298-utils-stringtobytes-in-its.md)
     /// records and TB354 captured at a second call site — and all three are
     /// literals here, so the missing cap bounds nothing this row can send.
     /// `WantToMask` and `SkillsMask` are the arm's two zeros (13429, 13431).
@@ -357,7 +357,7 @@ const NPC_LANGUAGES: &str = "Droidspeak";
 /// take — so this is a reservation on an existing bound and not a queue of its
 /// own, and the refusal it leaves under
 /// `client.avatar-properties-outbound`
-/// ([docs/limits/client.avatar-properties-outbound.md](../../../../docs/limits/client.avatar-properties-outbound.md))
+/// ([docs/limits/client.avatar-properties-outbound.md](../../../docs/limits/client.avatar-properties-outbound.md))
 /// reports the window's free slots against it. Two and not more: the reservation
 /// reserves the room the arm needs and no room for traffic that never came.
 const NPC_PROFILE_PAIR: usize = 2;
@@ -1046,7 +1046,7 @@ mod tests {
     /// Both figures are literals and not [`MAX_AVATAR_PROPERTIES`]: a test that
     /// counts in terms of the constant it witnesses passes for any value of it,
     /// and four is the recorded bound
-    /// ([docs/limits/client.avatar-properties.md](../../../../docs/limits/client.avatar-properties.md))
+    /// ([docs/limits/client.avatar-properties.md](../../../docs/limits/client.avatar-properties.md))
     /// this test exists to hold. With the constant driven to five every call is
     /// admitted and nothing is ever refused; with it driven to three the fourth
     /// call is refused and the frame hears three. Both redden here, on the posts
