@@ -1453,9 +1453,7 @@ mod tests {
         // refusal replies' empty `region_image`. `tests/grid_linker_console.rs`
         // compares the whole bodies against the capture; this pins the two
         // spellings where the writer lives.
-        let member = |value: XmlValue| {
-            XmlValue::struct_of(vec![("region_name".to_owned(), value)])
-        };
+        let member = |value: XmlValue| XmlValue::struct_of(vec![("region_name".to_owned(), value)]);
         let empty = member(XmlValue::Text(String::new()));
         let request = serialize_call("link_region", std::slice::from_ref(&empty));
         assert!(
@@ -1473,8 +1471,7 @@ mod tests {
         let nil = member(XmlValue::Nil);
         let request = serialize_call("link_region", std::slice::from_ref(&nil));
         assert!(
-            String::from_utf8_lossy(&request)
-                .contains("<name>region_name</name><value />"),
+            String::from_utf8_lossy(&request).contains("<name>region_name</name><value />"),
             "the request writer did not self-close the null: {}",
             String::from_utf8_lossy(&request)
         );

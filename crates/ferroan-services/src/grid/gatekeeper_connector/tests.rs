@@ -316,7 +316,10 @@ fn the_six_recorded_request_bodies_are_what_the_connector_posts() {
         for index in 0..3 {
             let position = grid * 3 + index;
             assert_eq!(
-                serialize_call(LINK_REGION_METHOD, &link_region_params(Some(NAMES[position]))),
+                serialize_call(
+                    LINK_REGION_METHOD,
+                    &link_region_params(Some(NAMES[position]))
+                ),
                 request_body(grid, index),
                 "grid {grid}'s probe {index} ({:?})",
                 NAMES[position]

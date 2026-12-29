@@ -1231,7 +1231,9 @@ mod tests {
         assert!(state.try_open(id));
         let form = format!("ID={id}&COMMAND=show fixture");
         assert_eq!(
-            session_command(State(Arc::clone(&state)), form).await.status(),
+            session_command(State(Arc::clone(&state)), form)
+                .await
+                .status(),
             HttpStatus::OK
         );
         let (_, lines, _) = text(read_responses(State(state), Path(id.to_string())).await).await;
@@ -1261,18 +1263,16 @@ mod tests {
             words: &["show", "fixture"],
             help_xml: r#"<Level Name="show"><Level Name="fixture"/></Level>"#,
             run: CommandRun::Records(Arc::new(|_args| {
-                vec![
-                    "first".to_owned(),
-                    String::new(),
-                    "third".to_owned(),
-                ]
+                vec!["first".to_owned(), String::new(), "third".to_owned()]
             })),
         });
         let id = Uuid::new_v4();
         assert!(state.try_open(id));
         let form = format!("ID={id}&COMMAND=show fixture");
         assert_eq!(
-            session_command(State(Arc::clone(&state)), form).await.status(),
+            session_command(State(Arc::clone(&state)), form)
+                .await
+                .status(),
             HttpStatus::OK
         );
         let (_, lines, _) = text(read_responses(State(state), Path(id.to_string())).await).await;

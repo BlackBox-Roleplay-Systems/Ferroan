@@ -2421,11 +2421,11 @@ mod tests {
     /// is the test that says what that spelling is.
     #[test]
     fn the_recorded_gatekeeper_bodies_are_what_the_harness_builds() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/hg-baseline/baselines.json");
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/hg-baseline/baselines.json");
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()));
-        let value: Value =
-            serde_json::from_str(&text).expect("the recording is json");
+        let value: Value = serde_json::from_str(&text).expect("the recording is json");
         let grids = value["grids"].as_array().expect("two grids");
         assert_eq!(grids.len(), 2, "the recording carries two grids");
         let mut checked = 0;
@@ -2443,12 +2443,21 @@ mod tests {
                 let step = &probes[index];
                 assert_eq!(
                     step["label"].as_str().expect("a label"),
-                    ["link_region known name", "link_region unknown name", "link_region empty name"][index],
+                    [
+                        "link_region known name",
+                        "link_region unknown name",
+                        "link_region empty name"
+                    ][index],
                     "probe {index}'s label"
                 );
                 let recorded = step["body"].as_str().expect("a recorded body");
                 let built = hex(link_region_call(name).as_bytes());
-                assert_eq!(recorded, built, "grid {}'s probe {index}", grid["side"].as_str().expect("a side"));
+                assert_eq!(
+                    recorded,
+                    built,
+                    "grid {}'s probe {index}",
+                    grid["side"].as_str().expect("a side")
+                );
                 checked += 1;
             }
         }
