@@ -4992,9 +4992,7 @@ mod tests {
         let wide: Vec<String> = (0..crate::bot::BOT_TAGS_PER_BOT)
             .map(|index| {
                 let mut tag = index.to_string();
-                tag.push_str(&"a".repeat(
-                    crate::bot::BOT_TAG_BYTES.saturating_sub(tag.len()),
-                ));
+                tag.push_str(&"a".repeat(crate::bot::BOT_TAG_BYTES.saturating_sub(tag.len())));
                 tag
             })
             .collect();

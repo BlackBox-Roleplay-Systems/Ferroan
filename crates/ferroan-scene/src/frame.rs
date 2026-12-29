@@ -10534,10 +10534,7 @@ impl TerrainFrame {
         owner: Uuid,
         outfit_name: &str,
     ) -> Result<Pending<()>, TerrainError> {
-        if !crate::bot::outfit_name_within_bound(
-            outfit_name,
-            crate::bot::BOT_REMOVE_OUTFIT_ROUTE,
-        ) {
+        if !crate::bot::outfit_name_within_bound(outfit_name, crate::bot::BOT_REMOVE_OUTFIT_ROUTE) {
             let (tx, rx) = oneshot::channel();
             let _ = tx.send(());
             return Ok(Pending(rx));
@@ -10569,10 +10566,7 @@ impl TerrainFrame {
         outfit_name: &str,
         owner: Uuid,
     ) -> Result<Pending<crate::npc::BotChangeOutfitVerdict>, TerrainError> {
-        if !crate::bot::outfit_name_within_bound(
-            outfit_name,
-            crate::bot::BOT_CHANGE_OUTFIT_ROUTE,
-        ) {
+        if !crate::bot::outfit_name_within_bound(outfit_name, crate::bot::BOT_CHANGE_OUTFIT_ROUTE) {
             let (tx, rx) = oneshot::channel();
             let _ = tx.send(crate::npc::BotChangeOutfitVerdict::PastBound);
             return Ok(Pending(rx));

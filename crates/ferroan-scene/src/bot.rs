@@ -504,14 +504,20 @@ impl<V> SlotMap<V> {
     /// `bots-list-position-after-removal` records after a `RemoveBot` (558–574)
     /// freed a slot a later `CreateBot` took.
     pub fn keys(&self) -> impl Iterator<Item = &Uuid> {
-        self.slots.iter().filter_map(|slot| slot.as_ref()).map(|(key, _)| key)
+        self.slots
+            .iter()
+            .filter_map(|slot| slot.as_ref())
+            .map(|(key, _)| key)
     }
 
     /// The values in slot order — `names.Values.ToList()` (1699), which
     /// `GetBotOutfitsByOwner` answers and `LSLSystemAPI.cs` 18841 pages by
     /// position.
     pub fn values(&self) -> impl Iterator<Item = &V> {
-        self.slots.iter().filter_map(|slot| slot.as_ref()).map(|(_, value)| value)
+        self.slots
+            .iter()
+            .filter_map(|slot| slot.as_ref())
+            .map(|(_, value)| value)
     }
 }
 
