@@ -15,10 +15,11 @@
 //!
 //! What the two circuits showed is written beside the region's own log as
 //! `home/region.temp-objects.txt`, one row per viewer per object. `kill_ms`
-//! counts from the `Instant` taken as that object's own flag packet was sent to
-//! the `Instant` the first `KillObject` arrived on that circuit — the arrival
-//! is carried with the packet through the inbox, and not sampled when the scan
-//! happens to run, so the figure witnesses the wire and not the scheduler.
+//! counts from the `Instant` taken as that object's temporary bit was turned
+//! on — a later clear does not move it — to the `Instant` the first
+//! `KillObject` arrived on that circuit. The arrival is carried with the
+//! packet through the inbox, and not sampled when the scan happens to run, so
+//! the figure witnesses the wire and not the scheduler.
 //! Both circuits are driven by this one task, so the two viewers' figures
 //! share an anchor.
 //!
@@ -93,7 +94,10 @@ struct Rez {
     /// edit fills the clear slot rather than the set slot.
     pending: Option<u32>,
     clearing: bool,
-    /// When this object's own flag packet was sent, and the word it sent.
+    /// The `Instant` this object's temporary bit was turned on. A later clear
+    /// does not move it: the pin stamps expiry only on the 0→1 transition
+    /// (`AddFlag`, `SceneObjectPart.cs` 2158-2170 at Pin10), and `kill_ms`
+    /// measures from here.
     set_at: Option<Instant>,
     /// Whether the owner asked for this object's family after its kill.
     asked: bool,
@@ -246,7 +250,16 @@ async fn edit_flag(
         .send(&packet, true)
         .await
         .map_err(|error| error.to_string())?;
-    rezzed[index].set_at = Some(Instant::now());
+    // The anchor of the measured lifetime is stamped only when the bit goes
+    // on: the pin stamps expiry in `AddFlag` on the 0→1 transition only and
+    // `RemFlag` writes nothing to it, so a clear leaves `set_at` where the
+    // set put it. Stamping on both edits would overwrite the start of the
+    // interval this recording measures, while the capture witness beside it
+    // (`flag_at`, read from the flag packet itself) measures from the set
+    // alone — the two witnesses would stop measuring the same interval.
+    if temporary {
+        rezzed[index].set_at = Some(Instant::now());
+    }
     let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline && rezzed[index].pending.is_some() {
         drive(owner, chat).await?;
@@ -432,7 +445,7 @@ fn recording_text(side: &str, rezzed: &[Rez]) -> String {
          # columns: viewer object local_id after_set after_clear kill_ms kills answered\n\
          # viewer: owner is the estate editor, chat is the second viewer in the region\n\
          # after_set after_clear: the UpdateFlags word the owner circuit echoed for this object; the second viewer edits nothing, so its rows carry - in both\n\
-         # kill_ms: milliseconds from this object's own flag packet to the first KillObject on that circuit\n\
+         # kill_ms: milliseconds from this object's temporary bit going on to the arrival of the first KillObject on that circuit\n\
          # answered: whether the owner's properties request for the object was answered after the first object's kill\n",
     );
     for (viewer, owner) in [("owner", true), ("chat", false)] {
@@ -687,6 +700,11 @@ mod tests {
     /// word the edit started from and `note_word` fires.
     const PROBE_LOCAL: u32 = 77_001;
     const PROBE_WORD: u32 = 8;
+    /// The gap between the two edits in the second probe, and the figure the
+    /// recorded `kill_ms` must reach when its anchor is the set. The gap is
+    /// twenty times the wait loop's own latency on a loaded machine, so the
+    /// two candidate anchors cannot be confused by scheduling noise.
+    const PROBE_GAP_MS: u64 = 1000;
     /// The bound on a whole probe. Every wait inside is smaller; this is the
     /// failure detector that keeps a stuck probe from hanging the suite.
     const PROBE_DEADLINE: Duration = Duration::from_secs(45);
@@ -764,7 +782,9 @@ mod tests {
                     Ok(local) => {
                         if let Some(peer) = peer {
                             let mut message = KillObject::default();
-                            message.object_data.push(kill_object::ObjectData { id: local });
+                            message
+                                .object_data
+                                .push(kill_object::ObjectData { id: local });
                             send_probe(&sock, peer, &mut seq, &message, true).await;
                         }
                     }
@@ -794,8 +814,12 @@ mod tests {
     /// chat circuit carries nothing in either probe and must not answer — and
     /// the dummy socket kept alive for the probes' whole life.
     async fn probe_scaffolding() -> (Session, Session, ProbeRegion, UdpSocket) {
-        let region_sock = UdpSocket::bind("127.0.0.1:0").await.expect("the region socket binds");
-        let dummy = UdpSocket::bind("127.0.0.1:0").await.expect("the dummy socket binds");
+        let region_sock = UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("the region socket binds");
+        let dummy = UdpSocket::bind("127.0.0.1:0")
+            .await
+            .expect("the dummy socket binds");
         let region_addr = region_sock.local_addr().expect("the region address");
         let dummy_addr = dummy.local_addr().expect("the dummy address");
         let region = spawn_probe_region(region_sock);
@@ -888,6 +912,62 @@ mod tests {
         assert!(
             recorded <= bound,
             "the kill was timestamped {recorded} ms after the flag packet, but it had arrived within the first {bound} ms: the pump of the other circuit moved the timestamp"
+        );
+    }
+
+    /// Clearing the temporary bit does not overwrite the start of the measured
+    /// lifetime. The pin stamps expiry when the bit goes on (`AddFlag`,
+    /// `SceneObjectPart.cs` 2158-2170 at Pin10) and `RemFlag` writes nothing to
+    /// it (3207-3210), so the recorded `kill_ms` — and with it the window the
+    /// comparator judges — is measured from the set. The 1000 ms gap between
+    /// the two edits separates the two candidate anchors by far more than the
+    /// probe's own scheduling noise: with the clear moving the anchor, the
+    /// recorded figure comes in near zero, the size of the wait loop that
+    /// follows the clear, and the assertion fails.
+    #[tokio::test]
+    async fn the_clear_does_not_move_the_start_of_the_measured_lifetime() {
+        tokio::time::timeout(PROBE_DEADLINE, probe_b())
+            .await
+            .expect("the second probe finished inside its deadline")
+    }
+
+    async fn probe_b() {
+        let (mut owner, mut chat, region, _dummy) = probe_scaffolding().await;
+        owner
+            .drive(Duration::from_millis(300))
+            .await
+            .expect("the settle drive");
+        let mut rezzed = vec![probe_rez()];
+        edit_flag(&mut owner, &mut chat, &mut rezzed, 0, true)
+            .await
+            .expect("the set edit echoes");
+        tokio::time::sleep(Duration::from_millis(PROBE_GAP_MS)).await;
+        edit_flag(&mut owner, &mut chat, &mut rezzed, 0, false)
+            .await
+            .expect("the clear edit echoes");
+        let before = owner.received();
+        region
+            .kill
+            .send(rezzed[0].owner_local)
+            .expect("the command reaches the region");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while owner.received() == before && Instant::now() < deadline {
+            owner
+                .drive(Duration::from_millis(20))
+                .await
+                .expect("the owner drives");
+        }
+        assert!(
+            owner.received() > before,
+            "the region's kill never arrived on the owner's circuit"
+        );
+        scan(&mut owner, &mut chat, &mut rezzed).expect("the scan reads");
+        let recorded = rezzed[0]
+            .owner_kill_ms
+            .expect("the kill was recorded on the owner's circuit");
+        assert!(
+            recorded >= PROBE_GAP_MS,
+            "the kill was recorded {recorded} ms after the anchor, but the anchor survived a {PROBE_GAP_MS} ms gap between the set and the clear: the clear moved the start of the measured lifetime"
         );
     }
 
