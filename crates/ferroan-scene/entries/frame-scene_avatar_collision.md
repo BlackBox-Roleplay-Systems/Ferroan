@@ -1,0 +1,5 @@
+## `src/frame/scene_avatar_collision.rs` (Q842b3)
+
+Q842b3's review round moved the avatar's collision door out of `src/frame.rs` into `src/frame/scene_avatar_collision.rs`, and the move carries no new code: `Scene::avatar_collision_update`, which Q842b2 (P4.20d2b) built and Q842b3 (P4.20d2c) gave its sound half, came out with no edit to any body but the method's `pub(super)`, the scope a private method of `crate::frame` had.
+
+It moved because the run is a port -- `ScenePresence.PhysicsCollisionUpdate` (5705–5797) and the sound half of `RaiseCollisionScriptEvents` (7220–7368) at Pin10 `7dbaf74dd6` -- and a port carries the original notice with its sources and the pin in its header ([docs/PORTING.md](../../../docs/PORTING.md) "File headers"), which a file of mostly original code this large cannot; `src/frame.rs` carries the `mod` declaration, the caller `apply_collision_delivery` and the prim door `Scene::collision_sound` (Q611) beside it, and the door's three test files stay under `src/frame/tests/`.
