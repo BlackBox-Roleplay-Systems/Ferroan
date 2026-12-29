@@ -486,6 +486,11 @@ mod scene_estate_access;
 // 960–1013, 1015–1064 and 1067–1200, and one delta can carry any of the six
 // bits, the group pair running between the allow pair and the ban pair.
 mod scene_estate_groups;
+// Q703's own module, beside the join's as the same rule asks: the `land clear`
+// door and the frame's reset behind it, while this file is being split
+// (Q795c); the map the reset leaves is `parcels::clear` and the commands are
+// the region's `land_console`.
+mod scene_land_console;
 // Q650: the parcel join's doors — the region's post into the inbound queue
 // and the frame's apply behind it — live in their own file while this file is
 // being split (Q795c), the way the dispatcher's busy-file rule for the row
@@ -3956,6 +3961,24 @@ pub(crate) enum Request {
         object: Uuid,
         item: Uuid,
         reply: oneshot::Sender<Option<Uuid>>,
+    },
+    /// `land clear` (Q703): the region's console handler has put the pin's
+    /// question to its session and been answered `y`, and the frame runs
+    /// `Clear(true)` (`LandManagementModule.cs` 874-897) over the parcel map.
+    /// The reply carries what ran; the body is `frame::scene_land_console` and
+    /// the map the reset leaves is `parcels::clear`.
+    LandClear {
+        reply: oneshot::Sender<crate::land_console::LandCleared>,
+    },
+    /// `land show`'s one live read (Q703): the scene answers with the parcel map
+    /// its edits have been replacing, the two capacity inputs, the prim counts
+    /// and every parcel's bitmap-derived endpoints, so both report legs print
+    /// the region as it is and not as it started. `HandleShowCommand`
+    /// (`LandManagementModule.cs` 2755 and 2783 at Pin10) reads `m_landList`
+    /// under its lock for the same three reads; the body is
+    /// `frame::scene_land_console` and the types are `crate::land_console`.
+    LandSnapshot {
+        reply: oneshot::Sender<Option<crate::land_console::LandSnapshot>>,
     },
     /// One landmark fetch's answer, posted by the region's landmark worker
     /// with the job it took (Q448). The frame parses the landmark's text and
@@ -13353,6 +13376,18 @@ fn answer(
         }
         Request::ItemExperience { reply, .. } => {
             let _ = reply.send(item_experience);
+        }
+        Request::LandClear { reply } => {
+            // The heightmap this loop owns (Q703): `UpdateGeometryValues`
+            // samples `m_scene.Heightmap` for both box corners
+            // (`LandObject.cs` 1309, 1327 at Pin10), so the reset's parcel has
+            // to be built over the region's real terrain and not over an empty
+            // map, or the parcel properties a standing viewer is sent carry a
+            // zero Z on a region with hills.
+            let _ = reply.send(scene.apply_land_clear(map));
+        }
+        Request::LandSnapshot { reply } => {
+            let _ = reply.send(scene.land_snapshot());
         }
         Request::LandmarkFetched { job, fetch } => {
             scene.landmark_fetched(job, fetch);
@@ -41364,6 +41399,13 @@ mod tests {
     mod iw_search_replay;
     mod keyframed_replay;
     mod land_restriction_replay;
+    // Q703's land console's own tests: `land clear` through the frame's door,
+    // the two queues it offers and the rows a restart reads back. The name is
+    // the row's and not a fixture's, as `parcel_join` (Q650) sets, and every
+    // path inside it is a `crate::` one, because a child of this module called
+    // `land_console` would shadow the seam type `crate::land_console` on a
+    // relative path — the trap `oar_objects_replay` above records.
+    mod land_console;
     mod link_inventory_getters_replay;
     mod link_inventory_replay;
     mod link_object_message_replay;

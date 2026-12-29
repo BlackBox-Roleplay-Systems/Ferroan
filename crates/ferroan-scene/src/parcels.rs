@@ -48,6 +48,7 @@ pub mod access;
 pub mod buy;
 pub mod buy_pass;
 pub mod cap_body;
+pub mod clear;
 pub mod divide;
 pub mod edit;
 pub mod god;
@@ -567,6 +568,67 @@ impl ParcelMap {
             (lx * 4) as u32,
             (ly * 4) as u32,
         ))
+    }
+
+    /// Every parcel's `LandObject.StartPoint` and `EndPoint`, in this map's own
+    /// vector order, so a reader can zip the two (Q703).
+    ///
+    /// `UpdateGeometryValues` (`LandObject.cs` 1203-1275 at Pin10) walks the
+    /// parcel's bitmap x outer and y inner, takes the **first** marked cell as
+    /// `m_startPoint` (1236-1239, `needFirst`) and the **last** as `m_endPoint`
+    /// (1274-1275, `lastX`/`lastY`), each `cell * Constants.LandUnit`. The two
+    /// are the bounding box's corners only on a parcel whose cells form a
+    /// rectangle: the first marked cell is the smallest x and, at that x, the
+    /// smallest y, and the last is the largest x and, at that x, the largest y.
+    /// An L-shaped parcel therefore answers a start and an end the box does not
+    /// carry, which is why the summary's two columns are read off the walk and
+    /// not off [`Parcel::aabb_min`] and [`Parcel::aabb_max`].
+    ///
+    /// One pass over the grid collects both ends of every parcel at once. A
+    /// per-parcel walk would be `parcels × cells` reads — the shape
+    /// [`Self::update_geometry`] replaced for the same reason (Q828) — and
+    /// `land show`'s summary asks for every parcel's pair in one call. The grid
+    /// is at most 1,048,576 cells under `terrain.edge` and the parcel count at
+    /// most 65,536 under `region.parcels`, so this pass adds no bound of its own.
+    ///
+    /// A parcel with no cell, and the slot a join leaves with its local id
+    /// zeroed, answers the origin pair: `UpdateGeometryValues`'s `tempArea == 0`
+    /// branch (1256-1272) leaves `m_endPoint` at `Vector2.Zero` and never moves
+    /// `m_startPoint`, and a zeroed local id marks no cell of its own because
+    /// unclaimed cells carry 0 and 0 is not a parcel.
+    pub fn parcel_endpoints(&self) -> Vec<crate::land_console::ParcelEndpoints> {
+        let mut first: HashMap<u32, (usize, usize)> = HashMap::new();
+        let mut last: HashMap<u32, (usize, usize)> = HashMap::new();
+        // The checked shape `cell_size` gives: `terrain.edge` refuses a zero
+        // width, and a map that somehow holds one answers no cell rather than
+        // trapping on the division.
+        let height = self.cells.len().checked_div(self.width).unwrap_or(0);
+        // x outer, y inner: the pin's `LandBitmap.GetLength(0)` then
+        // `GetLength(1)` (1221-1223), over the grid's `y * width + x`.
+        for x in 0..self.width {
+            for y in 0..height {
+                let id = self.cells[y * self.width + x];
+                if id == 0 {
+                    continue;
+                }
+                last.insert(id, (x, y));
+                first.entry(id).or_insert((x, y));
+            }
+        }
+        self.parcels
+            .iter()
+            .map(|parcel| {
+                let id = u32::try_from(parcel.local_id).ok();
+                let end = id.and_then(|id| last.get(&id).copied());
+                let start = id.and_then(|id| first.get(&id).copied());
+                crate::land_console::ParcelEndpoints {
+                    start: start.map_or([0.0, 0.0], |(x, y)| [4.0 * x as f32, 4.0 * y as f32]),
+                    end: end.map_or([0.0, 0.0], |(x, y)| {
+                        [4.0 * x as f32 + 4.0, 4.0 * y as f32 + 4.0]
+                    }),
+                }
+            })
+            .collect()
     }
 
     /// `m_landList.TryGetValue(localID)`: the stored parcel by its local id.
@@ -1147,16 +1209,50 @@ impl ParcelMap {
 /// input: the live parcel map comes from the parcel store at startup.
 #[doc(hidden)]
 pub fn test_parcel_cover(owner: Uuid, flags: u32) -> ParcelMap {
-    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
-    #[allow(clippy::expect_used)]
-    let mut map = ParcelMap::empty([256, 256]).expect("region");
     let mut parcel = Parcel::estate_land(owner, 1);
     parcel.flags = flags;
     parcel.local_id = 1;
     parcel.area = 256 * 256;
     parcel.simwide_area = parcel.area;
+    test_parcel_cover_with(parcel)
+}
+
+/// A [`Parcel`] at the estate defaults, exported the way [`test_parcel_cover`] is
+/// so a test outside this crate can build one field by field. Every field of the
+/// struct is public and its own constructor (`estate_land`, the `LandData`
+/// constructor plus `CreateDefaultParcel`'s estate owner and claim time) is not,
+/// so this is the door a region test has; [`test_parcel_cover_with`] then takes
+/// the parcel it returns.
+#[doc(hidden)]
+pub fn test_parcel_blank() -> Parcel {
+    Parcel::estate_land(Uuid::nil(), 0)
+}
+
+/// One parcel covering a 256 m region, carried by the caller instead of built
+/// here, so a test that needs a parcel holding the fields some code reads holds
+/// the parcel and not a builder's guess at it. The cell grid takes the parcel's
+/// own local id and the estate row names its owner, exactly as
+/// [`test_parcel_cover`] does, which is what makes
+/// [`ParcelMap::parcel_fake_id`] answer the same cell for both: a whole-region
+/// parcel's last cell is (63, 63) either way.
+///
+/// Exported the way [`test_parcel_cover`] is, for the same reason: a region test
+/// compiles this crate as a dependency and builds its frame with it, so
+/// `cfg(test)` would hide the constructor. This is a test fixture builder, not a
+/// region input: the live parcel map comes from the parcel store at startup.
+#[doc(hidden)]
+pub fn test_parcel_cover_with(parcel: Parcel) -> ParcelMap {
+    // INFALLIBLE: 256 is inside the edge range `check_edge` accepts.
+    #[allow(clippy::expect_used)]
+    let mut map = ParcelMap::empty([256, 256]).expect("region");
+    let owner = parcel.owner;
+    // INFALLIBLE: a fixture parcel's local id names its cells, and the grid holds
+    // it as a `u32`; the id a store read answers is never negative, and a fixture
+    // builder sets it.
+    #[allow(clippy::expect_used)]
+    let local_id = u32::try_from(parcel.local_id).expect("a fixture parcel's local id");
     map.parcels.push(parcel);
-    Arc::make_mut(&mut map.cells).fill(1);
+    Arc::make_mut(&mut map.cells).fill(local_id);
     map.set_estate(Some(owner), Vec::new(), false);
     map
 }
@@ -3561,6 +3657,64 @@ mod tests {
                 flags: None,
             }
             .is_empty()
+        );
+    }
+
+    /// [`ParcelMap::parcel_endpoints`] reads the bitmap's own first and last
+    /// marked cell, which for an L-shaped parcel is not the bounding box's far
+    /// corner: `UpdateGeometryValues` walks x outer and y inner and keeps
+    /// `lastX`/`lastY` as it goes (`LandObject.cs` 1236-1239 and 1274-1275 at
+    /// Pin10), so the endpoints are the two cells the walk met first and last and
+    /// the box is the extent of all of them. Q703's summary columns print the
+    /// former.
+    #[test]
+    fn the_endpoints_are_the_bitmap_s_own_first_and_last_cell() {
+        let mut map = ParcelMap::empty([256, 256]).expect("region size");
+        let mut parcel = Parcel::estate_land(Uuid::from_u128(7), 1);
+        parcel.local_id = 1;
+        map.parcels.push(parcel);
+        let grid = Arc::make_mut(&mut map.cells);
+        // An L across the 64 × 64 grid: the top row and the left column, so the
+        // bounding box reaches (63, 63) and the walk's last cell does not.
+        grid[..64].fill(1);
+        for y in 0..64 {
+            grid[y * 64] = 1;
+        }
+
+        let ends = map.parcel_endpoints();
+        assert_eq!(ends.len(), 1, "one parcel, one pair");
+        assert_eq!(
+            ends[0].start,
+            [0.0, 0.0],
+            "cell (0, 0), the first the x-outer walk meets"
+        );
+        assert_eq!(
+            ends[0].end,
+            [256.0, 4.0],
+            "cell (63, 0) plus one `LandUnit`, not the box's (63, 63)"
+        );
+    }
+
+    /// A parcel the grid marks no cell for — the pin's `tempArea == 0` branch
+    /// (1256-1272), which zeroes `m_endPoint` and both boxes and returns with
+    /// `m_startPoint` untouched — answers two zero pairs. A fresh `LandObject`
+    /// has never had a start point either, so the pair is the zero the pin's own
+    /// field holds.
+    #[test]
+    fn a_parcel_the_grid_marks_no_cell_for_answers_two_zero_pairs() {
+        let mut map = ParcelMap::empty([256, 256]).expect("region size");
+        let mut parcel = Parcel::estate_land(Uuid::from_u128(7), 1);
+        parcel.local_id = 4;
+        map.parcels.push(parcel);
+
+        let ends = map.parcel_endpoints();
+        assert_eq!(ends.len(), 1);
+        assert_eq!(
+            ends[0],
+            crate::land_console::ParcelEndpoints {
+                start: [0.0, 0.0],
+                end: [0.0, 0.0],
+            }
         );
     }
 }
