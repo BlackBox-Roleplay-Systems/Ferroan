@@ -1577,6 +1577,50 @@ pub(crate) fn session_handles_target(
     session_event_handlers(session) & (1 << (event.index() as u64 - 1)) != 0
 }
 
+/// Whether the session's script declares the handler one of the two sweep
+/// events raises (Q845), for the same admission the target four take and for
+/// the reason [`session_handles_target`] states.
+///
+/// The pin's repeater posts both events whatever the script declares
+/// (`SensorRepeat.cs` 207-208 and 238-239 for the `no_sensor` pair, 243-246 for
+/// the `sensor` one, all at Pin10 `7dbaf74dd6`) and the scheduler drops the one
+/// the script's current state has no handler for — `FindEventHandler` null,
+/// `PhloxExecutionScheduler.cs` 1811-1813 — *before* it reaches the depth cap at
+/// 1828. So an unhandled sweep costs the pin nothing and costs Ferroan a slot
+/// unless the same question is asked here.
+///
+/// The harm is the one Q466 named for the target four and in a sharper form,
+/// because a sweep is not one post per frame but one per repeater interval and
+/// its misses outnumber its hits by whatever the agent filter leaves: a script
+/// that declares `sensor` and not `no_sensor` sitting in a crowd of agents takes
+/// 64 misses, fills every one of [`crate::events::EVENT_QUEUE_DEPTH`]'s 64 slots
+/// with events it cannot run, and has the hit behind them refused at 1828 — the
+/// pin queues the hit and runs it. The two events are indices 15 and 16 in the
+/// engine's registry, so their bits are `1 << 14` and `1 << 15`, the same
+/// `1 << (index - 1)` [`session_handles_target`] takes for `Touch`.
+///
+/// As there, Ferroan asks the session's own mask and not an object aggregate,
+/// and here the pin offers no aggregate to stand in for either: the four listen
+/// flags are the target four and no more (`SceneObjectGroup.cs` 578-581, built
+/// by `aggregateScriptEvents` 3076-3129), and although that file's own
+/// `scriptEvents` enum names `no_sensor` and `sensor` (83 and 85, their ulong
+/// bits at 139 and 141) nothing aggregates or gates them. A sweep is subscribed
+/// by the script's own call instead — `SetSenseRepeatEvent` 104-113 registers a
+/// record carrying the calling item's id, `SenseOnce` 171-175 the one-shot's —
+/// and posts to that one item through the scheduler. So there is nothing one
+/// level up to copy, and the session's mask is the only question the pin itself
+/// asks.
+///
+/// It is the same test at the same point in the observable behaviour — the
+/// delivery point drops an event the state has no handler for either way
+/// (`executor.cpp` 14080) — and asking it here is what keeps the queue honest.
+pub(crate) fn session_handles_sensor(
+    session: &RegionSession,
+    event: crate::events::SensorEvent,
+) -> bool {
+    session_event_handlers(session) & (1 << (event.index() as u64 - 1)) != 0
+}
+
 /// The script text the pin's asset boundary produces.
 ///
 /// `SceneObjectPartInventory.CreateScriptInstance` hands the engine

@@ -38,6 +38,13 @@
 //   Source/InWorldz.Phlox/VM/RuntimeState.cs
 //   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// The two sweep events `SensorEvent` names (Q845) follow a fourth source, at the
+// later pin the rest of this row was read at:
+//   Source/Phlox.ScriptEngine/AsyncCommand/Plugins/SensorRepeat.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// No C# is copied: the enum, its indices and its names are new Ferroan code
+// under MIT that follows the pin, and the notice above is the pin's own for the
+// three files it names.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 

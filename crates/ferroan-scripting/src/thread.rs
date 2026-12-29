@@ -151,7 +151,8 @@ use crate::executor::{
     RAN_TOUCH_START, REGION_START_SLICES, RanEvent, RegionDrive, RegionSession, RegionStart,
     admit_memory_grow, admit_source_len, admit_state_len, memory_fault, memory_grow, memory_host,
     memory_pair, run_script, run_script_says, run_snapshot_script, session_handler_active,
-    session_handles_target, session_handles_touch, session_subscription_mask,
+    session_handles_sensor, session_handles_target, session_handles_touch,
+    session_subscription_mask,
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceCase, ConformanceRun, admit_conformance_name, run_conformance};
@@ -7646,10 +7647,14 @@ impl ScriptThread {
     /// does not hold is dropped on the command loop, as the pin's
     /// `PostScriptEvent` answers false and its caller ignores the answer.
     ///
-    /// A script whose state has no handler for the event the sweep raised drops
-    /// the post at delivery, as the pin's `FindEventHandler` null does
-    /// (`PhloxExecutionScheduler.cs` 1811-1813), and that drop is the engine's
-    /// and not this method's.
+    /// A script whose state has no handler for the event the sweep raised is not
+    /// queued at all, which is the pin's own order and not a shortcut around
+    /// it: `FindEventHandler` null at `PhloxExecutionScheduler.cs` 1811-1813
+    /// discards the event before the depth cap at 1828 reads the queue, so an
+    /// unhandled sweep costs the pin nothing it has to remember. Asking here
+    /// rather than only at the delivery point is what keeps a crowd of misses
+    /// from filling the queue and refusing the hit behind them, and
+    /// [`Command::PostSensor`]'s arm states the two rules in the pin's order.
     ///
     /// The detect records are capped by [`validate_sensor_post`] before the
     /// command queues, under `script.sensor-post-detect`: the sweep built them
@@ -10471,12 +10476,46 @@ fn script_main(
                 // `DrainPrimLane`, so it names the one item the repeater
                 // belongs to and no other script of the prim hears it
                 // (`SensorRepeat.cs` 208, 239 and 243-246 into `PhloxEngine.cs`
-                // 1773-1797 at Pin10). A state with no handler for the event
-                // the sweep raised drops the post at the delivery point, as the
-                // pin's `FindEventHandler` null does
-                // (`PhloxExecutionScheduler.cs` 1811-1813), and that drop is
-                // the engine's and not this loop's.
-                if let Some(held) = started.get_mut(&item) {
+                // 1773-1797 at Pin10).
+                //
+                // Two of the pin's own admission rules run here and not at the
+                // drive, in the pin's order, and both are Q845's review's (Q845).
+                //
+                // `PhloxExecutionScheduler.cs` 1803 drops an outside event for a
+                // script that is not `Enabled` — and `Enabled` is the persisted
+                // flag conjoined with the parcel rule (`RuntimeState.cs` 347-353),
+                // which is this session's `general_enable` and `paused` as one
+                // conjunction, the same one `RegionHeld::running` reads and the
+                // one `apply_reset`'s `joined` takes. Ferroan's drive already
+                // refuses to run a stopped or paused session (Q799, the guard
+                // above `region_drive`), so without this rule a sweep that
+                // arrived during a stop was not lost: it waited in the posted
+                // queue, which a stop does not clear, and the owner's start ran
+                // it — a stale miss heard after a restart, where the pin queues
+                // nothing at all. A termination is not part of `Enabled` and is
+                // not gated here either; the drive's own guard takes it, as the
+                // pin's `DoTimeslices` takes a `Killed` run state nowhere.
+                //
+                // 1811-1813 drops an event the current state has no handler for,
+                // ahead of the depth cap at 1828, so an unhandled sweep costs the
+                // pin a question and nothing else. Ferroan asked that question at
+                // the delivery point only, where the post had already taken a
+                // slot: 64 misses of a script declaring `sensor` and not
+                // `no_sensor` filled all 64 and the hit behind them was refused.
+                // [`executor::session_handles_sensor`] asks it here, on the
+                // session's own mask, for the reason Q466's target gate states.
+                //
+                // The pin's crossing-only hold at 1783 stands above 1803 and
+                // keeps what arrives for a script held only by its object's
+                // crossing; Ferroan has no such hold — the parcel is the only
+                // hold bit a session keeps, as `RegionHeld::paused`'s own note
+                // records — so nothing stands between the two rules and this
+                // queue, and the pin's order needs no Ferroan counterpart here.
+                if let Some(held) = started.get_mut(&item)
+                    && held.general_enable
+                    && !held.paused
+                    && session_handles_sensor(&held.session, post.event)
+                {
                     let queued = held.posted.push(SessionPost::Sensor(post));
                     if queued && !held.state.lane_parked {
                         let _ = region_host.enqueue(held.held_id);
@@ -17286,6 +17325,24 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// read off the runtime, where the frame's `llDetected*` handler reads them
     /// — this crate holds no scene, so the test cannot make the script read them
     /// itself, and the binding's own route is Q493's and Q510's.
+    ///
+    /// **The post carries two records and not one**, and that is the review's
+    /// own finding rather than a preference. The captured hit carries one
+    /// (`fixtures/script-oracle/sensors.txt` 23, `detects 1`, its record at 24)
+    /// because the scene's second viewer stands 182 m from the prim — 87.5 east
+    /// and 160 north of 12.5 40 23 at 4, against the far viewer's 100 200 23 at
+    /// 6 — and the repeater's range is 20 (10 and 16), so a one-record post
+    /// cannot tell the count's two candidate implementations apart: a handler
+    /// argument read as the array's length and one returned as a constant `1`
+    /// both say `sensor 1`, and the review round confirmed a constant at the
+    /// delivery arm left every sensor test green. Two records make the count
+    /// depend on the array, and both keys are the fixture's own scene's — the
+    /// near viewer at 5 and the far one at 6 — with record 0 carrying the name
+    /// the fixture's `detect 0` line records (24, its hex
+    /// `7465737466697273746e616d6520746573746c6173746e616d65` spelling out
+    /// `testfirstname testlastname`). Record 1's name is left at the default
+    /// because the fixture records no name for the far viewer and inventing one
+    /// would put an unsourced value where a reader would look for a source.
     #[test]
     fn a_delivered_sensor_publishes_the_records_the_sweep_built() {
         let mut thread = ScriptThread::start().unwrap();
@@ -17318,9 +17375,20 @@ print(ll.UnescapeURL(\"%FF%41\"))
             )
             .unwrap();
         let runtime = thread.shared_runtime();
-        let record = DetectRecord {
-            key: "00000000-0000-0000-0000-000000000845".to_owned(),
+        // The fixture's own hit, `sensors.txt` 24: the near viewer, agent type
+        // 1, at the position the line records.
+        let near = DetectRecord {
+            key: "00000000-0000-0000-0000-000000003333".to_owned(),
             name: "testfirstname testlastname".to_owned(),
+            kind: crate::detect::DETECT_TYPE_AGENT,
+            pos: [12.5, 50.0, 23.0],
+            ..DetectRecord::default()
+        };
+        // The fixture's far viewer, `sensors.txt` 6, which the 20 m repeater at
+        // 10 leaves out of the captured hit and which stands here in for the
+        // second record the count has to add up to.
+        let far = DetectRecord {
+            key: "00000000-0000-0000-0000-000000004444".to_owned(),
             kind: crate::detect::DETECT_TYPE_AGENT,
             ..DetectRecord::default()
         };
@@ -17329,7 +17397,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 item_id,
                 SensorPost {
                     event: SensorEvent::Sensor,
-                    detect: DetectVars::one(record),
+                    detect: DetectVars::many(vec![near, far]),
                 },
             )
             .unwrap();
@@ -17338,7 +17406,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.set_region_clock(Some(t0)).unwrap();
         assert_eq!(
             collect_says(&notes, 1),
-            vec![say(0, b"sensor 1")],
+            vec![say(0, b"sensor 2")],
             "the delivered sensor handler did not read the count the post carries"
         );
         let published = runtime
@@ -17346,19 +17414,29 @@ print(ll.UnescapeURL(\"%FF%41\"))
             .expect("the sweep's drive published one");
         assert_eq!(
             published.len(),
-            1,
+            2,
             "the sweep's {} record(s) are not what its post carried",
             published.len()
         );
         assert_eq!(
             published.key(0),
-            "00000000-0000-0000-0000-000000000845",
+            "00000000-0000-0000-0000-000000003333",
             "the published record is not the sweep's own"
+        );
+        assert_eq!(
+            published.key(1),
+            "00000000-0000-0000-0000-000000004444",
+            "the published record's second is not the sweep's own"
         );
         assert_eq!(
             published.name(0),
             "testfirstname testlastname",
             "the published record's name is not the sweep's own"
+        );
+        assert_eq!(
+            published.pos(0),
+            [12.5, 50.0, 23.0],
+            "the published record's position is not the one the fixture's hit carries"
         );
         assert_quiet(&notes);
         thread.stop().unwrap();
@@ -17376,6 +17454,32 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// cannot see, because both of its posts have a count equal to their array's
     /// length: a `count()` that read the length for both events would stay green
     /// there and answer 1 here, where the pin pushes nothing.
+    ///
+    /// **The bot's record's key is the nil UUID and not the scanner's**, which is
+    /// the review's finding and the pin's own shape read to the end.
+    /// `NoSensorDetect` (253-256) builds `new BotDetectParams { BotID = bot.UUID }`
+    /// and sets nothing else, `BotDetectParams` adds one field to the shared
+    /// `DetectParams` (`PhloxEngine.cs` 2472-2475), and that constructor's `Key`
+    /// is `UUID.Zero` (`Helpers.cs` 103-105). `ConvertDetectParams` then copies
+    /// the two independently — `Key` at 2486, `BotID` at 2507 — so at the pin a
+    /// bot's miss publishes a record whose key is nil and whose bot id names the
+    /// scanner, and `llDetectedKey(0)` answers the nil key. A test that put the
+    /// scanner's own UUID in `key` would have made that call answer the scanner,
+    /// which is the one answer the pin does not give.
+    ///
+    /// The scanner's identity is **deferred, not dropped**, and named here with
+    /// the field that owes it: `DetectRecord` (`crates/ferroan-scripting/src/detect.rs`
+    /// 243) carries sixteen fields and no bot id, which is the gap
+    /// [docs/found/Q562.md](../../../docs/found/Q562.md)'s sixth bullet records
+    /// for `iwDetectedBot` — the one call that reads `DetectVars[0].BotID` — and
+    /// that call has no binding behind it yet
+    /// (`crates/ferroan-scripting/slua-patch/ossl-builtins.txt` 88). Adding a
+    /// seventeenth field to a
+    /// shared detect record for a binding nothing reads, and charging it a text
+    /// cap of its own under `docs/limits/`, is a row of its own; the review
+    /// offered it as this one's alternative and it is declined here on that
+    /// ground. What is *not* declined is the published key, which is asserted
+    /// below rather than left to the length alone.
     #[test]
     fn a_no_sensor_post_carries_no_count_and_publishes_the_array_it_rides() {
         let mut thread = ScriptThread::start().unwrap();
@@ -17407,10 +17511,14 @@ print(ll.UnescapeURL(\"%FF%41\"))
             .unwrap();
         let runtime = thread.shared_runtime();
         // The bot's own record, the one shape a `no_sensor` post carries that is
-        // not empty: a bot scripting the sweep is the host, and
-        // `NoSensorDetect` answers a one-record array naming it.
+        // not empty: a bot scripting the sweep is the host, and `NoSensorDetect`
+        // answers a one-record array for it. Its key is the nil UUID because
+        // that is all `BotDetectParams { BotID = bot.UUID }` leaves the shared
+        // record (`SensorRepeat.cs` 253-256 into `Helpers.cs` 103-105); the
+        // scanner's own key rides the `BotID` field `DetectRecord` does not
+        // carry, and the deferral is stated above.
         let bot = DetectRecord {
-            key: "00000000-0000-0000-0000-000000000846".to_owned(),
+            key: "00000000-0000-0000-0000-000000000000".to_owned(),
             ..DetectRecord::default()
         };
         let post = SensorPost {
@@ -17441,7 +17549,237 @@ print(ll.UnescapeURL(\"%FF%41\"))
             "the post's own detect array did not publish, so a bot's no_sensor \
              reads the empty one"
         );
+        // The key is read and not only the length, because the length is the
+        // same for the right record and the wrong one: a record carrying the
+        // scanner's key publishes one too, and answers `llDetectedKey(0)` with
+        // the scanner where the pin answers the nil UUID.
+        assert_eq!(
+            published.key(0),
+            "00000000-0000-0000-0000-000000000000",
+            "a bot's miss published a key that is not the nil UUID the pin's \
+             `BotDetectParams` leaves `Key` at"
+        );
         assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A miss the state cannot run takes no slot, so the hit behind it is not
+    /// crowded out (Q845). The pin asks the question at
+    /// `PhloxExecutionScheduler.cs` 1811-1813 — `FindEventHandler` null, the
+    /// event discarded — and that sits *above* the depth cap at 1828, so a
+    /// crowd of misses costs the pin nothing it has to remember and the hit
+    /// behind them is queued and run. Ferroan asked it at the delivery point
+    /// only, where the post had already taken a slot, and the review measured
+    /// the consequence on a sleeping script that defined `sensor` and not
+    /// `no_sensor`: 64 misses filled all [`EVENT_QUEUE_DEPTH`] slots and the
+    /// hit behind them was dropped.
+    ///
+    /// The script sleeps, which is what makes the queue observable at all: a
+    /// session the heap holds is not driven between the posts, so the 64 misses
+    /// are still there when the hit arrives and the hit is the 65th post the
+    /// cap would have to refuse. Under the old admission the misses queue, the
+    /// hit is dropped, the sleep ends, 64 heads reach the delivery point and
+    /// each is dropped there for want of a `no_sensor` handler — the script says
+    /// nothing at all and [`collect_says`] fails on "only 0 says arrived".
+    ///
+    /// Both ends of the queue are read, not only the say: the misses' absence
+    /// is the rule and the hit's presence is its cost. The hit carries the
+    /// fixture's near viewer (`fixtures/script-oracle/sensors.txt` 5) as its
+    /// one record, so the count the handler says is 1 and the record's key is
+    /// the one the captured hit carries (24).
+    #[test]
+    fn a_miss_the_state_cannot_run_does_not_crowd_out_the_hit_behind_it() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(848);
+        // `sensor` and no `no_sensor`: the state has no handler for the miss,
+        // which is the whole of the case.
+        let source = b"default {\
+            state_entry() { llSay(0, \"armed\"); llSleep(5.0); }\
+            sensor(integer count) {\
+                llSay(0, \"sensor \" + (string)count);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 10_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread.set_scene_bridge(Arc::new(NoSceneCalls)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(848),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"armed")]);
+        assert_quiet(&notes);
+        // Asleep in the 5 s the host armed, so no drive runs between posts.
+        let state = thread
+            .session_state(item_id)
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.runstate, RunState::Sleeping);
+        assert!(
+            state.queue.is_empty(),
+            "the session was already carrying {} queued kind(s) before the sweep",
+            state.queue.len()
+        );
+
+        // The crowd: [`EVENT_QUEUE_DEPTH`] misses, the cap exactly. A state with
+        // no handler for them is not offered a slot, so the queue stays empty
+        // and the 65th post below is not the one the cap would refuse.
+        let miss = || SensorPost {
+            event: SensorEvent::NoSensor,
+            detect: DetectVars::empty(),
+        };
+        for _ in 0..EVENT_QUEUE_DEPTH {
+            thread.post_sensor(item_id, miss()).unwrap();
+        }
+        let state = thread
+            .session_state(item_id)
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "{} miss(es) the state has no handler for took a posted slot each, \
+             so the hit behind them is the post the depth cap refuses",
+            state.queue.len()
+        );
+
+        // The hit, and the queue holding exactly it.
+        thread
+            .post_sensor(
+                item_id,
+                SensorPost {
+                    event: SensorEvent::Sensor,
+                    detect: DetectVars::one(DetectRecord {
+                        key: "00000000-0000-0000-0000-000000003333".to_owned(),
+                        kind: crate::detect::DETECT_TYPE_AGENT,
+                        ..DetectRecord::default()
+                    }),
+                },
+            )
+            .unwrap();
+        let state = thread
+            .session_state(item_id)
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(
+            state.queue,
+            vec!["SENSOR"],
+            "the hit is not the one event the queue holds"
+        );
+
+        // The sleep ends and the hit is delivered: the handler says the count
+        // its post carries, which is the witness that the hit was queued at all.
+        thread.set_region_clock(Some(t0 + 5_000)).unwrap();
+        assert_eq!(
+            collect_says(&notes, 1),
+            vec![say(0, b"sensor 1")],
+            "the hit behind the crowd of misses was not delivered"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A sweep that arrives while the owner has the script stopped is dropped at
+    /// admission and the start does not hear it (Q845). The pin discards an
+    /// outside event for a script that is not `Enabled` at
+    /// `PhloxExecutionScheduler.cs` 1803 — and `Enabled` is the persisted flag
+    /// conjoined with the parcel rule (`RuntimeState.cs` 347-353), which here is
+    /// `general_enable` and `paused` as one conjunction — above the handler
+    /// question at 1811-1813 and above the depth cap at 1828. Ferroan checked
+    /// only that the item was held, and since a stop takes the session off the
+    /// run queue and the sleep heap
+    /// (`apply_enable_disable`'s own 2065-2068 arm) but clears no posted event,
+    /// the review's measurement was a miss queued during the stop, still in the
+    /// queue after it, and its handler saying "stale miss" once the owner
+    /// started the script again.
+    ///
+    /// The queue is read while the script is stopped and again after the start,
+    /// and the sink is read for nothing at all: the first is the rule and the
+    /// second is what the rule buys. A termination is not part of `Enabled` and
+    /// is not gated here, for the reason `Command::PostSensor`'s arm states.
+    #[test]
+    fn a_stop_drops_the_sweep_and_a_start_does_not_hear_it() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(849);
+        let source = b"default {\
+            state_entry() { llSay(0, \"armed\"); }\
+            sensor(integer count) {\
+                llSay(0, \"sensor\");\
+            }\
+            no_sensor() {\
+                llSay(0, \"stale miss\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 11_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread.set_scene_bridge(Arc::new(NoSceneCalls)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(849),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"armed")]);
+        assert_quiet(&notes);
+
+        // The owner stops it, and the clock pass applies the request:
+        // `ChangeEnabledStatus` 774-783 records it and
+        // `ProcessEnableDisable` 2038-2075 turns the flag on the next pass, so
+        // the flag is off only from here.
+        assert!(thread.region_set_enabled(item_id, false).unwrap());
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        // One miss arrives during the stop. The state has a `no_sensor`
+        // handler, so this is the enabled rule alone that has to take it.
+        thread
+            .post_sensor(
+                item_id,
+                SensorPost {
+                    event: SensorEvent::NoSensor,
+                    detect: DetectVars::empty(),
+                },
+            )
+            .unwrap();
+        let state = thread
+            .session_state(item_id)
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the stopped session queued {} kind(s): a stop clears no posted \
+             event, so the start would run it",
+            state.queue.len()
+        );
+
+        // The owner starts it again. A start runs no `state_entry`
+        // (`StartAfterStop` 2104-2135), so the only thing that could be said
+        // now is the stale miss.
+        assert!(thread.region_set_enabled(item_id, true).unwrap());
+        thread.set_region_clock(Some(t0)).unwrap();
+        assert_quiet(&notes);
+        let state = thread
+            .session_state(item_id)
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the restarted session is carrying {} queued kind(s)",
+            state.queue.len()
+        );
         thread.stop().unwrap();
     }
 
