@@ -250,6 +250,12 @@ struct Seams {
     /// of its claim: a stamp taken at `GroupChat::send_line`'s entry is read
     /// before the ask at 312 runs, and a stamp read after it is not.
     ask_stall: Mutex<Option<Duration>>,
+    /// The second 312's **first** ask of the run began in, recorded here rather
+    /// than read in the test body. It is what that test compares a delivered
+    /// stamp against: a clock the test reads itself leaves the comparison's
+    /// margin to however long the host takes between the two reads, while this
+    /// one leaves it to the wait above, which is asked for and guaranteed.
+    ask_second: Mutex<Option<u32>>,
 }
 
 impl Seams {
@@ -338,13 +344,32 @@ impl Seams {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner()) = Some(gap);
     }
+
+    /// The second 312's first ask of the run began in, which is what the stamp
+    /// test compares a delivered stamp against instead of a clock of its own.
+    fn first_ask_second(&self) -> Option<u32> {
+        *self
+            .ask_second
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
 }
 
 /// One limit's hit count, read the way the crate's other counter tests read
 /// theirs — `main.rs` 22171-22177 — as the metrics text's one line per
-/// (limit, action) pair. No serial lock is taken, because the id is one only the
-/// fan-out's cut reports and only one test in this file drives it; the count is
-/// read before and after that one test's line and the difference is the witness.
+/// (limit, action) pair. No serial lock is taken, and the reason holds per id
+/// rather than globally: each of the three the fan-out reports is driven by
+/// exactly one test in this file, so no counter can move under a test running
+/// alongside it. `region.group-chat-bucket`'s truncate is
+/// `a_group_name_past_the_cut_delivers_the_bytes_the_oracle_recorded`, the one
+/// test that renames a group past the 254-byte cut — every other line here
+/// fills its bucket from the seed's four-letter name and reports nothing.
+/// `region.group-chat-fanout`'s drop is
+/// `a_group_past_the_fanout_bound_asks_presence_for_the_cut_list_only`, and
+/// `region.group-chat-presence-cache`'s refuse is
+/// `the_online_cache_holds_its_bound_and_asks_again_past_it`; neither renames a
+/// group, so neither trips the bucket's bound either. The count is read before
+/// and after that one test's line and the difference is the witness.
 fn limit_hits(limit: &str, action: &str) -> u64 {
     let needle = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"{action}\"}} ");
     ferroan_diag::metrics()
@@ -367,6 +392,20 @@ impl Presence for RecordingPresence {
         let asked = agents.to_vec();
         let book = Arc::clone(&self.0);
         Box::pin(async move {
+            // Recorded before the wait below and on the run's first ask only,
+            // so the second is the one the ask began in: a stamp taken after the
+            // wait lands at least the wait's whole seconds past it, and a stamp
+            // taken before lands in it or earlier. The test sets the wait after
+            // its two starts because 659-682 asks for a group record and not for
+            // presence, which is what makes this first ask the line's.
+            let mut second = book
+                .ask_second
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if second.is_none() {
+                *second = Some(super::unix_seconds());
+            }
+            drop(second);
             // The ask is the last thing 298 and 312 run before the fan-out, so
             // a wait here separates a stamp read at `send_line`'s entry from one
             // read after them. It is taken, not copied, and it is a blocking wait
@@ -1983,6 +2022,93 @@ async fn the_bucket_is_the_group_name_when_the_viewer_carries_none() {
     region.finish().await;
 }
 
+/// 338's cut and the report it makes. The test above fills a bucket from a
+/// four-letter name and so never reaches the bound: nothing there can tell a
+/// group whose name is over the cap from one that is not, and nothing counts a
+/// hit. This renames East to the text `tools/object-say-oracle` fed the pin's
+/// own `Util.StringToBytes256` when it recorded the fixture (`Program.cs` 198,
+/// `new string('R', 300) + "/1/2/3"`) and compares what 584 delivered with that
+/// fixture's bytes, so the expectation is the pinned C#'s output read off a file
+/// and not Ferroan's encoder read back.
+///
+/// The conversion itself is witnessed twice already — `create_update.rs` 384's
+/// own test for the rule and `ferroan-scene`'s instant-message bucket test for
+/// the same fixture — and neither of them goes through 338. What this one adds
+/// is the wiring: that the fan-out calls the conversion over 666's name and
+/// under **this** row's id and route, and that the truncate is reported.
+///
+/// The name is outside input on the pin's side too: it arrives from the
+/// groups service's `GetGroupRecord` at 336 and no cap of the service's own
+/// bounds it, which is why the bound exists and why the report is here rather
+/// than a silent cut.
+#[tokio::test]
+async fn a_group_name_past_the_cut_delivers_the_bytes_the_oracle_recorded() {
+    let name = "R".repeat(300) + "/1/2/3";
+    let region = seeded_with(&format!(
+        "{CHAT_ROLE}\nUPDATE os_groups_groups SET Name = '{name}' WHERE \
+         GroupID = '00000000-0000-0000-0000-00000000000a';"
+    ))
+    .await;
+    let caps = seated(&[member(), owner()]);
+    let (chat, book) = seamed(gate(""), &region, &caps);
+    book.seat_online(&[member(), owner()]);
+    assert_eq!(
+        chat.on_instant_message(member(), &start(member(), east()))
+            .await,
+        Outcome::Started,
+        "the sender did not open the session"
+    );
+    assert_eq!(
+        chat.on_instant_message(owner(), &start(owner(), east()))
+            .await,
+        Outcome::Started,
+        "the member did not open the session"
+    );
+    // 666's answer carries the long name, read off the same connector the module
+    // read it from and not typed here, so the assertion below measures the rename
+    // and not the test's own string.
+    let stored = region
+        .client()
+        .group_record(Uuid::nil(), east(), None)
+        .await
+        .expect("the lookup answers")
+        .expect("the seed stores East")
+        .group_name;
+    assert_eq!(stored, name, "the rename did not reach the group record");
+
+    let recorded = std::fs::read(fixture("object-say/bucket-long.bin"))
+        .expect("the oracle's own recording of StringToBytes256 reads");
+    assert_eq!(
+        (
+            recorded.len(),
+            recorded.last().copied(),
+            recorded.iter().filter(|b| **b == 0).count()
+        ),
+        (255, Some(0), 1),
+        "the fixture is not the 255-byte, one-NUL recording the limit file names"
+    );
+
+    let before = limit_hits(ferroan_diag::REGION_GROUP_CHAT_BUCKET, "truncate");
+    book.delivered.lock().unwrap().clear();
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Line,
+        "685-724 did not run to its end"
+    );
+    let message = book.message(owner()).expect("the member was reached");
+    assert_eq!(
+        message.binary_bucket, recorded,
+        "338 did not cut the group's name the way the pinned conversion did"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::REGION_GROUP_CHAT_BUCKET, "truncate") - before,
+        1,
+        "the truncate was not reported under region.group-chat-bucket"
+    );
+    region.finish().await;
+}
+
 /// 309-314: the cache. A group whose entry has not expired is answered from
 /// `m_usersOnlineCache` and presence is not asked again; 306-308 records what
 /// that costs a member who comes online in the meantime.
@@ -2826,12 +2952,17 @@ async fn the_recorded_fanout_line_carries_the_bytes_the_pin_carried() {
 /// both sites; reading the clock inside `deliver` instead told each recipient a
 /// different one, and read it after 298 and 312 had run.
 ///
-/// Two waits make both halves of that claim land without anybody reading a clock
-/// to find out whether they did.
+/// Two waits make both halves of that claim land, and neither half's margin is
+/// left to how fast the host runs.
 ///
-/// * 312's ask waits 2.2 s. A stamp taken at the entry is read before the ask;
-///   one read after it is at least two whole seconds later, and the assertion
-///   below allows one.
+/// * 312's ask waits 2.2 s, and the seam records the second that ask began in.
+///   A stamp taken at the entry is read before the ask, so it lands in that
+///   second or an earlier one; a stamp read after it lands at least two whole
+///   seconds past it, because the wait guarantees the clock moved. The
+///   assertion compares against that recorded second and not against one the
+///   test body reads itself, which would leave a second of the comparison's
+///   margin to whatever the host spends between the two reads — and on a
+///   machine running other lanes' builds, a second is not free.
 /// * 584's first delivery waits 1.1 s, which is more than the clock's resolution.
 ///   Two readings a second apart cannot be the same whole second, so a
 ///   per-delivery read reddens the agreement assertion and a single stamp cannot.
@@ -2860,7 +2991,6 @@ async fn one_line_is_stamped_once_and_every_recipient_is_told_the_same_instant()
     book.stall_first_ask(Duration::from_millis(2200));
     book.stall_first_delivery(Duration::from_millis(1100));
 
-    let before = super::unix_seconds();
     assert_eq!(
         chat.on_instant_message(member(), &sent(member(), owner(), east(), Vec::new()))
             .await,
@@ -2883,10 +3013,14 @@ async fn one_line_is_stamped_once_and_every_recipient_is_told_the_same_instant()
         stamps[0], stamps[1],
         "9135's one message became two instants: {stamps:?}"
     );
+    let ask_second = book
+        .first_ask_second()
+        .expect("312 was asked, so the seam recorded the second its ask began in");
     assert!(
-        stamps[0] <= before.saturating_add(1),
-        "the stamp is {} and the clock read {before} before an ask that ran \
-         2.2 s, so it was read after 312 and not at the line's receipt",
+        stamps[0] <= ask_second,
+        "the stamp is {} and 312's first ask began in second {ask_second}, so \
+         the stamp was read after the ask that ran 2.2 s and not at the line's \
+         receipt",
         stamps[0]
     );
     region.finish().await;
