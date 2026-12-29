@@ -42499,6 +42499,7 @@ fn step_avatars(
 
 #[cfg(test)]
 mod tests {
+    mod acceleration_worker;
     mod agent_data_scene_replay;
     mod agent_info_replay;
     mod agent_queries_replay;
