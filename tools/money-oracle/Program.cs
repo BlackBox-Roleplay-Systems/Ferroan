@@ -138,6 +138,8 @@ static class MoneyOracle
             checkout, "Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs"));
         string graphText = File.ReadAllText(Path.Combine(
             checkout, "Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs"));
+        string clientApiText = File.ReadAllText(Path.Combine(
+            checkout, "Source/OpenSim.Framework/IClientAPI.cs"));
 
         Require(moduleText, "public string Name", 200, "return \"BetaGridLikeMoneyModule\";");
         Require(moduleText, "var mmodule = economyConfig?.GetString(\"economymodule\", \"\");", 0, null);
@@ -210,6 +212,81 @@ static class MoneyOracle
         Require(partText, "public int[] PayPrice = { -2, -2, -2, -2, -2 };", 0, null);
         Require(graphText, "m_scenePartsByID.TryGetValue(fullID, out SceneObjectPart sop) &&", 0, null);
         Require(graphText, "sop.ParentGroup is not null && !sop.ParentGroup.IsDeleted ? sop : null;", 0, null);
+
+        // Q866: the five group finance and vote requests. Each is registered
+        // async at 8702-8707 and each handler (11815-11844) is a private
+        // static that casts the packet and invokes one IClientAPI event —
+        // the five delegates at IClientAPI.cs 496-508 and the five events at
+        // 1007-1015. No module subscribes any of the five: the reply methods
+        // exist in shape (the two commented-out at 1496 and 1552, the three
+        // accounting sends at 1613, 1636 and 1669) and none is called. The
+        // pin answers all five with silence, with or without a money server;
+        // the server that would subscribe is Q38b to Q38h. Every line below
+        // is asserted so a pin move that changes one stops the oracle.
+        Require(viewText, "{ PacketType.GroupAccountDetailsRequest, new(HandleGroupAccountDetailsRequest, true) },", 0, null);
+        Require(viewText, "{ PacketType.GroupAccountSummaryRequest, new(HandleGroupAccountSummaryRequest, true) },", 0, null);
+        Require(viewText, "{ PacketType.GroupAccountTransactionsRequest, new(HandleGroupTransactionsDetailsRequest, true) },", 0, null);
+        Require(viewText, "{ PacketType.GroupActiveProposalsRequest, new(HandleGroupActiveProposalsRequest, true) },", 0, null);
+        Require(viewText, "{ PacketType.GroupVoteHistoryRequest, new(HandleGroupVoteHistoryRequest, true) },", 0, null);
+        Require(viewText, "private static void HandleGroupAccountDetailsRequest(LLClientView c, Packet packet)", 0, null);
+        Require(viewText, "private static void HandleGroupAccountSummaryRequest(LLClientView c, Packet packet)", 0, null);
+        Require(viewText, "private static void HandleGroupTransactionsDetailsRequest(LLClientView c, Packet packet)", 0, null);
+        Require(viewText, "private static void HandleGroupActiveProposalsRequest(LLClientView c, Packet packet)", 0, null);
+        Require(viewText, "private static void HandleGroupVoteHistoryRequest(LLClientView c, Packet packet)", 0, null);
+        Require(viewText, "c.OnGroupAccountDetailsRequest?.Invoke(c, c.m_agentId, GroupAccountDetailsRequest.AgentData.GroupID, GroupAccountDetailsRequest.MoneyData.RequestID, c.SessionId);", 0, null);
+        Require(viewText, "c.OnGroupAccountSummaryRequest?.Invoke(c, c.m_agentId, GroupAccountSummaryRequest.AgentData.GroupID);", 0, null);
+        Require(viewText, "c.OnGroupAccountTransactionsRequest?.Invoke(c, c.m_agentId, GroupAccountTransactionsRequest.AgentData.GroupID,", 0, null);
+        Require(viewText, "c.OnGroupActiveProposalsRequest?.Invoke(c, c.m_agentId, c.SessionId, GroupActiveProposalsRequest.GroupData.GroupID, GroupActiveProposalsRequest.TransactionData.TransactionID);", 0, null);
+        Require(viewText, "c.OnGroupVoteHistoryRequest?.Invoke(c, c.m_agentId, c.SessionId, GroupVoteHistoryRequest.GroupData.GroupID, GroupVoteHistoryRequest.TransactionData.TransactionID);", 0, null);
+        Require(clientApiText, "public delegate void GroupAccountSummaryRequest(IClientAPI client,UUID agentID, UUID groupID);", 0, null);
+        Require(clientApiText, "public delegate void GroupAccountDetailsRequest(IClientAPI client,UUID agentID, UUID groupID, UUID transactionID, UUID sessionID);", 0, null);
+        Require(clientApiText, "public delegate void GroupAccountTransactionsRequest(IClientAPI client,UUID agentID, UUID groupID, UUID transactionID, UUID sessionID);", 0, null);
+        Require(clientApiText, "public delegate void GroupActiveProposalsRequest(IClientAPI client,UUID agentID, UUID groupID, UUID transactionID, UUID sessionID);", 0, null);
+        Require(clientApiText, "public delegate void GroupVoteHistoryRequest(IClientAPI client,UUID agentID, UUID groupID, UUID transactionID, UUID sessionID);", 0, null);
+        Require(clientApiText, "event GroupAccountSummaryRequest OnGroupAccountSummaryRequest;", 0, null);
+        Require(clientApiText, "event GroupAccountDetailsRequest OnGroupAccountDetailsRequest;", 0, null);
+        Require(clientApiText, "event GroupAccountTransactionsRequest OnGroupAccountTransactionsRequest;", 0, null);
+        Require(clientApiText, "event GroupActiveProposalsRequest OnGroupActiveProposalsRequest;", 0, null);
+        Require(clientApiText, "event GroupVoteHistoryRequest OnGroupVoteHistoryRequest;", 0, null);
+        Require(viewText, "public void SendGroupActiveProposals(UUID groupID, UUID transactionID, GroupActiveProposals[] Proposals)", 0, null);
+        Require(viewText, "public void SendGroupVoteHistory(UUID groupID, UUID transactionID, GroupVoteHistory[] Votes)", 0, null);
+        Require(viewText, "public void SendGroupAccountingDetails(IClientAPI sender,UUID groupID, UUID transactionID, UUID sessionID, int amt)", 0, null);
+        Require(viewText, "public void SendGroupAccountingSummary(IClientAPI sender,UUID groupID, uint moneyAmt, int totalTier, int usedTier)", 0, null);
+        Require(viewText, "public void SendGroupTransactionsSummaryDetails(IClientAPI sender,UUID groupID, UUID transactionID, UUID sessionID, int amt)", 0, null);
+
+        // The structural witness: the five events are declared on the three
+        // IClientAPI implementations and invoked only by the five handlers
+        // above, and no line in the tree subscribes to any of them. A
+        // tree-wide grep must find each invoke and find no `+=` among the
+        // event's references, so a subscription — or a pattern that matches
+        // nothing and would pass as "no subscribers" — stops the oracle.
+        foreach (var (label, ev, invoke) in new (string, string, string)[]
+        {
+            ("group_account_summary", "OnGroupAccountSummaryRequest",
+                "c.OnGroupAccountSummaryRequest?.Invoke(c, c.m_agentId, GroupAccountSummaryRequest.AgentData.GroupID);"),
+            ("group_account_details", "OnGroupAccountDetailsRequest",
+                "c.OnGroupAccountDetailsRequest?.Invoke(c, c.m_agentId, GroupAccountDetailsRequest.AgentData.GroupID, GroupAccountDetailsRequest.MoneyData.RequestID, c.SessionId);"),
+            ("group_account_transactions", "OnGroupAccountTransactionsRequest",
+                "c.OnGroupAccountTransactionsRequest?.Invoke(c, c.m_agentId, GroupAccountTransactionsRequest.AgentData.GroupID,"),
+            ("group_active_proposals", "OnGroupActiveProposalsRequest",
+                "c.OnGroupActiveProposalsRequest?.Invoke(c, c.m_agentId, c.SessionId, GroupActiveProposalsRequest.GroupData.GroupID, GroupActiveProposalsRequest.TransactionData.TransactionID);"),
+            ("group_vote_history", "OnGroupVoteHistoryRequest",
+                "c.OnGroupVoteHistoryRequest?.Invoke(c, c.m_agentId, c.SessionId, GroupVoteHistoryRequest.GroupData.GroupID, GroupVoteHistoryRequest.TransactionData.TransactionID);"),
+        })
+        {
+            string hits = Git(checkout, "grep", "-n", "-e", ev, "--", "*.cs");
+            if (!hits.Contains(invoke, StringComparison.Ordinal))
+            {
+                Console.Error.WriteLine(label + ": the tree-wide grep did not find the invoke");
+                return 1;
+            }
+            foreach (string line in hits.Split('\n'))
+                if (line.Contains("+=", StringComparison.Ordinal))
+                {
+                    Console.Error.WriteLine(label + ": the event is subscribed: " + line);
+                    return 1;
+                }
+        }
 
         Require(serverText, "if(packet.NeedValidateIDs)", 0, null);
         Require(serverText, "if(!packet.ValidIDs(lclient.m_sessionId, lclient.m_agentId))", 0, null);
@@ -598,10 +675,12 @@ PriceGroupCreate = -2
         table.Append("source Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs\n");
         table.Append("source Source/OpenSim.Framework/GridInfo.cs\n");
         table.Append("source Source/OpenSim.Region.Framework/Scenes/Scene.cs\n");
+        table.Append("source Source/OpenSim.Framework/IClientAPI.cs\n");
         table.Append("sender SampleMoneyModule.Initialise ReadConfigAndPopulate SendMoneyBalance EconomyDataRequestHandler ApplyUploadCharge\n");
         table.Append("sender LLClientView.SendEconomyData LLClientView.SendMoneyBalance LLClientView.SendAlertMessage\n");
         table.Append("sender SampleMoneyModule.requestPayPrice LocateSceneClientIn\n");
         table.Append("sender LLClientView.HandleRequestPayPrice LLClientView.SendPayPrice\n");
+        table.Append("sender LLClientView.HandleGroupAccountDetailsRequest HandleGroupAccountSummaryRequest HandleGroupTransactionsDetailsRequest HandleGroupActiveProposalsRequest HandleGroupVoteHistoryRequest\n");
         table.Append("shipped-section RegionServerDefaults.ini [Economy], every key commented\n");
 
         // The captures: each is a fresh socket, server shell, client and
@@ -864,6 +943,89 @@ PriceGroupCreate = -2
         table.Append("payprice_deleted_presence ").Append(payDeletedPresence).Append('\n');
         table.Append("payprice_deleted_group ").Append(payDeletedGroup).Append('\n');
         table.Append("disabled_module request_pay_price ").Append(payDisabledModule).Append('\n');
+
+        // Q866: the five group finance and vote requests, fired over a bare
+        // harness with no money module attached — what the pin answers
+        // without a money server. Each handler invokes an event no module
+        // subscribes, so the socket stays quiet; the verdict records that.
+        // The request packets carry the distinctive ids, and their identities
+        // are read from the loaded assembly so the fixture ties the pin's
+        // stack to the template's.
+        UUID financeGroup = new("00000000-0000-0000-0000-000008660001");
+        UUID financeRequest = new("00000000-0000-0000-0000-000008660002");
+
+        var summaryRequest = new GroupAccountSummaryRequestPacket();
+        summaryRequest.AgentData.AgentID = agent;
+        summaryRequest.AgentData.SessionID = session;
+        summaryRequest.AgentData.GroupID = financeGroup;
+        var detailsRequest = new GroupAccountDetailsRequestPacket();
+        detailsRequest.AgentData.AgentID = agent;
+        detailsRequest.AgentData.SessionID = session;
+        detailsRequest.AgentData.GroupID = financeGroup;
+        detailsRequest.MoneyData.RequestID = financeRequest;
+        var transactionsRequest = new GroupAccountTransactionsRequestPacket();
+        transactionsRequest.AgentData.AgentID = agent;
+        transactionsRequest.AgentData.SessionID = session;
+        transactionsRequest.AgentData.GroupID = financeGroup;
+        transactionsRequest.MoneyData.RequestID = financeRequest;
+        var proposalsRequest = new GroupActiveProposalsRequestPacket();
+        proposalsRequest.AgentData.AgentID = agent;
+        proposalsRequest.AgentData.SessionID = session;
+        proposalsRequest.GroupData.GroupID = financeGroup;
+        proposalsRequest.TransactionData.TransactionID = financeRequest;
+        var voteRequest = new GroupVoteHistoryRequestPacket();
+        voteRequest.AgentData.AgentID = agent;
+        voteRequest.AgentData.SessionID = session;
+        voteRequest.GroupData.GroupID = financeGroup;
+        voteRequest.TransactionData.TransactionID = financeRequest;
+
+        // The five request ids are the dispatch doors the Rust template and
+        // the e2e test agree on; assert them so a packet-class move reddens.
+        if (summaryRequest.Header.ID != 353 || detailsRequest.Header.ID != 355
+            || transactionsRequest.Header.ID != 357 || proposalsRequest.Header.ID != 359
+            || voteRequest.Header.ID != 361)
+        {
+            Console.Error.WriteLine("a group finance request moved its id");
+            return 1;
+        }
+        var summaryReplyProbe = new GroupAccountSummaryReplyPacket();
+        var detailsReplyProbe = new GroupAccountDetailsReplyPacket();
+        var transactionsReplyProbe = new GroupAccountTransactionsReplyPacket();
+        var proposalsReplyProbe = new GroupActiveProposalItemReplyPacket();
+        var voteReplyProbe = new GroupVoteHistoryItemReplyPacket();
+
+        string financeSummary = GroupFinanceSilence("HandleGroupAccountSummaryRequest", summaryRequest);
+        string financeDetails = GroupFinanceSilence("HandleGroupAccountDetailsRequest", detailsRequest);
+        string financeTransactions = GroupFinanceSilence("HandleGroupTransactionsDetailsRequest", transactionsRequest);
+        string financeProposals = GroupFinanceSilence("HandleGroupActiveProposalsRequest", proposalsRequest);
+        string financeVote = GroupFinanceSilence("HandleGroupVoteHistoryRequest", voteRequest);
+
+        table.Append("=== group_finance\n");
+        foreach (var (label, probe) in new (string, Packet)[]
+        {
+            ("group_account_summary_request", summaryRequest),
+            ("group_account_details_request", detailsRequest),
+            ("group_account_transactions_request", transactionsRequest),
+            ("group_active_proposals_request", proposalsRequest),
+            ("group_vote_history_request", voteRequest),
+            ("group_account_summary_reply", summaryReplyProbe),
+            ("group_account_details_reply", detailsReplyProbe),
+            ("group_account_transactions_reply", transactionsReplyProbe),
+            ("group_active_proposal_item_reply", proposalsReplyProbe),
+            ("group_vote_history_item_reply", voteReplyProbe),
+        })
+        {
+            table.Append(label).Append(" id ").Append(probe.Header.ID).Append('\n');
+            table.Append(label).Append(" reliable ").Append(Bool(probe.Header.Reliable)).Append('\n');
+            table.Append(label).Append(" zerocoded ").Append(Bool(probe.Header.Zerocoded)).Append('\n');
+            table.Append(label).Append(" need_validate_ids ").Append(Bool(probe.NeedValidateIDs)).Append('\n');
+        }
+        table.Append("group_account_summary ").Append(financeSummary).Append('\n');
+        table.Append("group_account_details ").Append(financeDetails).Append('\n');
+        table.Append("group_account_transactions ").Append(financeTransactions).Append('\n');
+        table.Append("group_active_proposals ").Append(financeProposals).Append('\n');
+        table.Append("group_vote_history ").Append(financeVote).Append('\n');
+
         // Q709: the currency endpoints and the feature key. The four handlers
         // `AddRegion` registers are driven directly and each reply serialized
         // the way `HandleXmlRpcRequests` serializes it; `RegionLoaded` is
@@ -985,6 +1147,30 @@ PriceGroupCreate = -2
             var module = harness.Module(LoadIni(section));
             harness.SeedPayPrice(seed, module);
             FireRequestPayPrice(harness.View, request);
+            harness.Flush();
+            var sizes = new List<int>();
+            while (sizes.Count < 8)
+            {
+                byte[] got = harness.TryReceiveOne(250);
+                if (got == null)
+                    break;
+                sizes.Add(got.Length);
+            }
+            return sizes.Count == 0
+                ? "silent"
+                : "sent " + sizes.Count + " datagrams " + string.Join(" ", sizes);
+        }
+
+        /// <summary>
+        /// Q866's silence verdict: one group finance or vote request fired
+        /// through the view's own handler over a bare harness — no money
+        /// module attached, the way a region without a money server runs —
+        /// and the socket stayed quiet, or what arrived instead.
+        /// </summary>
+        string GroupFinanceSilence(string handlerName, Packet request)
+        {
+            using var harness = new MoneyHarness(agent, session, 15_000);
+            FireGroupRequest(harness.View, handlerName, request);
             harness.Flush();
             var sizes = new List<int>();
             while (sizes.Count < 8)
@@ -1744,6 +1930,22 @@ PriceGroupCreate = -2
         if (handler == null)
             throw new InvalidOperationException("HandleRequestPayPrice was not found");
         handler.Invoke(null, new object[] { view, packet });
+    }
+
+    /// <summary>
+    /// Q866: fire one group finance or vote request through the view's own
+    /// handler. The five handlers are private static (LLClientView.cs
+    /// 11815-11844), so the same reflection the pay price fire uses reaches
+    /// them; the handler casts the packet and invokes its event, which no
+    /// module subscribes.
+    /// </summary>
+    static void FireGroupRequest(LLClientView view, string handlerName, Packet request)
+    {
+        MethodInfo handler = typeof(LLClientView).GetMethod(
+            handlerName, BindingFlags.Static | BindingFlags.NonPublic);
+        if (handler == null)
+            throw new InvalidOperationException(handlerName + " was not found");
+        handler.Invoke(null, new object[] { view, request });
     }
 
     /// <summary>
