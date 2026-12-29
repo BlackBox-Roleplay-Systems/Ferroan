@@ -67442,8 +67442,8 @@ mod tests {
     /// on, and this is the join between the two halves (Q865). `Scene.cs` 4549
     /// writes them on the presence the scene already holds and
     /// `SendInitialData`'s `if (m_teleportFlags <= 0)` (4348) reads them back
-    /// off it; the write is [`TerrainFrame::note_teleport_flags`]'s and the read
-    /// is the `again` above. 4348 sits inside the `Util.FireAndForget` delegate
+    /// off it; the write is the region's store into the shared cell the link
+    /// holds and the read is the `again` above. 4348 sits inside the `Util.FireAndForget` delegate
     /// the method opens at 4305, behind its three gates (`NeedInitialData < 2`
     /// at 4279, the `SentSeeds` test at 4283, `++NeedInitialData < 6` at 4287),
     /// and not inside the `if(!IsChildAgent)` block at 4307, which closes at
