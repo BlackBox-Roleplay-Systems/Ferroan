@@ -24572,10 +24572,30 @@ impl Scene {
         .unwrap_or(false)
     }
 
+    /// `CanMoveObject` (`Scene.Permissions.cs` 529–546 at Pin10
+    /// `7dbaf74dd6`) over the region's installed mode, [`Self::permission_mode`]
+    /// and not a literal. The pin reads its `OnMoveObject` delegate (139) and
+    /// skips the whole handler loop when no module is installed, so 545's
+    /// `return true` admits every move — and the null guards at 534–535 sit
+    /// inside that branch, so with no handler a null group or client is never
+    /// even inspected. `DefaultPermissionsModule` subscribes at
+    /// `PermissionsModule.cs` 290 and its own `CanMoveObject` (1562–1580)
+    /// takes the bypass branch at 1569–1574, driven by
+    /// `serverside_object_permissions` (158, inverted, default true and so not
+    /// bypassed), with the null-and-deleted guard at 1566–1567 ahead of it.
+    /// [`ActionPermissions::allows`] already carries all three arms — `NoModule`
+    /// answers true, `Bypass` the forced value under the pin's one refusal of a
+    /// non-owner moving another's attachment, `Enforce` the masks — so the mode
+    /// was the only thing this gate had wrong. Q859's three drag and spin
+    /// callers reach it through here: [`Scene::apply_object_grab_update`]'s
+    /// admitted-move test and the two spin handlers' gates in
+    /// `frame/scene_grab.rs`. The ordinary object edit's `can_move` shares the
+    /// call and so gains the same three arms the pin gives it.
     fn allows_move(&self, agent: Uuid, local_id: u32) -> bool {
         let groups = self.login_groups(agent);
         let presence = self.presence_state(agent);
         let administrator = self.is_administrator(agent);
+        let mode = self.permission_mode;
         self.with_target(local_id, |target| {
             let membership = groups
                 .get(&target.root.group_id)
@@ -24584,7 +24604,7 @@ impl Scene {
                 script_editors_admins_only: false,
                 agent,
                 is_god: false,
-                mode: PermissionMode::Enforce,
+                mode,
                 membership,
                 presence,
                 administrator,
@@ -26454,7 +26474,7 @@ impl Scene {
     /// scripts never started — is dropped there too, as the pin's
     /// `PostScriptEvent` answers false and its lane ignores the answer.
     ///
-    /// The pin's part-level aggregate gate (`SceneObjectPart.cs` 4755's
+    /// The pin's part-level aggregate gate (`SceneObjectPart.cs` 4754's
     /// `ScriptEvents & scriptEvents.changed`) suppresses the post when no
     /// script of the part subscribes to `changed`; the frame does not track
     /// the subscriptions, so it posts regardless and the deliveries drop —
@@ -39915,27 +39935,42 @@ impl Scene {
         parcels.is_administrator(root.owner_id)
     }
 
+    /// Every open viewer is offered the edit, in the circuit order
+    /// [`Self::viewer_order`] gives.
     fn offer_edit(&self, offers: &[Offer]) {
+        let order = self.viewer_order();
+        for (viewer_agent, _) in order {
+            self.offer_to(viewer_agent, offers);
+        }
+    }
+
+    /// One viewer is offered the whole list, part by part in the order it
+    /// arrives — the shape `ScenePresence.SendAttachmentUpdate` sends in
+    /// (`ScenePresence.cs` 6206–6207 for the wearer, then 6224–6225 per other
+    /// presence, Q859). Both refusals are the frame's own: a closed circuit
+    /// takes nothing, and a part the prioritizer gives no responsiveness to is
+    /// passed over. [`Self::offer_edit`] reaches it for every viewer in circuit
+    /// order, and [`Self::offer_worn_terse`] for a worn group's wearer and its
+    /// loop at 6212–6226.
+    fn offer_to(&self, agent: Uuid, offers: &[Offer]) {
+        if !self.is_open(&agent) {
+            return;
+        }
+        let Some(viewer) = self.viewers.get(&agent) else {
+            return;
+        };
         for offer in offers {
             let (local_id, terse) = match *offer {
                 Offer::Terse(id) => (id, true),
                 Offer::Full(id) => (id, false),
             };
-            for (viewer_agent, _) in self.viewer_order() {
-                if !self.is_open(&viewer_agent) {
-                    continue;
-                }
-                let Some(priority) = self.offer_priority(viewer_agent, local_id) else {
-                    continue;
-                };
-                let Some(viewer) = self.viewers.get(&viewer_agent) else {
-                    continue;
-                };
-                if terse {
-                    viewer.link.feed.offer_terse(priority, local_id);
-                } else {
-                    viewer.link.feed.offer_full(priority, local_id);
-                }
+            let Some(priority) = self.offer_priority(agent, local_id) else {
+                continue;
+            };
+            if terse {
+                viewer.link.feed.offer_terse(priority, local_id);
+            } else {
+                viewer.link.feed.offer_full(priority, local_id);
             }
         }
     }
@@ -41546,6 +41581,7 @@ mod tests {
     mod save_appearance_replay;
     mod scale_replay;
     mod scene_admin;
+    mod scene_grab_movement;
     mod scene_grab_replay;
     mod script_accounting_replay;
     mod script_control;
@@ -92414,6 +92450,58 @@ mod tests {
         }
     }
 
+    /// `PrimUpdateFlags.TerseUpdate` (`IClientAPI.cs` 645): `Position |
+    /// Rotation | Velocity | Acceleration | AngularVelocity`, 0x1F000. A terse
+    /// block carries no flags word of its own — the kind of the update is the
+    /// flags — so a recorded row at this value is the one
+    /// `SendGroupTerseUpdate` (`SceneObjectGroup.cs` 4156–4174) raises, and the
+    /// drag and turn handlers raise it through `Scene.PacketHandlers.cs`
+    /// 375, 404–409 and 464–468.
+    const LINK_TERSE_FLAGS: u32 = 0x0001_F000;
+
+    /// One drain pass: the queued full updates and the terse blocks as
+    /// `(local id, flags)` pairs, a terse block recorded at
+    /// [`LINK_TERSE_FLAGS`], and the killed ids. Everything else the pass
+    /// drops.
+    fn wire_updates_and_kills(feed: &ViewerFeed) -> (Vec<(u32, u32)>, Vec<u32>) {
+        let mut batch: (Vec<(u32, u32)>, Vec<u32>) = (Vec::new(), Vec::new());
+        feed.drain_pass(
+            false,
+            &mut batch,
+            |_: &(Vec<(u32, u32)>, Vec<u32>), _| true,
+            |batch, update| match update {
+                ViewerUpdate::Full { part, queued, .. } => {
+                    batch.0.push((part.local_id, queued.flags))
+                }
+                ViewerUpdate::PrimTerse { block, .. } => batch.0.push((
+                    u32::from_le_bytes(block[0..4].try_into().expect("four bytes")),
+                    LINK_TERSE_FLAGS,
+                )),
+                ViewerUpdate::Kill { local_id } => batch.1.push(local_id),
+                _ => {}
+            },
+        );
+        batch
+    }
+
+    /// Wait until the drain holds at least `expected` updates of either kind
+    /// and return them, with no kill among them.
+    fn wait_updates(feed: &ViewerFeed, expected: usize) -> Vec<(u32, u32)> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let (updates, kills) = wire_updates_and_kills(feed);
+            assert!(kills.is_empty(), "a kill arrived: {kills:?}");
+            if updates.len() >= expected {
+                return updates;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the operation did not queue its updates"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Wait until the drain holds at least `expected` full updates and return
     /// their local id, queued flags and texture bytes, with no kill among
     /// them. The texture bytes are the block's own `texture_entry`, read the
@@ -96415,7 +96503,7 @@ mod tests {
         );
         let cases: serde_json::Value = serde_json::from_str(text).expect("the link fixture parses");
         let cases = cases.as_array().expect("the link fixture is an array");
-        assert_eq!(cases.len(), 32, "the link fixture case count");
+        assert_eq!(cases.len(), 41, "the link fixture case count");
         for case in cases {
             replay_link_case(case);
         }
@@ -96510,11 +96598,9 @@ mod tests {
 
         // The fixture uuid to the ferroan local id, and the part name to it.
         let mut build_local_of: HashMap<Uuid, u32> = HashMap::new();
-        let mut fixture_uuids: HashSet<Uuid> = HashSet::new();
         for group in frame.stored_groups().iter() {
             for part in &group.parts {
                 build_local_of.insert(part.uuid, part.local_id);
-                fixture_uuids.insert(part.uuid);
             }
         }
         let name_local: HashMap<&str, u32> = part_names
@@ -96528,9 +96614,32 @@ mod tests {
                 )
             })
             .collect();
+        // The drag and the turn name the part the way the pin's handlers take
+        // it: `ProcessObjectGrab` by local id, `ProcessObjectGrabUpdate`,
+        // `ProcessSpinStart`, `ProcessSpinObject` and `ProcessSpinObjectStop`
+        // by uuid (`Scene.PacketHandlers.cs` 315–353, 355–397, 437–447,
+        // 455–469, 475–478).
+        let name_uuid: HashMap<&str, Uuid> = part_names
+            .iter()
+            .map(|(part_name, uuid)| (part_name.as_str(), *uuid))
+            .collect();
+        let part_uuid = |value: &serde_json::Value| -> Uuid {
+            let part_name = value
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: a part name"));
+            *name_uuid
+                .get(part_name)
+                .unwrap_or_else(|| panic!("{name}: part {part_name}"))
+        };
 
         // The operation, resolved through the fixture's part names.
         let input = &case["input"];
+        // The two ops a viewer's hand drives, whose rows carry the restuff the
+        // members' own group positions are checked against below.
+        let by_hand = matches!(
+            input["op"].as_str().unwrap_or_else(|| panic!("{name}: op")),
+            "drag" | "turn"
+        );
         let agent = *agents
             .get(
                 input["agent"]
@@ -96586,6 +96695,55 @@ mod tests {
                     )
                     .unwrap();
             }
+            // Q859's drag: `ProcessObjectGrab` then one `ProcessObjectGrabUpdate`
+            // per recorded position, and the optional degrab
+            // (`Scene.PacketHandlers.cs` 315–353, 355–397, 400–429).
+            "drag" => {
+                let local = resolve(&input["part"]);
+                let uuid = part_uuid(&input["part"]);
+                // `GrabMovement`'s 250 ms window (`SceneObjectGroup.cs`
+                // 4921–4927) reads `Util.GetTimeStampMS`, milliseconds since
+                // boot, against a `lastTouchTime` that starts at 0 (4850). The
+                // pin's oracle has been up for seconds by the time it drags, so
+                // the replay freezes the same clock well past the window and
+                // the drag is measured on the movement and not on how long the
+                // frame has been building.
+                frame.set_collision_clock_override(Some(10_000));
+                frame.object_grab(agent, local, None).unwrap();
+                for position in input["positions"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name}: a drag records its positions"))
+                {
+                    frame
+                        .object_grab_update(agent, uuid, link_fixture_vec(position), None)
+                        .unwrap();
+                }
+                if input["end"].as_str() == Some("degrab") {
+                    frame.object_de_grab(agent, local, None).unwrap();
+                }
+                // Two or three posts on one queue, and the offers each raises,
+                // so this case drains more frames than a single-operation one.
+                wait_frames(&frame, 8);
+            }
+            // Q859's turn: `ProcessSpinStart` then one `ProcessSpinObject` per
+            // recorded rotation, and the optional spin stop
+            // (`Scene.PacketHandlers.cs` 437–447, 455–469, 475–478).
+            "turn" => {
+                let uuid = part_uuid(&input["part"]);
+                frame.object_spin_start(agent, uuid).unwrap();
+                for rotation in input["rotations"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name}: a turn records its rotations"))
+                {
+                    frame
+                        .object_spin_update(agent, uuid, link_fixture_quat(rotation))
+                        .unwrap();
+                }
+                if input["end"].as_str() == Some("spinstop") {
+                    frame.object_spin_stop(agent, uuid).unwrap();
+                }
+                wait_frames(&frame, 8);
+            }
             other => panic!("{name}: op {other}"),
         }
         // The pin's one throwing case: the duplicated child listing. The pin
@@ -96596,6 +96754,11 @@ mod tests {
         // dedupes by root and merges once; the replay compares that part
         // against the single-merge transform (docs/found/Q71.md).
         let artifact = case["threw"].as_str().map(|_| {
+            assert_eq!(
+                input["op"].as_str(),
+                Some("link"),
+                "{name}: a throwing case the replay has no rule for"
+            );
             let child_name = input["children"][0].as_str().expect("a child name");
             let parent_name = input["parent"].as_str().expect("a parent name");
             let world_part = |part_name: &str| {
@@ -96636,9 +96799,9 @@ mod tests {
             &name,
             fixture_groups,
             &build_local_of,
-            &fixture_uuids,
             artifact.as_ref(),
             &mut ferroan_local_of,
+            by_hand,
         );
         // The pin's throw aborted the properties reply to the operating agent;
         // ferroan's dedupe completes the operation, so that one client holds
@@ -96658,15 +96821,16 @@ mod tests {
     }
 
     /// The scene: every fixture group matched to a ferroan group, then every
-    /// part compared field by field.
+    /// part compared field by field. `by_hand` marks the row a viewer's drag or
+    /// turn drove, whose parts also carry their own backup coordinates.
     fn compare_link_scene(
         frame: &TerrainFrame,
         name: &str,
         fixture_groups: &[serde_json::Value],
         build_local_of: &HashMap<Uuid, u32>,
-        fixture_uuids: &HashSet<Uuid>,
         artifact: Option<&(Uuid, [f32; 3])>,
         ferroan_local_of: &mut HashMap<u32, u32>,
+        by_hand: bool,
     ) {
         // Ferroan's live groups: every true root among the runtime ids and the
         // admitted roots.
@@ -96694,6 +96858,12 @@ mod tests {
                     .unwrap_or_else(|| vec![root]),
             ));
         }
+
+        // The admitted parts' uuids, which are the map's own keys: the caller
+        // fills both from one walk of the stored groups, so the set travels
+        // with the map and not beside it. A generated group's ferroan
+        // counterpart is the one whose root is not among them.
+        let fixture_uuids: HashSet<Uuid> = build_local_of.keys().copied().collect();
 
         let mut taken = vec![false; ferroan_groups.len()];
         for group in fixture_groups {
@@ -96833,6 +97003,45 @@ mod tests {
                     name,
                     artifact_offset,
                 );
+                // Every member's `group_position` column is its group's own, the
+                // pin's `GroupPosition` getter answering a child with its root's
+                // (`SceneObjectPart.cs` 873-897) and the recorder taking the
+                // getter's answer. The group's check above compares that figure
+                // against Ferroan's, so a per-member comparison of the column
+                // against the same figure adds nothing -- provided the column
+                // really is the group's, which is checked here rather than
+                // assumed.
+                assert!(
+                    link_fixture_near3(
+                        link_fixture_vec(&member["group_position"]),
+                        link_fixture_vec(&group["position"])
+                    ),
+                    "{name}: a member's group position against its group's"
+                );
+                // The part's own backup coordinates, read directly and not
+                // through the getter's answer above. `UpdateGroupPosition`
+                // restuffs the new position into every child SOP of the linkset
+                // (`SceneObjectGroup.cs` 976-984, "because physics may not have
+                // linksets but just loose SOPs in world") and the database writer
+                // binds each part's own column (`persist.rs` 1212), so a hand move
+                // that stopped at the root would save a child at the place it
+                // stood before. Only the two ops a viewer's hand drives say so:
+                // `LinkNonRootPart` leaves an absorbed child's own field at the
+                // world position it computed (`SceneObjectGroup.cs` 4810-4811) and the
+                // column above is the getter's answer over it, so a link row
+                // carries no restuff to compare and Ferroan's field is the pin's.
+                if by_hand {
+                    let own = frame
+                        .objects
+                        .view(ferroan_local)
+                        .unwrap_or_else(|| panic!("{name}: no part at {ferroan_local}"))
+                        .part
+                        .group_position;
+                    assert!(
+                        link_fixture_near3(own, link_fixture_vec(&group["position"])),
+                        "{name}: a part's own group position"
+                    );
+                }
             }
         }
         assert_eq!(
@@ -96942,40 +97151,43 @@ mod tests {
             link_fixture_near4(part.rotation, link_fixture_quat(&member["offset_rotation"])),
             "{name}: an offset rotation"
         );
-        // The C# `GroupPosition` getter reports a child's root position, and
-        // `GetWorldPosition`/`GetWorldRotation` compose through the root.
+        // The C# `GroupPosition` getter answers a child with its root's position
+        // and writes that into the child's field before returning it
+        // (`SceneObjectPart.cs` 873-897), and the oracle records the column
+        // through the getter (`tools/link-oracle/Program.cs` 1102), so the column
+        // is the root's for every member that is not the root. The children's own
+        // stored coordinates are compared directly on the drag and turn rows
+        // below, which is where a restuff has something to say.
+        // `GetWorldPosition`/`GetWorldRotation` compose through the root, and the
+        // root's rotation is the root's for both.
         let root_local = frame
             .objects
             .describe(local)
             .expect("part facts")
             .root_local_id;
         let root_view = frame.objects.view(root_local).expect("the part root");
-        let (root_position, root_rotation) = if root_local == local {
+        let (group_position, root_rotation) = if root_local == local {
             (part.group_position, part.rotation)
         } else {
             (root_view.part.group_position, root_view.part.rotation)
         };
-        assert!(
-            link_fixture_near3(root_position, link_fixture_vec(&member["group_position"])),
-            "{name}: a group position"
-        );
         let absolute = if root_local == local {
-            root_position
+            group_position
         } else {
             let rotated = link_fixture_quat_rotate(root_rotation, part.offset);
             [
-                root_position[0] + rotated[0],
-                root_position[1] + rotated[1],
-                root_position[2] + rotated[2],
+                group_position[0] + rotated[0],
+                group_position[1] + rotated[1],
+                group_position[2] + rotated[2],
             ]
         };
         let expected_absolute = match artifact_offset {
             Some(delta) => {
                 let rotated = link_fixture_quat_rotate(root_rotation, delta);
                 [
-                    root_position[0] + rotated[0],
-                    root_position[1] + rotated[1],
-                    root_position[2] + rotated[2],
+                    group_position[0] + rotated[0],
+                    group_position[1] + rotated[1],
+                    group_position[2] + rotated[2],
                 ]
             }
             None => link_fixture_vec(&member["absolute"]),
@@ -97062,9 +97274,18 @@ mod tests {
         }
     }
 
-    /// The wire: each client's queued full updates as a multiset of
+    /// The wire: each client's queued updates as a multiset of
     /// `(ferroan local, flags)`, the properties count, no kills and no
     /// alerts.
+    ///
+    /// The pin records a terse update and a full update in one `updates` list,
+    /// each with the flags it queued them under, and the two cannot be told
+    /// apart by any other field — so a row whose flags are
+    /// [`LINK_TERSE_FLAGS`] is compared against a ferroan terse block and every
+    /// other row against a queued full update. Q859's drag and turn are the
+    /// first cases to record a terse row: `SendGroupTerseUpdate`
+    /// (`SceneObjectGroup.cs` 4156–4174) reaches every client, including when
+    /// `CanMoveObject` refused the movement and the group did not move.
     fn compare_link_wire(
         name: &str,
         wire_clients: &[serde_json::Value],
@@ -97101,8 +97322,8 @@ mod tests {
                     )
                 })
                 .collect();
-            let mut got = wait_fulls(feed, want.len());
-            let (extra, kills) = wire_fulls_and_kills(feed);
+            let mut got = wait_updates(feed, want.len());
+            let (extra, kills) = wire_updates_and_kills(feed);
             assert!(kills.is_empty(), "{name}: a kill arrived: {kills:?}");
             assert!(
                 extra.is_empty(),
@@ -97165,6 +97386,12 @@ mod tests {
         part.creation_date = world["creation_date"].as_i64().expect("a date") as i32;
         part.sale_type = spec["sale_type"].as_u64().expect("a sale type") as u8;
         part.sale_price = spec["sale_price"].as_i64().expect("a sale price") as i32;
+        // The pin's `BlockGrab`, which `GrabMovement` refuses a drag on before
+        // its physics branch (`SceneObjectGroup.cs` 4896–4900) and reports in
+        // the part's status word. Only the row that sets it carries the field:
+        // the thirty-two cases recorded before Q859 name no part that blocks a
+        // grab, and a field every row carried would churn the whole fixture.
+        part.block_grab = spec["block_grab"].as_bool().unwrap_or(false);
         let position = link_fixture_vec(&spec["position"]);
         part.group_position = root_position;
         part.offset = [

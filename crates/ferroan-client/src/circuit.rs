@@ -119,20 +119,20 @@ use ferroan_protocol::msgs::{
     ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
     ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
-    ObjectShape, OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
-    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
-    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
-    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
-    ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
-    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestGodlikePowers, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestTaskInventory,
-    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
-    ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun,
-    SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal,
-    TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply, UUIDGroupNameRequest,
-    UUIDNameRequest, UseCircuitCode, agent_group_data_update, force_object_select,
-    group_profile_reply, group_titles_reply, logout_reply, offline_notification,
-    online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
+    ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate, OfflineNotification,
+    OnlineNotification, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
+    ParcelBuyPass, ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
+    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
+    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
+    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
+    RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RequestRegionInfo, RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
+    RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
+    SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
+    TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
+    UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
+    force_object_select, group_profile_reply, group_titles_reply, logout_reply,
+    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -918,6 +918,29 @@ pub enum SceneCall {
         local_id: u32,
         surface: Option<ObjectSurface>,
     },
+    /// `ObjectSpinStart` (120, Q859): the viewer's rotate-drag landing on the
+    /// object — the grabbed part's uuid. `HandleObjectSpinStart`
+    /// (`LLClientView.cs` 9973–9979) checks the packet's session and agent
+    /// against the circuit's own and then invokes `OnSpinStart` with the
+    /// `ObjectData.ObjectID` alone, so the arm carries the uuid and nothing
+    /// else. The general id check covers the two ids the same way it covers
+    /// the grab packets'. One post, no answer: the pin's handler returns void.
+    ObjectSpinStart { object_id: Uuid },
+    /// `ObjectSpinUpdate` (121, Q859): the held turn's rotation — the grabbed
+    /// part's uuid and the absolute rotation the viewer wants.
+    /// `HandleObjectSpinUpdate` (`LLClientView.cs` 9981–9990) does **not**
+    /// check the session or the agent, and the rotation it reads through
+    /// `GetAxisAngle` is only a commented-out log line, so the arm carries the
+    /// packet's own quaternion in the wire's own order and field names and
+    /// leaves the normalisation to the scene, as `SceneObjectPart`'s
+    /// `RotationOffset` setter (`SceneObjectPart.cs` 1012–1016) does. One post,
+    /// no answer.
+    ObjectSpinUpdate { object_id: Uuid, rotation: [f32; 4] },
+    /// `ObjectSpinStop` (122, Q859): the viewer let go of a rotate-drag — the
+    /// grabbed part's uuid. `HandleObjectSpinStop` (`LLClientView.cs`
+    /// 9992–9998) checks the session and the agent as `HandleObjectSpinStart`
+    /// does. One post, no answer.
+    ObjectSpinStop { object_id: Uuid },
     /// `ObjectDuplicate`. One post carries every block. `group_id` is the
     /// packet's raw group; the frame folds it through the membership cache as
     /// `IsGroupMember` does in the client. One post, no answer.
@@ -5419,6 +5442,43 @@ impl State {
                     SceneCall::ObjectDeGrab {
                         local_id: request.object_data.local_id,
                         surface,
+                    },
+                );
+            }
+        } else if packet.id == ObjectSpinStart::ID {
+            // HandleObjectSpinStart checks the packet's session and agent and
+            // invokes OnSpinStart with the ObjectID alone. The general id check
+            // covered the two ids, as it does the three grab packets'.
+            if let Ok(request) = packet.decode::<ObjectSpinStart>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectSpinStart {
+                        object_id: request.object_data.object_id,
+                    },
+                );
+            }
+        } else if packet.id == ObjectSpinUpdate::ID {
+            // HandleObjectSpinUpdate checks neither id and passes the
+            // packet's own quaternion on; GetAxisAngle's result is only a
+            // commented-out log line, so the arm reads the field the handler
+            // reads. The general id check is the template's, not the handler's.
+            if let Ok(request) = packet.decode::<ObjectSpinUpdate>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectSpinUpdate {
+                        object_id: request.object_data.object_id,
+                        rotation: request.object_data.rotation.to_array(),
+                    },
+                );
+            }
+        } else if packet.id == ObjectSpinStop::ID {
+            // HandleObjectSpinStop checks the two ids as HandleObjectSpinStart
+            // does.
+            if let Ok(request) = packet.decode::<ObjectSpinStop>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ObjectSpinStop {
+                        object_id: request.object_data.object_id,
                     },
                 );
             }
@@ -10496,6 +10556,9 @@ mod tests {
                 | SceneCall::ObjectGrab { .. }
                 | SceneCall::ObjectGrabUpdate { .. }
                 | SceneCall::ObjectDeGrab { .. }
+                | SceneCall::ObjectSpinStart { .. }
+                | SceneCall::ObjectSpinUpdate { .. }
+                | SceneCall::ObjectSpinStop { .. }
                 | SceneCall::EconomyDataRequest
                 | SceneCall::MoneyBalance { .. }
                 | SceneCall::RequestPayPrice { .. }

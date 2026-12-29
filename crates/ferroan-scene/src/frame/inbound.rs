@@ -509,10 +509,11 @@ pub(super) enum Inbound {
     /// surface block. The pin's `ProcessObjectGrabUpdate`
     /// (`Scene.PacketHandlers.cs` 355–398) computes the detect's grab offset
     /// as `pos - part.AbsolutePosition` (381), so the frame needs the
-    /// position and resolves the part by the uuid; `GrabOffsetInitial` and
-    /// `TimeSinceLast` are not carried — the movement that reads them
-    /// (`CanMoveObject`/`GrabMovement`, 366–368) is another row's, owned by
-    /// none, as `ObjectGrab`'s offset is. One post, no answer.
+    /// position and resolves the part by the uuid. `GrabOffsetInitial` and
+    /// `TimeSinceLast` are not carried: the pin's `GrabMovement` takes its
+    /// offset from the first update of a drag and not from either field
+    /// (`SceneObjectGroup.cs` 4878), so neither handler reads them. One post,
+    /// no answer.
     ObjectGrabUpdate {
         agent: Uuid,
         object_id: Uuid,
@@ -522,13 +523,40 @@ pub(super) enum Inbound {
     /// `ObjectDeGrab` (119, Q837): the viewer let go — the touched part's
     /// local id and the packet's first surface block. `HandleObjectDeGrab`
     /// (`LLClientView.cs` 9946–9971) and `ProcessObjectDeGrab`
-    /// (`Scene.PacketHandlers.cs` 400–429) read nothing else; the hold's own
-    /// release (`ReleaseGrab`/`ReleaseSpin`, 408–409) is the movement this
-    /// row leaves out. One post, no answer.
+    /// (`Scene.PacketHandlers.cs` 400–429) read nothing else. The hold's own
+    /// release (`ReleaseGrab`/`ReleaseSpin`, 408–409) needs no field the post
+    /// does not carry: it is the agent's, and a non-physical group holds no
+    /// drag for either to end (Q859). One post, no answer.
     ObjectDeGrab {
         agent: Uuid,
         local_id: u32,
         surface: Option<GrabSurface>,
+    },
+    /// `ObjectSpinStart` (120, Q859): the viewer's rotate-drag landing on the
+    /// object — the grabbed part's uuid. `HandleObjectSpinStart`
+    /// (`LLClientView.cs` 9973–9979) and `ProcessSpinStart`
+    /// (`Scene.PacketHandlers.cs` 437–447) read nothing else. One post, no
+    /// answer.
+    ObjectSpinStart {
+        agent: Uuid,
+        object_id: Uuid,
+    },
+    /// `ObjectSpinUpdate` (121, Q859): the held turn's rotation — the grabbed
+    /// part's uuid and the absolute rotation the viewer wants, in the wire's
+    /// own order. `ProcessSpinObject` (`Scene.PacketHandlers.cs` 455–470) reads
+    /// nothing else. One post, no answer.
+    ObjectSpinUpdate {
+        agent: Uuid,
+        object_id: Uuid,
+        rotation: [f32; 4],
+    },
+    /// `ObjectSpinStop` (122, Q859): the viewer let go of a rotate-drag — the
+    /// grabbed part's uuid. `ProcessSpinObjectStop`
+    /// (`Scene.PacketHandlers.cs` 475–478) reads nothing else. One post, no
+    /// answer.
+    ObjectSpinStop {
+        agent: Uuid,
+        object_id: Uuid,
     },
     /// `ObjectDuplicate`. One post carries every block; `group_id` is the
     /// packet's raw group, folded through the membership cache here as
@@ -1603,6 +1631,17 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             local_id,
             surface,
         } => scene.apply_object_de_grab(agent, local_id, surface),
+        Inbound::ObjectSpinStart { agent, object_id } => {
+            scene.apply_object_spin_start(agent, object_id)
+        }
+        Inbound::ObjectSpinUpdate {
+            agent,
+            object_id,
+            rotation,
+        } => scene.apply_object_spin_update(agent, object_id, rotation),
+        Inbound::ObjectSpinStop { agent, object_id } => {
+            scene.apply_object_spin_stop(agent, object_id)
+        }
         Inbound::ObjectDuplicate {
             agent,
             group_id,
