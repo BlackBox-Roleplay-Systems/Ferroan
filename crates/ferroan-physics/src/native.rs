@@ -67,6 +67,14 @@
 //   (28-166: BeginFrame, the velocity snapshot every write updates, the mass,
 //    inertia, gravity, force, torque, keep-awake and deactivate guards, the
 //    terrain, water, wind and bounds reads, and CastRayNearest 146-163)
+// Q465b adds to the JoltPrim.cs list above, read at Pin10
+// OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// where the list's own ranges are Pin9's and the two revisions put that file's
+// lines apart: the `_acceleration` field 58, ApplyStepState 678-735 with its
+// `_acceleration` write 727, StepAcceleration and its ubODE rule comment
+// 1222-1234, the zero the IsPhysical setter writes 1387 and the Acceleration
+// getter with its discarded setter 1989-1991. Every one of those is cited in
+// the body with its own "Pin10", and none of the numbers above it moved.
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
 // MIT-licensed work.
@@ -927,6 +935,17 @@ struct HeldPrim {
     /// spin setter writes it whatever the part's kind; the toggle to
     /// non-physical writes it from the body it removes.
     motion: RetainedMotion,
+    /// Q465b: the actor's `_acceleration`, and the `_velocity` the last drain
+    /// compared against to work it out. [`Self::drain_accelerations`] is the
+    /// per-step half of `ApplyStepState` (`JoltPrim.cs` 727, Pin10) that this
+    /// scene does not otherwise keep: `prim_state` reads a body's pose and
+    /// motion live, so nothing here writes them between two reads, and an
+    /// acceleration is a difference between two steps and has to be stored to
+    /// be answered. A static or kinematic part is never drained and answers the
+    /// zero this starts at, as `ApplyStepState`'s own guards leave
+    /// `_acceleration` there (682-683 and 706-707, Pin10) and the `IsPhysical`
+    /// setter zeroes it on the way out (1387, Pin10).
+    drain: DrainedMotion,
     /// The group root this part links to (`ScenePrim::link_root`).
     link_root: u32,
     /// The descriptor the part was placed with. `RecreateBody` re-cooks from
@@ -1022,6 +1041,122 @@ impl Default for RetainedMotion {
             velocity: [0.0; 3],
             angular: [0.0; 3],
         }
+    }
+}
+
+/// Q465b: the actor's `_acceleration` (`JoltPrim.cs` 58, Pin10, "last drained
+/// change of velocity per second") and the `_velocity` the last drain compared
+/// against. [`RetainedMotion`] is the same two fields the pin keeps, but this
+/// scene reads a body's pose and motion live in [`RegionScene::prim_state`]
+/// rather than from a cache the drain fills, so nothing else writes a
+/// previous velocity and the difference an acceleration is has to be stored
+/// here to be answered at all.
+#[derive(Clone, Copy, Debug)]
+struct DrainedMotion {
+    /// `_velocity` as the last drain left it: the `oldVel` of the next one.
+    prev_linear: [f32; 3],
+    /// `_acceleration`: `Acceleration`'s getter answers this while the part is
+    /// physical and `Vector3.Zero` when it is not (`JoltPrim.cs` 1989-1991,
+    /// Pin10).
+    acceleration: [f32; 3],
+    /// Whether the body was active at the last drain. The pin reads the same
+    /// fact off `BodyStateFlags.JustDeactivated` (727, Pin10), which only a
+    /// body the step buffer holds can carry; this scene walks every dynamic
+    /// part, so it keeps the flag itself to tell a body that slept **this**
+    /// step — which the pin zeroes — from one that was already asleep and out
+    /// of the buffer, whose `_acceleration` the pin leaves alone.
+    active: bool,
+}
+
+impl Default for DrainedMotion {
+    fn default() -> Self {
+        Self {
+            prev_linear: [0.0; 3],
+            acceleration: [0.0; 3],
+            active: false,
+        }
+    }
+}
+
+/// `Vector3.ApproxZero` (`OpenMetaverse`), per axis and inclusive: the reading
+/// this repository already carries at `xtask/src/grid.rs` 3849, which cites
+/// `ScenePresence.POSITION_SMALLTOLERANCE` and notes "`Vector3.ApproxZero`
+/// uses `<=`". OpenMetaverse is not vendored in the reference checkout, so the
+/// definition is taken from that recorded reading rather than re-derived here,
+/// and no case in this row reaches its boundary: the pin's own
+/// `PrimAccelerationTests` asserts ranges on a falling body and an exact zero
+/// on a resting one, and neither is within `0.005` or `0.01` of a threshold.
+fn approx_zero(vector: [f32; 3], epsilon: f32) -> bool {
+    vector.iter().all(|component| component.abs() <= epsilon)
+}
+
+/// `StepAcceleration` (`JoltPrim.cs` 1222-1234, Pin10: the ubODE rule comment
+/// 1222-1225 over the method 1226-1234), the arithmetic `ApplyStepState` runs
+/// at 727 to fill `_acceleration`: the change of velocity over the last step,
+/// "as ubODE works it out" in the file's own words at 1989.
+///
+/// The three guards are the pin's and in its order. A new velocity within
+/// `0.005` of zero is snapped to the zero first, so a body that has come to
+/// rest divides by a step that changed nothing; a body that went to sleep this
+/// step, or a step of no positive length — `!(stepSeconds > 0f)` also takes a
+/// NaN, as C#'s `>` does — answers the zero without dividing; and a result
+/// within `0.01` of zero is snapped to it, which is what makes a resting body
+/// answer exactly `Vector3.Zero` rather than a float residue of the contact
+/// solver. The multiply is OpenMetaverse's: `(newVel - oldVel) * (1f /
+/// stepSeconds)`, which [`crate::vehicle_math::div_scalar`] already spells.
+///
+/// The `stepSeconds` handed in is the time the drained velocity change spans,
+/// which in this crate is the step and not the solver slice inside it:
+/// [`RegionScene::drain_accelerations`] carries the pin's two paths and why.
+///
+/// Neither arm of that guard has a test, and the two reasons differ. `no_span`
+/// is unreachable by construction: this function's only caller is
+/// [`RegionScene::drain_accelerations`], and its one call site sits behind
+/// `thread.rs` 3745's `dt.is_finite() && dt > 0.0` gate on `advance`, so the
+/// `step_seconds` handed down is finite and positive at every call and this
+/// half is a contract rather than a case. `went_to_sleep` is reachable in
+/// production — the engine's deactivation listener `on_body_deactivated`
+/// queues a delta when Jolt puts a body to sleep inside a step, and the
+/// vehicle rest rule calls `deactivate` once `held_time` passes
+/// `HELD_BEFORE_SLEEP` — but no door from the scene crate drives either on
+/// demand: `deactivate_body` is `pub(crate)`, `set_kept_still` zeroes the
+/// velocity before it deactivates and so lands inside the `0.005` snap above,
+/// and the rest rule deactivates a vehicle `holds_at_rest`
+/// (`vehicle_step.rs` 1687) admits, which is one moving slower than
+/// `rest_speed` and not one stopped — a candidate witness and not a measured
+/// one. Dropping the arm reddens nothing: all four of
+/// `frame/tests/acceleration_worker.rs` stay green, because a body that has
+/// landed is already inside both snaps. The body that would redden it is one
+/// put to sleep while still moving, and no public door in this crate produces
+/// one.
+fn step_acceleration(
+    old_vel: [f32; 3],
+    new_vel: [f32; 3],
+    step_seconds: f32,
+    went_to_sleep: bool,
+) -> [f32; 3] {
+    let new_vel = if approx_zero(new_vel, 0.005) {
+        [0.0; 3]
+    } else {
+        new_vel
+    };
+    // The pin reads this guard `!(stepSeconds > 0f)`, and it is not the same as
+    // `stepSeconds <= 0.0`: a NaN step time takes the zeroing branch under the
+    // first and falls through to a NaN acceleration under the second. Spelled
+    // the way `jolt_config.rs`'s `below` spells the same reading, which clippy's
+    // `neg_cmp_op_on_partial_ord` asks for. The production call site cannot
+    // deliver a NaN — `thread.rs` gates `advance` on a finite positive `dt` — so
+    // this is the contract and not a case anything reaches.
+    let no_span = step_seconds.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater);
+    if went_to_sleep || no_span {
+        return [0.0; 3];
+    }
+    let answer =
+        crate::vehicle_math::div_scalar(crate::vehicle_math::sub(new_vel, old_vel), step_seconds);
+    if approx_zero(answer, 0.01) {
+        [0.0; 3]
+    } else {
+        answer
     }
 }
 
@@ -1688,8 +1823,9 @@ pub(crate) struct PrimCook {
 
 /// One part of the region scene as its `JoltPrim` reads it (`JoltPrim.cs`
 /// 1046–1075, 1228–1237, 1453–1502 and 1569–1605): the pose, velocity and
-/// spin the engine's cache holds, the part's own mass and the mass its body's
-/// record holds, and the centre of mass a script reads.
+/// spin the engine's cache holds, the drained acceleration Q465b stores, the
+/// part's own mass and the mass its body's record holds, and the centre of
+/// mass a script reads.
 ///
 /// A welded child has no body of its own. Its pose is the one its root carries
 /// it to (`SyncFromLink`, 1521–1537), its centre of mass is that pose turned
@@ -1711,6 +1847,20 @@ pub struct ScenePrimState {
     /// which no drain updates; see the type's note.
     pub velocity: [f32; 3],
     pub angular: [f32; 3],
+    /// Q465b: `_acceleration` (`JoltPrim.cs` 58, Pin10), the change of velocity
+    /// over the last step as `StepAcceleration` (1222-1234, Pin10) works it
+    /// out, and what `llGetAccel` answers through
+    /// `SceneObjectPart.Acceleration` (`SceneObjectPart.cs` 1123-1149, Pin10)
+    /// and the actor's getter at 1989-1991 (Pin10). Unlike the six fields above
+    /// this is not a body read: Jolt keeps no acceleration on a body, so the
+    /// value is the one [`RegionScene::drain_accelerations`] stored at the last
+    /// step and the actor keeps between steps. A part that is not physical
+    /// answers the zero the `IsPhysical` setter writes on the way out (1387,
+    /// Pin10) and the zero a body that never drained is born with; a welded
+    /// child has no actor of its own and answers the same zero, which is also
+    /// what `llGetAccel`'s own `group.RootPart != m_host` gate answers for it
+    /// (`LSLSystemAPI.cs` 2128-2133, Pin10).
+    pub acceleration: [f32; 3],
     /// `Mass`: the mass the body's record holds for a lone dynamic part, the
     /// part's own (`OwnMass`, 1250–1285) for every other part.
     pub mass: f32,
@@ -3594,6 +3744,19 @@ impl RegionScene {
         if let Some(law) = self.sink.law() {
             law.drain_activations();
         }
+        // Q465b: the drain's `_acceleration` write, after the solve and after
+        // the activation drain, as the pin's order puts it: `StepLocked` solves
+        // (`JoltPhysicsBackend.cs` 5180-5182, Pin10), folds the activation
+        // deltas (5191-5216) and fills the state buffer (5221 onward) before it
+        // returns, and only then does `JoltScene.ReportStep`'s loop (3192-3201,
+        // Pin10) hand each entry to `ApplyStepState` (3199).
+        //
+        // The argument is this call's `delta_time` and not the `step_seconds`
+        // slice computed above it: `Update2` covers the whole `delta_time` in
+        // `collision_steps` sub-steps, so the velocity the drain reads has moved
+        // by all of it. [`Self::drain_accelerations`] carries the pin's two
+        // paths and the arithmetic.
+        self.drain_accelerations(delta_time);
         self.note(format!(
             "Update2 dt={:08X} collision_steps={collision_steps} error={error}",
             delta_time.to_bits()
@@ -3602,6 +3765,100 @@ impl RegionScene {
             Ok(())
         } else {
             Err(NativeError::System)
+        }
+    }
+
+    /// Q465b: the per-step half of `ApplyStepState` this scene does not
+    /// otherwise keep — the `_acceleration` write at `JoltPrim.cs` 727, Pin10,
+    /// worked out by `StepAcceleration` (1222-1234, Pin10) from the velocity the
+    /// body held at the last drain and the one it holds now. `Run`'s own order
+    /// puts it after the solve and after the activation drain: `StepLocked`
+    /// solves, folds the deltas and fills the state buffer
+    /// (`JoltPhysicsBackend.cs` 5180-5182, 5191-5216 and 5221 onward, Pin10),
+    /// and `JoltScene.ReportStep`'s loop over what came back is what calls the
+    /// pin's drain (3192-3201, Pin10). [`Self::update`] is where this one runs.
+    ///
+    /// The denominator is the time this pass's solve covers — [`Self::update`]'s
+    /// `delta_time` — and not the solver slice it divides that into. `Update2`
+    /// runs `collision_steps` sub-steps of `delta_time / collision_steps` inside
+    /// one call, so the velocity read here has moved by the whole `delta_time`,
+    /// and dividing by a slice overstates the answer by `collision_steps`:
+    /// twice the acceleration in a region at the shipped 45 Hz step rate, which
+    /// runs two (`jolt_config.rs` 209 through [`collision_steps_at`]). The pin
+    /// hands the two to the solver as separate arguments —
+    /// `_system.Update(deltaTime, collisionSteps, pool.System)`
+    /// (`JoltPhysicsBackend.cs` 5180-5181, Pin10) — and that is the whole of the
+    /// rule: the time and its divisor are two figures, not one.
+    ///
+    /// The pin's two paths agree on it even though they differ in how often they
+    /// drain. `StepOnce` hands `backend.Step` and `ReportStep` the same
+    /// `timeStep` (`JoltScene.cs` 3030 and 3034, Pin10, inside 3023-3034), so
+    /// there the divisor is exactly what its velocity spans. `SimulateSubsteps`
+    /// takes `n` steps of `dt` (3258-3259 and the loop at 3281-3291) and then
+    /// drains once, handing `ReportStep` the whole `timeStep` at 3300 while
+    /// naming `DrainCoversSeconds = n * dt` one line above at 3299: on that path
+    /// the divisor is the heartbeat and the steps cover slightly less, the
+    /// accumulator's remainder carrying into the next. Ferroan drains once per
+    /// `update` rather than once per heartbeat, so it has no remainder to allow
+    /// for and the figure that spans it is `delta_time`.
+    ///
+    /// The pin reads its bodies off the step result's buffer, one entry per body
+    /// Jolt reported, and maps each to its prim through `bs.UserData`. This
+    /// scene walks its own `prims` and filters on the dynamic-ness
+    /// [`HeldRef::dynamic`] states — `weld.is_some()`, the descriptor the part
+    /// was placed and toggled with — so a static or kinematic part costs one
+    /// field read and no call, and the bodies it skips are the ones
+    /// `ApplyStepState`'s own guards return on (682-683 and 706-707, Pin10).
+    /// What the walk costs
+    /// over the pin's buffer is every dynamic part in the region rather than
+    /// every part Jolt reported this step, so a region whose dynamic parts are
+    /// mostly asleep pays two reads per body per step where the pin pays none.
+    ///
+    /// Walking the whole map rather than [`Self::active_rigid_ids`] is what
+    /// lets sleep be told from stillness. The pin's zeroing case is
+    /// `BodyStateFlags.JustDeactivated` (727, Pin10): a body that deactivated
+    /// **during** this step is in the buffer and answers `Vector3.Zero`, while
+    /// one that was already asleep is not in it at all and keeps the
+    /// `_acceleration` it already holds. A post-step active list has dropped the
+    /// first before this pass can see it, so [`DrainedMotion::active`] keeps the
+    /// fact: drained while active, zeroed on the step that goes inactive, and
+    /// left alone afterwards — which is the pin's two cases in one flag.
+    fn drain_accelerations(&mut self, delta_time: f32) {
+        for held in self.prims.values_mut() {
+            if held.weld.is_none() {
+                continue;
+            }
+            // SAFETY:
+            // Ownership: both calls take no ownership of the body. `bodies` is
+            // the interface `new` stored and lives until `Drop`, and `held.id`
+            // is the id this entry's own body was created with, so the borrow
+            // of `held` ends before the interface is used and no entry is
+            // removed or replaced under the loop.
+            // Lifetime: the velocity is a stack local Jolt fills before the
+            // call returns and is copied out of it; neither call retains the
+            // pointer or outlives the call.
+            // Threading: `update` holds `system_lock` across this pass, so no
+            // create, destroy, weld or second update runs alongside, and the
+            // job workers inside `Update2` have finished.
+            // Bounds: `held.id` is one this system issued and still holds a
+            // body for — an entry whose body was destroyed leaves `prims` at
+            // the same site — and the two out values are finite solver state.
+            let (active, velocity) = unsafe {
+                let mut linear = zero_vec();
+                JPH_BodyInterface_GetLinearVelocity(self.bodies, held.id, &mut linear);
+                (
+                    JPH_BodyInterface_IsActive(self.bodies, held.id),
+                    [linear.x, linear.y, linear.z],
+                )
+            };
+            let went_to_sleep = held.drain.active && !active;
+            held.drain.acceleration =
+                step_acceleration(held.drain.prev_linear, velocity, delta_time, went_to_sleep);
+            // `_velocity = newVel` (728, Pin10) runs after the acceleration on
+            // every body the buffer holds, asleep or not, so the previous
+            // velocity is written back whether or not this step drained one.
+            held.drain.prev_linear = velocity;
+            held.drain.active = active;
         }
     }
 
@@ -5151,6 +5408,11 @@ impl RegionScene {
                             // A placed part's body is born at rest, and the
                             // actor's cache starts at the same zero.
                             motion: RetainedMotion::default(),
+                            // Q465b: a placed part has drained nothing yet, so
+                            // it answers the zero `_acceleration` is born with
+                            // (`JoltPrim.cs` 58) and its first drain compares
+                            // against the same zero the body is born at.
+                            drain: DrainedMotion::default(),
                             link_root: prim.link_root,
                             prim: *prim,
                             cook: CookFacts {
@@ -7108,6 +7370,17 @@ impl RegionScene {
                             velocity: carried.velocity,
                             angular: carried.angular,
                         };
+                        // Q465b: the drain's own previous velocity follows the
+                        // actor's, because the new body is born with it and the
+                        // next drain compares against it; the drained
+                        // acceleration restarts at the zero the `IsPhysical`
+                        // setter writes on the way out of physical
+                        // (`JoltPrim.cs` 1387, Pin10), which is also what a
+                        // body that never drained answers.
+                        held.drain = DrainedMotion {
+                            prev_linear: carried.velocity,
+                            ..DrainedMotion::default()
+                        };
                         // The actor and the descriptor hold one material, as
                         // the pin's actor is the body's only store: the
                         // descriptor mirrors the actor the new body was built
@@ -8136,6 +8409,11 @@ impl RegionScene {
                 // part's answer is its body's, never the cache; the first
                 // toggle to non-physical writes the removed body's into it.
                 motion: RetainedMotion::default(),
+                // Q465b: a welded child had no actor of its own and was never
+                // drained (`JoltPrim.cs` 2010-2011 over `SyncFromLink`
+                // 1521-1537), so the part this makes dynamic starts where its
+                // retained motion does — at the zero the new body is born with.
+                drain: DrainedMotion::default(),
                 link_root: local,
                 prim,
                 cook,
@@ -9425,6 +9703,10 @@ impl RegionScene {
                     rotation,
                     velocity: child.part.linear,
                     angular: child.part.angular,
+                    // Q465b: a welded child was never drained, so it answers
+                    // the zero its `_acceleration` is born with — which is also
+                    // what `llGetAccel`'s child gate answers for it.
+                    acceleration: [0.0; 3],
                     mass: own_mass(child.shape, &child.part),
                     body_mass: 0.0,
                     center_of_mass: own_center(child.shape, position, child.part.axis, rotation),
@@ -9542,6 +9824,12 @@ impl RegionScene {
                 rotation,
                 velocity: linear,
                 angular,
+                // Q465b: the one field here that is not read off the body. Jolt
+                // keeps no acceleration, so this is what the last drain stored
+                // and the actor keeps between steps — zero for a part that has
+                // never been drained, as `ApplyStepState`'s guards leave
+                // `_acceleration` there (681-682).
+                acceleration: held.drain.acceleration,
                 mass: if lone { held.body_mass } else { own },
                 body_mass: held.body_mass,
                 center_of_mass,
