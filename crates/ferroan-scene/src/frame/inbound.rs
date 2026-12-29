@@ -1450,6 +1450,12 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             let _ = scene.derez_objects(agent, action, destination_id, &local_ids, None);
         }
         Inbound::DeleteRights { agent, rights } => {
+            // Q876: this push carries the group service's answer for the
+            // viewer, so it refreshes the copy the object-permission facts'
+            // service slot reads and not only the rights the delete and take
+            // gates read. The note keeps the push's own guard — an agent with
+            // no open viewer stores nothing, and so drops the rights below.
+            scene.note_group_powers(agent, &rights.groups);
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
                 viewer.link.rights = rights;
             }
