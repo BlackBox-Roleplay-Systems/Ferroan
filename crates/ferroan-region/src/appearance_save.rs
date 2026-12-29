@@ -1139,4 +1139,94 @@ mod tests {
             );
         }
     }
+
+    /// A region with no inventory service stores the rows it read back and
+    /// nothing else. This is the `None` leg of the worker's outfit branch, the
+    /// one `appearance-save.md` documents as "with none, an outfit the viewer
+    /// listed is not written and the stored rows stand", and it is what an ini
+    /// naming no `[InventoryService] InventoryServerURI` reaches:
+    /// `InventoryClient::new` answers `None` on an empty endpoint
+    /// (`crates/ferroan-region/src/inventory.rs` 125-144) and `startup.rs`
+    /// hands the worker the `and_then` of that.
+    ///
+    /// The witness is a control rather than a table, because the leg writes no
+    /// row of its own. The same agent is saved twice against two stubs serving
+    /// the same stored row: once carrying the outfit the viewer listed and once
+    /// carrying none. The two forms must be identical, and neither may carry an
+    /// item id from the outfit, since with no inventory service to name an
+    /// asset for one an item the viewer has just put on is not written at all.
+    /// The empty-outfit save is what keeps the first from passing vacuously —
+    /// it is the form a worker that ignored the outfit entirely would produce,
+    /// and the assertion is that the listed outfit produces the same one.
+    #[tokio::test]
+    async fn a_region_with_no_inventory_service_stores_the_rows_it_read_back() {
+        let fixture = viewer_bakes_fixture();
+        let cases = fixture["is_now_wearing"]["resolution"]["cases"]
+            .as_array()
+            .unwrap();
+        assert!(!cases.is_empty(), "the recording carries resolution cases");
+
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let agent = uuid::Uuid::parse_str(case["agent"].as_str().unwrap()).unwrap();
+            let listed = layers_from(&case["before"], case["worn_len"].as_u64().unwrap() as usize);
+            assert!(
+                listed.iter().any(|layer| !layer.items().is_empty()),
+                "{name}: the outfit the viewer listed carries no item, so the control proves nothing"
+            );
+            let items: Vec<String> = listed
+                .iter()
+                .flat_map(|layer| layer.items())
+                .map(|worn| worn.item.to_string())
+                .collect();
+
+            let (outfit_uri, outfit_stub, outfit_task) = spawn_stub(Stub::default()).await;
+            let (plain_uri, plain_stub, plain_task) = spawn_stub(Stub::default()).await;
+            for (uri, wearables) in [
+                (outfit_uri.as_str(), listed.clone()),
+                (plain_uri.as_str(), Vec::new()),
+            ] {
+                let job = AppearanceSave {
+                    agent,
+                    visual_params: vec![1, 2, 3],
+                    height: 1.9,
+                    wearables,
+                };
+                save(uri, &job, None)
+                    .await
+                    .unwrap_or_else(|error| panic!("{name}: the save failed: {error}"));
+            }
+            outfit_task.abort();
+            plain_task.abort();
+
+            let written = |stub: &Mutex<Stub>| -> Vec<Vec<(String, String)>> {
+                let state = stub.lock().unwrap_or_else(|poison| poison.into_inner());
+                state
+                    .posts
+                    .iter()
+                    .map(|post| {
+                        post.iter()
+                            .filter(|(key, _)| key.starts_with("Wearable "))
+                            .cloned()
+                            .collect()
+                    })
+                    .collect()
+            };
+            assert_eq!(
+                written(&outfit_stub),
+                written(&plain_stub),
+                "{name}: with no inventory service the listed outfit changed the stored row"
+            );
+            for fields in written(&outfit_stub) {
+                for (_, value) in fields {
+                    for item in &items {
+                        assert!(
+                            !value.contains(item.as_str()),
+                            "{name}: an item the viewer listed reached the row with no inventory service to name its asset"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
