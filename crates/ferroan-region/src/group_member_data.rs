@@ -114,7 +114,7 @@
 //!   viewer, and `Seat::child` is `ScenePresence.IsChildAgent` (1001), the flag
 //!   the frame's own agent list filters on. `IsInTransit && !IsInLocalTransit`
 //!   (2188-2189) has no public read. Ferroan does hold the mark — on the frame's
-//!   own `Avatar`, at `crates/ferroan-scene/src/frame/inbound.rs` 1149-1174,
+//!   own `Avatar`, at `crates/ferroan-scene/src/frame/inbound.rs` 1149-1173,
 //!   raised and cleared by the circuit's two transitions (Q511c) — but it is
 //!   `pub(super)` to the frame and `seated` does not carry it. An agent
 //!   mid-crossing is therefore answered like a root agent, where the pin breaks.
@@ -241,7 +241,7 @@ impl GroupMemberDataCaps {
         // `ScenePresence.IsChildAgent` (1001), the flag the frame's own agent
         // list filters on. The third leg, `IsInTransit && !IsInLocalTransit`,
         // has no public read: Ferroan does hold the mark, on the frame's own
-        // `Avatar` at `crates/ferroan-scene/src/frame/inbound.rs` 1149-1174, but
+        // `Avatar` at `crates/ferroan-scene/src/frame/inbound.rs` 1149-1173, but
         // it is `pub(super)` to the frame and `seated` does not carry it, so an
         // agent mid-crossing is answered like a root agent. docs/found/Q762.md
         // records the divergence. The frame's absence is the region not being
@@ -512,7 +512,7 @@ mod tests {
         "in-transit",
         "the guard's third leg, `IsInTransit && !IsInLocalTransit` (2188-2189), \
          has no public read: Ferroan holds the mark on the frame's own `Avatar`, \
-         at `crates/ferroan-scene/src/frame/inbound.rs` 1149-1174, and \
+         at `crates/ferroan-scene/src/frame/inbound.rs` 1149-1173, and \
          [`TerrainFrame::seated`] does not carry it, so a mid-crossing agent is \
          answered like a root agent",
     )];

@@ -54,7 +54,7 @@ The guard chain, whose eight rows all answer 200 with the empty document:
 - `no-module` — `RequestModuleInterface<IGroupsModule>` is null (2180-2182), the break before the module is used.
 - `no-presence` — `TryGetScenePresence` answers nothing (2184-2186).
 - `child-agent`, `deleted-presence` — the two flags inside 2185's test, each alone.
-- `in-transit` — `sp.IsInTransit && !sp.IsInLocalTransit` (2188-2189) with both flags set the one way. **Ferroan does not reproduce this row**: the frame holds the mark at `crates/ferroan-scene/src/frame/inbound.rs` 1149-1174 but `pub(super)`, and `TerrainFrame::seated` does not carry it, so a mid-crossing agent is answered like a root agent. The row is on the replay's `NOT_REPRODUCED` table naming that deviation, and 29 of the 30 are compared byte for byte.
+- `in-transit` — `sp.IsInTransit && !sp.IsInLocalTransit` (2188-2189) with both flags set the one way. **Ferroan does not reproduce this row**: the frame holds the mark at `crates/ferroan-scene/src/frame/inbound.rs` 1149-1173 but `pub(super)`, and `TerrainFrame::seated` does not carry it, so a mid-crossing agent is answered like a root agent. The row is on the replay's `NOT_REPRODUCED` table naming that deviation, and 29 of the 30 are compared byte for byte.
 - `local-transit-is-answered` — the same two flags the other way, and 2188's test is false, so a local crossing is answered like a seated agent: the full document, and both module calls recorded.
 
 The group id:
