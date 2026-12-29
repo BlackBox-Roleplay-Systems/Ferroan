@@ -388,6 +388,42 @@ fn an_experience_the_cache_does_not_hold_is_revoked_and_an_unseen_agent_loses_ev
     );
 }
 
+/// 664's false branch as the frame actually holds it: **no cache installed at
+/// all**, which is the state a refused install leaves and the one
+/// `crates/ferroan-region/src/startup.rs`'s warning names. The walk reads
+/// `self.experience_allowed.as_ref().map(..).unwrap_or_default()`, so the `None`
+/// arm answers the empty set, 666 fails for every id the estate and the parcel
+/// name, and every grant the avatar gave ends on this entry.
+///
+/// This is not the same fact as the case above and does not replace it: there a
+/// cache is installed and disagrees, here the seam is absent, which is a
+/// different arm of an `Option` and the one a region that failed to install
+/// reaches. A stub returning an empty list witnesses neither — a test's own
+/// `ExperienceAllowed` asserted against itself exercises no production code —
+/// which is why the trait file's `an_unseen_agent_answers_empty` was dropped
+/// rather than kept beside this.
+#[test]
+fn a_frame_with_no_cache_installed_revokes_every_grant_on_the_next_entry() {
+    let mut scene = revoke_scene(
+        revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
+        None,
+        StubCache::row(agent_uuid(), vec![experience_uuid()]),
+        agent_uuid(),
+        STILL,
+    );
+    // The estate allows it and the row the cache holds allows it too, so the one
+    // thing left that can end the grant is the seam being absent.
+    estate(&mut scene, vec![experience_uuid()], Vec::new());
+    scene.experience_allowed = None;
+    scene.update_script_experience_perms(agent_uuid(), false, Uuid::nil());
+    assert_eq!(
+        grant_of(&scene),
+        (Uuid::nil(), 0),
+        "664's false branch with no cache installed: the grant ends whatever \
+         the estate and the cache's own row say"
+    );
+}
+
 /// 675 and 683's granter test: a grant another avatar gave is not this avatar's
 /// to end, on either path. The pin's `item.PermsGranter == avatar.UUID` appears
 /// in both branches and this is the case that would notice if either lost it.

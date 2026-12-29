@@ -136,21 +136,16 @@ mod tests {
         assert_ne!(XP_ERROR_NOT_PERMITTED, XP_ERROR_NOT_PERMITTED_LAND);
     }
 
-    /// A cache that holds nothing answers the empty list, which is the pin's
-    /// 664 false branch and makes every estate and parcel id fail 666's
-    /// intersection: an agent the cache never saw has every grant revoked on
-    /// the next parcel entry, exactly as the pin revokes them.
-    #[test]
-    fn an_unseen_agent_answers_empty() {
-        struct Empty;
-        impl ExperienceAllowed for Empty {
-            fn allowed_experiences(&self, _agent: Uuid) -> Vec<Uuid> {
-                Vec::new()
-            }
-        }
-        let cache = Empty;
-        let seen = Uuid::from_u128(1);
-        assert!(cache.allowed_experiences(seen).is_empty());
-        assert!(cache.allowed_experiences(Uuid::nil()).is_empty());
-    }
+    // 664's false branch is not asserted here, and this file cannot assert it:
+    // an `ExperienceAllowed` a test declares for this trait is the test's own
+    // answer to itself, so `Empty::allowed_experiences` returning `Vec::new()`
+    // and asserting it is empty exercises no production code and stays green
+    // under any mutation of the walk. The branch is the frame's — a scene with
+    // no cache installed reads `unwrap_or_default()` at
+    // `experience_allowed_set` and so fails 666 for every id — and
+    // `a_frame_with_no_cache_installed_revokes_every_grant_on_the_next_entry`
+    // in `frame/tests/experience_revoke.rs` drives the walk and reads the
+    // cleared words. The region's own implementation is
+    // `ExperienceClient` in `crates/ferroan-region/src/experience.rs`, which
+    // this crate cannot name: the dependency runs the other way.
 }
