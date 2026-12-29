@@ -60,8 +60,21 @@
 //!   are drawn per run, and a rez from inventory builds a fresh group under a
 //!   fresh random uuid (`AttachmentsModule.cs` 1303, where
 //!   `RezSingleAttachmentFromInventoryInternal` calls `RezObject`). Each becomes
-//!   its order of first appearance, so a body keeps the relations between ids
-//!   without keeping any one number. Local ids do the same.
+//!   a token, so a body keeps the relations between ids without keeping any one
+//!   number. Local ids do the same.
+//! * **The order an object is named in.** An object's own two tokens are handed
+//!   out before the window is walked, by [`Walk::name`]: the pass surveys the
+//!   whole window once, takes every object the `sent` list or an earlier entry
+//!   has not named yet, digests each one's blocks with every run-specific value
+//!   masked, sorts the objects by those digests and gives them their tokens in
+//!   that order. A name therefore does not depend on which object a batcher
+//!   happened to put first. Allocated at first sight it did, and two objects
+//!   neither the `sent` list nor an earlier entry had named were published under
+//!   exchanged names when their arrival was reversed — the review's case, held by
+//!   `two_objects_the_window_has_not_named_are_ordered_by_content_not_arrival`
+//!   below. Two objects whose masked digests are equal are ordered by their whole
+//!   sequences, and two whose sequences are equal too cannot be told apart and
+//!   keep the order they arrived in.
 //! * **`RegionHandle` and time dilation.** The handle is drawn per region boot
 //!   and the dilation is the physics window's ratio, which drops below 1
 //!   whenever a heartbeat runs late.
@@ -150,39 +163,53 @@
 //! the strict reading is the one that cannot hide a difference, and it is the one
 //! taken until a run produces one to measure.
 //!
-//! **What the two rules together measure.** Every run directory this machine
+//! **What the three passes together measure.** Every run directory this machine
 //! holds was re-derived from its own `capture-udp.cap` and compared with the
-//! committed fixture under the rule as it stands. There are 21. Two the
+//! committed fixture under the rule as it stands. There are 22. Two the
 //! comparison cannot read: `20480-2170292` holds nothing but a state lock, its
 //! run having been stopped before the grid came up, and `20480-1185697` has a
 //! capture that reads and a window it cannot yield, that run having sent three of
-//! the module's six packets. Of the **19** left, **15 are green and 4 red**.
+//! the module's six packets. Of the **20** left, **17 are green and 3 red**.
 //! Both runs made on this row's merged tip are among the green — the C# one
 //! `20480-4144110` and the Ferroan one `20480-4173289` — and so is the fixture's
-//! own run `20480-3621763`.
+//! own run `20480-3621763`, whose capture the fixture was re-derived from.
+//! `31200-2534353` is a twenty-second directory the fixture's own README did not
+//! count, and is green.
 //!
-//! The four red are all older than the fixture and than this row's fixes, and
+//! The three red are all older than the fixture and than this row's fixes, and
 //! [docs/found/Q571g.md](../../docs/found/Q571g.md) carries each. One is an
 //! earlier shape of the scenario, `20480-1240791` of 26 December, whose own walk
 //! reported three worn attachments where the current one reports one: its capture
-//! holds 23 received entries against the fixture's 18, and it parts at line 19,
-//! which is in the **sent** list and not in a received group at all. Three are
-//! Ferroan runs of 26 and 27 December whose last `12` entry differs because the
-//! `112` step's `AttachItemID` named an id this side's copy had not published —
-//! the object's own `full_id` in one, and in the other two a uuid the token maps
-//! never registered, which the masking publishes as it stands because it registers
-//! an id only where a datagram announces it as a structured field. Neither the
-//! committed fixture nor any run of this row's tip carries a raw uuid.
+//! holds 23 received entries against the fixture's 18, six objects and five kills
+//! against three and four, and it parts at line 19, which is in the **sent** list
+//! and not in a received group at all. The other two are Ferroan runs of 26 and
+//! 27 December, and what is left of them is a **token rank** and not a masking
+//! gap: each differs from the fixture in single bytes, and every one of those
+//! bytes is the last hex digit of a uuid written in token form. In `20480-1773094`
+//! it is one byte at offset 273 of object 470614018's last `12` block, the
+//! `AttachItemID STRING RW SV <uuid>` name value's, which the fixture hands rank
+//! `…0a` and the run hands `…09`. In `28800-2995583` it is one byte at offset 31
+//! of each of that object's three `12` blocks and the same rank again in a `160`
+//! and a `267`: the object's own uuid, rank `…09` in the fixture and `…08` in the
+//! run. A rank follows from how many ids the two servers announce before the one
+//! in question, and [`Walk::name`] orders the objects among themselves and
+//! nothing else, so this is the class of difference the naming pass does not
+//! reach. Neither run nor the fixture publishes a raw uuid: the naming pass
+//! registers every id the window announces before it publishes a body, which is
+//! what turned the third of the three, `25600-3838973`, green.
 //!
-//! Neither rule is why any of those four stands. [`object_order`] moves entries
-//! between objects and nothing else, so it cannot reach a difference in the sent
-//! list, which [`compared`] carries through untouched; and re-derived with that
-//! call turned off the split is the same 15 and 4 with the same four first
-//! differences. What the sort buys is not a green on this set but the removal of
-//! a class of red the set never happened to contain: the review of this row
-//! swapped the adjacent blocks of two objects in the committed fixture, every
-//! block keeping its bytes and each object keeping its own sequence, and the
-//! comparison went red on a run that had sent every byte of both.
+//! **The naming pass is what makes the fixture reproducible at all.** Re-derived
+//! with [`Walk::name`] turned off and nothing else changed, the split is **0 green
+//! and 20 red**, every one of the 20 parting at line 47 — the fixture's first
+//! `12` entry, object 470614016's — because the names in that body are the ones
+//! the pass handed out. The two rules below are not why any red stands:
+//! [`object_order`] moves entries between objects and nothing else, so it cannot
+//! reach a difference in the sent list, which [`compared`] carries through
+//! untouched. What the per-object sort buys is the removal of a class of red the
+//! set never happened to contain: the review of this row swapped the adjacent
+//! blocks of two objects in the committed fixture, every block keeping its bytes
+//! and each object keeping its own sequence, and the comparison went red on a run
+//! that had sent every byte of both.
 //!
 //! **The rule's own limit is the kill count.** Lowering the fixture's two
 //! identical kills of one object to one means the comparison does not witness how
@@ -201,7 +228,7 @@
 //! (`LLUDPServer.cs` 361, read from `[ClientStack.LindenUDP]` at 424), and
 //! `region_server_ini` in `xtask/src/grid.rs` writes a key only for a stored
 //! scene or a prim capture, which `attach` is neither — its home store is
-//! `Standard` — so the run carries the pin's default. None of the 19 runs the
+//! `Standard` — so the run carries the pin's default. None of the 20 runs the
 //! comparison read produced one, so the guard has never fired.
 //!
 //! The capture is read whole through `records`, which bounds it at
@@ -209,7 +236,45 @@
 //! message is indexed without a length check first. The two id maps and the
 //! avatar set are keyed by what a datagram carries rather than by its bytes, so
 //! they carry a bound of their own, [`MAX_TOKENS`] (limit `live.attach-tokens`),
-//! checked once per datagram before it is decoded in both passes over the file.
+//! checked once per datagram before it is decoded in all three passes over the
+//! file — the avatar walk, and the two that read the window, [`Walk::name`] and
+//! the walk that publishes it. The naming pass cannot be bounded by the maps
+//! alone, because it sorts the objects it has surveyed by the digest of their
+//! masked blocks and hands out their names only after the sort, so it holds ids
+//! the maps do not carry yet; its own count is therefore added to the maps' and
+//! the two are refused and reported together, the refusal naming the registered
+//! count, the held count and the two together. That held count over-counts an id
+//! the maps already hold, by one for each reference a block makes to a parent, a
+//! sound or an owner it has not been given yet.
+//!
+//! **The naming pass registers what it surveys, and that is a masking gain.**
+//! It calls `sent` and `received` over the whole window before it publishes
+//! anything, so every id the window announces is in the maps before the first
+//! body is written, and a body that names an id no structured field of its own
+//! announced now publishes a token where it published the raw id. Three older
+//! Ferroan runs carried such an id at the `112` step's `AttachItemID`, a raw
+//! inventory-item uuid; all three publish a token now, and one of them,
+//! `25600-3838973`, is green as a result. The cost is that an object the pass
+//! collects as a candidate can be registered by a *later* packet before the sort
+//! runs, which is why a name handed out at first sight and a name handed out by
+//! the pass can differ for the same object; the pass's is the one the fixture
+//! carries.
+//!
+//! **The pass's own limit is a wholesale exchange of content.** Two objects
+//! nothing else in the window has named are ordered by the digest of their
+//! masked blocks, and the digest masks out the very bytes — each one's uuid and
+//! local id — that would tell them apart. Give each object the other's content
+//! and the digests trade places, the sort trades the two objects' names with
+//! them, and the document that comes out is the one the unexchanged run wrote:
+//! measured over both divisions and both the pinned and unpinned construction,
+//! an unpinned exchange is invisible and a pinned one — where a `16` ahead of the
+//! `12` has named both objects, so their tokens are fixed before any block is
+//! read — is red. The comparison therefore sees a difference of content between
+//! two objects only where something has named them first, and a wholesale swap
+//! between two objects nothing has named is outside what it can see. That is a
+//! property of the masking and not of the ordering: a name reproducible across a
+//! C# recording and a Ferroan recording, whose ids are drawn per run, cannot be
+//! derived from an id, and the id is the only byte an exchange moves.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -220,7 +285,7 @@ use ferroan_protocol::msgs::{
     AgentAlertMessage, ClearFollowCamProperties, DeRezObject, DetachAttachmentIntoInv,
     ImprovedTerseObjectUpdate, KillObject, ObjectAttach, ObjectDetach, ObjectDrop, ObjectUpdate,
     ObjectUpdateCached, ObjectUpdateCompressed, RemoveInventoryItem, RezMultipleAttachmentsFromInv,
-    RezSingleAttachmentFromInv, UpdateCreateInventoryItem,
+    RezSingleAttachmentFromInv, UpdateCreateInventoryItem, object_update, object_update_compressed,
 };
 use ferroan_protocol::{IncomingPacket, Msg, MsgId, PacketFlags, Writer, parse_packet};
 use serde_json::{Value, json};
@@ -534,25 +599,36 @@ impl Tokens {
         self.avatars.contains(&id)
     }
 
-    /// Refuse past [`MAX_TOKENS`] distinct ids in all three maps together.
+    /// Refuse past [`MAX_TOKENS`] distinct ids in all three maps together, and
+    /// the ids the naming pass holds and has not handed out yet.
     ///
     /// Called once per datagram before it is decoded, so a capture that
     /// registers more than the bound is refused rather than read to the end.
-    fn room(&self) -> Result<(), String> {
+    /// `pending` is [`Walk::name`]'s own count: an object it has surveyed but not
+    /// yet named registers two ids when it is named, and each parent, sound and
+    /// owner its blocks name registers one, so the bound covers the maps' whole
+    /// rather than only what they hold and a survey cannot grow them past it. It
+    /// counts an id the maps already hold as well, which over-counts where a
+    /// block names one an earlier packet registered; the over-count is bounded by
+    /// the candidate's own references and the bound is two orders of magnitude
+    /// above anything a run reaches.
+    fn room(&self, pending: usize) -> Result<(), String> {
         let registered = self.uuids.len() + self.locals.len() + self.avatars.len();
-        if registered <= MAX_TOKENS {
+        let held = registered + pending;
+        if held <= MAX_TOKENS {
             return Ok(());
         }
         ferroan_diag::refuse(
             ferroan_diag::LIVE_ATTACH_TOKENS,
             ferroan_diag::Kind::Hard,
             MAX_TOKENS as u64,
-            registered as u64,
+            held as u64,
             "attach comparator token maps",
         );
         Err(format!(
-            "the capture registers {registered} distinct ids, past {} ({MAX_TOKENS}); this \
-             comparison does not read a capture that large",
+            "the capture registers {registered} distinct ids and the naming pass holds {pending} \
+             more, {held} in all, past {} ({MAX_TOKENS}); this comparison does not read a capture \
+             that large",
             ferroan_diag::LIVE_ATTACH_TOKENS
         ))
     }
@@ -596,7 +672,37 @@ impl Published {
     }
 }
 
-/// The walk: which local ids are the avatar's, then the packets in order.
+/// One object the window holds that nothing has named yet, and the digests of
+/// the blocks it would publish.
+///
+/// [`Walk::name`] sorts these by [`Candidate::digests`] and hands out the
+/// tokens in that order, so an object's name is a fact about its content and not
+/// about the order the window arrived in.
+struct Candidate {
+    /// The object's own local id, as the capture carries it.
+    local: u32,
+    /// The object's own uuid, as the capture carries it.
+    uuid: Uuid,
+    /// The digest of each of the object's masked blocks, in the order the window
+    /// carries them. The first is the sort key; the rest break a tie between two
+    /// objects whose first blocks mask to the same digest, and two whose whole
+    /// sequences are equal too cannot be told apart, so the stable sort leaves
+    /// them in the order the window arrived in and arrival order is right for
+    /// them.
+    digests: Vec<[u8; 32]>,
+    /// The local ids the object's blocks name as their parent, in the order the
+    /// window carries them and once each.
+    parents: Vec<u32>,
+    /// The uuids the object's blocks name as their sound, likewise.
+    sounds: Vec<Uuid>,
+    /// The uuids the object's blocks name as their owner, likewise, the harness
+    /// account among them excluded: [`Walk::alias`] publishes that as
+    /// [`ACCOUNT`] and registers nothing for it.
+    owners: Vec<Uuid>,
+}
+
+/// The walk: which local ids are the avatar's, which objects the window holds
+/// and what they are named, then the packets in order.
 struct Walk {
     tokens: Tokens,
     owner: Uuid,
@@ -609,7 +715,7 @@ impl Walk {
     /// are strict.
     fn avatar_locals(&mut self, udp: &[Record]) -> Result<(), String> {
         for record in udp.iter().filter(|record| record.kind == Kind::UdpOut) {
-            self.tokens.room()?;
+            self.tokens.room(0)?;
             let Ok(packet) = parse_packet(&record.bytes) else {
                 continue;
             };
@@ -626,6 +732,249 @@ impl Walk {
             }
         }
         Ok(())
+    }
+
+    /// The naming pass: the whole window surveyed once, every object it holds
+    /// that nothing has named yet collected, and the objects' tokens handed out
+    /// in the order their masked blocks sort.
+    ///
+    /// A token handed out at first sight makes an object's name a fact about the
+    /// run. Two objects whose blocks arrive in the other order are named the
+    /// other way round, and the bodies they publish carry those names, so the
+    /// review of this row reversed two unseen objects inside one `12`, keeping
+    /// each block intact and each object's sequence unchanged, and the comparison
+    /// went red on a run that had sent every byte of both. The digest the names
+    /// are sorted by is of the **masked** block — the object's own uuid and local
+    /// id, its parent's, its CRC and every uuid the walk has not tokenised yet
+    /// are out of it — so it does not move when the arrival does, and the body
+    /// then holds a name that does not depend on arrival.
+    ///
+    /// An object the `sent` list or an earlier entry has already named keeps the
+    /// token it was given, because [`Tokens::local`] and [`Tokens::uuid`] hand
+    /// out a token only where the maps hold none, and moving a name the module
+    /// has already published would reorder bodies the window has written. It is
+    /// still collected, and its digest still decides where it sits in the sort,
+    /// because the ids its blocks name — a parent, a sound, an owner the maps do
+    /// not hold — are registered under [`Tokens::room`]'s bound in that sorted
+    /// order and not at first sight, and an order that depends on which object
+    /// arrived first is the one this pass exists to remove.
+    ///
+    /// The pass reads the window through [`window`], the same function the walk
+    /// reads it through, so neither can hold a window the other does not: a name
+    /// handed out from one and a body published from the other would be names of
+    /// two different windows. It registers what the sent list and the received
+    /// packets that name no object carry — the item a `267` grants is the item
+    /// the attachment's name value carries, and an id that already has a token
+    /// stays in as its token — and registers the objects themselves only after
+    /// the sort, because a registration made during the survey would hand a name
+    /// to an object the sort has not placed yet.
+    fn name(&mut self, udp: &[Record], window: &[usize]) -> Result<(), String> {
+        let mut candidates: Vec<Candidate> = Vec::new();
+        let mut rank: BTreeMap<u32, usize> = BTreeMap::new();
+        let mut pending = 0usize;
+        for at in window {
+            self.tokens.room(pending)?;
+            let record = &udp[*at];
+            let Ok(packet) = parse_packet(&record.bytes) else {
+                continue;
+            };
+            if record.kind == Kind::UdpIn {
+                if SENT.contains(&packet.id) {
+                    self.sent(&packet, record)?;
+                }
+                continue;
+            }
+            if record.kind != Kind::UdpOut || !RECEIVED.contains(&packet.id) {
+                continue;
+            }
+            if packet.id == ObjectUpdate::ID {
+                self.survey_full(&packet, record, &mut candidates, &mut rank, &mut pending)?;
+            } else if packet.id == ObjectUpdateCompressed::ID {
+                self.survey_compressed(&packet, record, &mut candidates, &mut rank, &mut pending)?;
+            } else {
+                self.received(&packet, record)?;
+            }
+        }
+        // The digest of the first block is the sort key, and the whole masked
+        // sequence breaks the tie between two objects whose first blocks are the
+        // same. The sort is stable, so two objects the sequence cannot tell apart
+        // keep the order the window arrived in, which is the only order left to
+        // them.
+        candidates.sort_by(|left, right| left.digests.cmp(&right.digests));
+        // The objects' own names first, in that order, so each one's local token
+        // is the rank its digest sorted it to.
+        for candidate in &candidates {
+            self.tokens.local(candidate.local);
+            self.tokens.uuid(candidate.uuid);
+        }
+        // Then the ids the objects name and the walk would otherwise register at
+        // first sight — a parent, a sound, an owner — in the objects' own sorted
+        // order, so a run whose two objects arrived the other way round hands
+        // them out the other way round too and not in arrival order.
+        for candidate in &candidates {
+            for parent in &candidate.parents {
+                self.tokens.local(*parent);
+            }
+            for sound in &candidate.sounds {
+                self.tokens.uuid(*sound);
+            }
+            for owner in &candidate.owners {
+                self.tokens.uuid(*owner);
+            }
+        }
+        Ok(())
+    }
+
+    /// One `ObjectUpdate` datagram, surveyed for the naming pass: the digest of
+    /// every block of every object the window has not named yet, and the ids
+    /// those blocks name. Nothing is registered here.
+    fn survey_full(
+        &mut self,
+        packet: &IncomingPacket,
+        record: &Record,
+        candidates: &mut Vec<Candidate>,
+        rank: &mut BTreeMap<u32, usize>,
+        pending: &mut usize,
+    ) -> Result<(), String> {
+        let mut update = decode_original::<ObjectUpdate>(packet, &record.bytes)?;
+        update.region_data.region_handle = 0;
+        update.region_data.time_dilation = u16::MAX;
+        // The same one rule the publishing walk applies, read through the same
+        // set [`Walk::avatar_locals`] filled: an avatar's block is not an object
+        // the comparison publishes, so it is not an object the comparison names.
+        update
+            .object_data
+            .retain(|block| !self.tokens.is_avatar(block.id));
+        for block in &update.object_data {
+            let digest = digest32(&masked_block(
+                block,
+                &update.region_data,
+                &self.tokens,
+                self.owner,
+            ));
+            let at = match rank.get(&block.id) {
+                Some(at) => *at,
+                None => {
+                    let at = candidates.len();
+                    candidates.push(Candidate {
+                        local: block.id,
+                        uuid: block.full_id,
+                        digests: Vec::new(),
+                        parents: Vec::new(),
+                        sounds: Vec::new(),
+                        owners: Vec::new(),
+                    });
+                    rank.insert(block.id, at);
+                    // Its own local id and its own uuid, neither of which the
+                    // maps hold yet.
+                    *pending += 2;
+                    at
+                }
+            };
+            candidates[at].digests.push(digest);
+            self.survey_named(
+                candidates,
+                at,
+                block.parent_id,
+                block.sound,
+                block.owner_id,
+                pending,
+            );
+        }
+        Ok(())
+    }
+
+    /// One `ObjectUpdateCompressed` datagram, surveyed for the naming pass. A
+    /// compressed block names its object in the head of its data rather than in
+    /// decoded fields, so the masking takes the uuid, the local id, the CRC and
+    /// the parent out of those bytes, at the offsets [`Walk::compressed_blocks`]
+    /// writes them to.
+    fn survey_compressed(
+        &mut self,
+        packet: &IncomingPacket,
+        record: &Record,
+        candidates: &mut Vec<Candidate>,
+        rank: &mut BTreeMap<u32, usize>,
+        pending: &mut usize,
+    ) -> Result<(), String> {
+        let mut update = decode_original::<ObjectUpdateCompressed>(packet, &record.bytes)?;
+        update.region_data.region_handle = 0;
+        update.region_data.time_dilation = u16::MAX;
+        for block in &update.object_data {
+            let (uuid, local) = compressed_head(&block.data)?;
+            let parent = compressed_parent(&block.data)?.map(|at| compressed_u32(&block.data, at));
+            let parent = parent.transpose()?;
+            let digest = digest32(&masked_compressed(
+                block,
+                &update.region_data,
+                &self.tokens,
+            )?);
+            let at = match rank.get(&local) {
+                Some(at) => *at,
+                None => {
+                    let at = candidates.len();
+                    candidates.push(Candidate {
+                        local,
+                        uuid,
+                        digests: Vec::new(),
+                        parents: Vec::new(),
+                        sounds: Vec::new(),
+                        owners: Vec::new(),
+                    });
+                    rank.insert(local, at);
+                    *pending += 2;
+                    at
+                }
+            };
+            candidates[at].digests.push(digest);
+            // A compressed block carries no sound and no owner field the
+            // comparator decodes: the pin packs them into the data the walk reads
+            // as bytes, and [`scan`] replaces a uuid inside those bytes rather
+            // than registering one.
+            if let Some(parent) = parent {
+                self.survey_named(candidates, at, parent, Uuid::nil(), Uuid::nil(), pending);
+            }
+        }
+        Ok(())
+    }
+
+    /// One id an object's block names, collected once per object and counted
+    /// against the bound only while the maps do not hold it.
+    ///
+    /// The harness account is not collected: [`Walk::alias`] publishes it as
+    /// [`ACCOUNT`] and registers nothing for it, so counting it would bound an id
+    /// the maps never hold.
+    fn survey_named(
+        &mut self,
+        candidates: &mut Vec<Candidate>,
+        at: usize,
+        parent: u32,
+        sound: Uuid,
+        owner: Uuid,
+        pending: &mut usize,
+    ) {
+        if parent != 0
+            && !candidates[at].parents.contains(&parent)
+            && !self.tokens.locals.contains_key(&parent)
+        {
+            candidates[at].parents.push(parent);
+            *pending += 1;
+        }
+        if !sound.is_nil()
+            && !candidates[at].sounds.contains(&sound)
+            && !self.tokens.uuids.contains_key(&sound)
+        {
+            candidates[at].sounds.push(sound);
+            *pending += 1;
+        }
+        if owner != self.owner
+            && !owner.is_nil()
+            && !candidates[at].owners.contains(&owner)
+            && !self.tokens.uuids.contains_key(&owner)
+        {
+            candidates[at].owners.push(owner);
+            *pending += 1;
+        }
     }
 
     fn alias(&mut self, id: Uuid) -> Uuid {
@@ -1049,6 +1398,110 @@ fn body<M: Msg>(message: &M) -> Vec<u8> {
     writer.buf
 }
 
+/// The SHA-256 of a masked block, the form [`Candidate::digests`] sorts by.
+fn digest32(bytes: &[u8]) -> [u8; 32] {
+    let mut digest = Sha256::digest(bytes);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(digest.as_mut());
+    out
+}
+
+/// A uuid as the naming pass reads it: the token for an id something earlier in
+/// the window already named, and nil for one it has not.
+///
+/// Nil rather than a fresh token, because a token handed out here would be a
+/// token the sort has not placed yet — which is the defect this masking exists to
+/// keep out of the digest.
+fn token_or_nil(id: Uuid, tokens: &Tokens) -> Uuid {
+    tokens.uuids.get(&id).copied().unwrap_or(Uuid::nil())
+}
+
+/// One full block's bytes as the naming pass digests them: the block alone,
+/// re-encoded as the only block of a message under the same masked region data
+/// the published entry carries, with every run-specific value masked and nothing
+/// registered.
+///
+/// This is [`Walk::object_update_blocks`]'s masking with the object's own name
+/// left out of it, which is what makes the digest a function of the block's
+/// content and not of the order the window arrived in: the object's own uuid and
+/// local id, its parent's local id, its CRC and every uuid the window has not
+/// named yet are out, and an id that already has a token stays in as its token —
+/// the item id in the attachment's name value among them, which the `sent` list
+/// named before the window's object blocks were read. The region data is the
+/// walk's masked copy, so the handle and the dilation are out of it too and the
+/// digest is comparable between two runs of one region boot.
+fn masked_block(
+    block: &object_update::ObjectData,
+    region_data: &object_update::RegionData,
+    tokens: &Tokens,
+    owner: Uuid,
+) -> Vec<u8> {
+    let mut block = block.clone();
+    block.id = 0;
+    // A time, so it leaves with the ids as it does in the published body.
+    block.crc = 0;
+    block.full_id = Uuid::nil();
+    block.parent_id = 0;
+    // The owner the way [`Walk::alias`] publishes it, and the sound the way
+    // [`Walk::object_update_blocks`] masks it: a token where the window has one
+    // and nil where it has not.
+    block.owner_id = if block.owner_id == owner {
+        ACCOUNT
+    } else {
+        token_or_nil(block.owner_id, tokens)
+    };
+    block.sound = token_or_nil(block.sound, tokens);
+    for blob in [
+        &mut block.object_data,
+        &mut block.texture_entry,
+        &mut block.texture_anim,
+        &mut block.name_value,
+        &mut block.text,
+        &mut block.text_color,
+        &mut block.media_url,
+        &mut block.ps_block,
+        &mut block.extra_params,
+        &mut block.data,
+    ] {
+        scan(blob, tokens);
+    }
+    body(&ObjectUpdate {
+        region_data: region_data.clone(),
+        object_data: vec![block],
+        omitted_trailing_blocks: 0,
+    })
+}
+
+/// One compressed block's bytes as the naming pass digests them, the head the
+/// pin writes masked as [`Walk::compressed_blocks`] masks it and nothing
+/// registered.
+///
+/// The pcode and the state bytes between the local id and the CRC are the object
+/// and stay, as they do in the published entry; the parent the flags place goes
+/// out with the ids the object's own local id does.
+fn masked_compressed(
+    block: &object_update_compressed::ObjectData,
+    region_data: &object_update_compressed::RegionData,
+    tokens: &Tokens,
+) -> Result<Vec<u8>, String> {
+    // The head's length is checked before any of it is sliced, as it is in
+    // [`Walk::compressed_blocks`].
+    compressed_head(&block.data)?;
+    let mut block = block.clone();
+    block.data[..COMPRESSED_LOCAL_AT].fill(0);
+    block.data[COMPRESSED_LOCAL_AT..COMPRESSED_LOCAL_AT + 4].fill(0);
+    block.data[COMPRESSED_CRC_AT..COMPRESSED_HEAD].fill(0);
+    if let Some(at) = compressed_parent(&block.data)? {
+        block.data[at..at + 4].fill(0);
+    }
+    scan(&mut block.data, tokens);
+    Ok(body(&ObjectUpdateCompressed {
+        region_data: region_data.clone(),
+        object_data: vec![block],
+        omitted_trailing_blocks: 0,
+    }))
+}
+
 /// Replace every registered uuid inside an opaque blob, in the wire's
 /// sixteen-byte form and in the hyphenated text form a name or a description
 /// carries. The tokens are the same width as the ids they replace, so a
@@ -1080,6 +1533,45 @@ fn find(blob: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
     (from..=blob.len() - needle.len()).find(|&at| &blob[at..at + needle.len()] == needle)
 }
 
+/// The window's datagrams, as indices into the capture: the module's inbound
+/// packets from the first one and everything the region sends behind them, up to
+/// but not including the first `DeRezObject`. Retransmissions and datagrams that
+/// do not parse are skipped, as they are in the walk.
+///
+/// The window opens at the first inbound attachment packet, so the arrival's
+/// initial object data is not in it, and closes at the first `DeRezObject`
+/// (291) behind the six, which is the scenario putting its objects away. What
+/// follows that is cleanup rather than the module's business, and it is also
+/// where the capture's tail — the part that depends on how long the run waits
+/// before it logs out — would otherwise reach the comparison.
+///
+/// The naming pass and the publishing walk both read the window through this one
+/// function, so neither can hold a window the other does not. A name handed out
+/// from one and a body published from the other would be names of two different
+/// windows, and the document would then record a run that never happened.
+fn window(udp: &[Record]) -> Vec<usize> {
+    let mut window = Vec::new();
+    let mut started = false;
+    for (at, record) in udp.iter().enumerate() {
+        let Ok(packet) = parse_packet(&record.bytes) else {
+            continue;
+        };
+        if packet.resent() {
+            continue;
+        }
+        match record.kind {
+            Kind::UdpIn if SENT.contains(&packet.id) => {
+                started = true;
+                window.push(at);
+            }
+            Kind::UdpIn if started && packet.id == CLEANUP => break,
+            Kind::UdpOut if started && RECEIVED.contains(&packet.id) => window.push(at),
+            _ => {}
+        }
+    }
+    window
+}
+
 fn select(udp: &[Record]) -> Result<(Value, String), String> {
     for record in udp.iter().filter(|record| record.kind == Kind::UdpOut) {
         let Ok(packet) = parse_packet(&record.bytes) else {
@@ -1101,6 +1593,11 @@ fn select(udp: &[Record]) -> Result<(Value, String), String> {
         owner,
     };
     walk.avatar_locals(udp)?;
+    // The naming pass first, so that every object the window holds is named
+    // before any body is published and none of them is named by the order it
+    // arrived in. The walk below then registers nothing the maps do not hold.
+    let window = window(udp);
+    walk.name(udp, &window)?;
     let mut sent = Vec::new();
     let mut sent_ids = Vec::new();
     // One list per received type, in capture order inside the type. The pin
@@ -1109,27 +1606,18 @@ fn select(udp: &[Record]) -> Result<(Value, String), String> {
     // packets 15 ms apart in opposite orders — so where two types interleave is
     // not a fact about either server. The order inside one type is.
     let mut received: BTreeMap<u32, Vec<Value>> = BTreeMap::new();
-    let mut started = false;
-    for record in udp {
-        walk.tokens.room()?;
+    for at in &window {
+        let record = &udp[*at];
+        walk.tokens.room(0)?;
         let Ok(packet) = parse_packet(&record.bytes) else {
             continue;
         };
-        if packet.resent() {
-            continue;
-        }
         match record.kind {
             Kind::UdpIn if SENT.contains(&packet.id) => {
                 sent.push(walk.sent(&packet, record)?.value());
                 sent_ids.push(number(packet.id));
-                started = true;
             }
-            // The run puts its objects away with a DeRezObject per prim, and
-            // what follows that is cleanup rather than the module's business.
-            // Closing the window here also keeps the capture's tail, which is
-            // where the two runs above differed, out of the comparison.
-            Kind::UdpIn if started && packet.id == CLEANUP => break,
-            Kind::UdpOut if started && RECEIVED.contains(&packet.id) => {
+            Kind::UdpOut if RECEIVED.contains(&packet.id) => {
                 for published in walk.received(&packet, record)? {
                     received
                         .entry(published.r#type)
@@ -2477,6 +2965,380 @@ mod tests {
         );
     }
 
+    /// Two objects neither the `sent` list nor an earlier entry has named are
+    /// ordered by what they carry and not by the order the window reached them
+    /// in. This is the review's own case: it reversed the two previously unseen
+    /// objects of one `12`, keeping each block intact and each object's own
+    /// sequence unchanged, and the comparison reddened on a run that had sent
+    /// every byte of both.
+    ///
+    /// Asked of both divisions — one `12` carrying both blocks and two carrying
+    /// one each — because the pin divides the same objects over its messages
+    /// differently from run to run and the ruling asks for the case in both.
+    #[test]
+    fn two_objects_the_window_has_not_named_are_ordered_by_content_not_arrival() {
+        const SEED: u128 = 1;
+        let ids = ids(SEED);
+        let first = (
+            0x4500_0000u32 | SEED as u32,
+            Uuid::from_u128((0x45u128 << 120) | (SEED << 64)),
+        );
+        let second = (
+            0x4600_0000u32 | SEED as u32,
+            Uuid::from_u128((0x46u128 << 120) | (SEED << 64)),
+        );
+        let build = |reversed: bool, divided: bool| {
+            let mut blocks = vec![
+                prim(&ids, first.0, first.1, 0x50),
+                prim(&ids, second.0, second.1, 0x60),
+            ];
+            if reversed {
+                blocks.reverse();
+            }
+            let mut tape = Tape::new(SEED);
+            window(&mut tape, Knobs::default(), &ids);
+            if divided {
+                for block in blocks {
+                    tape.recv(&update(&ids, vec![block]));
+                }
+            } else {
+                tape.recv(&update(&ids, blocks));
+            }
+            cleanup(&mut tape, &ids);
+            read(&held(&tape.records))
+        };
+        let group = number(ObjectUpdate::ID).to_string();
+        let published = |view: &Value| -> Vec<(u64, String)> {
+            view["received"][group.as_str()]
+                .as_array()
+                .expect("the object update group is a list")
+                .iter()
+                .rev()
+                .take(2)
+                .map(|entry| {
+                    (
+                        entry["object"]
+                            .as_u64()
+                            .expect("an object update entry names its object"),
+                        entry["sha256"]
+                            .as_str()
+                            .expect("a block past the literal bound is a digest")
+                            .to_string(),
+                    )
+                })
+                .collect()
+        };
+
+        let forward = published(&build(false, false));
+        assert_eq!(forward.len(), 2, "both objects are published");
+        assert_ne!(
+            forward[0].0, forward[1].0,
+            "each object is published under a name of its own"
+        );
+        assert_ne!(
+            forward[0].1, forward[1].1,
+            "and under content of its own, so the pair below can tell them apart"
+        );
+        assert_eq!(
+            forward,
+            published(&build(true, false)),
+            "reversing which of two unseen objects arrives first is not a difference: \
+             the naming pass orders them by what they carry"
+        );
+        assert_eq!(
+            published(&build(false, true)),
+            published(&build(true, true)),
+            "the same reversal divided over two `12` messages is not a difference either"
+        );
+    }
+
+    /// Two objects with exchanged content stay red, where the window has named
+    /// them before their blocks.
+    ///
+    /// This is the guard on the naming pass rather than a witness of it. An
+    /// object an earlier entry has named keeps the name it was given there, so
+    /// exchanging what the two carry moves content under a fixed name and must
+    /// remain a difference; the arrival order does not change here, and each
+    /// object keeps its own local id and its own uuid, so what moves is the
+    /// content and nothing else.
+    ///
+    /// **The exchange is observable only where something has named the objects**,
+    /// and both halves are asserted here. With the two kills removed the same
+    /// exchange publishes one document either way: the naming pass hands each
+    /// object the name its own content sorts to, the raw ids are masked out of
+    /// the digest that decides it, and two objects nothing else in the window
+    /// names therefore sort to the same names however their content is divided
+    /// between them. It is a limit of the masking and not of the ordering, and
+    /// [docs/found/Q571g.md](../../../docs/found/Q571g.md) records it with the
+    /// twelve-case grid the limit was measured over.
+    #[test]
+    fn two_objects_with_exchanged_content_stay_red_where_an_earlier_entry_has_named_them() {
+        const SEED: u128 = 1;
+        let ids = ids(SEED);
+        let first = (
+            0x4500_0000u32 | SEED as u32,
+            Uuid::from_u128((0x45u128 << 120) | (SEED << 64)),
+        );
+        let second = (
+            0x4600_0000u32 | SEED as u32,
+            Uuid::from_u128((0x46u128 << 120) | (SEED << 64)),
+        );
+        let build = |exchanged: bool, named: bool| {
+            let mut tape = Tape::new(SEED);
+            window(&mut tape, Knobs::default(), &ids);
+            // A kill each, ahead of the blocks: the window has then named both
+            // objects before either block reaches it, and neither name is the one
+            // its content would have sorted to.
+            if named {
+                tape.recv(&kill(first.0));
+                tape.recv(&kill(second.0));
+            }
+            tape.recv(&update(
+                &ids,
+                vec![
+                    prim(&ids, first.0, first.1, if exchanged { 0x60 } else { 0x50 }),
+                    prim(
+                        &ids,
+                        second.0,
+                        second.1,
+                        if exchanged { 0x50 } else { 0x60 },
+                    ),
+                ],
+            ));
+            cleanup(&mut tape, &ids);
+            read(&held(&tape.records))
+        };
+        let group = number(ObjectUpdate::ID).to_string();
+        let published = |view: &Value| -> Vec<(u64, String)> {
+            view["received"][group.as_str()]
+                .as_array()
+                .expect("the object update group is a list")
+                .iter()
+                .rev()
+                .take(2)
+                .map(|entry| {
+                    (
+                        entry["object"]
+                            .as_u64()
+                            .expect("an object update entry names its object"),
+                        entry["sha256"]
+                            .as_str()
+                            .expect("a block past the literal bound is a digest")
+                            .to_string(),
+                    )
+                })
+                .collect()
+        };
+
+        let forward = published(&build(false, true));
+        let exchanged = published(&build(true, true));
+        assert_eq!(forward.len(), 2, "both objects are published");
+        assert_eq!(
+            forward.iter().map(|entry| entry.0).collect::<Vec<_>>(),
+            exchanged.iter().map(|entry| entry.0).collect::<Vec<_>>(),
+            "the kills named both objects, so neither name moves when their content is exchanged"
+        );
+        assert_ne!(
+            forward
+                .iter()
+                .map(|entry| entry.1.clone())
+                .collect::<Vec<_>>(),
+            exchanged
+                .iter()
+                .map(|entry| entry.1.clone())
+                .collect::<Vec<_>>(),
+            "exchanging what the two carry is a difference and stays one"
+        );
+
+        // The other half of the limit, and a limit rather than a pass. With the
+        // two kills removed nothing in the window has named the two objects, so
+        // their names come out of the digest sort — and that digest masks out
+        // each object's own uuid and local id, which are the only bytes an
+        // exchange moves. The exchange therefore carries the names with the
+        // content and publishes one document either way.
+        //
+        // Asserted so that the limit is witnessed and not only described in
+        // [docs/found/Q571g.md](../../../docs/found/Q571g.md), and so that a
+        // comparator which ever does observe an exchange has to come and change
+        // this assertion rather than do it quietly. Closing it needs a
+        // reproducible object identity, and none exists across a C# recording
+        // and a Ferroan one, which is why it is recorded as a limit.
+        assert_eq!(
+            compared(&build(false, false)).expect("the unnamed control reads"),
+            compared(&build(true, false)).expect("the unnamed exchange reads"),
+            "where nothing has named the two objects an exchange of their content \
+             is not observable, because the digest that orders their names masks \
+             out the only bytes an exchange moves"
+        );
+    }
+
+    /// Two objects whose first blocks are indistinguishable once masked are
+    /// ordered by their whole sequences, which is the ruling's first tie rule:
+    /// equal first blocks that lead to different sequences are sorted by the
+    /// sequence.
+    ///
+    /// Each object carries two blocks in a `12` of its own, and the two first
+    /// blocks differ only in the ids the mask zeroes, so their digests are equal
+    /// and the tie falls to the second's. Reversing which object arrives first
+    /// changes neither object's own sequence.
+    ///
+    /// The tie is asserted on the masked block and not on the document, because
+    /// a published digest carries the object's own name and so two blocks that
+    /// mask alike still publish differently. Without that assertion this test
+    /// would pass on a comparator that sorted by the first digest alone, which
+    /// is the rule it is meant to tell apart.
+    #[test]
+    fn objects_whose_first_blocks_are_indistinguishable_are_ordered_by_their_sequences() {
+        const SEED: u128 = 1;
+        let ids = ids(SEED);
+        let first = (
+            0x4700_0000u32 | SEED as u32,
+            Uuid::from_u128((0x47u128 << 120) | (SEED << 64)),
+        );
+        let second = (
+            0x4800_0000u32 | SEED as u32,
+            Uuid::from_u128((0x48u128 << 120) | (SEED << 64)),
+        );
+        let a_first = prim(&ids, first.0, first.1, 0x50);
+        let a_second = prim(&ids, first.0, first.1, 0x60);
+        let b_first = prim(&ids, second.0, second.1, 0x50);
+        let b_second = prim(&ids, second.0, second.1, 0x70);
+        let region = object_update::RegionData {
+            region_handle: ids.handle,
+            time_dilation: ids.dilation,
+        };
+        let named = |block: &object_update::ObjectData| {
+            digest32(&masked_block(block, &region, &Tokens::default(), owner()))
+        };
+        assert_eq!(
+            named(&a_first),
+            named(&b_first),
+            "the two objects' first blocks mask alike, which is the tie"
+        );
+        assert_ne!(
+            named(&a_second),
+            named(&b_second),
+            "and their second blocks do not, which is what breaks the tie"
+        );
+
+        let build = |reversed: bool| {
+            let mut tape = Tape::new(SEED);
+            window(&mut tape, Knobs::default(), &ids);
+            if reversed {
+                tape.recv(&update(&ids, vec![b_first.clone(), b_second.clone()]));
+                tape.recv(&update(&ids, vec![a_first.clone(), a_second.clone()]));
+            } else {
+                tape.recv(&update(&ids, vec![a_first.clone(), a_second.clone()]));
+                tape.recv(&update(&ids, vec![b_first.clone(), b_second.clone()]));
+            }
+            cleanup(&mut tape, &ids);
+            read(&held(&tape.records))
+        };
+        let group = number(ObjectUpdate::ID).to_string();
+        let mut objects: Vec<u64> = build(false)["received"][group.as_str()]
+            .as_array()
+            .expect("the object update group is a list")
+            .iter()
+            .rev()
+            .take(4)
+            .map(|entry| {
+                entry["object"]
+                    .as_u64()
+                    .expect("an object update entry names its object")
+            })
+            .collect();
+        objects.sort_unstable();
+        assert_eq!(objects.len(), 4, "both objects publish two blocks each");
+        assert_eq!(
+            objects[0], objects[1],
+            "one object publishes both of its blocks"
+        );
+        assert_eq!(objects[2], objects[3], "and so does the other");
+        assert_ne!(
+            objects[1], objects[2],
+            "and the two are published under two names, so the pair below can tell them apart"
+        );
+        assert_eq!(
+            compared(&build(false)).expect("the forward run reads"),
+            compared(&build(true)).expect("the reversed run reads"),
+            "reversing which object arrives first is not a difference once the sequence breaks \
+             the tie; a comparator that sorted by the first digest alone would read the stable \
+             sort's arrival order and part here"
+        );
+    }
+
+    /// Two objects that cannot be told apart keep the order they arrived in,
+    /// which is the ruling's second tie rule, and the order is the one fact about
+    /// them the document cannot show.
+    ///
+    /// Their masked blocks are equal in every field the mask leaves, so their
+    /// whole sequences are equal too and the sort is stable: neither object can
+    /// be read off the document as the first of the two, and neither arrival
+    /// order reads differently from the other. What the rule has to get right is
+    /// that they are published as two objects and not as one, which the repeat
+    /// discount could do to them since their entries differ only in the name.
+    #[test]
+    fn objects_that_cannot_be_told_apart_keep_the_order_they_arrived_in() {
+        const SEED: u128 = 1;
+        let ids = ids(SEED);
+        let first = (
+            0x4900_0000u32 | SEED as u32,
+            Uuid::from_u128((0x49u128 << 120) | (SEED << 64)),
+        );
+        let second = (
+            0x4a00_0000u32 | SEED as u32,
+            Uuid::from_u128((0x4au128 << 120) | (SEED << 64)),
+        );
+        let a = prim(&ids, first.0, first.1, 0x50);
+        let b = prim(&ids, second.0, second.1, 0x50);
+        let region = object_update::RegionData {
+            region_handle: ids.handle,
+            time_dilation: ids.dilation,
+        };
+        assert_eq!(
+            digest32(&masked_block(&a, &region, &Tokens::default(), owner())),
+            digest32(&masked_block(&b, &region, &Tokens::default(), owner())),
+            "the two blocks mask alike, so their whole sequences are equal and the tie stands"
+        );
+
+        let build = |reversed: bool| {
+            let mut blocks = vec![a.clone(), b.clone()];
+            if reversed {
+                blocks.reverse();
+            }
+            let mut tape = Tape::new(SEED);
+            window(&mut tape, Knobs::default(), &ids);
+            tape.recv(&update(&ids, blocks));
+            cleanup(&mut tape, &ids);
+            read(&held(&tape.records))
+        };
+        let group = number(ObjectUpdate::ID).to_string();
+        let objects: Vec<u64> = build(false)["received"][group.as_str()]
+            .as_array()
+            .expect("the object update group is a list")
+            .iter()
+            .rev()
+            .take(2)
+            .map(|entry| {
+                entry["object"]
+                    .as_u64()
+                    .expect("an object update entry names its object")
+            })
+            .collect();
+        assert_eq!(objects.len(), 2, "both objects are published");
+        assert_ne!(
+            objects[0], objects[1],
+            "two objects that cannot be told apart are still two objects, and neither entry is \
+             a repeat of the other so the discount does not lower one away"
+        );
+        assert_eq!(
+            build(false),
+            build(true),
+            "neither arrival order reads differently, so the stable sort's arrival order is the \
+             one the ruling asks for and the document cannot contradict it"
+        );
+    }
+
     /// The two packet types the C# recording at the pin never produced, so the
     /// only evidence their readers work is a synthetic run: an alert and a terse
     /// object update, both inside the window, with their ids tokenised.
@@ -3009,30 +3871,54 @@ mod tests {
     /// The maps are keyed by the ids a datagram carries and not by its bytes,
     /// so the capture's own cap does not size them and the bound is checked
     /// against the inserter the window actually uses. This drives the check
-    /// itself; the two tests after it drive [`select`], so a call site dropped
-    /// from either pass goes red.
+    /// itself, over both of its arguments: the ids the maps hold and the ids
+    /// [`Walk::name`] holds and has not handed out yet. The three tests after it
+    /// drive [`select`], so a call site dropped from any pass goes red.
     #[test]
     fn the_token_maps_refuse_past_their_bound() {
         let mut tokens = Tokens::default();
-        assert!(tokens.room().is_ok(), "a fresh walk has room");
+        assert!(tokens.room(0).is_ok(), "a fresh walk has room");
+        // The maps' own count, one past the bound.
         let cap = u32::try_from(MAX_TOKENS).expect("the bound fits a u32");
         for id in 1..=cap + 1 {
             tokens.local(id);
         }
         let error = tokens
-            .room()
+            .room(0)
             .expect_err("past the bound the read is refused");
         assert!(error.contains(ferroan_diag::LIVE_ATTACH_TOKENS), "{error}");
         assert!(
             error.contains(&(MAX_TOKENS + 1).to_string()),
             "the refusal names the count it saw: {error}"
         );
+
+        // The naming pass's held count, which the maps do not carry: a room of
+        // the bound itself in the maps and one surveyed object held refuses, and
+        // the refusal names both counts and the two together. The maps stay
+        // under the bound here, so this is the argument and not the inserter
+        // that carries it.
+        let mut tokens = Tokens::default();
+        for id in 1..=cap {
+            tokens.local(id);
+        }
+        assert!(
+            tokens.room(0).is_ok(),
+            "the maps at the bound have room for nothing held"
+        );
+        let error = tokens
+            .room(2)
+            .expect_err("an object the pass holds is counted with the maps");
+        assert!(error.contains(&(MAX_TOKENS + 2).to_string()), "{error}");
+        assert!(
+            error.contains(&MAX_TOKENS.to_string()),
+            "and it names the bound it was measured against: {error}"
+        );
     }
 
     /// The bound on the read path, in the avatar walk. The limit's row says the
-    /// check runs "once per datagram and before it is decoded, in both passes
-    /// over the capture", and a test that drives [`Tokens::room`] directly
-    /// witnesses neither pass. This one runs [`select`] over a file of avatar
+    /// check runs "once per datagram and before it is decoded, in all three
+    /// passes over the capture", and a test that drives [`Tokens::room`] directly
+    /// witnesses none of them. This one runs [`select`] over a file of avatar
     /// `ObjectUpdate`s past [`MAX_TOKENS`] distinct ids and expects the refusal
     /// naming the count the walk had reached — not the file's whole, which the
     /// trailing packets register and the walk never reads past the refusing
@@ -3082,11 +3968,17 @@ mod tests {
     /// The bound on the read path, in the window: the other of the two passes.
     /// A capture whose window registers past [`MAX_TOKENS`] distinct ids — one
     /// packet of the module to open the window, then kill packets of a
-    /// datagram's worth of fresh locals each — is refused by the window's own
-    /// check, and the refusal names the count the window had reached. Drop the
-    /// `room()` call from [`select`]'s loop and this goes red: nothing refuses,
-    /// the file reads to the end and the run fails on the packet list instead,
-    /// naming one packet of the six.
+    /// datagram's worth of fresh locals each — is refused, and the refusal names
+    /// the count the window had reached.
+    ///
+    /// The refusal comes from the naming pass, which reads the window first and
+    /// holds no candidates here because a kill names no object the window has to
+    /// order. **This test witnesses the bound and not a call site**: the naming
+    /// pass's `room()` and the walk's name this same count, since a kill
+    /// registers no candidate for the pass to hold, so dropping either alone
+    /// leaves the other to refuse it. Drop both and nothing refuses, the file
+    /// reads to the end and the run fails on the packet list instead, naming one
+    /// packet of the six. The pass's own held count has its own witness below.
     #[test]
     fn the_window_refuses_past_the_token_bound() {
         // A kill block is four bytes, so a datagram's worth is the encoder's
@@ -3123,6 +4015,80 @@ mod tests {
         assert!(
             error.contains(&reached.to_string()),
             "the refusal names the count the window had reached: {error}"
+        );
+    }
+
+    /// The bound on the naming pass's own held count, which [`MAX_TOKENS`] does
+    /// not reach on its own any more.
+    ///
+    /// The pass surveys the whole window before it hands out a name, so it holds
+    /// every object it has surveyed and not yet named while it reads, and a
+    /// capture of nothing but unseen objects grows that held count past the bound
+    /// without growing the maps at all: [`Tokens::room`] takes the pass's count
+    /// as well and reports the two together under [`ferroan_diag::LIVE_ATTACH_TOKENS`].
+    /// The refusal here names the registered count, the held count and the two
+    /// together, and the held count is past what the maps carry.
+    ///
+    /// This is the end-to-end witness and not the one to drop a call site over:
+    /// the argument's own witness is [`the_token_maps_refuse_past_their_bound`],
+    /// because on a capture of this size the pass's count is what keeps the
+    /// refusal early. With it dropped from the call the bound is still reached,
+    /// but only in the walk, after the comparator has published every object the
+    /// pass surveyed, and publishing scans each block against every uuid the maps
+    /// hold — so the test would not go red, it would stop being a test of the
+    /// bound at all.
+    #[test]
+    fn the_naming_pass_refuses_past_the_token_bound() {
+        // A full block is 340 bytes, so ten per datagram stay under MAX_DATAGRAM
+        // and the assert below keeps that true if the template ever moves.
+        const BLOCKS: usize = 10;
+        let ids = ids(1);
+        let mut tape = Tape::new(1);
+        // 397 opens the window and registers exactly one id, the item's; the
+        // agent id is the harness owner's, which the alias keeps out of the maps.
+        tape.send(&DetachAttachmentIntoInv {
+            object_data: detach_attachment_into_inv::ObjectData {
+                agent_id: ids.owner,
+                item_id: ids.item,
+            },
+        });
+        // Every block names no parent, no sound and no owner but the harness
+        // account's, which the alias keeps out of the maps, so a surveyed object
+        // holds exactly the two ids it is named by and the count below is the
+        // whole of it.
+        let crossed = (MAX_TOKENS - 1) / (2 * BLOCKS) + 1;
+        for packet in 0..crossed + 5 {
+            let blocks = (0..BLOCKS)
+                .map(|index| {
+                    let fresh = packet * BLOCKS + index;
+                    let mut block = prim(
+                        &ids,
+                        0x5c00_0000 + fresh as u32,
+                        Uuid::from_u128((0x5cu128 << 120) | fresh as u128),
+                        9,
+                    );
+                    block.parent_id = 0;
+                    block.sound = Uuid::nil();
+                    block
+                })
+                .collect();
+            tape.recv(&update(&ids, blocks));
+        }
+        assert!(
+            tape.records
+                .iter()
+                .all(|record| record.bytes.len() <= ferroan_protocol::packet::MAX_DATAGRAM),
+            "a synthetic datagram past MAX_DATAGRAM would be skipped by the pass"
+        );
+        let error = select(&tape.records).expect_err("past the bound the read is refused");
+        assert!(error.contains(ferroan_diag::LIVE_ATTACH_TOKENS), "{error}");
+        // The item's uuid plus the two ids of every object surveyed before the
+        // refusing datagram, which is past what the maps hold and so is the
+        // count the pass's own argument carries.
+        let held = 1 + 2 * BLOCKS * crossed;
+        assert!(
+            error.contains(&held.to_string()),
+            "the refusal names the count the pass had reached: {error}"
         );
     }
 }
