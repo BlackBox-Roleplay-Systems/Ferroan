@@ -46,6 +46,7 @@ fn object_item() -> crate::objects::InventoryItem {
         running: true,
         perms_granter: Uuid::nil(),
         perms_mask: 0,
+        owner_changed: false,
         ..crate::xml::blank_item(0)
     }
 }

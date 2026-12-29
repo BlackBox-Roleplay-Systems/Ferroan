@@ -61,24 +61,32 @@
 //! dragging an existing script into an object is a normal viewer action, and a
 //! line per drag would train an operator to ignore the one that matters.
 //!
-//! Three things the pin runs on this path have no Ferroan counterpart and are
-//! not faked: `InvalidateEffectivePerms` and `AggregateInnerPerms` (2734 and
+//! Two things the pin runs on this path have no Ferroan counterpart and are not
+//! faked: `InvalidateEffectivePerms` and `AggregateInnerPerms` (2734 and
 //! `SceneObjectPartInventory.cs` 1106), whose Ferroan reading is the mask the
-//! permissions module computes per question rather than a stored one;
+//! permissions module computes per question rather than a stored one; and
 //! `EventManager.TriggerNewScript` (2737), which no module in this repository
-//! subscribes to; and `ParentGroup.ResumeScripts` (2739), whose counterpart is
-//! the held-start door the region's worker walks a seed through, so a script
-//! this row admits is started through it and not resumed.
+//! subscribes to.
+//!
+//! A third, `part.ParentGroup.ResumeScripts()` (2739), had none when this module
+//! was written and Q897's independent review of 29 December 2026 carried it over:
+//! [`Scene::resume_group_scripts`] is it now, and the held-start door the
+//! region's worker walks a seed through is the counterpart of *2732* and not of
+//! this — the two are different acts and the pin runs both. The difference is the
+//! one the review names: starting the new item alone drops the sibling event an
+//! existing script in the same linkset is owed when its owner changed.
 //!
 //! The order the pin keeps is the order this keeps. `AddInventoryItem` (2731)
 //! lands the row and fires `Changed.INVENTORY` (1104) only when it landed
 //! (`if(!added) return;`, 1098-1099); `CreateScriptInstance` (2732) then reads
 //! the part's items again and refuses with "TaskItem ID {0} could not be found"
-//! (500-509) when the add did not; and only `RezScript`'s
-//! `partWhereRezzed?.SendPropertiesToClient` (2584) reaches the viewers, and it
-//! runs whatever the add did. So the write and the seed's answer are one step,
-//! the changed event rides a landed add alone, and the properties update runs
-//! on every path that resolved a part.
+//! (500-509) when the add did not; `ResumeScripts` (2739) walks the group before
+//! anything reaches a viewer; and only then `RezScript`'s
+//! `partWhereRezzed?.SendPropertiesToClient` (2584), which runs after
+//! `RezNewScript` has returned, reaches one viewer — the one that sent the
+//! packet — and runs whatever the add did. So the write, the seed's answer and
+//! the group's resume are one step, the changed event rides a landed add alone,
+//! and the properties reply runs on every path that resolved a part.
 
 use super::*;
 
@@ -92,11 +100,20 @@ use crate::rez_script::{RezScriptAnswer, RezScriptJob};
 /// one of this row's two viewer-facing writes the scripts of the prim can
 /// hear. `frame/scene_inventory_edits.rs` holds the same value as an
 /// associated constant of its own `impl Scene`, and `changed.rs` records the
-/// rule both follow for a flag raised from two places — `CHANGED_OWNER` is
-/// declared twice on purpose, once per raiser — but two associated constants of
+/// rule for a flag raised from more than one place — `CHANGED_OWNER` is
+/// declared once per raiser on purpose — but two associated constants of
 /// one inherent impl collide however far apart the modules declaring them are,
 /// so this one is a module constant and not an associated one.
 const CHANGED_INVENTORY: i32 = 1;
+
+/// `Changed.OWNER` (`SceneObjectPart.cs` 48-65's enum, the member at 57): the
+/// flag [`Self::resume_group_scripts`] posts for a script whose owner moved,
+/// the pin's `engine.PostScriptEvent(item.ItemID, "changed", … Changed.OWNER)`
+/// (`SceneObjectPartInventory.cs` 2029). A module constant for the reason
+/// `CHANGED_INVENTORY` above gives, and a third raiser of the same flag,
+/// declared here for the same per-raiser reason `changed.rs` records — beside
+/// `frame/scene_object_owner.rs` and `frame/scene_script_attach.rs`.
+const CHANGED_OWNER: i32 = 128;
 
 impl TerrainFrame {
     /// One `RezScript` (304) off the circuit, bound for the region's
@@ -313,6 +330,12 @@ impl Scene {
         if landed {
             self.post_part_changed(local_id, CHANGED_INVENTORY);
         }
+        // `part.ParentGroup.ResumeScripts()` (2739), the group-wide walk over
+        // the parts the new script landed in, before anything reaches a viewer:
+        // `RezScript` runs `SendPropertiesToClient` (2584) only after
+        // `RezNewScript` has returned, so the pin's own order puts the walk
+        // here and not after the properties reply.
+        self.resume_group_scripts(local_id);
         // `partWhereRezzed?.SendPropertiesToClient(remoteClient)` (2584), which
         // `RezScript` runs whatever the add did. `SendPropertiesToClient`
         // (`SceneObjectPart.cs` 2094) is `client.SendObjectPropertiesReply(this)`,
@@ -334,6 +357,100 @@ impl Scene {
                 asset_id,
             }),
         }
+    }
+
+    /// `part.ParentGroup.ResumeScripts()` (Q897, P5.103a), the walk `RezNewScript`
+    /// runs at `Scene.Inventory.cs` 2739 once the new item has landed: every part
+    /// of the group (`SceneObjectGroup.Inventory.cs` 609-611) and, in every part,
+    /// every LSL item whose pending owner change is still up
+    /// (`SceneObjectPartInventory.cs` 1999-2034). The pin reaches it from eleven
+    /// places; this row ports the one `RezNewScript` makes and no other, so a flag
+    /// set by an owner change waits for the next script this region rez's into the
+    /// same group to be heard.
+    ///
+    /// The two guards are the pin's own and both come first. `m_scene.RegionInfo.
+    /// RegionSettings.DisableScripts` (606-607) is [`Self::scripts_enabled`]'s
+    /// subject, the live `Scene.m_scripts_enabled` (`Scene.cs` 173): a region with
+    /// scripts off walks nothing. `RequestModuleInterfaces<IScriptModule>()`
+    /// (2001-2003) answers the empty array for a region that loaded no engine, and
+    /// this frame's counterpart of that is no script thread, so `None` returns as
+    /// 2003 does.
+    ///
+    /// The engine loop (2014-2032) has one engine here and one act per item: post
+    /// `changed(CHANGED_OWNER)` for an item whose owner moved, then clear the flag
+    /// (2028-2030). `ScriptThread::post_changed` is the never-wait post, and an
+    /// item this thread holds no session for is dropped by it exactly where the
+    /// pin's `PostScriptEvent` answers false — the reading `notecard_fanout`
+    /// (`frame.rs` 32297-32298) already takes of `HasOrIsLoading`, and the reason
+    /// this walk needs no answer from the thread to know what it posted.
+    ///
+    /// **One divergence, recorded in `docs/found/Q897.md`.** The pin gates the post
+    /// *and* the clear on `engine.ResumeScript(item.ItemID)` (2024), which answers
+    /// `HasOrIsLoading` (`PhloxEngine.cs` 2112-2113) — a lock read the pin takes on
+    /// the scene's own thread. Ferroan's sessions belong to the script thread, so
+    /// the same read is a command, and a command from the frame puts the frame's
+    /// reply behind a drive that may itself be waiting for the frame: the reset's
+    /// listen release, the permission end and every LSL scene call are frame round
+    /// trips, which is why `ScriptThread::ask_region_lifecycle` exists and why no
+    /// production code on this side calls the blocking `region_lifecycle`. Waiting
+    /// here would deadlock the region, so the walk posts unconditionally and clears
+    /// every item it walked. The cost is narrow and one-way: an LSL item this
+    /// thread holds no session for keeps the pin's flag until its next resume and
+    /// loses Ferroan's. Deferring the clear to the thread's answer is not the
+    /// alternative — two rezs into one group before either answer came back would
+    /// each walk the same item and post the same event twice, which the pin's
+    /// single-threaded walk cannot do.
+    ///
+    /// `RequestResume` (2275), the other half of the pin's `ResumeScript`, has no
+    /// Ferroan counterpart and is not faked: Ferroan holds no rez-suspend, and the
+    /// pin's own comment at `PhloxEngine.cs` 2247-2250 says Phlox scripts are never
+    /// rez-suspended, so the only suspend a Ferroan script carries is a parcel's and
+    /// the lifecycle read answers it as `parcel_paused`.
+    ///
+    /// No bound here is new, so no new limit id is owed: the walk is bounded by the
+    /// group's own parts and items, which `region.objects` (100,000) and
+    /// `region.linkset-prims` (`crate::objects::MAX_LINKSET_PRIMS`, 10,000) already
+    /// hold rows for, and the item list is one entry per pending owner change in
+    /// that group.
+    fn resume_group_scripts(&self, local_id: u32) {
+        // `if (m_scene.RegionInfo.RegionSettings.DisableScripts) return;` (606).
+        if !self.scripts_enabled {
+            return;
+        }
+        // `RequestModuleInterfaces<IScriptModule>()` (2001), whose empty answer
+        // 2002-2003 returns for is this frame's thread-less one.
+        let Some(thread) = self.script_clock.thread.as_ref() else {
+            return;
+        };
+        // `new List<TaskInventoryItem>(m_scripts.Values)` (2011) over every part of
+        // the group (609-611): the rows whose owner moved and no script has been
+        // told yet. An empty walk posts nothing, as 2006-2009 does for a part with
+        // no scripts at all.
+        let pending = self.objects.owner_changed_scripts(local_id);
+        if pending.is_empty() {
+            return;
+        }
+        let walked = pending.len();
+        for item_id in pending {
+            // `engine.PostScriptEvent(item.ItemID, "changed", new Object[] {
+            // (int)Changed.OWNER })` (2028). The pin ignores the answer and so does
+            // this: the only error is the command queue's, and the event is lost
+            // either way.
+            if let Err(error) = thread.post_changed(item_id, CHANGED_OWNER) {
+                log::warn!(
+                    "ferroan-scene: the group's owner-change event for item {item_id} did not reach the script thread: {error}"
+                );
+            }
+            // `item.OwnerChanged = false;` (2030). The pin runs it only for an item
+            // whose engine answered true, and the divergence above is why this runs
+            // for every item the walk reached; `None` is a part the region dropped
+            // between the read and the write, which the pin's snapshot cannot be.
+            let _ = self.objects.clear_item_owner_changed(local_id, item_id);
+        }
+        log::debug!(
+            "ferroan-scene: a new script into part {local_id} resumed {} of its scripts and posted the owner change to each",
+            walked
+        );
     }
 
     /// `CanCreateObjectInventory` for one addressed part (Q897, P5.103a): the

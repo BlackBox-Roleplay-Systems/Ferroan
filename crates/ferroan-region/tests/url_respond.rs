@@ -780,6 +780,7 @@ fn lsl_item(item_id: u128, index: usize) -> InventoryItem {
         running: true,
         perms_granter: Uuid::nil(),
         perms_mask: 0,
+        owner_changed: false,
     }
 }
 

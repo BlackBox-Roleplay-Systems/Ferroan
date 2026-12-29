@@ -12647,6 +12647,7 @@ mod tests {
             running: true,
             perms_granter: Uuid::nil(),
             perms_mask: 0,
+            owner_changed: false,
         };
         let mut part = ferroan_scene::blank_part();
         part.uuid = Uuid::from_u128(45900);

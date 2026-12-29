@@ -42504,6 +42504,12 @@ mod tests {
     // and the two figures the recording cannot carry — the fork's other arm and
     // the gate's missing presence. `task_inventory_replay` beside it is Q856's.
     mod rez_script_replay;
+    // Q897's review carried the pin's `ParentGroup.ResumeScripts()` (2739) over
+    // as a FIX, and this is its witness at the frame's own door: a new script
+    // rez'd into a prim resumes the sibling script that same prim already
+    // holds and posts the owner change it is owed. `rez_script_replay` beside
+    // it is the recording's four cases, which run no script.
+    mod rez_script_resume;
     mod save_appearance_replay;
     mod scale_replay;
     mod scene_admin;
@@ -92321,6 +92327,7 @@ mod tests {
             running: true,
             perms_granter: Uuid::nil(),
             perms_mask: 0,
+            owner_changed: false,
         }
     }
     /// Move, rotate and scale one rezzed prim, and stamp a stored group's clock.
@@ -99780,6 +99787,7 @@ mod tests {
                 running: true,
                 perms_granter: Uuid::nil(),
                 perms_mask: 0,
+                owner_changed: false,
             });
         }
         part.items = items;
@@ -100230,6 +100238,7 @@ mod tests {
             running: true,
             perms_granter: Uuid::nil(),
             perms_mask: 0,
+            owner_changed: false,
             ..crate::xml::blank_item(0)
         }];
         let frame = TerrainFrame::with_object_settings(
@@ -100421,6 +100430,7 @@ mod tests {
                 running: true,
                 perms_granter: Uuid::nil(),
                 perms_mask: 0,
+                owner_changed: false,
                 owner_id: owner,
                 inv_type: 6,
                 asset_type: 6,

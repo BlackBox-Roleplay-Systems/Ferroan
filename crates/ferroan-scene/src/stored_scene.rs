@@ -3953,6 +3953,99 @@ impl StoredScene {
         items
     }
 
+    /// The group-wide resume's read, `SceneObjectPartInventory.cs` 1999-2034 over
+    /// `SceneObjectGroup.Inventory.cs` 604-612 (Q897, P5.103a): every LSL item on
+    /// every part of the addressed part's group whose pending owner change is
+    /// still up. The order is the group's own — [`Self::group_parts`], root first
+    /// — and inside a part the inventory's enumeration order, which is the order
+    /// the pin's `m_scripts.Values` snapshot is taken in (2011).
+    ///
+    /// The flag is **read** here and **cleared** by
+    /// [`Self::clear_item_owner_changed`], and not by this walk, so the read and
+    /// the write are two calls the caller pairs per item. The pin clears at 2030
+    /// only for an item whose engine accepted the resume — `if
+    /// (!engine.ResumeScript(item.ItemID)) continue;` (2024) skips the clear, so
+    /// an item the engine does not hold keeps its pending change and is posted the
+    /// next time it is resumed — and Ferroan's caller clears every item it walked,
+    /// because the engine's answer is a lock read on the pin's thread and a
+    /// command on this one. `frame/scene_rez_new_script.rs`'s
+    /// `resume_group_scripts` records that divergence and its reason.
+    ///
+    /// The LSL filter is `inv_type == INV_TYPE_LSL`, the reading
+    /// [`Self::clear_script_perms`] takes of the pin's `m_scripts` for the same
+    /// reason, and not the `asset_type` filter [`Self::group_script_items`] takes
+    /// of `PhloxEngine.cs` 1938-1956: the two pins read different collections and
+    /// this row ports the second.
+    ///
+    /// The disabled-region guard is the caller's and not this walk's: the pin's is
+    /// `m_scene.RegionInfo.RegionSettings.DisableScripts` at
+    /// `SceneObjectGroup.Inventory.cs` 605, above the parts, and the frame's live
+    /// counterpart is `Scene::scripts_enabled`.
+    pub(crate) fn owner_changed_scripts(&self, local_id: u32) -> Vec<Uuid> {
+        let mut items = Vec::new();
+        let Some((_root, parts)) = self.group_parts(local_id) else {
+            return items;
+        };
+        for part in parts {
+            for item in &part.items {
+                if item.inv_type == crate::region_start::INV_TYPE_LSL && item.owner_changed {
+                    items.push(item.item_id);
+                }
+            }
+        }
+        items
+    }
+
+    /// The resume's own write, `item.OwnerChanged = false`
+    /// (`SceneObjectPartInventory.cs` 2030), for one item the script thread
+    /// accepted and nothing else's.
+    ///
+    /// The shape is [`Self::set_item_grant`]'s — the runtime part, the posed entry
+    /// for an admitted one, one stamp for the group's root — and the stamp is what
+    /// makes the next backup carry the cleared row. The word is runtime-only like
+    /// the two it sits beside (`xml_read.rs` 558 skips the column), so this clears
+    /// a fact the load never carried and no store keeps; the stamp is for the
+    /// parts' own bookkeeping and not for this field.
+    ///
+    /// `None` is a hidden or unknown part or an item the part no longer holds,
+    /// which the pin's walk never reaches: its snapshot at 2011 is taken under the
+    /// same read lock the parts are enumerated in.
+    pub(crate) fn clear_item_owner_changed(&self, local_id: u32, item_id: Uuid) -> Option<()> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let &root = self.group_local_ids(local_id)?.first()?;
+        let view = self.view(local_id)?;
+        let mut owned = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let item = owned
+            .items
+            .iter_mut()
+            .find(|item| item.item_id == item_id)?;
+        if !item.owner_changed {
+            return None;
+        }
+        item.owner_changed = false;
+        // The runtime guard drops before `stamp_changed` re-locks: the mutex is
+        // not reentrant, as [`Self::set_item_grant`] scopes itself.
+        {
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part = owned;
+            } else if self.by_local_id.contains_key(&local_id) {
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(owned),
+                        update: Arc::clone(&view.update),
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(())
+    }
+
     /// `SceneObjectGroup.GetInertiaData` (`SceneObjectGroup.cs` 6547–6571).
     /// The physical branch — the root carries the `Physics` flag and the
     /// worker reports its actor — forwards the actor's base data: the mass,
@@ -10353,6 +10446,7 @@ impl StoredScene {
             running: true,
             perms_granter: Uuid::nil(),
             perms_mask: 0,
+            owner_changed: false,
         });
         // The serial steps once per add (1093), and the wire reading of an
         // unset serial over items is the 1 the C# counter reaches after its
