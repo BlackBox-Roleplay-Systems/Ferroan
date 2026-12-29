@@ -456,6 +456,28 @@ impl Sleeps {
             }
         }
     }
+
+    /// The same notes read for their lines: every say the sink has handed over,
+    /// as `(channel, message bytes)` in the order they went. [`Sleeps::drain`]
+    /// witnesses that a run said something of the two kinds and nothing else;
+    /// a run whose evidence *is* a line reads it here, because a state
+    /// assertion alone stays green on a shim that said nothing and parked
+    /// nothing too. The bytes are compared as bytes, as
+    /// `damage_health_replay.rs`'s `dh_compare` compares the recording's, so no
+    /// expectation here passes through a conversion.
+    fn says(&mut self) -> Vec<(i32, Vec<u8>)> {
+        let mut out = Vec::new();
+        while let Ok(note) = self.notes.try_recv() {
+            match note {
+                RegionNote::Says(lines) => {
+                    out.extend(lines.into_iter().map(|say| (say.channel, say.message)))
+                }
+                RegionNote::Ran(_) => {}
+                other => panic!("the session handed {other:?}"),
+            }
+        }
+        out
+    }
 }
 
 /// The `moves` section, all six of its lines: the three pose writes each on
@@ -823,6 +845,154 @@ fn the_region_say_to_debug_refusal_sleep_is_what_the_source_names() {
     assert!(
         (sleep - 15.0 / 1000.0).abs() < 1e-6,
         "the refusal's answer left {sleep} s of sleep"
+    );
+    run.drain();
+}
+
+// ── The damage denial, with the production throttle on ──────────────────────
+//
+// Q275's review found the regression these two runs are for: the denial the
+// pin sends through plain `ShoutError` was riding this file's own `llSay`
+// transport and taking `ChatSleep`'s 15 ms with it, so a script that called
+// `llAdjustDamage` outside an `on_damage` handler was parked behind its own
+// diagnostic. Both runs below read the wake the call leaves, and the second one
+// reads the lines beside it, because a pause alone does not say which call
+// wrote it.
+
+/// `SlConst.DEBUG_CHANNEL` (`SlConst.cs` 77), the channel the pin's `ShoutError`
+/// speaks on and the figure `chat.rs` carries and `http_throttle.rs` spells.
+const DEBUG_CHANNEL: i32 = 2147483647;
+
+/// The pin's denial text, byte for byte: `ShoutError`'s `Script error: ` prefix
+/// (`LSLSystemAPI.cs` 658-662 at Pin10) in front of `llAdjustDamage`'s own
+/// wording (20146). The same bytes are what
+/// `fixtures/script-oracle/damage-health.txt`'s `adjust-outside` section
+/// records at channel 2147483647, and what `executor.cpp`'s
+/// `kAdjustDamageDenial` holds.
+const ADJUST_DAMAGE_DENIAL: &str =
+    "Script error: llAdjustDamage: only valid inside an on_damage handler";
+
+/// The denial alone: the review's own repro, `llAdjustDamage(0, 1.0)` from
+/// `state_entry`, where the pin's `RunningEvent` is null and the call refuses.
+const ADJUST_DAMAGE_DENIED: &str =
+    "default {\n    state_entry() {\n        llAdjustDamage(0, 1.0);\n    }\n}\n";
+
+/// The recorded `shouter` body, included rather than retyped: the script
+/// `damage-health.txt`'s `adjust-outside` section records is the denial
+/// followed by a real `llSay(0, "after")`, which is the shape that tells a
+/// diagnostic's absence of a pause from chat's presence of one.
+const ADJUST_DAMAGE_THEN_CHAT: &str =
+    include_str!("../../../../../fixtures/script-oracle/damage-health-shouter.lsl");
+
+/// The denial with the production switch **on**, as `PhloxEngine.cs` 185 and
+/// 304 default `[InWorldz.Phlox] ChatThrottle` and the region ini installs it:
+/// the line goes out and the handler is **not** parked.
+///
+/// **The expectation is the pin's source and not a recording.** The fixture
+/// cannot carry it — `tools/script-oracle/Program.cs` 424 sets `ChatThrottle`
+/// false on every harness, so `damage-health.txt`'s `adjust-outside` section
+/// was taken with the switch off, which is why `damage_health_replay.rs`
+/// opens its own frame with `ChatThrottle = false` at 771-772 and why that
+/// file's `the_adjust_outside_section_shouts_and_carries_on` reads `Waiting`
+/// without measuring anything. The pin's body is the witness instead:
+/// `llAdjustDamage` refuses through `ShoutError` (`LSLSystemAPI.cs` 20148),
+/// `ShoutError` is the send on `DEBUG_CHANNEL` and returns (658-662), and the
+/// pause belongs to the wrapper `ScriptShoutError` (269-272) whose `ChatSleep`
+/// is `if (ChatThrottle) ScriptSleep(15)` (257-261). This is the shape the four
+/// region-say runs above are, and the pin's own rig says the same for the bare
+/// form: `ErrorPauseTests.cs` 288-299
+/// (`AnErrorHalcyonDidNotPauseOnIsUnchanged`) asserts an error that does not
+/// pause reads the same wake with the switch on and with it off.
+#[test]
+fn the_damage_denial_does_not_park_with_the_chat_throttle_on() {
+    let (mut run, outcome) = region_say_start(
+        SLEEPS_ITEM_BASE + 44,
+        "adjust-damage",
+        ADJUST_DAMAGE_DENIED,
+        true,
+    );
+    // The start's own answer is the first witness: the pin's `ShoutError`
+    // returns, so nothing left a sleep behind it. This is the assertion that
+    // reddens on the unfixed shim, and it reddens at once — the pump below
+    // would have to run its 30 s out first, against a clock it re-sets on
+    // every pass so a 15 ms wake never elapses.
+    let sleep = region_say_sleep(&outcome);
+    assert_eq!(
+        sleep, 0.0,
+        "the denial left {sleep} s of sleep on the start's answer, and the \
+         pin's ShoutError returns without a ChatSleep (LSLSystemAPI.cs 20148, \
+         658-662, 269-272)"
+    );
+    let state = run.pump_until(RunState::Waiting);
+    let (wake, name) = run.read(&state);
+    assert_eq!(
+        wake,
+        None,
+        "the denial left the session at {wake:?} ms of sleep, and the pin's \
+         bare ShoutError writes no sleep heap entry"
+    );
+    assert_eq!(
+        name, "Waiting",
+        "the denial left the script {name}; the pin's scheduler parks a script \
+         only on RunState.Sleeping (PhloxExecutionScheduler.cs 1492-1495)"
+    );
+    assert_eq!(
+        run.says(),
+        vec![(DEBUG_CHANNEL, ADJUST_DAMAGE_DENIAL.as_bytes().to_vec())],
+        "the denial's own diagnostic did not go out on DEBUG_CHANNEL"
+    );
+}
+
+/// The same switch with a **real chat** after the denial: the diagnostic still
+/// parks nothing, and the `llSay(0, "after")` the recorded shouter carries
+/// still parks the 15 ms `ChatSleep` writes. The pair is what keeps the fix
+/// from being a fix for the wrong thing — a shim that turned the switch off at
+/// the transport would pass the run above and fail here, and one that left the
+/// diagnostic on the throttled path passes neither.
+///
+/// The two lines are the fixture's: `damage-health.txt`'s `adjust-outside`
+/// section records this script's denial at 2147483647 and its `after` at
+/// channel 0, and the switch changes no text. The wake is the pin's, for the
+/// reason the run above gives — the recording was taken with the switch off
+/// (`Program.cs` 424) and so carries no wake for either call.
+///
+/// **The start's 0.015 is not this run's witness and it reads the same on the
+/// unfixed shim.** Before the fix that figure is the denial's own pause and
+/// after it the chat's — one number for two causes — and the `Sleeping` state
+/// and the `Some(15)` wake read the same both ways for the same reason. What
+/// separates them is the `says` list: the unfixed drive ends at the denial, so
+/// the run carries the diagnostic alone and no `(0, "after")` line, which is
+/// how it reddened before the fix and measured rather than argued.
+#[test]
+fn the_chat_after_the_denial_still_parks_with_the_chat_throttle_on() {
+    let (mut run, outcome) = region_say_start(
+        SLEEPS_ITEM_BASE + 45,
+        "adjust-damage-then-chat",
+        ADJUST_DAMAGE_THEN_CHAT,
+        true,
+    );
+    let sleep = region_say_sleep(&outcome);
+    assert!(
+        (sleep - 15.0 / 1000.0).abs() < 1e-6,
+        "the run left {sleep} s of sleep, and the chat after the denial is the \
+         one call that writes ChatSleep's 15 (LSLSystemAPI.cs 257-261)"
+    );
+    let state = run.pump_until(RunState::Sleeping);
+    let (wake, name) = run.read(&state);
+    assert_eq!(
+        wake,
+        Some(15),
+        "the chat left the session at {wake:?} ms of sleep, and `llSay` is the \
+         call the pin's ChatSleep follows"
+    );
+    assert_eq!(name, "Sleeping", "the chat left the script {name}");
+    assert_eq!(
+        run.says(),
+        vec![
+            (DEBUG_CHANNEL, ADJUST_DAMAGE_DENIAL.as_bytes().to_vec()),
+            (0, b"after".to_vec()),
+        ],
+        "the denial and the chat did not both go out, in the pin's order"
     );
     run.drain();
 }

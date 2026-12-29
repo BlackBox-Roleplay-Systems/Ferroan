@@ -45,6 +45,17 @@
 //! completed run. `docs/found/Q275.md` records the shape and the one divergence
 //! from it.
 //!
+//! The pause belongs to the pin's wrapper and not to the transport both halves
+//! share. `ScriptShoutError` (`LSLSystemAPI.cs` 269-272 at Pin10) is
+//! `ShoutError` plus `ChatSleep`; the bare `ShoutError` (658-662) sends the same
+//! line on `DEBUG_CHANNEL` and sleeps nothing, so the script's own next line
+//! runs at once. `executor.cpp` has an emitter for each — `script_shout_error`
+//! and `shout_error` — over the one transport, and `ll_start_say`'s park is gated
+//! on `t_chat_throttle` and on the bare form's hold of it being off. A
+//! diagnostic the pin raises bare therefore parks nothing: `llAdjustDamage`'s
+//! denial (20148), the two regex catches (15649-15653 and 12423-12424) and the
+//! four `osAES` refusals (11888-11889) among them.
+//!
 //! The test below is the recording side: the digest covers the file, the
 //! script hashes tie it to `sleeps.lsl`, the recorded revision is the
 //! project's Pin10 (docs/REFERENCES.md), the engine is the pin's Phlox, every

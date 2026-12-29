@@ -132,7 +132,12 @@
 /// `llWhisper`, `llRegionSay`, `llRegionSayTo` and `llOwnerSay`
 /// (`PhloxEngine.cs` 184-185) — and `ScriptShoutError` reaches the same helper
 /// after its shout (269-272), which is the pause the notecard miss shouts and
-/// the HTTP refusals already carry.
+/// the HTTP refusals already carry. The bare `ShoutError` is the same line on
+/// `DEBUG_CHANNEL` and **no** `ChatSleep` (658-662), so the wrapper and the
+/// bare form are the whole of the difference between a diagnostic that ends a
+/// handler and one that parks it: a refusal the pin raises through the bare
+/// form — `llAdjustDamage`'s, 20148 — leaves the script's next line to run at
+/// once, and the shim's two emitters are named for the two.
 pub const CHAT_SLEEP_MS: u32 = 15;
 
 /// The pause a chat call leaves with `[InWorldz.Phlox] ChatThrottle` off:

@@ -6975,12 +6975,21 @@ pub(crate) const PURE_OK_STR: c_int = 1;
 pub(crate) const PURE_THROW: c_int = 2;
 /// An internal error: the shim raises a Lua error with the text in `err`.
 pub(crate) const PURE_INTERNAL: c_int = 3;
-/// The pin's `ShoutError` speaks the `Script error: ` text in `err` on
-/// DEBUG_CHANNEL and the call answers the empty string; the script goes on.
+/// The pin's `ScriptShoutError` (`LSLSystemAPI.cs` 269-272 at Pin10) speaks
+/// the `Script error: ` text in `err` on DEBUG_CHANNEL, the call answers the
+/// empty string, the script goes on, and `ChatSleep` (257-261) leaves the
+/// calling script under `[InWorldz.Phlox] ChatThrottle`. Every `LSLError`,
+/// `NotImplemented` and `Deprecated` diagnostic (277-279) is of this half.
 pub(crate) const PURE_SHOUT: c_int = 4;
 /// The pin's `TerminateWithError` stops the script; `err` carries the .NET
 /// message the kill shout names, and the shim marks the fault as a kill.
 pub(crate) const PURE_KILL: c_int = 5;
+/// The pin's bare `ShoutError` (658-662): the same line on DEBUG_CHANNEL and
+/// the same empty answer, and **no** `ChatSleep` — the send is the whole of
+/// it. The shim speaks it through the transport with the chat pause held off
+/// (`executor.cpp`'s `shout_error`), which is the difference between this
+/// status and [`PURE_SHOUT`] and the reason the two exist.
+pub(crate) const PURE_SHOUT_PLAIN: c_int = 6;
 
 /// What one call produced.
 pub(crate) enum Outcome {
@@ -6993,8 +7002,20 @@ pub(crate) enum Outcome {
     Throw(Cow<'static, str>),
     /// The pin shouts and answers empty, the script going on; the
     /// `Script error: ` text [`ferroan_pure_call`] writes to `err` rides
-    /// in the variant, as in [`Self::Throw`] (Q353).
+    /// in the variant, as in [`Self::Throw`] (Q353). This is the
+    /// `ScriptShoutError` half of the pin's divide (`LSLSystemAPI.cs`
+    /// 269-272 at Pin10): the send and then `ChatSleep` (257-261), so the
+    /// diagnostic parks the calling script under `[InWorldz.Phlox]
+    /// ChatThrottle`. A diagnostic the pin raises through the bare
+    /// `ShoutError` is [`Self::ShoutPlain`] and not this.
     Shout(Cow<'static, str>),
+    /// The pin sends the diagnostic and returns, with no `ChatSleep` behind
+    /// it: the bare `ShoutError` (`LSLSystemAPI.cs` 658-662 at Pin10), which
+    /// the damage denial (20148), the four `osAES` refusals (11888-11889) and
+    /// the regex timeout (15651) take. The text rides as in [`Self::Shout`]
+    /// and the shim answers the empty string the same way; what separates the
+    /// two variants is the pause, and only the pause.
+    ShoutPlain(Cow<'static, str>),
     /// The pin's `TerminateWithError` stops the script; the .NET message
     /// [`ferroan_pure_call`] writes to `err` rides in the variant, as in
     /// [`Self::Throw`] (Q353).
@@ -7514,6 +7535,10 @@ pub unsafe extern "C" fn ferroan_pure_call(
         Ok(Outcome::Shout(text)) => {
             write_err(err, err_cap, &text);
             PURE_SHOUT
+        }
+        Ok(Outcome::ShoutPlain(text)) => {
+            write_err(err, err_cap, &text);
+            PURE_SHOUT_PLAIN
         }
         Ok(Outcome::Kill(text)) => {
             write_err(err, err_cap, &text);
