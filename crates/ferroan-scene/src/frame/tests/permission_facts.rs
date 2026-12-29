@@ -1918,7 +1918,7 @@ struct RecordedExpected {
     /// `ScenePresence.IsGod` (`GodController.cs` 128), recorded beside the
     /// decisions so a case that installs the region's god rule can be tied to
     /// the fact the pin observed rather than to the answer it expects. Read by
-    /// `the_presence_god_mark_is_the_rule_the_region_installs` and
+    /// `the_presence_god_mark_is_the_viewer_s_own_controller_flag` and
     /// `a_live_god_toggle_reaches_the_presence_gates`.
     is_god: bool,
     /// Q858's three toggle steps, recorded for every case
