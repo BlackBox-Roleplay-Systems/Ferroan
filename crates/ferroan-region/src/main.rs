@@ -4280,6 +4280,25 @@ mod tests {
 
     use ferroan_protocol::msgs::{AvatarNotesUpdate, ClassifiedDelete, PickDelete, UpdateUserInfo};
 
+    /// A serving task that stops with the test that started it.
+    ///
+    /// Dropping a `JoinHandle` detaches its task rather than cancelling it, so a
+    /// helper that spawns a listener and hands the handle back leaves it bound and
+    /// serving for the rest of the test process whenever the test ends anywhere but
+    /// at its own explicit stop. Holding the handle in a guard whose `Drop` aborts
+    /// the task makes the test's own scope the bound on the work it started, a
+    /// failing assertion included. `currency.rs` states the rule at length and
+    /// `profile_writes.rs`, `profiles.rs`, `profile_bridge.rs` and `estate.rs`
+    /// carry the guard under the same name; the copies are not shared, because a
+    /// private item of one module's `#[cfg(test)]` block is not in another's.
+    struct Server(tokio::task::JoinHandle<()>);
+
+    impl Drop for Server {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
     /// The profile service for Q861's four writes: one route answering all four
     /// method names and recording **the whole request body** rather than the method
     /// name, with every answer in the shape `fixtures/profiles/service.json`
@@ -4295,11 +4314,7 @@ mod tests {
     /// other half of the chain.
     async fn profile_write_stub(
         doomed: Uuid,
-    ) -> (
-        std::net::SocketAddr,
-        Arc<Mutex<Vec<String>>>,
-        tokio::task::JoinHandle<()>,
-    ) {
+    ) -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>, Server) {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&calls);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4318,7 +4333,7 @@ mod tests {
             });
             axum::serve(listener, app).await.unwrap();
         });
-        (addr, calls, serve)
+        (addr, calls, Server(serve))
     }
 
     /// One answer, built out of the request the service was sent. The two model
@@ -4451,7 +4466,7 @@ mod tests {
     #[tokio::test]
     async fn four_profile_write_packets_travel_the_production_route_to_the_service_and_back() {
         let doomed = Uuid::from_u128(0x99);
-        let (addr, bodies, serve) = profile_write_stub(doomed).await;
+        let (addr, bodies, _serve) = profile_write_stub(doomed).await;
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let mut harness = Harness::with_scene_and_settings(
             false,
@@ -4566,7 +4581,8 @@ mod tests {
             "843 again, for the id the stub refuses"
         );
 
-        serve.abort();
+        // No stop here: the guard ends the stub when this test ends, on whichever
+        // path that was.
         harness.finish().await.unwrap();
     }
 
