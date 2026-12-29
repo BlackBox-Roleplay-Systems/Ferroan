@@ -16145,7 +16145,8 @@ void populate_hashes(IEnvironment &, lua_State *L) {
 
 extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
                                                        int32_t start_parameter, int post_on_rez,
-                                                       int run, float sim_fps, float time_dilation,
+                                                       int run, int held_fresh,
+                                                       float sim_fps, float time_dilation,
                                                        uint8_t *says, size_t says_cap, size_t *says_len,
                                                        int *truncated, int *trunc_says, int *trunc_bytes,
                                                        size_t *trunc_observed, int *queued_state_entry,
@@ -16219,6 +16220,10 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         write_cstr(err, err_cap, "unknown post-on-rez flag");
         return nullptr;
     }
+    if (held_fresh != 0 && held_fresh != 1) {
+        write_cstr(err, err_cap, "unknown held-fresh flag");
+        return nullptr;
+    }
     if (bridge != nullptr &&
         (bridge->user == nullptr || bridge->request == nullptr || bridge->free_urls == nullptr ||
          bridge->release == nullptr)) {
@@ -16258,7 +16263,17 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         // region start does: no parameter, no post.
         session->record.start_parameter = start_parameter;
         session->post_on_rez = post_on_rez != 0;
-        session->on_rez_owed = post_on_rez != 0;
+        // A held load posts nothing the pin would have posted (Q878): the load
+        // branch returns at `PhloxExecutionScheduler.cs` 405, before the on_rez
+        // post (542-549) and the arrival changed (563-583), and the held-fresh
+        // arm posts the state_entry alone when the owner ticks the box
+        // (2051-2056). The load's own facts stay on the session — the start
+        // parameter for `llGetStartParameter`, the flag for what the load asked
+        // for — and only the debt is cleared, so the first drive after the tick
+        // carries the state_entry and nothing left behind the load. A
+        // parcel-paused start (run 0, held_fresh 0) keeps its debt: the pin
+        // posts all of it before it evaluates the parcel rule (594).
+        session->on_rez_owed = post_on_rez != 0 && held_fresh == 0;
         if (bridge != nullptr) {
             // The struct is copied; `user` and the entries belong to the
             // bridge's owner, which keeps them alive for the session and
@@ -16312,15 +16327,22 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         // CHANGED_REGION_START.
         session->has_changed = change != 0 &&
             (session->script->getEventHandlers() & Luau::LSLEventBit::Changed) != 0;
-        session->changed_owed = session->has_changed;
+        // The held load's changed debt goes with its on_rez (Q878): the pin's
+        // arrival post sits at 563-583, after the 405 return, so a script held
+        // by its stored Running flag is never owed one and the first enable
+        // posts the state_entry only (2054). `has_changed` keeps the load's own
+        // fact — the Changed handler's argument is the one read of `change`
+        // (13981) — and only the debt is cleared.
+        session->changed_owed = session->has_changed && held_fresh == 0;
         *queued_state_entry = 1;
-        *queued_changed = session->has_changed ? 1 : 0;
+        *queued_changed = session->changed_owed ? 1 : 0;
         // The pin posts on_rez with the rez's load whenever PostOnRez holds,
         // whether or not the state handles it (542-549); the delivery drops
         // a post no handler takes (ProcessEventQueue's FindEventHandler null,
         // 1810-1812), and the ran readout below says which of the two
-        // happened. A region start never posts one.
-        *queued_on_rez = session->post_on_rez ? 1 : 0;
+        // happened. A region start never posts one, and a held load posts none
+        // whatever the load asked for (Q878, the 405 return before 542-549).
+        *queued_on_rez = session->on_rez_owed ? 1 : 0;
         if (run != 0) {
             DriveOutcome out;
             session->record.begin_drive();

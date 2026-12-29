@@ -26,7 +26,7 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/CollisionSounds.cs
 //     (CollisionForSoundInfo 36-41, MaxMaterials 47, the two tables 50-113,
-//      PartCollisionSound 115-252)
+//      PartCollisionSound 115-252, AvatarCollisionSound 254-338)
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
 //     (the sound fields 424-428, the constructor stamp 465,
 //      invalidCollisionSoundUUID 1666, the property setters 1671-1729,
@@ -41,32 +41,48 @@
 // SPDX-License-Identifier: MIT
 
 //! The collision-sound selection: `CollisionSounds.PartCollisionSound` (Q611,
-//! P5.72a) and the arithmetic its row names — the material pair's sound id,
-//! the speed scaling, the 200 ms part window, the clamp, and the group
-//! throttle windows.
+//! P5.72a) and `CollisionSounds.AvatarCollisionSound` (Q842b3, P4.20d2c), and
+//! the arithmetic those two rows name — the material pair's sound id, the two
+//! speed curves, the 200 ms part window, the clamp, and the group throttle
+//! windows.
 //!
 //! The chain the pin runs is `PhysicsCollision`'s sound block (the
 //! `soundinfolist` build, SceneObjectPart.cs 3021-3072) into
 //! `PartCollisionSound` (115-252) into `SendCollisionSound` (3132-3157) into
 //! `SoundModule.TriggerCollisionSound` (211-258). This file holds the two
 //! middle steps' arithmetic and the tables; [`crate::frame`] holds the state
-//! machine around them: the dispatcher gate and the part state
-//! (`m_lastColliders`, `m_lastLandCollide`) the [`crate::frame::Scene::collision_sound`]
-//! replays, the per-send tick window and stamp `send_collision_sound` runs,
-//! and the module half `trigger_collision_sound` mirrors.
+//! machine around them: the part state (`m_lastColliders`, `m_lastLandCollide`)
+//! the [`crate::frame::Scene::collision_sound`] replays, the per-send tick
+//! window and stamp `send_collision_sound` runs, and the module half
+//! `trigger_collision_sound` mirrors.
 //!
-//! The recording is `case collision-sound` in
-//! `fixtures/jolt-file/collision/replay.txt` (`cargo xtask jolt file`): every
-//! probe runs the pinned `PhysicsCollision` through the pinned
-//! `PartCollisionSound` and `SendCollisionSound` with a recording
-//! `ISoundModule`, and keeps every argument the pin hands
+//! The avatar's dispatcher gate is not this file's: the child module
+//! `frame/scene_avatar_collision.rs` ports `RaiseCollisionScriptEvents`'s sound
+//! half — the parcel gate ahead of its try, the sound-list build and the state
+//! commit — and carries that region's own header and pin, so this port header
+//! names no line of `ScenePresence.cs`, though the doc comments below still
+//! cite its two 0.2 compares to say where a number comes from.
+//!
+//! The recordings are two `case` blocks of one
+//! `fixtures/jolt-file/collision/replay.txt` (`cargo xtask jolt file`).
+//! `case collision-sound` runs the pinned `PhysicsCollision` through the
+//! pinned `PartCollisionSound` and `SendCollisionSound` with a recording
+//! `ISoundModule`; `case avatar-collision-sound` (Q842b3, P4.20d2c) runs the
+//! pinned `ScenePresence.PhysicsCollisionUpdate` through
+//! `RaiseCollisionScriptEvents`'s sound list, `AvatarCollisionSound` and the
+//! same `SendCollisionSound`. Both keep every argument the pin hands
 //! `TriggerCollisionSound`. The probes build the Pin9 tree the `jolt file`
 //! task pins; every region they run — `CollisionSounds.cs` whole, the
 //! `soundinfolist` block, `SendCollisionSound`, `CollisionSoundThrottled` and
 //! the time helpers — is byte-identical at Pin10, which
 //! [docs/found/Q611.md](../../../docs/found/Q611.md) records with the diffs.
+//! `AvatarCollisionSound` and the dispatcher that calls it are byte-identical
+//! too: `ScenePresence.cs` differs at two places far above this region, by a
+//! constant ten lines through it, so
+//! [docs/found/Q842b3.md](../../../docs/found/Q842b3.md) records both line sets
+//! rather than one.
 //!
-//! Two pin behaviours are recorded and carried, not corrected:
+//! Three pin behaviours are recorded and carried, not corrected:
 //!
 //! * `volume` is loop-carried. The other part's branch resets it only for the
 //!   other part's types 1 and 2 (210-224); an other of type 0 keeps the
@@ -76,9 +92,24 @@
 //!   records it.
 //! * The dispatcher's speed gate runs before the group throttle, so a contact
 //!   under 0.2 stamps nothing (`speed-below`).
+//! * On the avatar door a type-1 part at volume 0 plays a material sound
+//!   instead of going silent: 292's `CollisionSoundVolume > 0f` guard fails and
+//!   the `else` at 294 runs the material path at `volmod` 1.0. The prim door
+//!   answers the same part with silence (153's `volume == 0.0f` return), so the
+//!   two doors disagree, and `llCollisionSound(name, 0.0)` reaches it through
+//!   `SetPartCollisionSound` (LSL_Api.cs 5746-5773). The probe
+//!   `type-one-volume-zero-falls-through` records it and
+//!   [docs/tranquillity-bugs/avatar-collision-sound-type-one-zero-volume.md](../../../docs/tranquillity-bugs/avatar-collision-sound-type-one-zero-volume.md)
+//!   files it.
 //!
-//! `AvatarCollisionSound` (254-338) is not ported: it needs the avatar side of
-//! the collision dispatch, which is P3.18c and not built.
+//! The avatar door's two speed numbers are its own, not the prim door's: the
+//! gate is 3.2 m/s against 0.2, the scale 0.0125 against 0.0625 and the cap 0.2
+//! against 1.0, and the cap runs *before* `volmod` (313-314 against 319), so a
+//! script volume above 1 carries the send past the cap and
+//! [`clamped_volume`] at send time is what stops it. It also reads no group
+//! state at all — no `CollisionSoundThrottled`, no `inTransit`, no
+//! `VolumeDetectActive` — so the windows the prim door answers are absent here
+//! and `no-group-throttle` records that absence.
 
 use uuid::Uuid;
 
@@ -102,6 +133,24 @@ pub(crate) fn collision_sound_type(sound: Uuid) -> i8 {
     if sound == INVALID_COLLISION_SOUND {
         -1
     } else if sound.is_nil() {
+        0
+    } else {
+        1
+    }
+}
+
+/// `SceneObjectPart.CollisionSound`'s setter (1693-1712): the type a saved
+/// collision-sound uuid carries. The pin's four restore paths assign the saved
+/// uuid through that property and so derive the type from it, and no store
+/// column carries a type — `SceneObjectSerializer.cs` 1128 for XML and OAR,
+/// `SQLiteSimulationData.cs` 1870, `MySQLSimulationData.cs` 1198 and
+/// `PGSQLSimulationData.cs` 1422 for the three databases. The disabled uuid
+/// answers -1, the zero uuid 0 and any other 1; the field's own initialiser, 0
+/// (424), is what a part carries before any of those runs.
+pub(crate) fn saved_collision_sound_type(sound: Uuid) -> i8 {
+    if sound == INVALID_COLLISION_SOUND {
+        -1
+    } else if sound == Uuid::nil() {
         0
     } else {
         1
@@ -546,6 +595,184 @@ pub(crate) fn part_collision_sound(
     sends
 }
 
+/// `AvatarCollisionSound`'s `thisMaterial` (262): the literal 4, Flesh. An
+/// avatar has no `Material` to read — `ScenePresence` is not a part — so the
+/// pin fixes the row instead of deriving it, and every avatar sound reads
+/// row 4 of [`PART_PART`] whatever the struck part is made of. The scaled
+/// index the pin computes (`thisMatScaled = 4 * MaxMaterials`, 264) is the
+/// flat array's row, which [`PART_PART`] spells as seven rows, so the row is
+/// used directly. The literal is already inside the range
+/// [`material_index`] normalises into, so no normalisation runs on it.
+pub(crate) const AVATAR_MATERIAL: u8 = 4;
+
+/// `AvatarCollisionSound`'s speed gate and curve (303-314), the avatar door's
+/// own copy of [`speed_scale`]'s:
+///
+/// ```csharp
+/// volume = Math.Abs(colInfo.relativeVel);
+/// // Most noral collisions (running into walls, stairs)
+/// // should never be heard.
+/// if (volume < 3.2f)
+///     continue;
+/// // Cap to 0.2 times volume because climbing stairs should not be noisy
+/// // Also changed scaling
+/// volume *= volume * .0125f; // 4m/s == volume 0.2
+/// if (volume > 0.2f)
+///     volume = 0.2f;
+/// ```
+///
+/// Every number differs from the prim door's: the gate is 3.2 m/s against
+/// 0.2, the scale 0.0125 against 0.0625 and the cap 0.2 against 1.0. A port
+/// that reused [`speed_scale`] here would play every contact over 0.2 m/s and
+/// send a gain five times the pin's at 4 m/s.
+///
+/// `None` is the `continue`. The multiplication keeps the pin's order —
+/// `volume * (volume * 0.0125f)` — for the same reason [`speed_scale`] does:
+/// the per-step `f32` rounding is what the recording pins. At 4 m/s the pin's
+/// own comment is exact and so is `f32`: `0.0125f`, `0.05f` and `0.2f` share
+/// one mantissa, both multiplications are exponent shifts, and the product is
+/// `0x3e4ccccd`, which is not above the cap, so 4 m/s *reaches* 0.2 rather than
+/// being clamped to it. The cap first bites above 4 — 5 m/s gives 0.3125 and 8
+/// m/s 0.8, both recorded as 0.2 — so a probe at 4 alone cannot tell the curve
+/// from the cap, and the pair 3.9 / 4 / 8 does. The gate's float compare sits behind the
+/// dispatcher's double compare (`Math.Abs(...) > 0.2`, ScenePresence.cs 7277
+/// and 7296), so unlike the prim door's 0.2 gate this one does refuse what
+/// the dispatcher let through — that gap between 0.2 and 3.2 is the walking
+/// and stair-running range the comment says should never be heard.
+pub(crate) fn avatar_speed_scale(relative_vel: f32) -> Option<f32> {
+    let mut volume = relative_vel.abs();
+    if volume < 3.2 {
+        return None;
+    }
+    // The pin writes `volume *= volume * .0125f;`, which is
+    // `volume * (volume * 0.0125f)`. Spelled out, the product keeps the
+    // pin's order visible.
+    volume = volume * (volume * 0.0125);
+    if volume > 0.2 {
+        volume = 0.2;
+    }
+    Some(volume)
+}
+
+/// The other part's columns `AvatarCollisionSound` reads (287-321): five of
+/// them, and none of the group state the prim door reads. This branch takes no
+/// `VolumeDetectActive` of the other part (the prim's is 202), no `inTransit`
+/// of its group (197-199) and no `CollisionSoundThrottled` of it (207), so
+/// those columns are absent here rather than filled with values nothing reads.
+/// A part the resolution cannot answer is the pin's null `otherPart` (287),
+/// which skips the collider exactly as [`OtherSoundFacts`]'s absent one does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AvatarOtherFacts {
+    /// `otherPart.LocalId`. Every send this door makes names the *other* part:
+    /// the pin calls `otherPart.SendCollisionSound` (293, 321) and never the
+    /// avatar's, and `ScenePresence` has no such method — the commented-out
+    /// avatar-vs-avatar branch at 325-336 calls one that does not exist.
+    pub local_id: u32,
+    /// `otherPart.Material` (315), the column of the flesh row.
+    pub material: u8,
+    /// `otherPart.CollisionSoundType`, read at 290, 292 and 297.
+    pub sound_type: i8,
+    /// `otherPart.CollisionSound`: the type-1 branch's sound (293).
+    pub sound: Uuid,
+    /// `otherPart.CollisionSoundVolume`: the type-1 gain (293) and the type-2
+    /// `volmod` (299).
+    pub volume: f32,
+}
+
+/// `CollisionSounds.AvatarCollisionSound` (254-338) on the dispatcher's sound
+/// list, answering the sends the pin would make, in order.
+///
+/// The pin's first argument `av` is read for two things and only two: the null
+/// check at 256 and `av.Scene.GetSceneObjectPart(id)` at 287. The caller here
+/// *is* the avatar's frame and holds the scene, so `resolve_other` carries the
+/// lookup and `av` has no column to contribute.
+///
+/// `resolve_other` is `av.Scene.GetSceneObjectPart(id)` (287): `None` skips
+/// the collider, as a null part does. Unlike the prim door there is no group
+/// guard behind it and no throttle to check, so nothing else can refuse.
+pub(crate) fn avatar_collision_sound(
+    sound_infos: &[SoundInfo],
+    resolve_other: &dyn Fn(u32) -> Option<AvatarOtherFacts>,
+) -> Vec<CollisionSend> {
+    let mut sends = Vec::new();
+
+    // 256-257: `collidersinfolist.Count == 0` returns. The `av == null` half
+    // of the same test has no Ferroan case; the frame calling this is the
+    // avatar.
+    if sound_infos.is_empty() {
+        return sends;
+    }
+
+    let this_material = usize::from(AVATAR_MATERIAL);
+
+    for info in sound_infos {
+        let id = info.collider_id;
+        if id == 0 {
+            // 278-285: terrain, "no terrain collision sounds for now". The
+            // branch's whole body is the `continue`; the velocity block under
+            // it is commented out. The dispatcher still builds a sound info
+            // for a ground hit it let past its 0.2 gate (7273-7287), and this
+            // door drops it, so the ground is the one collider the avatar's
+            // list can name that never plays.
+            continue;
+        }
+
+        let Some(other) = resolve_other(id) else {
+            continue;
+        };
+        if other.sound_type < 0 {
+            // 290-291: a part whose sounds a script disabled is not a surface
+            // to bump into.
+            continue;
+        }
+
+        if other.sound_type == 1 && other.volume > 0.0 {
+            // 292-293: the selected sound at the part's own volume, verbatim —
+            // no speed gate, no scaling, no material row, and no group
+            // throttle. The gain is unclamped here; `SendCollisionSound`'s
+            // own [0, 1] clamp runs at send time.
+            sends.push(CollisionSend {
+                receiver: other.local_id,
+                sound_id: other.sound,
+                volume: f64::from(other.volume),
+                position: info.position,
+            });
+            continue;
+        }
+
+        // 294-302: `volmod` starts at 1.0 and a type-2 part replaces it with
+        // its script's volume, refusing a zero. A type-1 part at volume 0 does
+        // not reach this arm's guard — 292's `> 0f` already failed — and so
+        // runs the material path below at 1.0, which is the pin's own order
+        // and not a gap this port fills.
+        let mut volmod = 1.0f32;
+        if other.sound_type == 2 {
+            volmod = other.volume;
+            if volmod == 0.0 {
+                continue;
+            }
+        }
+
+        // 303-307: the avatar's own gate and curve, `None` being the
+        // `continue`.
+        let Some(volume) = avatar_speed_scale(info.relative_vel) else {
+            continue;
+        };
+        let volume = volume * volmod;
+        let other_material = material_index(other.material);
+        // 313-321: the flesh row against the struck part's material (320), the
+        // cap already applied at 313-314, `volmod` not yet folded in at 319.
+        sends.push(CollisionSend {
+            receiver: other.local_id,
+            sound_id: PART_PART[this_material][other_material],
+            volume: f64::from(volume),
+            position: info.position,
+        });
+    }
+
+    sends
+}
+
 /// The part's collision-sound runtime state, the three fields the pin keeps
 /// on `SceneObjectPart` and no column carries: `m_lastColliders` (363) and
 /// `m_lastLandCollide` (364), the dispatcher's started and land-start reads,
@@ -598,6 +825,26 @@ mod tests {
         // overlap and the order they are written in cannot matter.
         assert_ne!(INVALID_COLLISION_SOUND, Uuid::nil());
         assert_eq!(collision_sound_type(Uuid::max()), -1);
+    }
+
+    /// `SceneObjectPart.CollisionSound`'s setter (1693-1712), the rule the four
+    /// restore paths run when they assign the saved uuid: the disabled uuid
+    /// answers -1, the zero uuid 0 and any other 1. The recording witnesses the
+    /// same derivation from the other side — `type-minus-one-skipped` and
+    /// `type-one-selected` in `case avatar-collision-sound` carry the type read
+    /// back off the pin after its rig set the property — and
+    /// `fixtures/regionstore/objects-xml.json`'s first group carries the third
+    /// case's uuid, `00000000-0000-0000-0000-0000000000bb`.
+    #[test]
+    fn the_saved_sound_uuid_derives_the_type_the_setter_writes() {
+        assert_eq!(saved_collision_sound_type(INVALID_COLLISION_SOUND), -1);
+        assert_eq!(saved_collision_sound_type(Uuid::nil()), 0);
+        assert_eq!(saved_collision_sound_type(Uuid::from_u128(0xbb)), 1);
+        assert_eq!(
+            saved_collision_sound_type(Uuid::from_u128(0x6203)),
+            1,
+            "any other uuid selects the sound"
+        );
     }
 
     /// The gate, the order and the cap, at the recording's own bits: every
@@ -959,6 +1206,311 @@ mod tests {
             })
             .is_empty(),
             "195: a null other skips"
+        );
+    }
+
+    // --- Q842b3 (P4.20d2c): the avatar door -------------------------------
+
+    /// The other part [`avatar_collision_sound`] reads (287-321): five columns,
+    /// and none of the group state the prim door's [`OtherSoundFacts`] carries.
+    fn avatar_other(material: u8) -> AvatarOtherFacts {
+        AvatarOtherFacts {
+            local_id: 5,
+            material,
+            sound_type: 0,
+            sound: Uuid::nil(),
+            volume: 0.0,
+        }
+    }
+
+    fn avatar_info(collider_id: u32, speed: f32) -> SoundInfo {
+        SoundInfo {
+            collider_id,
+            position: [4.0, 5.0, 6.0],
+            relative_vel: speed,
+        }
+    }
+
+    /// 303-307: the avatar door's gate is 3.2 m/s against the prim door's 0.2,
+    /// so the walking and stair-running range the pin's comment says should
+    /// never be heard is refused here and played there. This is the one speed
+    /// gate of the two that can refuse what the dispatcher let through: its
+    /// float compare sits behind the dispatcher's double compare (7277, 7296),
+    /// and every float above 0.2 already passed that, whereas the prim door's
+    /// never does (3036, 3056).
+    #[test]
+    fn avatar_speed_scale_refuses_what_the_dispatcher_let_through() {
+        for speed in [0.2f32, 0.5, 1.0, 3.19] {
+            assert_eq!(
+                avatar_speed_scale(speed),
+                None,
+                "{speed} m/s is under the 3.2 gate"
+            );
+            assert!(
+                speed_scale(speed).is_some(),
+                "the prim door plays {speed} m/s, which is the gap between them"
+            );
+        }
+        assert_eq!(avatar_speed_scale(0.0), None);
+        assert_eq!(
+            avatar_speed_scale(-3.19),
+            None,
+            "303 reads Math.Abs, and this is under it either way"
+        );
+        assert_eq!(avatar_speed_scale(3.2).map(f32::to_bits), Some(0x3E03126F));
+        assert_eq!(
+            avatar_speed_scale(-3.2).map(f32::to_bits),
+            avatar_speed_scale(3.2).map(f32::to_bits),
+            "a negative contact lands on its positive twin's bits, so a port \
+             that gated on the signed speed plays nothing here"
+        );
+    }
+
+    /// The curve and the cap are two facts, and three speeds tell them apart.
+    /// At 4 m/s the pin's own comment is exact: `0.0125f`, `0.05f` and `0.2f`
+    /// share one mantissa, both multiplications are exponent shifts, and the
+    /// product is `0x3E4CCCCD`, which is 0.2 and is *not* above the cap at 313
+    /// — so 4 reaches the cap value without the cap firing, and a probe at 4
+    /// alone cannot tell the curve from the cap. At 3.9 the product is below it
+    /// and the answer is the product's, not a step. At 5 the product would be
+    /// 0.3125 and the cap is what answers 0.2.
+    #[test]
+    fn the_curve_reaches_the_cap_at_four_and_the_cap_bites_above_it() {
+        assert_eq!(
+            avatar_speed_scale(3.9).map(f32::to_bits),
+            Some(0x3E42B022),
+            "3.9 is the curve's own product"
+        );
+        assert_ne!(
+            avatar_speed_scale(3.9),
+            Some(0.2),
+            "and not a step to the cap"
+        );
+        assert_eq!(
+            avatar_speed_scale(4.0),
+            Some(0.2),
+            "the product is exactly 0.2, so the cap does not fire"
+        );
+        assert_eq!(
+            avatar_speed_scale(5.0),
+            Some(0.2),
+            "the cap, over a product of 0.3125"
+        );
+        assert_eq!(
+            avatar_speed_scale(8.0),
+            Some(0.2),
+            "the cap, over a product of 0.8"
+        );
+    }
+
+    /// The multiplication order is a fact the recording pins and no round speed
+    /// witnesses. The pin writes `volume *= volume * .0125f`, which evaluates as
+    /// `volume * (volume * 0.0125f)`; a port that squares first stores
+    /// `(volume * volume) * 0.0125f`. The two agree at the gate's own boundary
+    /// and the float above it, and first part company one ulp further on: at
+    /// `0x404CCCCF` the pin's order stores `0x3E031271` and the reordered one
+    /// `0x3E031272`. The disagreements are scattered one ulp each as far as
+    /// 3.2000449, so the recording's `speed-order-ulp` probe is the only one
+    /// that catches it, and this is the same witness one level down.
+    #[test]
+    fn avatar_speed_scale_keeps_the_pins_multiplication_order() {
+        for boundary in [0x404CCCCDu32, 0x404CCCCE] {
+            let speed = f32::from_bits(boundary);
+            assert_eq!(
+                avatar_speed_scale(speed).map(f32::to_bits),
+                Some(if boundary == 0x404CCCCDu32 {
+                    0x3E03126F
+                } else {
+                    0x3E031270
+                }),
+                "both orders agree at {boundary:#X}"
+            );
+        }
+        let ulp = f32::from_bits(0x404CCCCF);
+        assert_eq!(
+            avatar_speed_scale(ulp).map(f32::to_bits),
+            Some(0x3E031271),
+            "the pin's order one ulp past the boundary, where the two part company"
+        );
+    }
+
+    /// 256-257, 278-285 and 287: an empty list answers before the loop and
+    /// without consulting the resolution at all; the ground is the one collider
+    /// the avatar's list can name that never plays, so it never reaches the
+    /// lookup either; and a part the resolution cannot answer is the pin's null
+    /// `otherPart`, which skips.
+    #[test]
+    fn the_avatar_door_drops_the_ground_and_an_unresolved_part() {
+        let looked = std::cell::Cell::new(0usize);
+        let count = |_: u32| {
+            looked.set(looked.get() + 1);
+            Some(avatar_other(0))
+        };
+        assert!(avatar_collision_sound(&[], &count).is_empty());
+        assert_eq!(looked.get(), 0, "256 answers before the loop");
+        assert!(
+            avatar_collision_sound(&[avatar_info(0, 10.0)], &count).is_empty(),
+            "278-285: no terrain collision sounds for now"
+        );
+        assert_eq!(looked.get(), 0, "the ground never reaches 287");
+        assert!(
+            avatar_collision_sound(&[avatar_info(9, 10.0)], &|_| None).is_empty(),
+            "287: a null other skips"
+        );
+        assert_eq!(looked.get(), 0);
+    }
+
+    /// 290-291: a part whose sounds a script disabled is not a surface to bump
+    /// into, and the check precedes the type-1 arm, so a disabled part holding a
+    /// selected sound plays nothing — while the same part one type above it
+    /// does.
+    #[test]
+    fn a_disabled_other_part_skips_before_the_type_arms() {
+        let selected = Uuid::from_u128(7);
+        let mut disabled = avatar_other(0);
+        disabled.sound_type = -1;
+        disabled.volume = 0.7;
+        disabled.sound = selected;
+        assert!(
+            avatar_collision_sound(&[avatar_info(5, 10.0)], &|_| Some(disabled)).is_empty(),
+            "290 answers before 292"
+        );
+        let mut enabled = disabled;
+        enabled.sound_type = 1;
+        let sends = avatar_collision_sound(&[avatar_info(5, 10.0)], &|_| Some(enabled));
+        assert_eq!(sends.len(), 1, "the only field that moved is the type");
+        assert_eq!(sends[0].sound_id, selected);
+    }
+
+    /// 292-293: the selected sound plays at the part's own volume, verbatim — no
+    /// speed gate, no scaling, no material row — and the gain is unclamped here
+    /// because `SendCollisionSound`'s [0, 1] clamp runs at send time. A type-1
+    /// part at zero fails 292's `> 0f` and so runs the material path below at
+    /// `volmod` 1.0: the pin's own order, and the bug recorded at
+    /// `docs/tranquillity-bugs/avatar-collision-sound-type-one-zero-volume.md`.
+    #[test]
+    fn a_selected_sound_plays_at_any_speed_and_a_zero_one_falls_through() {
+        let selected = Uuid::from_u128(0x6111_1111_1111_1111_1111_1111_1111_1114);
+        let mut type_one = avatar_other(0);
+        type_one.sound_type = 1;
+        type_one.sound = selected;
+        type_one.volume = 0.7;
+        let sends = avatar_collision_sound(&[avatar_info(5, 0.5)], &|_| Some(type_one));
+        assert_eq!(sends.len(), 1, "0.5 m/s is under the gate and still plays");
+        assert_eq!(sends[0].sound_id, selected);
+        assert_eq!(sends[0].receiver, 5, "293 calls the other part's send");
+        assert_eq!(sends[0].position, [4.0, 5.0, 6.0]);
+        assert_eq!(
+            sends[0].volume,
+            f64::from(0.7f32),
+            "the part's own volume, unclamped and unscaled"
+        );
+
+        let mut quiet = type_one;
+        quiet.volume = 0.0;
+        let sends = avatar_collision_sound(&[avatar_info(5, 10.0)], &|_| Some(quiet));
+        assert_eq!(
+            sends.len(),
+            1,
+            "292's guard failed, so the material path ran"
+        );
+        assert_eq!(
+            sends[0].sound_id,
+            PART_PART[usize::from(AVATAR_MATERIAL)][0],
+            "the flesh row, not the selected sound"
+        );
+        assert_eq!(
+            sends[0].volume,
+            f64::from(0.2f32),
+            "the curve at 10 m/s, capped, at volmod 1.0"
+        );
+    }
+
+    /// 296-302 and 319: `volmod` starts at 1.0, a type-2 part replaces it with
+    /// its script's volume and refuses a zero, and every other type keeps 1.0.
+    /// The cap is applied at 313 *before* `volmod` multiplies, so a type-2 part
+    /// at volume 2 answers 0.4 and not 0.2 — and a part that clamped after the
+    /// product would answer 1.0 at send time instead.
+    #[test]
+    fn volmod_multipplies_after_the_cap_and_a_zero_type_two_skips() {
+        let mut script = avatar_other(0);
+        script.sound_type = 2;
+        script.volume = 2.0;
+        let sends = avatar_collision_sound(&[avatar_info(5, 8.0)], &|_| Some(script));
+        assert_eq!(sends.len(), 1);
+        assert_eq!(
+            sends[0].volume,
+            f64::from(0.4f32),
+            "0.2 capped at 313, then volmod 2.0 at 319"
+        );
+
+        let mut zero = script;
+        zero.volume = 0.0;
+        assert!(
+            avatar_collision_sound(&[avatar_info(5, 8.0)], &|_| Some(zero)).is_empty(),
+            "300: a script volume of zero skips"
+        );
+
+        let mut other_type = avatar_other(0);
+        other_type.sound_type = 5;
+        other_type.volume = 2.0;
+        let sends = avatar_collision_sound(&[avatar_info(5, 8.0)], &|_| Some(other_type));
+        assert_eq!(
+            sends[0].volume,
+            f64::from(0.2f32),
+            "297: only type 2 reads the volume"
+        );
+    }
+
+    /// 315-317 and 320: the flesh row against the struck part's material. The
+    /// avatar has no material of its own — `ScenePresence` is not a part — so
+    /// the row is fixed at 4 whatever the other part is made of, and a port that
+    /// read the struck part's row as the prim door does sends a different uuid
+    /// for every material but Flesh.
+    #[test]
+    fn the_avatar_door_reads_the_flesh_row_whatever_the_other_part_is() {
+        for material in [0u8, 1, 3, 6, 7, 200] {
+            let sends =
+                avatar_collision_sound(&[avatar_info(5, 4.0)], &|_| Some(avatar_other(material)));
+            assert_eq!(sends.len(), 1, "material {material}");
+            assert_eq!(
+                sends[0].sound_id,
+                PART_PART[usize::from(AVATAR_MATERIAL)][material_index(material)],
+                "material {material} reads the flesh row, normalised as 234-236 does"
+            );
+        }
+        assert_ne!(
+            PART_PART[usize::from(AVATAR_MATERIAL)][0],
+            PART_PART[0][0],
+            "row 4 differs from row 0, so this tells the two doors apart"
+        );
+    }
+
+    /// Every send names the *other* part and keeps the delivery's order: 293 and
+    /// 321 call `otherPart.SendCollisionSound` and never the avatar's, and the
+    /// commented-out avatar-vs-avatar branch at 325-336 calls a method
+    /// `ScenePresence` does not have.
+    #[test]
+    fn the_sends_keep_the_delivery_order_and_name_the_other_part() {
+        let mut second = avatar_other(6);
+        second.local_id = 7;
+        let mut far = avatar_info(7, 4.0);
+        far.position = [7.0, 8.0, 9.0];
+        let sends = avatar_collision_sound(&[avatar_info(5, 8.0), far], &|id| match id {
+            5 => Some(avatar_other(0)),
+            7 => Some(second),
+            _ => None,
+        });
+        assert_eq!(
+            sends.iter().map(|send| send.receiver).collect::<Vec<_>>(),
+            vec![5, 7]
+        );
+        assert_eq!(
+            sends
+                .iter()
+                .map(|send| send.position)
+                .collect::<Vec<[f32; 3]>>(),
+            vec![[4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]
         );
     }
 }
