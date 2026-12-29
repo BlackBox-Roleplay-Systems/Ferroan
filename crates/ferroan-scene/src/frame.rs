@@ -3665,10 +3665,14 @@ pub(crate) enum Request {
     /// side effect of the lookup `GroupsModule.SendDataUpdate` (`GroupsModule.cs`
     /// 1608-1650) makes anyway, and the group-powers worker fetching a copy the
     /// frame found past `GROUP_POWERS_MAX_AGE`. `None` is a failed fetch: the
-    /// pin's cache entry is left as it was and the frame clears its one-fetch
-    /// mark, which is `RemoteConnectorCacheWrapper.cs` 401's `finally` removing
-    /// the key from `m_ActiveRequests` whether the delegate answered or threw.
-    /// No answer: neither producer waits on the delivery.
+    /// pin's cache entry is left as it was, the frame clears its one-fetch mark,
+    /// which is `RemoteConnectorCacheWrapper.cs` 400-405's `finally` removing the
+    /// key from `m_ActiveRequests` whether the delegate answered or threw, and it
+    /// marks the entry, so a read that finds it past its age answers nothing until
+    /// a fetch answers. That second half is the pin's own: an entry it purged is a
+    /// miss (378), the miss runs the fetch (396), a throw leaves nothing `Put`
+    /// (397), and the exception reaches `GroupsModule.GetMembershipData`
+    /// (933-940) as null. No answer: neither producer waits on the delivery.
     GroupPowersUpdated {
         agent: Uuid,
         powers: Option<BTreeMap<Uuid, u64>>,
@@ -8355,9 +8359,10 @@ impl TerrainFrame {
     /// (`ferroan-region`'s `agent_data_update`, `main.rs`), whose read of the
     /// agent's memberships is the pin's cache fill, and the region's
     /// group-powers worker fetching a copy the frame found past
-    /// `GROUP_POWERS_MAX_AGE`. `None` is a failed fetch and leaves the copy
-    /// answering while it clears the frame's one-fetch mark. A stopped frame
-    /// refuses the post.
+    /// `GROUP_POWERS_MAX_AGE`. `None` is a failed fetch: the frame clears its
+    /// one-fetch mark so the next read asks again, and marks the entry, so a read
+    /// that finds it past its age answers nothing until a fetch does. A stopped
+    /// frame refuses the post.
     pub fn group_powers_updated(
         &self,
         agent: Uuid,
@@ -12838,14 +12843,17 @@ fn answer(
         Request::GroupPowersUpdated { agent, powers } => match powers {
             // The pin's cache write: `Put(cacheKey, memberships, …)` at
             // `RemoteConnectorCacheWrapper.cs` 397, which replaces the agent's
-            // whole entry and so re-stamps its age and clears its in-flight mark.
+            // whole entry and so re-stamps its age and clears its in-flight mark
+            // and its failure mark.
             Some(rows) => {
                 let copy: HashMap<Uuid, u64> = rows.into_iter().collect();
                 scene.note_group_powers(agent, &copy);
             }
-            // The pin's `finally` at 401: a fetch that answered nothing leaves
+            // The pin's `finally` at 400-405: a fetch that answered nothing leaves
             // the entry as it was and clears the mark, so the next read past the
-            // age asks again rather than waiting out a cache life.
+            // age asks again rather than waiting out a cache life — and marks the
+            // entry, because a read of an entry the cache purged whose fetch threw
+            // returns no membership at all (378-397).
             None => scene.note_group_powers_failed(agent),
         },
         Request::GroupTitle { agent, title } => {

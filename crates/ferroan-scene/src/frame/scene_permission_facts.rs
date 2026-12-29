@@ -78,14 +78,18 @@ use super::Scene;
 /// `ExpiringCacheOS.cs` 168–170 and clamped upward to that cache's own 30000 ms
 /// purge interval at 184) between reads of the service, so a Ferroan copy of
 /// the same age answers what the pin's own connector would have been answering,
-/// and an expired entry is removed there (`ExpiringCacheOS.cs` 130) so the next
-/// read fetches again (`RemoteConnectorCacheWrapper.cs` 350).
+/// and an expired entry is removed there (`ExpiringCacheOS.cs` 129–130) so the
+/// next read fetches again (`RemoteConnectorCacheWrapper.cs` 378–396).
 ///
 /// A copy past it still answers and reports `region.group-powers-age` once per
 /// entry, and asks the region for a fresh one
 /// ([`Scene::ask_group_powers`]): dropping it would refuse every group right
 /// sixty seconds after each login while that fetch is out, and the pin never has
-/// to choose, because its read blocks until its own fetch answers.
+/// to choose, because its read blocks until its own fetch answers. What stops the
+/// serving is a *failed* revalidation — [`Scene::note_group_powers_failed`] marks
+/// the entry and [`Scene::group_powers_copy`] then answers nothing, because the
+/// pin's own read of a purged entry whose fetch threw returns no membership at
+/// all.
 pub(super) const GROUP_POWERS_MAX_AGE: Duration = Duration::from_secs(60);
 
 /// One viewer's copy of the group service's membership answer (Q876).
@@ -142,9 +146,49 @@ pub(super) struct GroupPowersCopy {
     /// a read that finds a fetch running for its key starts none, so this holds
     /// one job per agent per cache life and not one per check. Cleared by
     /// [`Scene::note_group_powers`], which replaces the entry, and by
-    /// [`Scene::note_group_powers_failed`], which is the pin's `finally` at 401
-    /// releasing the key after a fetch that answered nothing.
+    /// [`Scene::note_group_powers_failed`], which is the pin's `finally` at
+    /// 400–405 releasing the key after a fetch that answered nothing.
     asked: AtomicBool,
+    /// Whether the revalidation this entry asked for failed and nothing has
+    /// replaced the entry since (Q876's third review round, first finding).
+    ///
+    /// The pin serves no entry it has purged. `ExpiringCacheOS` removes one past
+    /// its expiry on the cache's own interval (`ExpiringCacheOS.cs` 115–144, the
+    /// removal at 129–130), and the read that then finds the key gone adds it to
+    /// `m_ActiveRequests` and runs the fetch (`RemoteConnectorCacheWrapper.cs`
+    /// 378–396): a delegate that throws leaves nothing `Put` (397), the `finally`
+    /// at 400–405 releases the key and the exception leaves
+    /// `GetAgentGroupMemberships`, so `GroupsModule.GetMembershipData` (933–940)
+    /// answers null and `IsGroupMember` (537–542) refuses. An outage therefore
+    /// costs the group rights the service has not renewed since it began, and
+    /// not the grant it handed out before.
+    ///
+    /// Ferroan's frame cannot fetch (D39), so the copy stands in for the entry
+    /// and the mark is what stops it: [`Scene::group_powers_copy`] answers
+    /// nothing for an entry carrying it. Set only by
+    /// [`Scene::note_group_powers_failed`] and only on a copy already past
+    /// [`GROUP_POWERS_MAX_AGE`] — the state a read asks from — and cleared only
+    /// by [`Scene::note_group_powers`], which replaces the entry whole, because a
+    /// failure that lands after a fresh push belongs to the push before it.
+    failed: AtomicBool,
+}
+
+impl GroupPowersCopy {
+    /// How far past its stamp this copy is, the age [`GROUP_POWERS_MAX_AGE`]
+    /// bounds and both readers of that bound compare against.
+    ///
+    /// The test arm adds [`Self::age_offset`], the reason that field exists: a
+    /// case cannot rewind an absolute `Instant` on a host younger than the rewind
+    /// (`Instant::now().checked_sub(by)` answers `None`), so it would fail with
+    /// no defect in the code under test. Production never writes the offset, so
+    /// the age production compares is the copy's own elapsed time.
+    fn age(&self) -> Duration {
+        #[cfg(not(test))]
+        let age = self.taken.elapsed();
+        #[cfg(test)]
+        let age = self.taken.elapsed() + self.age_offset;
+        age
+    }
 }
 
 impl Scene {
@@ -165,9 +209,9 @@ impl Scene {
     ///
     /// Every push replaces the entry whole, which is the pin's `Put` overwriting
     /// `memberships-<AgentID>` (`RemoteConnectorCacheWrapper.cs` 397): a relogin
-    /// and a revalidation both re-stamp `taken` and clear `asked`, so the next
-    /// cache life starts from a copy known to be as fresh as the service
-    /// answered.
+    /// and a revalidation both re-stamp `taken` and clear `asked` and `failed`,
+    /// so the next cache life starts from a copy known to be as fresh as the
+    /// service answered.
     pub(super) fn note_group_powers(&mut self, agent: Uuid, memberships: &HashMap<Uuid, u64>) {
         if !self.viewers.contains_key(&agent) {
             return;
@@ -181,6 +225,7 @@ impl Scene {
                 age_offset: Duration::ZERO,
                 reported: AtomicBool::new(false),
                 asked: AtomicBool::new(false),
+                failed: AtomicBool::new(false),
             },
         );
     }
@@ -188,19 +233,33 @@ impl Scene {
     /// A revalidation whose fetch failed (Q876).
     ///
     /// The pin's `finally` removes the key from `m_ActiveRequests` whether the
-    /// delegate answered or threw (`RemoteConnectorCacheWrapper.cs` 401) and
+    /// delegate answered or threw (`RemoteConnectorCacheWrapper.cs` 400–405) and
     /// never writes the entry it was fetching for, so the next read past the
-    /// age fetches again. This is the same two halves: the copy stays, because a
-    /// service outage is no reason to refuse every group right in the region and
-    /// the pin's own entry survives a failed `d()` untouched, and only the mark
-    /// goes, so the next read asks again rather than waiting out a cache life.
+    /// age fetches again. This is the same two halves, and the second is the one
+    /// a region's outage turns on: the mark goes, so the next read asks again
+    /// rather than waiting out a cache life, and the entry is marked, so a read
+    /// that finds it past the age answers nothing. The pin's own answer to a
+    /// fetch that threw is no membership at all — the purged entry is a miss
+    /// (`ExpiringCacheOS.cs` 129–130), the miss runs the fetch (378–396), the
+    /// throw leaves nothing `Put` (397), and the exception reaches
+    /// `GroupsModule.GetMembershipData` (933–940) as null.
+    ///
+    /// The mark is set only on a copy already past [`GROUP_POWERS_MAX_AGE`],
+    /// which is the only state a read asks from and so the only copy this fetch
+    /// was for. A push that landed after the ask went out has replaced the entry
+    /// with a fresher one, and marking that would refuse group rights the service
+    /// did answer for.
     ///
     /// No viewer guard is needed here and none is wanted: an entry exists only
     /// for an agent with an open viewer, so a failure for an agent who has left
     /// finds nothing to clear and the departure has already dropped the entry.
     pub(super) fn note_group_powers_failed(&mut self, agent: Uuid) {
-        if let Some(copy) = self.group_powers.get_mut(&agent) {
-            copy.asked.store(false, Ordering::Release);
+        let Some(copy) = self.group_powers.get_mut(&agent) else {
+            return;
+        };
+        copy.asked.store(false, Ordering::Release);
+        if copy.age() >= GROUP_POWERS_MAX_AGE {
+            copy.failed.store(true, Ordering::Release);
         }
     }
 
@@ -211,6 +270,10 @@ impl Scene {
     /// field stays private: this is the only reading of it outside this file,
     /// and it goes out as a copy and not as a borrow, because the answer
     /// crosses the frame thread's channel.
+    ///
+    /// It reads the entry's own contents and nothing else, so a copy a failed
+    /// revalidation marked still reads back what it holds: the mark answers the
+    /// gates, through [`Self::group_powers_copy`], and not this seam.
     ///
     /// It has one caller and that caller is [`super::Request::GroupPowersSeen`],
     /// which exists to serve it. The copy is the scene's own, the gates that
@@ -234,10 +297,11 @@ impl Scene {
     ///
     /// The pin's read blocks until its fetch answers, so an expired entry
     /// renews itself on the check that found it expired
-    /// (`RemoteConnectorCacheWrapper.cs` 350, `GetAgentGroupMemberships`'s
+    /// (`RemoteConnectorCacheWrapper.cs` 396, `GetAgentGroupMemberships`'s
     /// `firstCall` branch) and no second fetch runs for the same agent while one
-    /// is out (`m_ActiveRequests`, 52, held at 385 and released in the `finally`
-    /// at 401; a reader that loses the race sleeps 50 ms and loops, 405–406).
+    /// is out (`m_ActiveRequests`, 52, held at 385–387 and released in the
+    /// `finally` at 400–405; a reader that loses the race sleeps 50 ms and loops,
+    /// 407–408).
     /// Ferroan's frame thread does no I/O (D39) and its check may not block, so
     /// the ask leaves the frame as a [`GroupPowersJob`] on the queue bounded by
     /// [`GROUP_POWERS_JOBS`] and `copy.asked` is the stand-in for the pin's set:
@@ -288,13 +352,13 @@ impl Scene {
     ///
     /// A copy past [`GROUP_POWERS_MAX_AGE`] still answers and reports once, and
     /// asks the region for a fresh one
-    /// ([D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md)).
+    /// ([D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md)) —
+    /// until a revalidation for it failed, which marks the entry and makes the
+    /// next read past the age answer nothing, the pin's own answer to a fetch
+    /// that threw after its entry was purged.
     fn group_powers_copy(&self, agent: Uuid) -> Option<&HashMap<Uuid, u64>> {
         let copy = self.group_powers.get(&agent)?;
-        #[cfg(not(test))]
-        let age = copy.taken.elapsed();
-        #[cfg(test)]
-        let age = copy.taken.elapsed() + copy.age_offset;
+        let age = copy.age();
         if age >= GROUP_POWERS_MAX_AGE {
             if !copy.reported.swap(true, Ordering::AcqRel) {
                 refuse(
@@ -306,10 +370,23 @@ impl Scene {
                 );
             }
             // The pin's own renewal point: an entry past its lifetime is removed
-            // (`ExpiringCacheOS.cs` 130) and the read that finds it gone fetches
-            // again (`RemoteConnectorCacheWrapper.cs` 350). Ferroan's read cannot
-            // fetch, so it asks and serves the copy while the answer is out.
+            // (`ExpiringCacheOS.cs` 129–130) and the read that finds it gone
+            // fetches again (`RemoteConnectorCacheWrapper.cs` 378–396). Ferroan's
+            // read cannot fetch, so it asks and serves the copy while the answer
+            // is out.
             self.ask_group_powers(agent, copy);
+            // A revalidation for this entry failed and nothing has replaced it
+            // since, so the copy stands where the pin stands on a purged entry
+            // whose fetch threw: no membership, and the group terms refuse —
+            // `object_mask`'s `None` arm (`object_permissions.rs` 390) falls to
+            // the everyone masks, which is what `GetObjectPermissions` answers
+            // when `GroupMemberPowers` returns false at 973. The ask above still
+            // went out, which is the bounded retry: one job per agent while the
+            // mark holds, the mark released by the failure and by any answer that
+            // lands, and the queue still bounded by `GROUP_POWERS_JOBS`.
+            if copy.failed.load(Ordering::Acquire) {
+                return None;
+            }
         }
         Some(&copy.memberships)
     }
@@ -342,7 +419,7 @@ impl Scene {
     /// and `GroupsModule.GetMembershipData` 552. A script whose owner logged
     /// out therefore still rez'd on that owner's parcel-group powers at Pin10,
     /// while [`Self::group_powers_copy`] holds data for viewers alone (135–149's
-    /// guard) and departure drops the copy (`frame.rs` 12921), so the same call
+    /// guard) and departure drops the copy (`frame.rs` 13632), so the same call
     /// answered false for an owner who is not in the region.
     ///
     /// This constructor takes the answer as a map the caller already holds and
@@ -551,6 +628,11 @@ impl Scene {
     /// `GroupPowersCopy::age_offset`). It also clears the readout latch, so a
     /// test that ages a copy which has already reported still sees one report
     /// and not two.
+    ///
+    /// It leaves a failure mark alone. Aging a copy does not un-mark one, and a
+    /// test that wants the copy serving again posts a fetch that answers: the
+    /// mark is the pin's null answer, and a hook that cleared it would let a
+    /// case witness a grant no fetch renewed.
     ///
     /// Returns false when the agent has no copy. A test handed false has not
     /// reached the stale path and must say so instead of passing: a battery

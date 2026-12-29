@@ -894,7 +894,8 @@ fn stale_rezzing_viewer() -> Scene {
 /// 350, `GetAgentGroupMemberships`'s `firstCall` branch). Ferroan's frame thread
 /// does no I/O (D39) and its check may not block, so the frame posts the agent
 /// and serves the copy while the answer is out — and `m_ActiveRequests` (52, held
-/// at 385, released in the `finally` at 401) is what keeps that to one fetch per
+/// at 385–387, released in the `finally` at 400–405) is what keeps that to one
+/// fetch per
 /// agent per cache life rather than one per check.
 ///
 /// Red on the code before the finding, which had no queue, no mark and no
@@ -992,17 +993,33 @@ fn the_answer_door_replaces_the_copy_and_releases_the_mark() {
     );
 }
 
-/// A fetch that failed leaves the copy answering and releases the mark (Q876).
+/// A refresh that failed stops the expired copy answering and releases the mark
+/// (Q876).
 ///
-/// The pin's `finally` removes the key from `m_ActiveRequests` whether the
-/// delegate answered or threw (`RemoteConnectorCacheWrapper.cs` 393–401) and
-/// never writes the entry it was fetching for, so the next read past the age
-/// fetches again. This is the same two halves, and the second is the one a
-/// region's outage turns on: a service that cannot be reached is no reason to
-/// refuse every group right in the region, so the copy the check was reading
-/// stays and only the mark goes.
+/// The pin never serves an entry it has purged. `ExpiringCacheOS` removes one
+/// past its expiry on the cache's own interval (115–144, the removal at
+/// 129–130), and the read that then finds the key gone adds it to
+/// `m_ActiveRequests` and runs the fetch (`RemoteConnectorCacheWrapper.cs`
+/// 378–396): when the delegate throws, the `finally` at 400–405 releases the key
+/// and nothing is `Put`, so the exception leaves `GetAgentGroupMemberships` and
+/// its caller gets no membership at all — `GroupsModule.GetMembershipData`
+/// (933–940) answers null and `IsGroupMember` (537–542) refuses. An outage
+/// therefore costs the group rights the service has not renewed since the
+/// outage began, and not the grant it handed out before.
+///
+/// Ferroan's frame cannot fetch (D39), so the copy stands in for the entry and
+/// the two halves are the same two: the failure releases the mark, so the next
+/// read asks again rather than waiting out a cache life, and it marks the entry,
+/// so a read that finds it past the age answers nothing while the service is
+/// down. A copy still inside its age is left alone, because a failure that lands
+/// after a fresh push belongs to the push before it and not to the copy now
+/// standing.
+///
+/// Red on the code beneath this commit, which cleared only the mark and went on
+/// serving the expired grant: the assertion after the failure read
+/// `can_rez_at` true, so group-only rez stayed permitted for the whole outage.
 #[test]
-fn a_failed_answer_leaves_the_copy_and_releases_the_mark() {
+fn a_failed_refresh_stops_the_expired_copy_answering() {
     let _limits = crate::parcels::limits_lock();
     let mut scene = stale_rezzing_viewer();
     assert!(scene.can_rez_at(AGENT, SEAT));
@@ -1027,9 +1044,10 @@ fn a_failed_answer_leaves_the_copy_and_releases_the_mark() {
         None,
     ));
     assert!(
-        scene.can_rez_at(AGENT, SEAT),
-        "a failed fetch emptied the copy, which refuses every group right in \
-         the region for as long as the service is down"
+        !scene.can_rez_at(AGENT, SEAT),
+        "the failed refresh left the expired copy answering, so a grant the \
+         service has not renewed since before the outage started is still \
+         authorising group-only rez"
     );
     assert_eq!(
         queued_jobs(&mut scene),

@@ -12,12 +12,13 @@
 //! seconds (`RemoteConnectorCacheWrapper.cs` 49, written at 83, turned into
 //! milliseconds by `ExpiringCacheOS.cs` 168-170 and clamped upward to that
 //! cache's 30000 ms purge floor at 184). An expired entry is removed
-//! (`ExpiringCacheOS.cs` 130) and the next read fetches again
-//! (`RemoteConnectorCacheWrapper.cs` 350, the `firstCall` branch of
+//! (`ExpiringCacheOS.cs` 129-130) and the next read fetches again
+//! (`RemoteConnectorCacheWrapper.cs` 396, the `firstCall` branch of
 //! `GetAgentGroupMemberships` at 366-408), while a read that finds a fetch
 //! already out for the same key starts none: `m_ActiveRequests` (52) holds the
-//! key, the winner adds it at 385 and removes it in a `finally` at 401 whether
-//! the fetch answered or threw, and a loser sleeps 50 ms and loops (405-406).
+//! key, the winner adds it at 385-387 and removes it in a `finally` at
+//! 400-405 whether the fetch answered or threw, and a loser sleeps 50 ms and
+//! loops (407-408).
 //! So the pin's copy is never older than sixty seconds and never more than one
 //! fetch runs per agent at a time.
 //!

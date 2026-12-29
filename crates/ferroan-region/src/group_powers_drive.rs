@@ -13,8 +13,8 @@
 //! the addon's own cache serves that call for
 //! `GROUPS_CACHE_TIMEOUT = 1 * 60` seconds
 //! (`RemoteConnectorCacheWrapper.cs` 49, written at 83): an entry past its
-//! lifetime is removed (`ExpiringCacheOS.cs` 130) and the read that finds it
-//! gone fetches again on the spot (`RemoteConnectorCacheWrapper.cs` 350,
+//! lifetime is removed (`ExpiringCacheOS.cs` 129-130) and the read that finds it
+//! gone fetches again on the spot (`RemoteConnectorCacheWrapper.cs` 396,
 //! `GetAgentGroupMemberships`'s `firstCall` branch), with `m_ActiveRequests` (52)
 //! stopping a second fetch for the same agent while one is out. Ferroan's frame
 //! thread does no I/O (D39) and its check may not block, so the frame posts the
@@ -28,13 +28,19 @@
 //! walk makes (`circuit_dispatch.rs` 712–724), so the copy a revalidation
 //! refreshes is keyed and shaped exactly as the copy the arrival filled.
 //!
-//! A failed fetch posts `None`, which is the pin's `finally` at 401: the key
+//! A failed fetch posts `None`, which is the pin's `finally` at 400-405: the key
 //! leaves `m_ActiveRequests` whether the delegate answered or threw, the entry
 //! it was fetching for is never written, and the next read past the age fetches
 //! again. The frame's half of that is `Scene::note_group_powers_failed`
-//! (`frame/scene_permission_facts.rs`), which clears the copy's mark and leaves
-//! the copy answering — a service outage is no reason to refuse every group
-//! right in the region.
+//! (`frame/scene_permission_facts.rs`), which clears the copy's mark so the next
+//! read asks again and marks the copy, so a read that finds it past its age
+//! answers nothing until a fetch answers. The second half is the pin's own
+//! answer and not a Ferroan harshness: an entry the cache purged is a miss, the
+//! miss runs the fetch, a delegate that throws leaves nothing written
+//! (`RemoteConnectorCacheWrapper.cs` 378-397), and the exception reaches
+//! `GroupsModule.GetMembershipData` (933-940) as null, so an outage costs the
+//! group rights the service has not renewed since it began and not the grant it
+//! handed out before.
 //!
 //! One task, so one fetch at a time, and the queue's slot frees when `recv`
 //! takes the job: a region whose group service is slow parks every queued
@@ -92,18 +98,20 @@ async fn run(frame: Arc<TerrainFrame>, mut inbox: Receiver<GroupPowersJob>, grou
 /// `Some` is the pin's answered cache write and `None` its failed fetch: the two
 /// are not the same answer at the frame, because `None` clears the copy's
 /// in-flight mark and lets the next read ask again
-/// (`RemoteConnectorCacheWrapper.cs` 401's `finally`), while `Some` replaces the
-/// entry and re-stamps it. A region with no groups connector answers `Some` with
-/// an empty map, which is `GroupsModule` null at `PermissionsModule.cs` 549–550
-/// and the pin's own null for a check.
+/// (`RemoteConnectorCacheWrapper.cs` 400-405's `finally`) and marks the copy, so
+/// a read past its age answers nothing until a fetch does, while `Some` replaces
+/// the entry, re-stamps it and clears that mark. A region with no groups
+/// connector answers `Some` with an empty map, which is `GroupsModule` null at
+/// `PermissionsModule.cs` 549–550 and the pin's own null for a check.
 async fn memberships(groups: &GroupsClient, agent: Uuid) -> Option<BTreeMap<Uuid, u64>> {
     match groups.memberships(agent).await {
         Ok(rows) => Some(rows),
         Err(error) => {
             tracing::warn!(
                 "ferroan-region: the groups service failed for {agent}: {error}; the pin's \
-                 GetAgentGroupMemberships throws and its cache entry is left untouched, so the \
-                 frame keeps serving the copy it has and asks again on the next read past its age"
+                 GetAgentGroupMemberships throws and writes nothing, so the frame releases its \
+                 one-fetch mark, asks again on the next read past its age and serves nothing \
+                 after that until a fetch answers"
             );
             None
         }
@@ -136,9 +144,11 @@ mod tests {
 
     /// A connector that cannot be reached answers `None`, the pin's failed
     /// fetch: `RemoteConnectorCacheWrapper` never writes its entry when the
-    /// delegate throws (393-401) and removes the in-flight key in the `finally`
-    /// either way, so the frame keeps the copy it has and asks again on the next
-    /// read past the age rather than replacing it with an empty one.
+    /// delegate throws (396-397) and removes the in-flight key in the `finally`
+    /// at 400-405 either way, so the frame keeps the memberships it has and asks
+    /// again on the next read past the age rather than replacing them with an
+    /// empty one — and stops serving them past that age, because an entry the
+    /// cache purged and a fetch that threw returns no membership at all.
     #[tokio::test]
     async fn a_connector_that_cannot_be_reached_answers_none() {
         let groups = unreachable_groups();

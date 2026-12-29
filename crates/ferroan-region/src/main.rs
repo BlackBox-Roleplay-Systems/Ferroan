@@ -2144,7 +2144,9 @@ fn estate_access_delta(
 /// from reaching the viewer's 387 while every object check keeps reading the old
 /// role. A read that fails posts nothing and the frame keeps the copy it has,
 /// which is the pin's own answer to a connector that threw: its entry is left
-/// untouched (393-401).
+/// untouched, because the delegate call and the `Put` after it (396-397) sit
+/// inside the `try`, and the `finally` at 400-405 releases the in-flight key
+/// without writing it.
 fn agent_data_update(
     groups: GroupsClient,
     names: Arc<dyn NameSource>,
@@ -2163,7 +2165,8 @@ fn agent_data_update(
             tokio::join!(groups.active_membership(agent), groups.memberships(agent),);
         // A read that fails posts nothing and the frame keeps the copy it has,
         // which is the pin's own answer to a connector that threw: its entry is
-        // left untouched (`RemoteConnectorCacheWrapper.cs` 393-401).
+        // left untouched (`RemoteConnectorCacheWrapper.cs` 396-397 inside the
+        // `try`, the `finally` at 400-405 releasing the key without a write).
         if let Ok(rows) = rows
             && let Err(error) = frame.group_powers_updated(agent, Some(rows))
         {
