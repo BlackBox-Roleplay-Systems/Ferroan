@@ -115,7 +115,7 @@ pub struct Packet {
     /// reading the byte as the `bool` its constructor takes and that
     /// constructor writing 1 or 0 (`GridInstantMessage.cs` 88-91) — so this is
     /// 0 or 1 and never the viewer's raw byte. Nothing in the fan-out reads
-    /// it; 628 does, in the invitation this row does not build.
+    /// it; 628 does, in the invitation this row builds as `group_chat::invitation`.
     pub offline: u8,
     /// `im.Position`: `MessageBlock.Position` (9144), delivered at 584 and
     /// carried by the invitation at 630.
