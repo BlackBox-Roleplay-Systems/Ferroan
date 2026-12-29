@@ -2934,9 +2934,9 @@ impl<T> Pending<T> {
 
 /// One slot in a caller's bound on the frame round trips it has outstanding
 /// (Q868). The caller's bound counted the slot up before handing this over; the
-/// slot goes back when it is dropped, so no slot outlives the work it stands
-/// for — not when the frame consumes the request it was posted with, and not
-/// when the frame drops a queued request without answering it.
+/// slot goes back when this is dropped, whether the frame consumed the request
+/// it was posted with, dropped a queued one without answering it, or refused the
+/// post outright, so no slot outlives the work it stands for.
 #[derive(Debug)]
 pub struct FramePermit(Arc<AtomicUsize>);
 
