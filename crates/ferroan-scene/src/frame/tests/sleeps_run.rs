@@ -1326,10 +1326,269 @@ const LINK_CREATOR_MISS: &str = "default {\n    state_entry() {\n        string 
 
 /// The miss's text, byte for byte: `ShoutError`'s `Script error: ` prefix in
 /// front of Halcyon's wording for a selection that is the single root part
-/// (`LSLSystemAPI.cs` 6039 at Pin10), which `frame.rs` 28980-28984 builds and
+/// (`LSLSystemAPI.cs` 6039 at Pin10), which `frame.rs` 29702-29706 builds and
 /// `SceneAnswer::ValueDelayed`'s `sleep_ms` now carries as
-/// `chat_sleep(self.chat_throttle)`.
+/// `chat_sleep(self.chat_throttle)` at 29709.
 const LINK_CREATOR_MISS_TEXT: &str = "Script error: No item named 'nope'";
+
+/// **The text box's parse refusal, and the first of the four sites the guard
+/// moved that no other run reads under the switch.** `llTextBox` over an avatar
+/// text that is not a key answers the pin's `LSLError` at `LSLSystemAPI.cs`
+/// 1782 — Halcyon's wording, which names `llDialog` and the pin keeps at 1781's
+/// comment — and `LSLError` is `ScriptShoutError` (277 over 269-273),
+/// `ShoutError` then `ChatSleep` (257-261). So the refusal shouts
+/// `Script error: LSL Runtime Error: …` on DEBUG_CHANNEL and parks the 15 under
+/// the switch, and `frame.rs`'s `scene_text_box` builds that answer's `sleep_ms`
+/// as `chat_sleep(self.chat_throttle)` at 30930.
+///
+/// **Why this run exists and not a fifth replay of the inventory miss.** The
+/// sites the guard moved besides this one are `scene_dialog`'s parse refusals
+/// (`frame.rs` 30810-30816, the `refused` closure at 30814),
+/// `scene_return_objects.rs`'s four codes (307) and its null item (321), and
+/// none of them was read under the switch on anywhere:
+/// `return_objects_replay.rs`'s rig parses `ChatThrottle = false` out of
+/// `default_jolt_config`'s `[InWorldz.Phlox]` section, so its helpers keep
+/// `sleep_ms: 0` and putting the value back to zero there kept every test
+/// green, and the dialog family's runs share that rig's stance. A retune of
+/// `chat_sleep` to zero, or an edit that dropped the field from one of them,
+/// would therefore have reddened nothing. The three runs here — this one and
+/// the dialog and return-objects refusals after it — are what reddens it now.
+///
+/// The mutation is what proves it rather than the reading: with `frame.rs`
+/// 30930's `sleep_ms` put back to `0`, the crate's whole lib suite ran and
+/// came back `5111 passed; 1 failed; 1 ignored`, the one failure being this
+/// test and its assertion below reading `the run left 0 s of sleep`. No other
+/// test in the suite saw the change. All four sites mutated at once — 307,
+/// 30814, 30930 and 321 — read `5111 passed; 3 failed; 1 ignored`, the three
+/// being this one, the dialog's and the return objects'; 321 is the site no
+/// mutation reddens, and the run below records why.
+///
+/// The parse refusal is the site of the family that needs no scene state beyond
+/// the door the scene opens with: the module gate (1779-1780) is passed or the
+/// answer is the pin's silent `return`, and the refusal at 1782 runs before the
+/// nil key's 1 s (1784) and before the send's own 1 s (1787), so nothing after
+/// it is reached and the script's last statement is the call.
+///
+/// **The expectation is the pin's source and not a recording**, for the reason
+/// the two runs above give — `sleeps.txt` carries no text-box section — and the
+/// figure is the literal rather than `crate::sleeps::CHAT_SLEEP_MS` for the
+/// reason the four region-say runs give: a run that read the constant back would
+/// stay green at any value the constant were retuned to.
+#[test]
+fn the_text_box_parse_refusal_parks_with_the_chat_throttle_on() {
+    let (mut run, outcome) = region_say_start(
+        SLEEPS_ITEM_BASE + 50,
+        "text-box-parse-refusal",
+        TEXT_BOX_PARSE_REFUSED,
+        true,
+    );
+    let sleep = region_say_sleep(&outcome);
+    assert!(
+        (sleep - 15.0 / 1000.0).abs() < 1e-6,
+        "the run left {sleep} s of sleep, and the pin's LSLError rides \
+         ChatSleep's 15 (LSLSystemAPI.cs 1782, 269-273, 257-261)"
+    );
+    let state = run.pump_until(RunState::Sleeping);
+    let (wake, name) = run.read(&state);
+    assert_eq!(
+        wake,
+        Some(15),
+        "the parse refusal left the session at {wake:?} ms of sleep, and the \
+         wrapper is the half that parks"
+    );
+    assert_eq!(
+        name, "Sleeping",
+        "the parse refusal left the script {name}; the pin's scheduler parks \
+         only on RunState.Sleeping (PhloxExecutionScheduler.cs 1492-1495)"
+    );
+    assert_eq!(
+        run.says(),
+        vec![(
+            DEBUG_CHANNEL,
+            TEXT_BOX_PARSE_REFUSAL_TEXT.as_bytes().to_vec()
+        )],
+        "the refusal's own diagnostic did not go out on DEBUG_CHANNEL, in the \
+         wrapper's words for a key that does not parse"
+    );
+    run.drain();
+}
+
+/// The parse refusal as a script: the call and nothing after it, so the
+/// session's state and wake answer for the diagnostic alone. The avatar text is
+/// not a key, which is the one input 1782's `UUID.TryParse` refuses and the
+/// refusal needs nothing else of the scene.
+const TEXT_BOX_PARSE_REFUSED: &str =
+    "default {\n    state_entry() {\n        llTextBox(\"not-a-key\", \"hi\", 0);\n    }\n}\n";
+
+/// The refusal's text, byte for byte: `ShoutError`'s `Script error: ` prefix
+/// (658-662 at Pin10) in front of `LSLError`'s `LSL Runtime Error: ` (277), in
+/// front of Halcyon's wording for a key that does not parse, which names
+/// `llDialog` and the pin keeps. `frame.rs`'s `lsl_runtime_shout` (30798-30800)
+/// carries the first two legs and `scene_text_box` the third at 30931-30933.
+const TEXT_BOX_PARSE_REFUSAL_TEXT: &str =
+    "Script error: LSL Runtime Error: First parameter to llDialog needs to be a key";
+
+/// **`llDialog`'s parse refusal, under the switch** — the second of the four
+/// sites above, reached by a second call rather than the first's. The pin
+/// raises the same `LSLError` here as at 1782 for the text box and with the
+/// same wording, because Halcyon writes it once for `llDialog` and `llTextBox`
+/// copies it (`LSLSystemAPI.cs` 1730, with 1781's comment naming the copy), so
+/// the shout's text is `TEXT_BOX_PARSE_REFUSAL_TEXT`'s and the park is
+/// `ChatSleep`'s 15 (269-273 over 257-261). The site is `scene_dialog`'s
+/// `refused` closure, `frame.rs` 30810-30816, whose `sleep_ms` is
+/// `chat_sleep(self.chat_throttle)` at 30814; the four refusals that closure
+/// builds are 1730, 1731, 1739 and 1740, and this run takes the first.
+///
+/// Two gates stand ahead of it and the rig holds both: the owner's local id and
+/// the part's row, the pin's null host at 1726-1728 returning `gone` — no
+/// shout, no sleep — for either. The frame holds one part with one script row
+/// under the key the drive carries, so `scene_owner_local` resolves and
+/// `script_part` answers. The refusal runs before the button walk (1731-1744),
+/// before the avatar's presence gate (1746-1747) and before the send's 1 s
+/// (1775), so the script's last statement is the call and the session's state
+/// and wake answer for the diagnostic alone.
+///
+/// **The expectation is the pin's source and not a recording**, for the reason
+/// the runs above give — `sleeps.txt` carries no dialog section — and the
+/// figure is the literal rather than `crate::sleeps::CHAT_SLEEP_MS` for the
+/// reason the four region-say runs give.
+#[test]
+fn the_dialog_parse_refusal_parks_with_the_chat_throttle_on() {
+    let (mut run, outcome) = region_say_start(
+        SLEEPS_ITEM_BASE + 51,
+        "dialog-parse-refusal",
+        DIALOG_PARSE_REFUSED,
+        true,
+    );
+    let sleep = region_say_sleep(&outcome);
+    assert!(
+        (sleep - 15.0 / 1000.0).abs() < 1e-6,
+        "the run left {sleep} s of sleep, and the pin's LSLError at 1730 rides \
+         ChatSleep's 15 (LSLSystemAPI.cs 269-273, 257-261)"
+    );
+    let state = run.pump_until(RunState::Sleeping);
+    let (wake, name) = run.read(&state);
+    assert_eq!(
+        wake,
+        Some(15),
+        "the parse refusal left the session at {wake:?} ms of sleep, and the \
+         wrapper is the half that parks"
+    );
+    assert_eq!(
+        name, "Sleeping",
+        "the parse refusal left the script {name}; the pin's scheduler parks \
+         only on RunState.Sleeping (PhloxExecutionScheduler.cs 1492-1495)"
+    );
+    assert_eq!(
+        run.says(),
+        vec![(
+            DEBUG_CHANNEL,
+            TEXT_BOX_PARSE_REFUSAL_TEXT.as_bytes().to_vec()
+        )],
+        "the refusal's own diagnostic did not go out on DEBUG_CHANNEL, in the \
+         one wording Halcyon writes for llDialog and llTextBox copies"
+    );
+    run.drain();
+}
+
+/// The dialog's parse refusal as a script: the call and nothing after it. The
+/// avatar text is not a key, the one input 1730's `UUID.TryParse` refuses; the
+/// button list rides because the pin's signature takes one (1724-1726) and the
+/// refusal runs before the walk reads it.
+const DIALOG_PARSE_REFUSED: &str = "default {\n    state_entry() {\n        llDialog(\"not-a-key\", \"hi\", [\"a\"], 0);\n    }\n}\n";
+
+/// **`llReturnObjectsByOwner`'s permission refusal, under the switch** — the
+/// third of the sites above, and the only one of the three that is not a
+/// dialog-family shout. The pin's `CheckReturnPermission` (14612-14623) reads
+/// the script's grant bit and granter and answers `PERM_RETURN_OBJECTS`-less
+/// with `ERR_RUNTIME_PERMISSIONS`; Halcyon's `finally` (14725-14735) then
+/// shouts `LSLError` for the code and returns the code as it was, so the park
+/// is `ChatSleep`'s 15 (269-273 over 257-261) and the site is
+/// `scene_return_objects.rs`'s `return_objects_error` at 286-312, whose
+/// `sleep_ms` is `crate::sleeps::chat_sleep(self.chat_throttle)` at 307.
+///
+/// The rig supplies the refusal's own condition rather than a scene state that
+/// happens to fail: `Sleeps::open_with_ossl` builds its row with
+/// `crate::xml::blank_item(1)` (`xml_read.rs` 1006-1032), which leaves
+/// `perms_granter` nil and `perms_mask` `0`, so `check_return_permission`'s
+/// first test — `host.mask & PERM_RETURN_OBJECTS == 0` — holds and the code is
+/// `ERR_RUNTIME_PERMISSIONS` (-4, 77) with the pin's wording for it,
+/// "No permissions to return objects". The call is the region scope (4,
+/// `OBJECT_RETURN_REGION`) so that nothing past the permission is read; the
+/// scope's own parse (14750-14751) and the parcel channel behind it are not
+/// reached either.
+///
+/// **The sibling in the same file, `return_no_item` at 321, stays unwitnessed,
+/// and that is measured rather than assumed.** Putting `sleep_ms: 0` at 307,
+/// 30814, 30930 and 321 all at once and running the crate's whole lib suite
+/// reddens exactly three tests — this one, the dialog's and the text box's —
+/// reading `5111 passed; 3 failed; 1 ignored`, so 307, 30814 and 30930 are
+/// each witnessed and 321 is witnessed by nothing. The reason it cannot be
+/// reached from here is that `return_host` resolves in a region start: the
+/// drive always carries its own part and its own item row, so the `None` arm
+/// that answers the null item never runs, and the one test that does read it
+/// (`return_objects_replay.rs`'s `return_null_item`, 2552-2561) reads it over
+/// a rig whose config sets `ChatThrottle = false`, where `chat_sleep` answers
+/// 0 and a mutation to 0 changes nothing. Closing that gap needs a rig whose
+/// part or row the store no longer holds, which is a harness of its own and
+/// not an assertion added here.
+///
+/// **The expectation is the pin's source and not a recording**, for the reason
+/// the runs above give, and the figure is the literal for the reason the four
+/// region-say runs give.
+#[test]
+fn the_return_objects_permission_refusal_parks_with_the_chat_throttle_on() {
+    let (mut run, outcome) = region_say_start(
+        SLEEPS_ITEM_BASE + 52,
+        "return-objects-permission",
+        RETURN_OBJECTS_REFUSED,
+        true,
+    );
+    let sleep = region_say_sleep(&outcome);
+    assert!(
+        (sleep - 15.0 / 1000.0).abs() < 1e-6,
+        "the run left {sleep} s of sleep, and the pin's ReturnObjectsError rides \
+         ChatSleep's 15 (LSLSystemAPI.cs 14725-14735, 269-273, 257-261)"
+    );
+    let state = run.pump_until(RunState::Sleeping);
+    let (wake, name) = run.read(&state);
+    assert_eq!(
+        wake,
+        Some(15),
+        "the refusal left the session at {wake:?} ms of sleep, and the wrapper \
+         is the half that parks"
+    );
+    assert_eq!(
+        name, "Sleeping",
+        "the refusal left the script {name}; the pin's scheduler parks only on \
+         RunState.Sleeping (PhloxExecutionScheduler.cs 1492-1495)"
+    );
+    assert_eq!(
+        run.says(),
+        vec![(
+            DEBUG_CHANNEL,
+            RETURN_OBJECTS_PERMISSION_REFUSAL_TEXT.as_bytes().to_vec()
+        )],
+        "the refusal's own diagnostic did not go out on DEBUG_CHANNEL, in \
+         Halcyon's wording for ERR_RUNTIME_PERMISSIONS"
+    );
+    run.drain();
+}
+
+/// The permission refusal as a script: the call and nothing after it. The
+/// owner key is a well-formed non-nil uuid so the call reaches the grant
+/// (14740-14744) rather than answering `ERR_MALFORMED_PARAMS` bare, and the
+/// scope is the region's.
+const RETURN_OBJECTS_REFUSED: &str = "default {\n    state_entry() {\n        llReturnObjectsByOwner(\
+     \"00000000-0000-0000-0000-000000000001\", 4);\n    }\n}\n";
+
+/// The refusal's text, byte for byte: `ShoutError`'s `Script error: ` prefix
+/// (658-662 at Pin10) in front of `LSLError`'s `LSL Runtime Error: ` (277), in
+/// front of Halcyon's fourth of the four codes' wordings (14725-14735).
+/// `scene_return_objects.rs`'s `return_objects_error` carries the first two
+/// legs at 308-310 and the third's match arm at 290.
+const RETURN_OBJECTS_PERMISSION_REFUSAL_TEXT: &str =
+    "Script error: LSL Runtime Error: No permissions to return objects";
 
 /// The link wiring run's rig: the recording's one prim holding both of the
 /// section's scripts, the sender first as `Sleeps.cs` rezzes them, the engine's

@@ -79,8 +79,18 @@ impl Scene {
     /// sleep takes for the same figure, and `docs/found/Q372.md` records how
     /// it differs: two queues here, one at the pin, each capped, so the sum
     /// can read twice its figure. The thread publishes as each post lands and
-    /// not only at a drive's start. `sleeps_run.rs` witnesses the wiring on
-    /// the recording's two figures, filling the receiver with real posts.
+    /// not only at a drive's start — and only on the paths that go through
+    /// `post_region_event`, whose four branches each publish
+    /// (`crates/ferroan-scripting/src/thread.rs` 5381, 5390, 5405 and 5436),
+    /// beside `drive_held`'s own figure at the drive's start (4250) and the
+    /// end-of-pass sweep over every held session (5592). The command posts
+    /// `script_main` pushes beside the link message's own publish (10856)
+    /// publish nothing at their push and are counted by the pass that
+    /// follows, so the window between an asynchronous post and that pass is
+    /// uncounted; the entry records both readings and `docs/found/Q275.md`
+    /// carries the bullet that first stated only the first of them.
+    /// `sleeps_run.rs` witnesses the wiring on the recording's two figures,
+    /// filling the receiver with real posts.
     pub(super) fn scene_message_linked(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let (Some(str_text), Some(id_text)) = (call.args.texts.first(), call.args.texts.get(1))

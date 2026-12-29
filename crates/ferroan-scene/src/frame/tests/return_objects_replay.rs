@@ -2550,8 +2550,15 @@ fn key_text(tail: u128) -> Vec<u8> {
 /// harness sets only `Enabled` in the section (`Tests/InWorldz.Phlox.Tests/
 /// SchedulerHarness.cs` 74-75) and `Sets/ReturnObjects.cs` 509-514 adds no key.
 /// The switch-on half is driven where the recording cannot reach it, in
-/// `sleeps_run.rs`'s two Q275 runs. `docs/found/Q456.md` records the contest
-/// Q367 left open and how Q275 closed it.
+/// `sleeps_run.rs`'s Q275 runs; the one of them that reads a return-objects
+/// refusal under the switch is
+/// `the_return_objects_permission_refusal_parks_with_the_chat_throttle_on`,
+/// and it reads `return_objects_error`'s `ERR_RUNTIME_PERMISSIONS` code
+/// (307) and **not** this helper's null item (321), which the region-start
+/// rig cannot reach at all — `return_host` resolves there, the drive
+/// always carrying its own part and item row — so 321 stays witnessed
+/// only at this rig's switch-off reading. `docs/found/Q456.md` records
+/// the contest Q367 left open and how Q275 closed it.
 fn return_null_item() -> SceneAnswer {
     SceneAnswer::ValueDelayed {
         value: SceneValue::Int(-1),
