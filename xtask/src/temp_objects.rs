@@ -101,14 +101,36 @@ struct Witness {
 }
 
 pub(super) fn extract(root: &Path, home_log: &Path, ferroan: bool) -> Result<String, String> {
+    extract_at(root, home_log, ferroan, &fixture_dir().join(FILE))
+}
+
+fn extract_at(
+    root: &Path,
+    home_log: &Path,
+    ferroan: bool,
+    fixture: &Path,
+) -> Result<String, String> {
     let recording = read_recording(&home_log.with_extension(RECORDING))?;
     let rows = parse_recording(&recording)?;
     let udp = records(&root.join("capture-udp.cap"))?;
     let document = judge(&rows, &udp)?;
     let text = render(&document)?;
     if ferroan {
-        let fixture = fixture_dir().join(FILE);
-        compare(&fixture, &text, root)?;
+        compare(fixture, &text, root)?;
+        // Fixture equality is not acceptance. A reference regenerated from a
+        // failed observation agrees with that observation, so the comparison
+        // passes and equality alone reached the success message below while the
+        // measured verdict said `first_died_on_every_viewer: false`. The row's
+        // conditions are checked on this run's own document as well, and the
+        // run's document is left beside the recording and capture when they
+        // refuse, as a comparison difference leaves one.
+        if let Err(error) = acceptance(&document) {
+            let mine = root.join("temp-objects-ferroan.json");
+            if std::fs::write(&mine, &text).is_ok() {
+                return Err(format!("{error}; this run's is {}", mine.display()));
+            }
+            return Err(error);
+        }
         return Ok(
             "temp-objects: the first box died inside the pin's window on both viewers, the second survived with its flag taken off, and the judgement matches the C# fixture"
                 .into(),
@@ -118,7 +140,69 @@ pub(super) fn extract(root: &Path, home_log: &Path, ferroan: bool) -> Result<Str
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let path = dir.join(FILE);
     std::fs::write(&path, &text).map_err(|error| error.to_string())?;
+    // The measured reference stays on disk even when the verdict does not meet
+    // the row's conditions: a run that fails here still leaves its document to
+    // read, and what is withheld is the pass line, not the evidence.
+    acceptance(&document)?;
     Ok(pass_line(udp.len(), &document.objects[0].killed, &path))
+}
+
+/// The row's acceptance conditions, checked on this run's measured document.
+/// Each name below is a clause of what `TASKS.md`'s row states the run proved:
+/// both boxes marked, the first killed inside the window on both viewers and in
+/// the capture, the second survived with its flag taken off and still answering,
+/// the order flag-before-kill, and the two clocks agreeing. A document that
+/// meets none of them is refused with the unmet conditions named, so a success
+/// line can never again be shorter than the measurement behind it.
+fn acceptance(document: &Document) -> Result<(), String> {
+    let Some(first) = document.objects.first() else {
+        return Err("the judgement holds no objects".to_string());
+    };
+    let verdict = &document.verdict;
+    let mut unmet: Vec<String> = Vec::new();
+    if !verdict.first_flagged_temporary {
+        unmet.push("first_flagged_temporary".to_string());
+    }
+    if !verdict.second_flagged_temporary {
+        unmet.push("second_flagged_temporary".to_string());
+    }
+    if !verdict.second_flag_cleared {
+        unmet.push("second_flag_cleared".to_string());
+    }
+    if !verdict.first_died_on_every_viewer {
+        unmet.push("first_died_on_every_viewer".to_string());
+    }
+    if !verdict.second_survived_on_every_viewer {
+        unmet.push("second_survived_on_every_viewer".to_string());
+    }
+    if verdict.second_answered_after_the_first_kill != Some(true) {
+        unmet.push("second_answered_after_the_first_kill".to_string());
+    }
+    if verdict.order != "flag-before-kill" {
+        unmet.push(format!("order is {:?}", verdict.order));
+    }
+    if !verdict.time_agrees {
+        unmet.push("time_agrees".to_string());
+    }
+    for killed in &first.killed {
+        if killed.time != "in-window" {
+            unmet.push(format!(
+                "the {} viewer's kill time is {}",
+                killed.viewer, killed.time
+            ));
+        }
+    }
+    if first.capture.time != "in-window" {
+        unmet.push(format!("the capture's time is {}", first.capture.time));
+    }
+    if unmet.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "temp-objects: the measured verdict does not meet the row's acceptance conditions: {}",
+            unmet.join(", ")
+        ))
+    }
 }
 
 /// The C# arm's pass line. It names one figure per viewer, because the two
@@ -899,6 +983,92 @@ mod tests {
             three.verdict.time_agrees,
             "three readings naming the same window were reported as disagreeing"
         );
+    }
+
+    /// The committed shape meets every acceptance condition, so the gate below
+    /// is not a field that only ever answers false.
+    #[test]
+    fn the_committed_shape_meets_the_rows_acceptance_conditions() {
+        let judged = document(&ROWS, &capture());
+        acceptance(&judged)
+            .unwrap_or_else(|error| panic!("the committed shape was refused: {error}"));
+    }
+
+    /// The tampering the review made: the second viewer's kill removed from an
+    /// otherwise complete observation. The measured verdict says so, and the
+    /// acceptance gate names the condition it breaks.
+    #[test]
+    fn acceptance_names_the_condition_the_tampered_observation_misses() {
+        let judged = document(
+            &[ROWS[0], ROWS[1], "chat a 4112 - - - 0 -", ROWS[3]],
+            &capture(),
+        );
+        let error = acceptance(&judged).expect_err("the tampered verdict must be refused");
+        assert!(error.contains("first_died_on_every_viewer"), "{error}");
+    }
+
+    /// The review's attack, end to end: a failed observation whose reference
+    /// was regenerated from the same observation. The two documents agree, so
+    /// fixture equality passes — and the Ferroan arm still refuses, because the
+    /// success message is a claim about the run's own measurement and the
+    /// measurement does not support it. This run's document is left in the run
+    /// directory, as a comparison difference leaves one.
+    #[test]
+    fn the_ferroan_arm_refuses_a_success_the_measured_verdict_does_not_support() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-fix5-ferroan");
+        let root = dir.path();
+        let home_log = write_tampered_observation(root);
+        let judged = document(
+            &[ROWS[0], ROWS[1], "chat a 4112 - - - 0 -", ROWS[3]],
+            &capture(),
+        );
+        let fixture = root.join("tampered-fixture.json");
+        std::fs::write(&fixture, render(&judged).expect("the reference renders"))
+            .expect("the tampered reference is written");
+        let error = extract_at(root, &home_log, true, &fixture)
+            .expect_err("a verdict the row refuses must not report success");
+        assert!(
+            error.contains("acceptance conditions") && error.contains("first_died_on_every_viewer"),
+            "{error}"
+        );
+        assert!(
+            root.join("temp-objects-ferroan.json").exists(),
+            "the refusal left no measured document to compare"
+        );
+    }
+
+    /// The same tampered observation through the C# arm: the pass line is
+    /// withheld from a verdict the row refuses, and the measured judgement
+    /// stays on disk — what is refused is the success claim, not the evidence.
+    #[test]
+    fn the_csharp_arm_withholds_its_pass_line_from_a_verdict_the_row_refuses() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-fix5-csharp");
+        let root = dir.path();
+        let home_log = write_tampered_observation(root);
+        let error = extract_at(root, &home_log, false, &root.join("unused.json"))
+            .expect_err("a verdict the row refuses must not report a pass");
+        assert!(error.contains("first_died_on_every_viewer"), "{error}");
+        assert!(
+            root.join("temp-objects/judgement.json").exists(),
+            "the refusal took the measured reference with it"
+        );
+    }
+
+    /// The tampered observation both arms are driven with: complete capture,
+    /// recording with the second viewer's kill removed.
+    fn write_tampered_observation(root: &Path) -> PathBuf {
+        std::fs::create_dir_all(root.join("home")).expect("home dir");
+        std::fs::write(
+            root.join("home/region.temp-objects.txt"),
+            recording(&[ROWS[0], ROWS[1], "chat a 4112 - - - 0 -", ROWS[3]]),
+        )
+        .expect("the recording is written");
+        std::fs::write(
+            root.join("capture-udp.cap"),
+            ferroan_capture::write_capture(&capture()).expect("the capture writes"),
+        )
+        .expect("the capture is written");
+        root.join("home/region.log")
     }
 
     /// Survival is claimed only when both witnesses say it. The recording is the
