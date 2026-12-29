@@ -63,10 +63,12 @@
 //!   a token, so a body keeps the relations between ids without keeping any one
 //!   number. Local ids do the same.
 //! * **The order an object is named in.** An object's own two tokens are handed
-//!   out before the window is walked, by [`Walk::name`]: the pass surveys the
-//!   whole window once, takes every object the `sent` list or an earlier entry
-//!   has not named yet, digests each one's blocks with every run-specific value
-//!   masked, sorts the objects by those digests and gives them their tokens in
+//!   out before the window is walked, by [`Walk::name`]: the pass announces every
+//!   id the window names — the `sent` list's and the received types that name no
+//!   object's, in arrival order — then surveys the object blocks, takes every
+//!   object that announcement or an earlier entry has not named yet, digests each
+//!   one's blocks with every run-specific value masked and every exact repeat of
+//!   one out, sorts the objects by those digests and gives them their tokens in
 //!   that order. A name therefore does not depend on which object a batcher
 //!   happened to put first. Allocated at first sight it did, and two objects
 //!   neither the `sent` list nor an earlier entry had named were published under
@@ -75,6 +77,16 @@
 //!   below. Two objects whose masked digests are equal are ordered by their whole
 //!   sequences, and two whose sequences are equal too cannot be told apart and
 //!   keep the order they arrived in.
+//!
+//!   The announcement runs first and the digest reads a complete map, because a
+//!   digest of a block that names an id a *later* packet announces carried that
+//!   id raw and the raw bytes are drawn per run: the review's first finding, held
+//!   by `an_item_a_later_request_names_does_not_move_an_objects_name` below. And
+//!   the repeats come out before the sort, because the comparison lowers them out
+//!   of the document afterwards and a name must not depend on a block the document
+//!   does not carry: the review's second finding, held by
+//!   `an_exact_repeat_does_not_reverse_the_names_two_objects_are_given` below.
+//!   [`Repeats`] is that rule written once and asked in both places.
 //! * **`RegionHandle` and time dilation.** The handle is drawn per region boot
 //!   and the dilation is the physics window's ratio, which drops below 1
 //!   whenever a heartbeat runs late.
@@ -247,18 +259,28 @@
 //! the maps already hold, by one for each reference a block makes to a parent, a
 //! sound or an owner it has not been given yet.
 //!
-//! **The naming pass registers what it surveys, and that is a masking gain.**
-//! It calls `sent` and `received` over the whole window before it publishes
-//! anything, so every id the window announces is in the maps before the first
-//! body is written, and a body that names an id no structured field of its own
-//! announced now publishes a token where it published the raw id. Three older
-//! Ferroan runs carried such an id at the `112` step's `AttachItemID`, a raw
-//! inventory-item uuid; all three publish a token now, and one of them,
-//! `25600-3838973`, is green as a result. The cost is that an object the pass
-//! collects as a candidate can be registered by a *later* packet before the sort
-//! runs, which is why a name handed out at first sight and a name handed out by
-//! the pass can differ for the same object; the pass's is the one the fixture
-//! carries.
+//! **The naming pass registers what the window announces, and that is a masking
+//! gain.** [`Walk::announce`] calls `sent` and `received` over the whole window
+//! before it publishes anything and before it digests anything, so every id the
+//! window announces is in the maps before the first body is written and before
+//! the first digest reads them, and a body that names an id no structured field
+//! of its own announced publishes a token where it published the raw id. Three
+//! older Ferroan runs carried such an id at the `112` step's `AttachItemID`, a
+//! raw inventory-item uuid; all three publish a token now, and one of them,
+//! `25600-3838973`, is green as a result.
+//!
+//! The digest goes one step further and masks an id the window announces
+//! *nowhere*. [`mask_unnamed_uuids`] replaces every uuid written into a name
+//! value's text with [`UNNAMED_UUID`] when no packet has named it, and
+//! `AttachItemID` — the one key a worn group's root carries, at
+//! `crates/ferroan-scene/src/prim_update.rs` 288 — is written that way. A binary
+//! blob is not searched: a uuid in one has no delimiter to read, and it is named
+//! by the field that carries it or it never reaches the digest. A compressed
+//! block carries no name value at all
+//! (`crates/ferroan-scene/src/compressed_update.rs` 41). The cost is that two
+//! items neither server's packets name are one value as far as the ranking is
+//! concerned, so a difference between them is outside what the comparison can
+//! see — the same class of limit the wholesale exchange below records.
 //!
 //! **The pass's own limit is a wholesale exchange of content.** Two objects
 //! nothing else in the window has named are ordered by the digest of their
@@ -1703,7 +1725,8 @@ fn uuid_run(blob: &[u8], from: usize) -> Option<usize> {
     let mut at = from;
     while at + UNNAMED_UUID.len() <= blob.len() {
         let bounded = (at == 0 || !hex_or_hyphen(blob[at - 1]))
-            && (at + UNNAMED_UUID.len() == blob.len() || !hex_or_hyphen(blob[at + UNNAMED_UUID.len()]));
+            && (at + UNNAMED_UUID.len() == blob.len()
+                || !hex_or_hyphen(blob[at + UNNAMED_UUID.len()]));
         if bounded && hyphenated_uuid_at(blob, at) {
             return Some(at + UNNAMED_UUID.len());
         }
@@ -3735,7 +3758,13 @@ mod tests {
         tokens.uuid(ids.item);
         tokens.uuid(ids.second_item);
         let one = prim_named(&ids, ids.later[0].local, ids.later[0].uuid, 0x50, ids.item);
-        let two = prim_named(&ids, ids.later[1].local, ids.later[1].uuid, 0x50, ids.second_item);
+        let two = prim_named(
+            &ids,
+            ids.later[1].local,
+            ids.later[1].uuid,
+            0x50,
+            ids.second_item,
+        );
         assert_ne!(
             masked_block(&one, &region, &tokens, owner()),
             masked_block(&two, &region, &tokens, owner()),
@@ -3759,7 +3788,13 @@ mod tests {
             time_dilation: ids.dilation,
         };
         let one = prim_named(&ids, ids.later[0].local, ids.later[0].uuid, 0x50, ids.item);
-        let two = prim_named(&ids, ids.later[1].local, ids.later[1].uuid, 0x50, ids.second_item);
+        let two = prim_named(
+            &ids,
+            ids.later[1].local,
+            ids.later[1].uuid,
+            0x50,
+            ids.second_item,
+        );
         assert_eq!(
             masked_block(&one, &region, &Tokens::default(), owner()),
             masked_block(&two, &region, &Tokens::default(), owner()),
