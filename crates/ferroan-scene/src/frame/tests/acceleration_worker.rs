@@ -15,13 +15,14 @@
 //! The pin already states the rules this file checks, in
 //! `Tests/OpenSim.Region.PhysicsModules.Jolt.Tests/PrimAccelerationTests.cs`
 //! (MPL-2.0, Copyright (c) 2026 Legion Builds), which is read and not copied:
-//! `A_falling_prim_accelerates_down_and_a_resting_one_does_not` (28-58) drops a
-//! box from 60 m over a ground at zero, reads its acceleration after six
-//! heartbeats while it is still 25 m up and moving, and asserts z between -9.9
-//! and -9.3 with |x| and |y| under 0.1 — "Gravity 9.8 less the 0.02 linear
-//! damping's small share" — then polls up to 400 heartbeats for it to land and
-//! rest and asserts the acceleration is exactly `Vector3.Zero` and the box is
-//! under 26 m. `A_non_physical_prim_has_no_acceleration` (60-77) reads a falling
+//! `A_falling_prim_accelerates_down_and_a_resting_one_does_not` (29-59) drops a
+//! box at z 60 over the ground the pin's own scene fills at 25 (`Ground = 25f`,
+//! `MeshShapesTodayHelpers.cs` 30), reads its acceleration after six heartbeats
+//! of its own `1f / 11f` (28) while it is still above 40, and asserts z between
+//! -9.9 and -9.3 with |x| and |y| under 0.1 — "Gravity 9.8 less the 0.02 linear
+//! damping's small share" (43) — then polls up to 400 heartbeats for it to land
+//! and rest and asserts the acceleration is exactly `Vector3.Zero` and the box
+//! under 26. `A_non_physical_prim_has_no_acceleration` (61-77) reads a falling
 //! box's acceleration as not zero, clears its `IsPhysical`, steps once, and
 //! asserts the zero.
 //!
@@ -42,7 +43,8 @@
 //! not see the case at all — a body that slept this step is out of the active
 //! list by the time the pass runs — which is why the
 //! drain walk in `ferroan-physics` reaches every dynamic part and keeps its own
-//! awake flag.
+//! awake flag. Nothing in this item's battery removes that walk, so the claim is
+//! the design's and not a test's.
 //!
 //! Every test reads `Physics::scene_prim_state` directly rather than a scene
 //! call, as `velocity_mass_worker` drives `Scene::scene_call` directly
@@ -55,9 +57,13 @@
 //! - `a_falling_prim_accelerates_down_and_a_resting_one_does_not`: the pin's
 //!   own two assertions on one body. A drain that never ran, that answered the
 //!   velocity instead of its difference, that divided by the solver's sub-step
-//!   slice instead of the frame the solve covered — the error this file's first
-//!   run measured, at twice gravity — or that skipped the sleep zeroing fails
-//!   one half or the other.
+//!   slice instead of the step the solve covered — the error this file's first
+//!   run measured, at twice gravity — or that never kept the previous velocity
+//!   reddens it. **The sleep zeroing is not witnessed here.** A body that has
+//!   landed is already inside both of the pin's snaps, its velocity under
+//!   `0.005` and its difference under `0.01`, so dropping the `wentToSleep` arm
+//!   leaves all four green; that arm is the pin's, it is kept, and the body it
+//!   serves — one put to sleep while still moving — is no test's here.
 //! - `a_non_physical_prim_has_no_acceleration`: the `IsPhysical` arm of the
 //!   actor's getter (`JoltPrim.cs` 1989-1991) and the zero its setter writes on
 //!   the way out (1387). A drain that walked every body, dynamic or not, answers
@@ -86,10 +92,15 @@ const ACCEL_STEP: f32 = 1.0 / 11.0;
 /// which point the box is still well clear of the ground and moving.
 const ACCEL_FALL_HEARTBEATS: u32 = 6;
 
-/// The cap the pin's resting poll runs to (400), and the drop this file asks
-/// for before a reading means "it has landed": the pin's own bound is a height
-/// over its ground rather than a drop, and the box's own half-extent is not a
-/// figure either side shares, so the height is left out and the drop is named.
+/// The cap the pin's resting poll runs to (400), and the 5 m this file asks for
+/// on both sides of a landing: of air before a reading means "still falling",
+/// and of drop before one means "it has landed". The pin's own bounds are
+/// heights over its ground — `Z > 40` falling and `Z < 26` resting against a
+/// ground at 25 — and their slack belongs to its box, whose `AddPrimShape` size
+/// argument is a full size halved at `JoltPrim.cs` 1333
+/// (`SVector3 half = ToS(_size * 0.5f)`), so the 0.5 m cube it drops rests at
+/// 25.25. This rig's is the one-metre box `box_group`'s own doc names, which
+/// would rest at 25.5, so the heights are left out and the drop is named.
 const ACCEL_REST_CAP: u32 = 400;
 const ACCEL_LANDED_DROP: f32 = 5.0;
 
