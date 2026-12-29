@@ -87,7 +87,15 @@ impl Scene {
     /// [`Self::post_part_changed`], which walks the part's items *after* the
     /// removal, so the script that removed its own item does not hear it, as
     /// the pin's `m_scripts.Remove` (1482) leaves it.
-    pub(super) fn scene_remove_inventory(&self, call: &SceneCall) -> SceneAnswer {
+    ///
+    /// The one of those four this row's review round does reach is the record:
+    /// a `Control` record the removed item carried ends here as it does at
+    /// `osRemoveLinkInventory` (Q799's review FIX, the second round), the pin
+    /// ending the instance the words live on through the same
+    /// `RemoveInventoryItem`. `&mut self` is what lets the handler reach
+    /// `Scene::retire_control_records`. The session itself is still not stopped
+    /// on this path, which is what `docs/found/Q452.md` records.
+    pub(super) fn scene_remove_inventory(&mut self, call: &SceneCall) -> SceneAnswer {
         let nothing = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
             return nothing;
@@ -110,6 +118,11 @@ impl Scene {
         {
             return nothing;
         }
+        // The record ends with the item, not with the group (Q799's review
+        // FIX, the second round): the pin's `m_scripts.Remove` (1482) and its
+        // `TriggerRemoveScript` (1497) end the instance the `Control` words
+        // live on, and this prim stays in the region.
+        self.retire_control_records(std::slice::from_ref(&item_id));
         self.post_part_changed(local_id, Self::CHANGED_INVENTORY);
         self.offer_edit(&[Offer::Full(local_id)]);
         nothing
@@ -303,8 +316,10 @@ impl Scene {
             asset: landmark.asset_id,
             asker,
             asker_part: local_id,
-            query: *query.as_bytes(),
             name: name.to_owned(),
+            ask: crate::inventory_edits::LandmarkAsk::Dataserver {
+                query: *query.as_bytes(),
+            },
         };
         match self.landmark_tx.try_send(job) {
             Ok(()) => {}
@@ -347,62 +362,87 @@ impl Scene {
     /// `PostDataserverEvent` (19538-19546) into `PostDataserverToPrim`, the
     /// fan-out the notecard answers already run, so every script of the asker's
     /// prim hears the answer and the asker's own copy is the unmarked one.
+    ///
+    /// One door and two callers (Q482e), and the answer's shape follows the
+    /// caller: `job.ask` says which, text against a query key for
+    /// `llRequestInventoryData` and a moved avatar for `llTeleportAgent`'s
+    /// landmark leg.
     pub(super) fn landmark_fetched(
         &mut self,
         job: crate::inventory_edits::LandmarkJob,
         fetch: crate::inventory_edits::LandmarkFetch,
     ) {
-        use crate::inventory_edits::LandmarkFetch;
-        let text = match fetch {
-            // `World.AssetService.Get` answered null: the empty text, with no
-            // throw and no shout.
-            LandmarkFetch::Missing => String::new(),
-            // The frame thread's own ceiling on the fetched text
-            // (`region.landmark-text-bytes`). The pin walks the body inside its
-            // queued thread-pool body (5913-5950) and caps nothing; the walk and
-            // the lossy copy below run here, on the thread that does no I/O and
-            // answers every script (D39). The asset body is already bounded at
-            // `asset.remote-body` (16 MiB) before the region's worker reads it,
-            // so this bounds the work and not the memory. A body past the ceiling
-            // is not walked, and posts the empty text the null-asset branch posts.
-            //
-            // Neither `u64::try_from` in the report below is an outside input on
-            // a path that can fail: the first converts `LANDMARK_TEXT_BYTES`, a
-            // compile-time `usize` constant of 65,536, and the second converts
-            // `data.len()`, a `Vec`'s own length. `usize` to `u64` is exact on
-            // every target Rust supports, so both `unwrap_or(u64::MAX)` fallbacks
-            // are unreachable and no value from outside is unwrapped — the body's
-            // own bound is the comparison at the arm's head, which refuses before
-            // either number is built.
-            LandmarkFetch::Data(data)
-                if data.len() > crate::inventory_edits::LANDMARK_TEXT_BYTES =>
-            {
-                refuse(
-                    REGION_LANDMARK_TEXT_BYTES,
-                    Kind::Hard,
-                    u64::try_from(crate::inventory_edits::LANDMARK_TEXT_BYTES).unwrap_or(u64::MAX),
-                    u64::try_from(data.len()).unwrap_or(u64::MAX),
-                    "landmark-text",
-                );
-                String::new()
+        use crate::inventory_edits::{LandmarkAsk, LandmarkFetch};
+        // `job` is only read here, so both legs keep the fields it carries and
+        // neither has to re-resolve what the call resolved.
+        match &job.ask {
+            LandmarkAsk::Dataserver { query } => {
+                let text = match fetch {
+                    // `World.AssetService.Get` answered null: the empty text,
+                    // with no throw and no shout.
+                    LandmarkFetch::Missing => String::new(),
+                    // The frame thread's own ceiling on the fetched text
+                    // (`region.landmark-text-bytes`), shared with the teleport
+                    // leg and reported by [`Self::refuse_landmark_text`]. A body
+                    // past the ceiling is not walked, and posts the empty text
+                    // the null-asset branch posts.
+                    LandmarkFetch::Data { data, .. }
+                        if data.len() > crate::inventory_edits::LANDMARK_TEXT_BYTES =>
+                    {
+                        Self::refuse_landmark_text(data.len());
+                        String::new()
+                    }
+                    LandmarkFetch::Data { data, .. } => {
+                        // `Vector3(World.RegionInfo.WorldLocX,
+                        // World.RegionInfo.WorldLocY, 0)` (5911), in world
+                        // metres, which `sim_geo.world_loc` carries.
+                        let here = [
+                            self.sim_geo.world_loc.0 as f32,
+                            self.sim_geo.world_loc.1 as f32,
+                            0.0,
+                        ];
+                        // A malformed token has no answer, and the pin's `catch`
+                        // posts the empty text for it.
+                        crate::inventory_edits::landmark_answer_text(
+                            &crate::inventory_edits::parse_landmark_text(&data),
+                            here,
+                        )
+                        .unwrap_or_default()
+                    }
+                };
+                self.notecard_fanout(job.asker_part, None, job.asker, query, &text);
             }
-            LandmarkFetch::Data(data) => {
-                // `Vector3(World.RegionInfo.WorldLocX, World.RegionInfo.WorldLocY, 0)`
-                // (5911), in world metres, which `sim_geo.world_loc` carries.
-                let here = [
-                    self.sim_geo.world_loc.0 as f32,
-                    self.sim_geo.world_loc.1 as f32,
-                    0.0,
-                ];
-                // A malformed token has no answer, and the pin's `catch` posts
-                // the empty text for it.
-                crate::inventory_edits::landmark_answer_text(
-                    &crate::inventory_edits::parse_landmark_text(&data),
-                    here,
-                )
-                .unwrap_or_default()
+            LandmarkAsk::Teleport { agent, look_at } => {
+                self.landmark_teleport_answered(&job, *agent, *look_at, fetch);
             }
-        };
-        self.notecard_fanout(job.asker_part, None, job.asker, &job.query, &text);
+        }
+    }
+
+    /// The ceiling both landmark legs put on the bytes they decode, and the
+    /// report a body past it leaves.
+    ///
+    /// The pin walks the body inside its queued thread-pool body
+    /// (`LSLSystemAPI.cs` 5913-5950 at Pin10) and caps nothing; Ferroan's frame
+    /// thread does no I/O and answers every script (D39), so the walk, the
+    /// `String::from_utf8_lossy` copy and the `AssetLandmark` decode all run
+    /// here. The asset body is already bounded at `asset.remote-body` (16 MiB)
+    /// before the region's worker reads it, so this bounds the work and not the
+    /// memory.
+    ///
+    /// Neither `u64::try_from` is an outside input on a path that can fail: the
+    /// first converts [`crate::inventory_edits::LANDMARK_TEXT_BYTES`], a
+    /// compile-time `usize` constant of 65,536, and the second converts a `Vec`'s
+    /// own length. `usize` to `u64` is exact on every target Rust supports, so
+    /// both `unwrap_or(u64::MAX)` fallbacks are unreachable and no value from
+    /// outside is unwrapped — the body's own bound is the comparison at each
+    /// call's head, which refuses before either number is built.
+    pub(super) fn refuse_landmark_text(len: usize) {
+        refuse(
+            REGION_LANDMARK_TEXT_BYTES,
+            Kind::Hard,
+            u64::try_from(crate::inventory_edits::LANDMARK_TEXT_BYTES).unwrap_or(u64::MAX),
+            u64::try_from(len).unwrap_or(u64::MAX),
+            "landmark-text",
+        );
     }
 }

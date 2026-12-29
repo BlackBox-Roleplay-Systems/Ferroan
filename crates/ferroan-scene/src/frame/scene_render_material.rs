@@ -27,10 +27,15 @@ impl Scene {
     // override storage is `GltfMaterialOverride.cs` (ported in
     // [`crate::gltf`]). A gone part answers the null host as every scene read
     // and write does (Q432c): a read answers the empty or zero value, a write
-    // runs nothing. The pin's `ShoutError` on DEBUG_CHANNEL, its
-    // `TriggerScriptChangedEvent(Changed.MATERIAL)` and its `ScriptSleep(200)`
-    // have no counterpart in the bridge — the recordings carry no shout, no
-    // changed handler and no delay — and docs/found/Q505.md records each.
+    // runs nothing. The pin's `ShoutError` on DEBUG_CHANNEL and its
+    // `ScriptSleep(200)` have no counterpart in the bridge — the recordings
+    // carry no shout and no delay — and docs/found/Q505.md records each. Its
+    // `TriggerScriptChangedEvent(Changed.MATERIAL)` had none either until Q848:
+    // `apply_render_material` and `scene_set_link_render_material` now post the
+    // flag behind the write that changed something, as both pin raisers do
+    // (`LSL_Api.cs` 21900-21901, `LSLSystemAPI.cs` 19886-19887). Q505's
+    // recordings carry no changed handler, so nothing there witnesses the post;
+    // `llSetLinkGLTFOverrides` (19809-19860) raises no flag and posts none.
 
     /// `GetLinkParts` (`LSLSystemAPI.cs` 7050-7080): the prims a link number
     /// names. The host is the script's own part; a link that names several
@@ -149,6 +154,10 @@ impl Scene {
             gltf::set_render_material(part, face, material)
         });
         if changed {
+            // Both pin raisers sit behind the write that changed something
+            // (`LSL_Api.cs` 21900-21901, `LSLSystemAPI.cs` 19886-19887), so a
+            // render material the face already carries raises nothing.
+            self.post_part_changed(local_id, crate::changed::CHANGED_MATERIAL);
             self.offer_material(local_id);
         }
     }
@@ -401,6 +410,10 @@ impl Scene {
                 gltf::set_render_material(part, face, material)
             });
             if changed {
+                // `llSetLinkRenderMaterial` (`LSLSystemAPI.cs` 21753-21762) runs
+                // the same `SetPartRenderMaterial` per part, so every part whose
+                // override changed raises the flag and the others raise nothing.
+                self.post_part_changed(part_local, crate::changed::CHANGED_MATERIAL);
                 self.offer_material(part_local);
             }
         }

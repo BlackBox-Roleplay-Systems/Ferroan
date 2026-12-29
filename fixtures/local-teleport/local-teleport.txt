@@ -1,0 +1,52 @@
+# The local teleport's velocity: `ScenePresence.LocalTeleport` (1909-2000) over a
+# real TestScene presence at Pin10, one case per region edge and one for a corner
+# and for each kind of non-finite or very large velocity the row names.
+# Regenerate with `cargo xtask local-teleport generate`; verify with `cargo xtask local-teleport verify`.
+# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+# columns: name in_x in_y in_z in_vx in_vy in_vz out_x out_y out_z out_vx out_vy out_vz actor
+# `in_*` is the `newpos` and `newvel` the case hands `LocalTeleport` (1909); `out_*` is
+# `OffsetPosition` (`m_pos`, 856-858) and `Velocity` (`m_velocity`, 875-889) after the call.
+# The region is `Constants.RegionSize` (256) on both axes - `SceneHelpers.cs` 124 hands it
+# to `SetupScene`, which sets `RegionInfo.RegionSizeX/Y` at 149-150 - and every row's `flags`
+# is 1, the bit the momentum gate (1993-1997) tests, so the gate writes the clamped survivor
+# to `m_velocity`. With `flags` 1 the `(flags & 0x1e)` branch at 1955 is not taken, so no
+# flying or look-at flag runs and no `SendLocalTeleport` packet goes out: the row records the
+# clamp and the gate and nothing beside them.
+# The boundary clamp (1914-1938) zeroes an axis's outward velocity component where the
+# position is clamped and keeps the inward one. A `NaN` survives it wherever the row sits,
+# because `NaN < 0` and `NaN > 0` are both false; an infinity survives it only inside the
+# region, where neither test fires, and an edge zeroes one because `inf > 0` and `-inf < 0`
+# are both true. `out_v*` is therefore the velocity the clamp left - the figures
+# `local_teleport_replay.rs` holds Ferroan's clamp against, at bit equality.
+# `out_x`/`out_y`/`out_z` are the pin's placement, recorded for context and not compared:
+# `TestLandRestrictions` (Scene.cs 4593-4647) runs between the boundary clamp and the write,
+# and the rig's presence is a god (`IsGod`, Scene.Permissions.cs 883, true with no
+# `OnIsAdministrator` handler registered), so it returns true at 4606-4607 after narrowing
+# `posX`/`posY` into `[0, Size - 0.5]` (4595-4603) - a narrowing that does not bind here,
+# because it tests against `Size` itself (4598, 4602) and the boundary clamp has already put
+# the position at 0.1 or `Size - 0.1`, strictly inside. The Z floor (1949-1953) does not bind
+# either at the rows' Z of 40. Ferroan's own placement is
+# `place_teleport`, pinned by the tests beside it, and is not this row's subject.
+# `actor` is zero on every row: the rig removes the presence's physics actor
+# (`RemoveFromPhysicalScene`, 1821), because `BasicPhysicsActor.SetMomentum` (220-222) is a
+# no-op and the `Velocity` getter reads through `PhysicsActor.Velocity`, which would shadow
+# the `m_velocity` the gate wrote. The clamp reads no actor, so what these rows record is the
+# pin's clamp on the real path; only the actor's own momentum - a no-op on BasicPhysics - is
+# absent, and the Jolt character's `SetMomentum` (JoltCharacter.cs 378-382) needs native Jolt
+# that BasicPhysics does not load.
+interior 128 128 40 3 -4 5 128 128 40 3 -4 5 0
+x-low-edge 0 128 40 -2 3 0 0.1 128 40 0 3 0 0
+x-high-edge 256 128 40 2 -3 0 255.9 128 40 0 -3 0 0
+y-low-edge 128 0 40 3 -2 0 128 0.1 40 3 0 0 0
+y-high-edge 128 256 40 -3 2 0 128 255.9 40 -3 0 0 0
+corner-high 256 256 40 2 2 0 255.9 255.9 40 0 0 0 0
+corner-low 0 0 40 -2 -2 0 0.1 0.1 40 0 0 0 0
+inward-kept-low-x 0 128 40 2 0 0 0.1 128 40 2 0 0 0
+inward-kept-high-x 256 128 40 -2 0 0 255.9 128 40 -2 0 0 0
+nan-x-interior 128 128 40 NaN 3 0 128 128 40 NaN 3 0 0
+nan-x-high-edge 256 128 40 NaN 0 0 255.9 128 40 NaN 0 0 0
+inf-interior 128 128 40 Infinity -Infinity 0 128 128 40 Infinity -Infinity 0 0
+inf-pos-high-edge 256 128 40 Infinity 0 0 255.9 128 40 0 0 0 0
+inf-neg-low-edge 0 128 40 -Infinity 0 0 0.1 128 40 0 0 0 0
+large 128 128 40 1000000 -1000000 0 128 128 40 1000000 -1000000 0 0
+max-finite 128 128 40 3.4028235E+38 0 0 128 128 40 3.4028235E+38 0 0 0

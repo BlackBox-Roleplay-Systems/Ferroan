@@ -187,6 +187,42 @@ fn a_login_friends_key_without_the_section_is_refused() {
     );
 }
 
+/// Q821: the friends precondition above reads the section and not the route.
+/// A `[ServiceList]` that does not name the friends connector mounts no
+/// friends route, and an ini whose list leaves it out still carries the
+/// section the seam opens the store from - the rule every other connector
+/// follows, and the reason the login branch opens the store itself rather
+/// than through the router. This ini carries `[FriendsService]`, so the gate
+/// must let it on; a build that asks whether a connector is mounted instead
+/// refuses it here, and says so in words naming a section the ini has. What
+/// the gate says once it lets this ini on is the seam's own opens, which the
+/// ini's empty sections refuse; that message is one several services share,
+/// and what this test pins is that the friends gate is not the one speaking.
+#[test]
+fn a_login_friends_key_with_an_unlisted_section_is_not_refused() {
+    let (code, stderr) = refuse_with(&format!(
+        "[Network]\nport = 9003\n\n\
+         [UserAccountService]\n\n[AuthenticationService]\n\n[GridUserService]\n\n\
+         [GridService]\n\n[PresenceService]\n\n[AvatarService]\n\n[InventoryService]\n\n\
+         [FriendsService]\n\n\
+         [LoginService]\nLocalServiceModule = {PIN_MODULE}\n\
+         UserAccountService = OpenSim.Services.UserAccountService.dll:UserAccountService\n\
+         AuthenticationService = OpenSim.Services.AuthenticationService.dll:PasswordAuthenticationService\n\
+         FriendsService = OpenSim.Services.FriendsService.dll:FriendsServiceConnector\n\n\
+         [ServiceList]\n\
+         LoginConnector = 9003/OpenSim.Server.Handlers.dll:LLLoginServiceInConnector\n"
+    ));
+    assert_eq!(code, Some(1), "the ini still refuses; stderr: {stderr}");
+    assert!(
+        !stderr.contains("the login section names a friends service"),
+        "the friends precondition read the mount instead of the section: {stderr}"
+    );
+    assert!(
+        stderr.contains("ferroan-robust: No LocalServiceModule in config file"),
+        "the refusal the seam's own opens wrote instead: {stderr}"
+    );
+}
+
 /// The seven sections present but empty, and a `LibraryService` key with no
 /// library behind it: the pin's null library answers the LLSD login with
 /// `Internal Error` on every account (TB350), and this build refuses rather

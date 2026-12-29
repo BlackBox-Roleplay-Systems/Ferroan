@@ -6,7 +6,7 @@
     <Nullable>disable</Nullable>
     <RootNamespace>Ferroan.TerrainBrushOracle</RootNamespace>
     <AssemblyName>TerrainBrushOracle</AssemblyName>
-    <Description>Point-brush observations from the pinned TerrainModule and PermissionsModule.</Description>
+    <Description>Point- and flood-brush observations from the pinned TerrainModule and PermissionsModule.</Description>
     <AnalysisLevel>none</AnalysisLevel>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

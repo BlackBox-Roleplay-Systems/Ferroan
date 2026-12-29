@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
@@ -726,6 +726,190 @@ async fn refusal(config: &Config) -> String {
         Ok(_) => panic!("the loader served a plugin key it should have refused"),
         Err(error) => error.to_string(),
     }
+}
+
+// ── Error-line capture ────────────────────────────────────────────────────────
+//
+// The same shape `inventory_service.rs`'s warning capture uses, kept at ERROR
+// level and reading the four fields the store-failure line carries rather than
+// its message alone: what a *call site* puts in the line is this test's subject,
+// and the line's arity is the helper's own.
+
+/// One captured error line, as this file reads it.
+#[derive(Clone, Debug, Default)]
+struct ErrorLine {
+    message: String,
+    service: String,
+    method: String,
+    principal: String,
+    error: String,
+}
+
+#[derive(Clone)]
+struct ErrorStore(Arc<Mutex<Vec<ErrorLine>>>);
+
+impl tracing::Subscriber for ErrorStore {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::ERROR
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut line = ErrorLine::default();
+        event.record(&mut ErrorFields(&mut line));
+        if let Ok(mut guard) = self.0.lock() {
+            guard.push(line);
+        }
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+struct ErrorFields<'a>(&'a mut ErrorLine);
+
+impl tracing::field::Visit for ErrorFields<'_> {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        match field.name() {
+            "message" => self.0.message.push_str(value),
+            "service" => self.0.service.push_str(value),
+            "method" => self.0.method.push_str(value),
+            _ => {}
+        }
+    }
+
+    // `principal` and `error` are recorded with `%`, so they arrive here as the
+    // values their own `Display` answers. The message arrives here too: tracing
+    // records a format-args message as a value whose `record` calls
+    // `record_debug`, which is why this crate's two other capture visitors read
+    // "message" from both methods.
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        match field.name() {
+            "message" => self.0.message.push_str(&format!("{value:?}")),
+            "principal" => self.0.principal.push_str(&format!("{value:?}")),
+            "error" => self.0.error.push_str(&format!("{value:?}")),
+            _ => {}
+        }
+    }
+}
+
+/// A store failure leaves one error line where the handler answers it, and the
+/// answer on the wire is the same `Failure` document it always was. The pool is
+/// closed before the first request, and `close_sqlx_pool` does not return until
+/// the pool holds no connection, so every read fails the way an unreachable
+/// database fails. Three requests fail at three conversions, and each answer is
+/// the `Failure` document its handler always answered. The lookup that has named
+/// no principal yet logs the empty one, the lookup keyed on an id logs that id,
+/// and the alias lookup logs the empty one too: an `AliasID` is a key of its own
+/// and not a person's, which is what `NO_PRINCIPAL` is for. No line carries a
+/// field the request gave the handler and the line does not log.
+#[tokio::test]
+async fn a_closed_store_logs_one_line_per_failure_and_answers_the_failure() {
+    let (_dir, app, pool) = account_router(true, true).await;
+    let (_alias_dir, alias_app, alias_pool) = alias_router().await;
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let capture = ferroan_testkit::log_capture::set_default(ErrorStore(Arc::clone(&lines)));
+    ferroan_db::close_sqlx_pool(&pool).await;
+    ferroan_db::close_sqlx_pool(&alias_pool).await;
+
+    let principal = "11111111-1111-4111-8111-111111111111";
+    let alias_id = "44444444-4444-4444-8444-444444444444";
+    let by_name = call(
+        &app,
+        "METHOD=getaccount&FirstName=GRID&LastName=SERVICES&Password=harness-password",
+    )
+    .await;
+    let by_id = call(&app, &format!("METHOD=getaccount&PrincipalID={principal}")).await;
+    let by_alias = call_at(
+        &alias_app,
+        "/useralias",
+        &format!("METHOD=getuserforalias&AliasID={alias_id}"),
+    )
+    .await;
+    drop(capture);
+    // Cloned out so the guard does not outlive this line, as the inventory
+    // service's capture test does.
+    let logged: Vec<ErrorLine> = lines.lock().unwrap().clone();
+    assert_eq!(
+        logged.len(),
+        3,
+        "one line per conversion, and none duplicated by the layer below: {logged:?}"
+    );
+    for answer in [&by_name, &by_id, &by_alias] {
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        assert_eq!(answer.body, FAILURE, "the wire answer is unchanged");
+    }
+    let account: Vec<&ErrorLine> = logged
+        .iter()
+        .filter(|line| line.service == "account")
+        .collect();
+    assert_eq!(account.len(), 2, "the two account lookups: {logged:?}");
+    for line in &account {
+        assert_eq!(line.message, "store request failed");
+        assert_eq!(
+            line.method, "getaccount",
+            "the operation the handler matched"
+        );
+        assert!(
+            !line.error.is_empty(),
+            "the driver's own error is on the line"
+        );
+        assert!(
+            !line.error.contains("harness-password"),
+            "no request field reaches the line: {line:?}"
+        );
+        assert!(
+            !line.error.contains("GRID") && !line.error.contains("SERVICES"),
+            "no text the request carried reaches the line: {line:?}"
+        );
+    }
+    let unnamed: Vec<&&ErrorLine> = account
+        .iter()
+        .filter(|line| line.principal.is_empty())
+        .collect();
+    assert_eq!(
+        unnamed.len(),
+        1,
+        "the lookup by name had named no principal: {logged:?}"
+    );
+    let keyed: Vec<&&ErrorLine> = account
+        .iter()
+        .filter(|line| line.principal == principal)
+        .collect();
+    assert_eq!(
+        keyed.len(),
+        1,
+        "the lookup keyed on an id logged that id: {logged:?}"
+    );
+    // An AliasID is a key of its own and not a person's, so its line names no
+    // principal, and the key the request carried is not on the line either.
+    let alias: Vec<&ErrorLine> = logged
+        .iter()
+        .filter(|line| line.service == "alias")
+        .collect();
+    assert_eq!(alias.len(), 1, "the alias lookup left one line: {logged:?}");
+    let alias_line = alias[0];
+    assert_eq!(alias_line.message, "store request failed");
+    assert_eq!(
+        alias_line.method, "getuserforalias",
+        "the operation the handler matched"
+    );
+    assert!(
+        alias_line.principal.is_empty(),
+        "an alias id is not a principal, so the line names none: {alias_line:?}"
+    );
+    assert!(
+        !alias_line.error.is_empty(),
+        "the driver's own error is on the line"
+    );
+    assert!(
+        !alias_line.error.contains(alias_id),
+        "the key the request named does not reach the line: {alias_line:?}"
+    );
+    // Nothing left to close: neither pool above holds a connection, so both
+    // temp-dir guards can remove their folders as the other tests' handles do.
 }
 
 struct Answer {

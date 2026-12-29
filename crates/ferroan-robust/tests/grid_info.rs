@@ -32,7 +32,7 @@ use std::path::PathBuf;
 
 use axum::serve;
 use ferroan_config::Config;
-use ferroan_robust::status::{grid_info_root_table, mount_root_and_status};
+use ferroan_robust::status::{StatusRoutes, grid_info_root_table, mount_root_and_status};
 use ferroan_services::root::RootDispatch;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -147,12 +147,17 @@ async fn exchange(
 /// the production assembly's grid-info half — `ferroan-robust`'s `main` folds
 /// the login and profiles arms into the same dispatch before it calls
 /// [`mount_root_and_status`] — so the recording replays through the path the
-/// process serves and not through a copy of it.
+/// process serves and not through a copy of it. The routes this listener
+/// serves are the fixture's own: grid info yes, helo no.
 fn router_for(config: &Config) -> axum::Router {
     mount_root_and_status(
         axum::Router::new(),
         config,
         RootDispatch::new().with_xml_rpc(grid_info_root_table(config)),
+        StatusRoutes {
+            grid_info: true,
+            helo: false,
+        },
     )
 }
 

@@ -353,3 +353,81 @@ body from `trust.json` and compares the whole reply the pin answers, checking
 the reply also carries the row's message; every array in `members.json` and
 `scalars.json` is read by a test, and one that is not would be a column nobody
 checks.
+
+`global-pos.json` is not a service reply but a grammar, and the same shape as
+the rest: recorded by `ProfilesOracle.dll global-pos` at
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a`, because `Vector3d` is a NuGet
+assembly with no source in the pin. It holds three arrays — `culture` (nine
+fields of `Utils.EnUsCulture`, the culture the scan forces before it parses
+anything), `doubles` (fifty-one components and what
+`double.TryParse(text, NumberStyles.Float, EnUsCulture)` makes of each) and
+`rows` (eighty texts and what `Vector3d.TryParse` makes of each, with the three
+components by IEEE-754 bits so `NaN`, both infinities and `-0.0` survive the
+record). It is read by the six tests in
+`crates/ferroan-region/src/global_pos.rs` through `include_str!`, which match all
+eighty rows and all fifty-one grammars by bits against
+`ferroan_region::global_pos::parse_global_pos`. Two of the eighty rows carry an
+astral character and record both its UTF-16 unit count and its rune count,
+because the pin's scan and its five length guards are arithmetic on units and the
+fixture is what shows the difference is not observable here.
+
+`reads.json` is `ProfilesOracle.dll reads` at the same revision: the four reads
+Q860's row turned on, in eight top-level keys — five arrays and `pin`, `culture`
+and `runtime` beside them, the last two saying which compare produced two of the
+five. `applied` is what `OSD.DeserializeMembers(ref parameters,
+resultmap)` leaves on a request object a reply does not answer, over five
+shapes — the first the one `PickInfoRequest` builds, so the recorded
+missing-pick reply's `GlobalPos` alone leaves the two
+identifiers the request carried. `ids` is what `AsUUID` answers for a row id
+that is not a UUID text, over nine rows, with the pin's own unguarded indexer
+beside the row that has no id member at all. `order` is the permutation
+`LLClientView.cs` 4387's sort produces over six name sets, before and after the
+cut at 4389, the fifth being the second review's boundary case of twenty-one
+picks named `01`–`19`, `Alpine` and `azalea` and the sixth the third review's
+with `Éclair` and `Elm` in the two places that cut lands between. `pairs` is the
+same comparator over 586 whole names — the faces the three reviews of the item
+named, beside a systematic cross product of the 23 atoms a pick name is built
+from — with the ordinal and the ignore-case answers beside the runtime's. `uri` is
+`new OSHTTPURI(ProfileServiceURL, true)` over the eight texts `Initialise`
+accepts and refuses, recording the four members written back into
+`ProfileServerUri`.
+
+`crates/ferroan-client/src/pick_order.rs` reads `order` and `pairs`
+through `include_str!`, and `the_picks_leave_in_the_pins_order` in
+`crates/ferroan-client/src/circuit_profiles.rs` reads `order` through it beside
+the real reply path, so the order cannot drift from the recording and the
+permutation is checked through the packet and not only through the comparator.
+The other three arrays are read by no test through `include_str!`: they are the
+measurement `ProfilesClient::request_members`'s merge, `profile_bridge::row_uuid`
+and the connector's canonical host were written against, and each of the three
+has its own test that writes the answer out as a literal and cites the array
+beside it.
+
+`redirects.json` is `ProfilesOracle.dll redirects` at the same revision, and it
+is the one fixture here that measures a policy rather than a format. It holds
+`pin`, `runtime`, a `handler` object — the settings the probe read off the
+`SharedSocketsHttpHandler` `WebUtil.SetupHTTPClients` built, with the source,
+builder and consumer named beside them — `hops`, five rows of a source answering
+a 3xx and a destination counting what reached it, and `chains`, two endless
+ones. The measurement it exists for is the first hop: a secure source answering
+a 307 whose `Location` is cleartext leaves the cleartext destination with
+`received_by_destination: 0` and `destination_failures: 0`, so refused and not
+unreachable, and hands the caller the 307 back; the four other hops are followed,
+the 307 with the POST and its 56 bytes and the 302 as a GET with nothing; and
+both chains reach eleven requests to the source.
+
+Two tests in `crates/ferroan-region/src/profiles.rs` read it through
+`include_str!`. `the_recorded_downgrades_are_refused_and_the_recorded_upgrades_are_followed`
+requires the handler's two settings, the rule's answer to be the recording's
+`followed` inverted on all five pairs, the refused destination to have received
+nothing with no failure to explain it, and every followed one to have received
+the verb and body its status turns.
+`the_recorded_endless_chains_stop_at_the_ceiling_the_pin_stops_at` requires both
+chains at eleven requests with the caller handed the 307. Two mutations and
+what each reddens: `leaves_tls` to `false` leaves both redirect integration tests
+green and reddens only the recorded-downgrade test, which asks the predicate
+directly; the composed policy at `profile_client` to
+`Policy::limited(PROFILE_REDIRECTS)` reddens neither of those three and only
+`a_secure_redirect_down_to_cleartext_reaches_nothing`, which stands up a secure
+source under a certificate generated at run time with `rcgen` and never
+committed, and requires the cleartext destination to have received nothing.

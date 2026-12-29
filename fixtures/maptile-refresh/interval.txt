@@ -1,0 +1,11 @@
+runtime 10.0.15
+minutes=35791 product=2147460000
+  set ok, Interval reads back 2147460000, Enabled True
+minutes=35792 product=-2147447296
+  threw System.ArgumentException: '-2147447296' is not a valid value for 'Interval'. 'Interval' must be greater than 0.
+minutes=35793 product=-2147387296
+  threw System.ArgumentException: '-2147387296' is not a valid value for 'Interval'. 'Interval' must be greater than 0.
+minutes=100000 product=1705032704
+  set ok, Interval reads back 1705032704, Enabled True
+minutes=2147483647 product=-60000
+  threw System.ArgumentException: '-60000' is not a valid value for 'Interval'. 'Interval' must be greater than 0.

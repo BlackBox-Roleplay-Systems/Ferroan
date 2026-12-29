@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{NaiveDateTime, Timelike, Utc};
@@ -22,19 +23,23 @@ use ferroan_db::{Backend, Pool};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::backend::GroupsStoreBackend;
+use super::cleanup::Cleanup;
 use super::model::{
     BATCH_SIZE, BanData, GroupData, InvitationData, MembershipData, NoticeData, PrincipalData,
     RoleData, RoleMembershipData, TABLES, escape_like, omv_uuid, omv_uuid_ctor, search_pattern,
 };
 use super::postgres::PgGroupsStore;
+use super::service::GroupsService;
 use super::store::{GroupsStore, MAX_STORE_ROW_BYTES, MAX_STORE_ROWS, StoreError};
+use crate::griduser::GridUserStore;
 
 // The id spaces are disjoint: base groups `0000000000NN`, odd spellings
 // `...20NN` and the `aaaa`/`3333` families, bulk groups `000000001NNN` up,
 // invites `...30NN`, notices `...50NN`, oracle-written groups `...40NN`,
 // bulk roles `...70NN`, oracle role `...60NN`, the integer-rendering
-// probes `...80NN`, the PostgreSQL probes `...90NN` and the bound probes
-// `a577NNNNNNNN` below.
+// probes `...80NN`, the PostgreSQL probes `...90NN`, the bound probes
+// `a577NNNNNNNN` below and the retention probes `...c82NN`.
 const G1: &str = "00000000-0000-4000-8000-000000000001";
 const G2: &str = "00000000-0000-4000-8000-000000000002";
 const G3: &str = "00000000-0000-4000-8000-000000000003";
@@ -2781,6 +2786,286 @@ async fn cross_delete_old(oracle: &str, ado: &str, store: &GroupsStore) {
     assert!(!got["notice"].is_null());
 }
 
+// ---------------------------------------------------------- retention pass
+
+/// The invitation and the notice the pass must take, and the one of each it
+/// must leave. Every test below runs against its own wiped copy of the fixture,
+/// so the retention id space is the file's alone.
+const TAKE_INVITE: &str = "00000000-0000-4000-8000-00000000c821";
+const KEEP_INVITE: &str = "00000000-0000-4000-8000-00000000c822";
+const TAKE_NOTICE: &str = "00000000-0000-4000-8000-00000000c823";
+const KEEP_NOTICE: &str = "00000000-0000-4000-8000-00000000c824";
+/// The aged invitation the stop test seeds after the pass has run once.
+const LATE_INVITE: &str = "00000000-0000-4000-8000-00000000c825";
+
+/// How long a test waits for a pass, and how often it looks. Both are deadlines
+/// and not sleeps: the pass runs on the interval its test names, so a loaded
+/// host that schedules the task late still passes, and a pass that never runs
+/// fails after the deadline instead of hanging the test.
+const PASS_DEADLINE: Duration = Duration::from_secs(10);
+const PASS_LOOK: Duration = Duration::from_millis(10);
+
+/// A temporary folder holding a copy of the groups fixture.
+fn retention_database() -> (ferroan_testkit::TempDir, PathBuf) {
+    let dir = ferroan_testkit::TempDir::new("ferroan-groups");
+    let groups_db = dir.path().join("os_groups_Store.db");
+    copy_fixture("os_groups_Store.db", &groups_db);
+    (dir, groups_db)
+}
+
+fn copy_fixture(name: &str, to: &Path) {
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite");
+    std::fs::copy(fixtures.join(name), to).expect("copy fixture");
+}
+
+/// The fixture's copy wiped and given the four retention rows, as the
+/// `GroupsStoreBackend` the service runs on.
+async fn retention_store() -> (ferroan_testkit::TempDir, GroupsStoreBackend) {
+    let (dir, groups_db) = retention_database();
+    let store = open_sqlite_at(&groups_db).await;
+    store.wipe().await.expect("wipe");
+    seed_retention_rows(&store).await;
+    (dir, GroupsStoreBackend::Sqlite(store))
+}
+
+/// A [`GroupsService`] over [`retention_store`]'s database with its retention
+/// pass started on `interval`. The grid-user pool is a copy of its own fixture
+/// and nothing reads it: the pass runs two statements over the groups store,
+/// and `GroupsService::new` takes a grid-user store because the connector loads
+/// the `IGridUserData` plugin as a second instance of the same database
+/// (`GroupsServiceBase.cs` 84-90).
+async fn retention_service(interval: Duration) -> (ferroan_testkit::TempDir, GroupsService) {
+    let (dir, groups_db) = retention_database();
+    let store = open_sqlite_at(&groups_db).await;
+    store.wipe().await.expect("wipe");
+    seed_retention_rows(&store).await;
+    let user_db = dir.path().join("GridUserStore.db");
+    copy_fixture("GridUserStore.db", &user_db);
+    let user_pool = ferroan_db::open_sqlite_file(&user_db, &["GridUserStore"])
+        .await
+        .expect("open grid user fixture");
+    let griduser = GridUserStore::open(user_pool).expect("grid user store");
+    let service = GroupsService::new(GroupsStoreBackend::Sqlite(store), griduser)
+        .start_cleanup_after(interval);
+    (dir, service)
+}
+
+/// An invitation from 2019 and a notice 20 days back, past the 14 days the
+/// stores keep, and one of each inside them: the invitation with no stamp,
+/// which the store gives the current time, and the notice a week back. A pass
+/// that ran only one statement would leave the other's aged row, and a pass
+/// that took every row would fail the young pair.
+///
+/// The week is not a day. A notice a day back sits on the bound a wrong
+/// `OLD_ROWS_SECONDS` would ask for, and the seed and the first pass usually
+/// land in the same second, so a strict `<` spares it and a bound of a day
+/// reads as the bound of 14 days. A week is six days inside the real bound and
+/// six days outside a day's, which neither the clock's resolution nor a loaded
+/// host moves across.
+async fn seed_retention_rows(store: &GroupsStore) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after 1970")
+        .as_secs() as i64;
+    assert!(
+        store
+            .store_invitation(&invitation_data(
+                uuid(TAKE_INVITE),
+                uuid(G1),
+                uuid(R1),
+                OLD_AGENT,
+                Some("2019-01-01 00:00:00")
+            ))
+            .await
+            .expect("take invite")
+    );
+    assert!(
+        store
+            .store_invitation(&invitation_data(
+                uuid(KEEP_INVITE),
+                uuid(G1),
+                uuid(R1),
+                "keep@grid.test",
+                None
+            ))
+            .await
+            .expect("keep invite")
+    );
+    assert!(
+        store
+            .store_notice(&notice_data(
+                uuid(G1),
+                uuid(TAKE_NOTICE),
+                "aged",
+                &(now - 20 * 86400).to_string()
+            ))
+            .await
+            .expect("take notice")
+    );
+    assert!(
+        store
+            .store_notice(&notice_data(
+                uuid(G1),
+                uuid(KEEP_NOTICE),
+                "young",
+                &(now - 7 * 86400).to_string()
+            ))
+            .await
+            .expect("keep notice")
+    );
+}
+
+/// Whether the pass has taken both aged rows, waited for up to
+/// [`PASS_DEADLINE`].
+async fn aged_rows_gone(store: &GroupsStoreBackend) -> bool {
+    tokio::time::timeout(PASS_DEADLINE, async {
+        loop {
+            let invite = store
+                .retrieve_invitation(uuid(TAKE_INVITE))
+                .await
+                .expect("read invite");
+            let notice = store
+                .retrieve_notice(uuid(TAKE_NOTICE))
+                .await
+                .expect("read notice");
+            if invite.is_none() && notice.is_none() {
+                return true;
+            }
+            tokio::time::sleep(PASS_LOOK).await;
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// The pass the pin's timer runs: both of the stores' statements, once an
+/// interval, taking what is older than the 14 days and leaving what is inside
+/// them (`GroupsService.cs` 150-165). Until Q824 neither statement had a caller
+/// outside a test in Ferroan; `docs/found/Q33e.md` scoped the timer out when it
+/// ported the rest of that constructor.
+#[tokio::test]
+async fn the_retention_pass_takes_the_aged_rows_and_leaves_the_young() {
+    let (_dir, store) = retention_store().await;
+    let store = Arc::new(store);
+    let pass = Cleanup::start(Arc::clone(&store), Duration::from_millis(10));
+    assert!(
+        aged_rows_gone(&store).await,
+        "the pass did not take both aged rows within {PASS_DEADLINE:?}"
+    );
+    assert!(
+        store
+            .retrieve_invitation(uuid(KEEP_INVITE))
+            .await
+            .expect("read")
+            .is_some(),
+        "an invitation inside the 14 days stays"
+    );
+    assert!(
+        store
+            .retrieve_notice(uuid(KEEP_NOTICE))
+            .await
+            .expect("read")
+            .is_some(),
+        "a notice inside the 14 days stays"
+    );
+    pass.stop().await;
+}
+
+/// The pin's timer raises its first `Elapsed` one interval after `Start`, so a
+/// pass is a day away and not now. A task that ran one at startup would take
+/// rows on every restart of a grid that restarts more often than a day.
+#[tokio::test]
+async fn the_retention_pass_waits_out_its_interval_before_the_first_run() {
+    let (_dir, store) = retention_store().await;
+    let store = Arc::new(store);
+    let pass = Cleanup::start(Arc::clone(&store), Duration::from_secs(3600));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        store
+            .retrieve_invitation(uuid(TAKE_INVITE))
+            .await
+            .expect("read")
+            .is_some(),
+        "the aged invitation stays before the first pass"
+    );
+    assert!(
+        store
+            .retrieve_notice(uuid(TAKE_NOTICE))
+            .await
+            .expect("read")
+            .is_some(),
+        "the aged notice stays before the first pass"
+    );
+    pass.stop().await;
+}
+
+/// The stop is Ferroan's, and the pin never stops its timer. The signal ends
+/// the task, a second stop has nothing left to wait for — which is what makes a
+/// second `close` harmless the way a second pool close is — and an aged row
+/// seeded afterwards stays, because the interval is not long enough to hide a
+/// pass that is still running.
+#[tokio::test]
+async fn stopping_the_retention_pass_leaves_it_running_no_more() {
+    let (_dir, store) = retention_store().await;
+    let store = Arc::new(store);
+    let pass = Cleanup::start(Arc::clone(&store), Duration::from_millis(10));
+    assert!(
+        aged_rows_gone(&store).await,
+        "the pass did not take both aged rows within {PASS_DEADLINE:?}"
+    );
+    pass.stop().await;
+    pass.stop().await;
+
+    store
+        .store_invitation(&invitation_data(
+            uuid(LATE_INVITE),
+            uuid(G1),
+            uuid(R1),
+            OLD_AGENT,
+            Some("2019-01-01 00:00:00"),
+        ))
+        .await
+        .expect("late invite");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        store
+            .retrieve_invitation(uuid(LATE_INVITE))
+            .await
+            .expect("read")
+            .is_some(),
+        "the late invitation stays after the stop"
+    );
+}
+
+/// The service's half of the wiring: `groups/open.rs` starts the pass on the
+/// service it builds, the pass runs over that service's own store, and `close`
+/// stops it and returns rather than waiting on a task that holds the pool the
+/// close is about to take.
+///
+/// The rows are the pass's own witness and the handle is `close`'s: the pool is
+/// closed by the time a leaked pass could act on it again, so the second
+/// assertion is what tells a `close` that stopped the pass from one that did
+/// not.
+#[tokio::test]
+async fn a_service_starts_its_retention_pass_and_closes_it() {
+    let (_dir, service) = retention_service(Duration::from_millis(10)).await;
+    assert!(
+        !service.retention_pass_stopped(),
+        "the service's pass reads as running before it has run"
+    );
+    assert!(
+        aged_rows_gone(service.store()).await,
+        "the service's pass did not take both aged rows within {PASS_DEADLINE:?}"
+    );
+    tokio::time::timeout(Duration::from_secs(10), service.close())
+        .await
+        .expect("close returned");
+    assert!(
+        service.retention_pass_stopped(),
+        "close stopped the retention pass"
+    );
+}
+
 /// Phase 7: a `Data` key outside the schema is refused on both sides, and
 /// the refused row is untouched.
 async fn cross_refusal(oracle: &str, ado: &str, store: &GroupsStore, base: &Base, path: &Path) {
@@ -5100,53 +5385,60 @@ async fn pg_refusals(oracle: &str, ado: &str, store: &PgGroupsStore, base: &PgBa
     }
 
     // The delete-old statements: PostgreSQL 16 removed `abstime`, the
-    // plugin's framework swallows the statement's failure and answers
-    // success having removed nothing, and the port reproduces the split —
-    // a statement error is swallowed, a connection error propagates.
-    // Whatever the engine does, both sides do the same.
+    // plugin's statement casts to it, the framework swallows the failure
+    // and answers success having removed nothing (TB266), and the port
+    // issues a statement that works instead. The two sides therefore
+    // disagree here, and are asserted to disagree: the plugin leaves the
+    // 2019 invite and the 20-day notice, the store removes both, and the
+    // framework's split around a failing statement is kept rather than
+    // removed along with the cast (D-Q824).
     let done = csharp_pg(oracle, ado, "delete-old-invites", json!({}));
     assert_eq!(
         done["done"], true,
         "the plugin's failure still answers done"
     );
-    let csharp_left_old = store
-        .retrieve_invitation(uuid(INV_OLD))
-        .await
-        .expect("old invite read")
-        .is_some();
+    assert!(
+        store
+            .retrieve_invitation(uuid(INV_OLD))
+            .await
+            .expect("old invite read")
+            .is_some(),
+        "the plugin's delete-old leaves the 2019 invite"
+    );
     store
         .delete_old_invites()
         .await
         .expect("rust delete old invites");
-    let rust_left_old = store
-        .retrieve_invitation(uuid(INV_OLD))
-        .await
-        .expect("old invite read")
-        .is_some();
-    assert_eq!(
-        csharp_left_old, rust_left_old,
-        "the two delete-old runs disagree on the 2019 invite"
+    assert!(
+        store
+            .retrieve_invitation(uuid(INV_OLD))
+            .await
+            .expect("old invite read")
+            .is_none(),
+        "the store's delete-old removes the 2019 invite"
     );
 
     let done = csharp_pg(oracle, ado, "delete-old-notices", json!({}));
     assert_eq!(done["done"], true);
-    let csharp_left = store
-        .retrieve_notice(uuid(NOT2))
-        .await
-        .expect("old notice read")
-        .is_some();
+    assert!(
+        store
+            .retrieve_notice(uuid(NOT2))
+            .await
+            .expect("old notice read")
+            .is_some(),
+        "the plugin's delete-old leaves the 20-day notice"
+    );
     store
         .delete_old_notices()
         .await
         .expect("rust delete old notices");
-    let rust_left = store
-        .retrieve_notice(uuid(NOT2))
-        .await
-        .expect("old notice read")
-        .is_some();
-    assert_eq!(
-        csharp_left, rust_left,
-        "the two delete-old runs disagree on the 20-day notice"
+    assert!(
+        store
+            .retrieve_notice(uuid(NOT2))
+            .await
+            .expect("old notice read")
+            .is_none(),
+        "the store's delete-old removes the 20-day notice"
     );
     // The recent notice survives either way.
     assert!(

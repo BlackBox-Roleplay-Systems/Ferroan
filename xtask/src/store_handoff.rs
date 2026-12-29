@@ -360,7 +360,10 @@ pub(super) fn run(
     let parents = roots(&db, count)?;
     let login = format!("http://{}:{robust_public}/", super::ROBUST_BIND);
     let private = format!("http://{}:{}", super::ADVERTISED, spec.private_proxy);
-    let is_basic = spec.physics.is_basic();
+    // The selection is read once here, before the Ferroan leg below forces
+    // `Physics::Shipped` into the spec, so both observations carry the
+    // operator's `--physics` and not the leg's own.
+    let physics = spec.physics;
     let observe = |proc: &Proc, ferroan| {
         // Q808: this task discards the bot report, so each observation gets
         // a fresh ledger. A recovery the observation's settles record — the
@@ -369,13 +372,20 @@ pub(super) fn run(
         // leaving the services settled for the next observation.
         super::run_bot(
             scenario,
-            is_basic,
             &login,
             estate,
             chat,
             &proc.log,
             true,
-            (&private, &private, root, ferroan),
+            // One login per process here, so the leg is always the first.
+            (
+                &private,
+                &private,
+                root,
+                ferroan,
+                super::login_probe::LoginLeg::First,
+                physics,
+            ),
             std::sync::Arc::new(ferroan_bot::session_ledger::SessionLedger::new()),
             None,
             None,

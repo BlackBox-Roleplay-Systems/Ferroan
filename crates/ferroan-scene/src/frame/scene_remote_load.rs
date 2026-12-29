@@ -101,9 +101,10 @@ impl Scene {
     /// never lands, the start finds no item to rez, `SceneObjectPart-
     /// Inventory.cs` 504). The running-off path copies the item with
     /// `ScriptRunning` false; the pin rez's it loaded-held
-    /// (`PhloxExecutionScheduler.cs` 396-406) and Ferroan holds no loaded
-    /// script, so no start is posted — the divergence docs/found/Q452.md
-    /// records.
+    /// (`PhloxExecutionScheduler.cs` 395-405) and Ferroan posts no start
+    /// here, so no session is held — the divergence docs/found/Q452.md
+    /// records, and the one Q878 left when it gave the frame's own
+    /// region-start path the pin's hold.
     pub(super) fn scene_remote_load_script_pin(&mut self, call: &SceneCall) -> SceneAnswer {
         // The generated arm admitted the block's counts against the marker's
         // `ksiii`, so a missing slot is the internal mismatch the tests hold
@@ -197,12 +198,14 @@ impl Scene {
         let asset_id = item.asset_id;
         let flags = item.flags;
         match self.objects.add_task_item(dest_local, item) {
-            crate::stored_scene::TaskItemAdd::Cap => {
+            crate::stored_scene::TaskItemAdd::Cap(removed) => {
                 // 11: Ferroan's own — the part's task inventory is at its
                 // cap. The exclusive removal, if the part held a same-name
                 // item, already ran and stands committed as the pin's removal
                 // commits before the add's abort (1053 before 1058); the
-                // copy is what landed nothing.
+                // copy is what landed nothing. The record ends with the item
+                // the abort left behind, as it does on the other two answers.
+                self.retire_exclusive_removal(removed);
                 return SceneAnswer::Value(SceneValue::Int(11));
             }
             // The pin's silent no-add (1075-1076, 1098-1099): the item never
@@ -210,17 +213,25 @@ impl Scene {
             // it — the start the pin's `CreateScriptInstance` would post
             // finds no item to rez (504), and the call still reports the
             // pin's success.
-            crate::stored_scene::TaskItemAdd::Silent => {
+            crate::stored_scene::TaskItemAdd::Silent(removed) => {
+                self.retire_exclusive_removal(removed);
                 return SceneAnswer::Value(SceneValue::Int(0));
             }
-            crate::stored_scene::TaskItemAdd::Added => {}
+            crate::stored_scene::TaskItemAdd::Added(removed) => {
+                self.retire_exclusive_removal(removed);
+            }
         }
         if running == 0 {
             // The copy landed with `ScriptRunning` false. The pin rez's it
             // loaded-held — the instance kept without its `state_entry`
             // until the flag or a reset (`PhloxExecutionScheduler.cs`
-            // 396-406) — and Ferroan holds no loaded script: no start is
-            // posted, the divergence docs/found/Q452.md records.
+            // 395-405, the flag read at 397) — and Ferroan posts no start
+            // here, so the item lands with no session and no held-fresh
+            // membership at all. That is the divergence
+            // docs/found/Q452.md records, and Q878 left it: the row carried
+            // the hold into the frame's own region-start path, which reads
+            // the flag off the stored item, and this path builds no session
+            // for the flag to hold.
             return SceneAnswer::Value(SceneValue::Int(0));
         }
         // The start: one job on the region's remote-load worker, keyed by the
@@ -265,6 +276,29 @@ impl Scene {
                 );
                 SceneAnswer::Value(SceneValue::Int(0))
             }
+        }
+    }
+
+    /// The exclusive removal's end at this door (Q799's review FIX, the second
+    /// round): the id [`crate::stored_scene::TaskItemAdd`] reports as the item
+    /// the store took out of the addressed part before its add, ended here
+    /// because the pin ends that item's instance the same way —
+    /// `AddInventoryItemExclusive`'s own `RemoveInventoryItem` (1053) is the
+    /// method at `SceneObjectPartInventory.cs` 1472-1514, which drops the
+    /// instance the `Control` words live on (1482) and raises
+    /// `TriggerRemoveScript` for an LSL row (1497) — while the part stays in
+    /// the region, so no group door will ever enumerate the item again.
+    /// `None` is the store's answer for a part holding no item of the name and
+    /// for the four refusals it answers ahead of the removal; neither leaves a
+    /// record to end. Ferroan stops no script session here, as it stops none at
+    /// the other item doors; the pin's end is `TriggerRemoveScript`, raised
+    /// twice over this removal — at 1051 through `RemoveScriptInstance` and at
+    /// 1497 inside `RemoveInventoryItem` — and answered by the engine's dispose
+    /// (`XMREngine.cs` 1550-1602). The replaced item leaving its inventory while
+    /// its script runs on is the divergence docs/found/Q452.md records.
+    fn retire_exclusive_removal(&mut self, removed: Option<Uuid>) {
+        if let Some(removed) = removed {
+            self.retire_control_records(std::slice::from_ref(&removed));
         }
     }
 

@@ -30,17 +30,43 @@
 //      body 151–244 with the avatar-id collision refusal 171–176,
 //      `SetNPCAppearance` 121–149, `DeleteNPC` 417–449, `IsNPC` 108–119,
 //      `GetNPC` 406–415, `GetOwner` 394–404, `Say`'s two overloads
-//      294–312, `Shout` 314–327 and `Whisper` 348–362)
+//      294–312, `Shout` 314–327, `Whisper` 348–362, `Sit` 329–340, `Stand`
+//      364–375 and `Touch` 383–392)
 //   Source/OpenSim.Region.OptionalModules/World/NPC/NPCAvatar.cs
 //     (the two constructors 74–99, `AgentId` 571–575, `Name` 597–600,
 //      `Born`/`ActiveGroupId`/`CircuitCode`/`OwnerID`/`SenseAsAgent`, the
-//      five chat methods 138–161, `Position` 242–246,
-//      `SendOnChatFromClient` 255–278 and the `OnChatFromClient` event 294)
+//      five chat methods 138–161, `Touch` 168–194 with `hasTouchEvents`
+//      196–199, `InstantMessage` 202–207, `Position` 242–246,
+//      `SendOnChatFromClient` 255–278, the `OnChatFromClient` event 294 and
+//      the three grab events 336–338)
 //   Source/OpenSim.Region.Framework/Scenes/AgentCircuitData.cs and
 //     Source/OpenSim.Framework/AgentCircuitManager.cs (`AddNewCircuit` 85–96,
 //      `GetAgentCircuitData` 142–157, `RemoveCircuit` 111–140)
-//   Source/OpenSim.Region.Framework/Scenes/Scene.cs (`AddNewAgent` 3382,
-//      `CloseAgent` 5286–5355, `RemoveClient` 4009–4129)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.cs (`AddNewAgent` 3382 with
+//      its `SubscribeToClientEvents` call 3434, `CloseAgent` 5286–5355,
+//      `RemoveClient` 4009–4129, `SubscribeToClientEvents` 3600–3603 and
+//      `SubscribeToClientPrimEvents` 3618 with the three grab subscriptions
+//      3650–3652)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.PacketHandlers.cs
+//     (`ProcessObjectGrab` 315–353, `ProcessObjectGrabUpdate` 355–398 and
+//      `ProcessObjectDeGrab` 400–429, the three handlers an NPC's grab events
+//      reach)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs and
+//     SceneObjectGroup.cs (`SceneObjectPart.ScriptEvents` 1384–1387 and its
+//      `aggregateScriptEvents` 5451–5465, the `scriptEvents` flags
+//      `SceneObjectGroup.cs` 101–159 whose `anytouch` (155) the touch test
+//      masks with)
+//   Source/OpenSim.Framework/GridInstantMessage.cs (the twelve-argument
+//     constructor 74–103, which fills the estate and region from a non-null
+//     scene, maps `offline` to a byte and stamps the time)
+//   Source/OpenSim.Framework/SurfaceTouchEventArgs.cs (32–40, the six fields
+//     the avatar's touch builds)
+//   Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/
+//     InstantMessageModule.cs (`OnClientConnect` 110–113, which subscribes the
+//     avatar's `OnInstantMessage`, and `OnInstantMessage` 141–190, the handler
+//     the message reaches: the null transfer-module guard 143–144, the dialog
+//     switch 146–156 that admits `MessageFromAgent`, `offline = 0` at 158–159
+//     and the transfer call 165–189)
 //   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
 //     (`CompleteMovement` 2325, the NPC attachment rez 2531–2546,
 //      `LocalId = m_scene.AllocateLocalId()` 1204, `Grouptitle` 704–709)
@@ -51,13 +77,21 @@
 //     (`RezAttachments` 60, `DeleteAttachmentsFromScene`)
 //   Source/OpenSim.Framework/PresenceType.cs (`PresenceType` 32–36)
 //   Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs
-//     (`Initialise` 184–197, the same `[NPC]` test the bot module takes)
+//     (`Initialise` 184–197, the same `[NPC]` test the bot module takes,
+//      `GetBotWithPermission` 276–282, `GetBotScene` 285–288, `GetBotName`
+//      582–588 and the five doors of Q636: `BotChat` 1411–1447,
+//      `SendInstantMessageForBot` 1449–1467, `SitBotOnObject` 1470–1477,
+//      `StandBotUp` 1479–1486 and `BotTouchObject` 1488–1493)
 //   Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini
 //     (the shipped `[NPC]` section 2829–2850, every key commented)
 //   KanikaBreed/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The bot module's session is P5.45 and the NPC's permissions are P5.44;
 // neither is ported here. The move, sit and stand are (P5.42, Q629) and the
-// say, shout, whisper and broadcast chat is (P5.43, Q630). The presence's
+// say, shout, whisper and broadcast chat is (P5.43, Q630). The bot's own five
+// doors are (P5.47, Q636): their bodies are
+// `frame/scene_bot_actions.rs`, and this file holds what they read — the
+// avatar's instant-message and touch contracts, the chat gate's verdicts and
+// the touchability test. The presence's
 // absence from the grid presence and grid-user reports is structural in
 // Ferroan: a seated NPC gets no viewer circuit, so neither detector's
 // `OnMakeRootAgent` path is reached (`PresenceDetector.cs` 64–87 and
@@ -131,6 +165,25 @@
 //! above all of it, so the bound never shortens a line it admits. A line past
 //! it is one the pin would have cut and delivered, and refusing it is the
 //! divergence [`NpcChatRaised::PastBound`] records.
+//!
+//! The bot's five doors are Q636's (P5.47), and they sit above these bodies
+//! rather than beside them: `BotManager` gates each one with
+//! `GetBotWithPermission` (276–282) and then calls the module method Q629 and
+//! Q630 already ported, so the chat line, the seat and the stand are one path
+//! and not two. What Q636 adds is the gate, the instant message and the touch.
+//! [`BotChatVerdict`] is `BotChat`'s own switch over `ChatTypeEnum`, whose
+//! three cases reach the module and whose absence of a `default` leaves
+//! `Broadcast` and every other type doing nothing here; [`NpcTouchVerdict`] and
+//! [`NpcTouch`] are `NPCAvatar.Touch`'s (168–194), which at the pin raises three
+//! grab events the scene subscribed at `Scene.cs` 3650–3652 and which Ferroan
+//! raises as a value the caller delivers, the shape the chat line takes; and
+//! [`NpcInstantMessageVerdict`] is `NPCAvatar.InstantMessage`'s (202–207), which
+//! builds a `GridInstantMessage` from the bot's name and position and raises it
+//! to `InstantMessageModule.OnInstantMessage` (141–190) and so to the region's
+//! transfer module — the door the frame installs. No bound is new: the chat text
+//! is Q630's `region.npc-chat-bytes` under the same route, and the message text
+//! is `script.instant-message-bytes`'s cut, which `instant_message::cap_message`
+//! already runs on character borders.
 
 use ferroan_diag::{Kind, NPC_CAP};
 use uuid::Uuid;
@@ -353,7 +406,9 @@ pub struct NpcCreate {
 /// module's own reads — `OwnerID` (`NPCAvatar.cs` 88, 96, read by `GetOwner`
 /// at 394–404 and `CheckPermissions` at 482–486), `SenseAsAgent` (89, 97),
 /// `Born` (`NPCModule.cs` 232), `CircuitCode` (198) and `ActiveGroupId`
-/// (233). The appearance and the local id ride the presence instead, as
+/// (233), and the two `INPC` profile fields Q637 adds (`NPCAvatar.cs` 101–117,
+/// read by `BotManager.GetBotProfile` at 1584–1585). The appearance and the
+/// local id ride the presence instead, as
 /// `ScenePresence.Appearance` and `ScenePresence.LocalId` do
 /// (`ScenePresence.cs` 1204 and `Scene.cs` 3436's
 /// `CreateAndAddChildScenePresence(client, aCircuit.Appearance, type)`); the
@@ -378,6 +433,34 @@ pub struct NpcRecord {
     pub circuit_code: u32,
     /// `npcAvatar.ActiveGroupId` (233).
     pub active_group_id: Uuid,
+    // ── Q637 (P5.47a): the two `INPC` profile fields ────────────────────────
+    /// `INPC.profileAbout` (`INPCModule.cs` 50–70), whose `NPCAvatar` property
+    /// (`NPCAvatar.cs` 101–111) cuts what it is given to the first 255 UTF-16
+    /// code units and starts empty (69). `BotManager.SetBotProfile` (1559) is
+    /// its only writer on this row's route and `GetBotProfile` (1584) its only
+    /// reader, over the session record's own uncapped copy; the LSL
+    /// `osNpcSetProfileAbout` (14473) writes it too and is a script binding
+    /// row's, not this one's. [`cap_profile_about`] is the cut.
+    pub profile_about: String,
+    /// `INPC.profileImage`, whose `NPCAvatar` property (`NPCAvatar.cs` 113–117)
+    /// stores what it is given and starts at the zero id (70). `SetBotProfile`
+    /// (1560) writes it when its argument has a value and `GetBotProfile`
+    /// (1585) reads it over the session record's; the LSL
+    /// `osNpcSetProfileImage` (14483) writes it too and is a script binding
+    /// row's. What the bot's own client sends is nothing:
+    /// `NPCAvatar.SendAvatarProperties` (1001–1005) is empty. That is not the
+    /// same as nothing sending it, and the recipient is not the bot. A viewer
+    /// that opens the bot's profile is answered at Pin10: the request arrives at
+    /// `LLClientView.cs` 9060–9064 with the requested avatar's id,
+    /// `UserProfileModule.RequestAvatarProperties` (1629) finds the NPC
+    /// (1647–1648) and hands its about text and image to the **requesting**
+    /// client (1650–1652) with the interests reply after it (1653–1654), and
+    /// `LLClientView.SendAvatarProperties` (3380–3397) writes those two fields at
+    /// 3387 and 3393 into a reply addressed to `m_agentId` (3385) and carrying
+    /// the bot's id as its subject (3386). Ferroan answers no such request for a
+    /// bot, and joining it to the viewer profile requests Q860 builds in
+    /// `ferroan-region` is Q885's.
+    pub profile_image: Uuid,
 }
 
 /// The attachments door the NPC paths reach through, as
@@ -667,6 +750,526 @@ pub(crate) fn send_on_chat_from_client(
     })
 }
 
+// ── Q636 (P5.47): the bot's chat gate, instant message, sit, stand and touch ─
+
+/// What `BotManager.BotChat` (`BotManager.cs` 1411–1447) answers (Q636): the
+/// door runs the gate at 1414–1417 and then switches on the chat type at
+/// 1419, and the pin's method answers void, so this is the observation of which
+/// of the three the door took.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BotChatVerdict {
+    /// 1414–1417: `GetBotWithPermission` (276–282) answered null — the session
+    /// holds no record for the bot, the NPC the module holds is gone, or
+    /// `CheckPermissions` refuses the caller — or `GetBotScene(data)` (285–288)
+    /// was null. Nothing is sent. The scene read is the pin's cross-region case
+    /// and Ferroan's frame holds no bot but its own, so the second refusal is
+    /// recorded and not reachable here; the first is
+    /// [`crate::frame`]'s `bot_door_gate`, which Q634 and Q635's doors run too.
+    Gate,
+    /// The line is past `region.npc-chat-bytes`, so the door refused it on the
+    /// caller's thread before the text was copied and the frame thread never
+    /// ran. The bound is Q630's and the route is the one
+    /// [`CHAT_ROUTE`] names, since one bound and one cut serve both doors and a
+    /// second route for it would say less than the readout does. As in Q630 the
+    /// refusal happens before the gate is read, so this carries neither the
+    /// gate's verdict nor the module's.
+    PastBound,
+    /// 1421–1429: the type is one of the switch's three cases, so the module's
+    /// `Whisper`, `Say` or `Shout` ran and the verdict is the one Q630's chat
+    /// doors answer — the module's own, and the line
+    /// `NPCAvatar.SendOnChatFromClient` raised.
+    Chat(NpcChatVerdict),
+    /// 1419–1447 with no `default`: the type is one the switch has no case for,
+    /// so the door ran and did nothing. `Broadcast` (0xFF) is one —
+    /// `NPCAvatar.Broadcast` (158–161) has no module route, and Q630's
+    /// `npc_broadcast` door is that method and not this one, which the Q630
+    /// fixture records by reflection. The two typing types (`ChatTypeEnum` 4
+    /// and 5, `ChatTypeEnum.cs` 35–36) are cases at 1430–1446 and are not
+    /// ported here: they build an `OSChatMessage` and raise
+    /// `EventManager.TriggerOnChatBroadcast`, which Ferroan has no counterpart
+    /// for, and the console commands that reach them are Q554's.
+    NoCase,
+}
+
+/// What the bot's instant-message door answers (Q636): the gate's verdict and,
+/// past it, what `NPCAvatar.InstantMessage` (`NPCAvatar.cs` 202–207) built and
+/// what the module it raised did with the message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NpcInstantMessageVerdict {
+    /// `BotManager.GetBotWithPermission` (`BotManager.cs` 276–282) answered
+    /// null: the session holds no record for the bot, the NPC the module holds
+    /// is gone — the state Q628's delete door leaves — or `CheckPermissions`
+    /// refuses the caller (`NPCModule.cs` 451–467 and 482–486, through
+    /// [`crate::bot::permits`]). Nothing is built and nothing is raised.
+    Gate,
+    /// 202–207 passes `Position`, which is `NPCAvatar.Position` (242–246):
+    /// `m_scene.Entities[m_uuid].AbsolutePosition`. Ferroan holds no entity for
+    /// an id whose presence the frame has already removed, where the pin throws
+    /// `KeyNotFoundException` and the message never leaves the avatar. Nothing
+    /// is sent, the divergence [`NpcChatRaised::NoEntity`] records for the chat
+    /// line and for the same reason.
+    NoEntity,
+    /// The avatar raised the message and `InstantMessageModule.OnInstantMessage`
+    /// (`InstantMessageModule.cs` 141–190) found no transfer module: its null
+    /// guard at 143–144 returns, and nothing is sent and no alert is raised.
+    /// This is the region's stock state — the frame installs no instant-message
+    /// door until a row mounts the transfer module — and the same case the
+    /// frame's door setter documents.
+    NoModule,
+    /// 202–207's message, built and handed to the installed door: the bot's id
+    /// and name, the target the caller named, dialog
+    /// `instant_message::DIALOG_MESSAGE_FROM_AGENT`, no group, the text cut to
+    /// `instant_message::MESSAGE_BYTES`, a zero session id, `offline` 0, the
+    /// bot's position, an empty bucket and the frame's own clock. `Sent` says
+    /// the door took it; what the module then does with it is the door's and not
+    /// this row's.
+    Sent,
+    /// The door refused the message on a bound. Ferroan's own
+    /// (`instant_message::DoorError::Bound`) and not the pin's —
+    /// `MessageTransferModule.SendInstantMessage` bounds nothing — so the
+    /// refusal is reported through the frame's established shape. Nothing the
+    /// body builds reaches one: the text is cut before the door runs and the
+    /// bucket is empty.
+    Bound,
+}
+
+/// `NPCAvatar.Touch`'s surface arguments (`NPCAvatar.cs` 178–185, Q636): the
+/// one element the pin builds and puts in a one-element list at 185, "as if the
+/// touch is from a client that does not support this". Ferroan carries the
+/// element, since the list has one.
+///
+/// Three of `SurfaceTouchEventArgs`'s six fields are not carried, because each
+/// is a constant the detect record has no field for and a constant carries
+/// nothing: `Binormal` and `Normal` are both `Vector3.Zero`, which the pin's
+/// own comment names `TOUCH_INVALID_VECTOR` (181–182), and `Position` is never
+/// assigned, so it stays at the class default.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NpcTouchSurface {
+    /// `FaceIndex = -1` (180), `TOUCH_INVALID_FACE`, which
+    /// [`ferroan_scripting::TOUCH_INVALID_FACE`] carries.
+    pub face_index: i32,
+    /// `STCoord = new Vector3(-1.0f, -1.0f, 0.0f)` (183), `TOUCH_INVALID_TEXCOORD`.
+    pub st_coord: [f32; 3],
+    /// `UVCoord = new Vector3(-1.0f, -1.0f, 0.0f)` (184), also
+    /// `TOUCH_INVALID_TEXCOORD`.
+    pub uv_coord: [f32; 3],
+}
+
+impl NpcTouchSurface {
+    /// The one element the pin's list holds (178–185).
+    pub const fn invalid() -> Self {
+        Self {
+            face_index: ferroan_scripting::TOUCH_INVALID_FACE,
+            st_coord: ferroan_scripting::TOUCH_INVALID_TEXCOORD,
+            uv_coord: ferroan_scripting::TOUCH_INVALID_TEXCOORD,
+        }
+    }
+}
+
+/// The grab `NPCAvatar.Touch` raises for one part (`NPCAvatar.cs` 186–194,
+/// Q636): the three handler calls with the arguments each carries, in the
+/// pin's order.
+///
+/// Ferroan holds no event fan-out, so raising the grab is this row's whole
+/// answer and delivering it is the caller's step — the shape
+/// [`NpcChatRaised::Line`] and `ferroan_client::deliver_npc_chat` take. At the
+/// pin the three handlers are `Scene.ProcessObjectGrab`, `ProcessObjectGrabUpdate`
+/// and `ProcessObjectDeGrab`, subscribed to the avatar at
+/// `Scene.SubscribeToClientPrimEvents` (`Scene.cs` 3650–3652) from
+/// `SubscribeToClientEvents` (3600–3603) inside `AddNewAgent` (3434), so an NPC
+/// gets them exactly as a viewer does; `Scene.PacketHandlers.cs` 315–429 is
+/// what they do, and the touch post that follows is P4.20a's (Q837), which this
+/// row adds no second path beside.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NpcTouch {
+    /// `part.LocalId` (188, 193): the first and third calls' part, and the key
+    /// `ProcessObjectGrab` and `ProcessObjectDeGrab` resolve by.
+    pub local_id: u32,
+    /// `part.UUID` (191): the second call's part, and the key
+    /// `ProcessObjectGrabUpdate` resolves by.
+    pub part: Uuid,
+    /// `offset` (186), `part.OffsetPosition * -1.0f`, which all three calls
+    /// carry.
+    pub offset: [f32; 3],
+    /// `part.ParentGroup.RootPart.GroupPosition` (191): the second call's
+    /// position, which `ProcessObjectGrabUpdate` measures its grab offset from
+    /// against the touched part's absolute position (381).
+    pub root_position: [f32; 3],
+    /// The surface arguments all three calls carry (178–185).
+    pub surface: NpcTouchSurface,
+    /// `part.PassTouches`, which `ProcessObjectGrab` reads after the touched
+    /// part's own `touch_start` test and before the root's
+    /// (`Scene.PacketHandlers.cs` 315–353), so a child that passes touches lets
+    /// the root's scripts hear the touch as well.
+    pub pass_touches: bool,
+}
+
+/// What a bot touch door answers (Q636): `NPCModule.Touch`'s own `bool`
+/// (`NPCModule.cs` 383–392) as the verdict behind it, since the avatar's
+/// `Touch` (168–194) answers `true` past 191 and `false` at every return
+/// before. [`NpcTouchVerdict::answered`] is that mapping.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NpcTouchVerdict {
+    /// The session holds no record for the id: `NPCModule.Touch` reads its
+    /// dictionary and nothing else (387), with no scene lookup — unlike the sit
+    /// (333–336) and the stand (368–371) — so the module answers `false` and
+    /// the avatar is never called. `fixtures/npc/bot-actions.txt`'s
+    /// `touch-module-unknown-agent` records it.
+    Unknown,
+    /// 170–172: `m_scene.GetSceneObjectPart(target)` answered null, so the
+    /// avatar answers `false` and raises nothing. An unknown uuid, a removed
+    /// part and a group the store no longer holds all answer here.
+    NoPart,
+    /// 174–178 with 196–199: neither the part nor, when it is a child, its
+    /// group root has a touch event, so the avatar answers `false` before it
+    /// builds the surface arguments. [`touchable`] is the pin's two steps over
+    /// Ferroan's coarsening of the mask.
+    NotTouchable,
+    /// 186–194: the grab, raised. The pin's own `false` at 189–190,
+    /// `if (OnGrabObject == null) return false;`, has no Ferroan counterpart and
+    /// is recorded rather than reproduced, for the reason
+    /// [`send_on_chat_from_client`] records for the chat send's null check: the
+    /// pin's handler is the scene's own subscription installed at
+    /// `Scene.cs` 3650–3652, Ferroan holds no event fan-out, and the delivery is
+    /// the caller's step. A region with no one to deliver to and no scripts
+    /// raises nothing and the door still answers `true`, which is the same
+    /// observable outcome the pin's null return has.
+    Grabbed(NpcTouch),
+}
+
+impl NpcTouchVerdict {
+    /// The pin's `bool`: `NPCModule.Touch` answers the avatar's answer
+    /// (388–391), and the avatar's is `true` only past 191.
+    pub const fn answered(self) -> bool {
+        matches!(self, Self::Grabbed(_))
+    }
+}
+
+/// `NPCAvatar.hasTouchEvents` (196–199) and the second step at 174–178, over
+/// Ferroan's answer to the mask (Q636).
+///
+/// The pin tests `part.ScriptEvents & scriptEvents.anytouch`, where
+/// `SceneObjectPart.ScriptEvents` (`SceneObjectPart.cs` 1384–1387) is the
+/// part's own `AggregatedScriptEvents`, which `SceneObjectPart`'s own
+/// `aggregateScriptEvents` (5451–5465) ORs over the masks the part's scripts
+/// registered with the engine, and `anytouch` is `touch | touch_end |
+/// touch_start` (`SceneObjectGroup.cs` 101–159, at 155). Ferroan holds no such
+/// mask on the frame
+/// thread — `docs/found/Q466.md` records the gap — so a part answers
+/// `scripted` when it holds an LSL script item, which is the list the pin's own
+/// fan-out walk posts to (`PhloxEngine.cs` 2036–2044); which of the three
+/// events a script declares, and so whether the post is dropped, is the engine's
+/// gate at delivery, `session_handles_target`.
+///
+/// The two steps are the pin's and not folded: 174 tests the part, 175–176
+/// tests the group root only when the part is not one, and 177–178 answers
+/// `false` for both failures. A root that is not touchable therefore answers
+/// `false` without a second test, and a child whose root is touchable answers
+/// `true` while the child itself is not.
+pub(crate) fn touchable(scripted: bool, root_scripted: bool, is_root: bool) -> bool {
+    scripted || (!is_root && root_scripted)
+}
+
+// ── Q637 (P5.47a): the bot's give, its animation and its profile ────────────
+
+/// Bytes one profile text field may carry at the two profile doors (Q637,
+/// `region.bot-profile-bytes`).
+pub(crate) const BOT_PROFILE_BYTES: usize = 1024;
+
+/// The about text's own cut, in UTF-16 code units (Q637). C# `string.Length`
+/// counts code units and not characters, so an astral pair counts two here and
+/// two at the pin; a Rust `chars().count()` would count it one.
+pub(crate) const PROFILE_ABOUT_CHARACTERS: usize = 255;
+
+/// The bound's three ties, compile-time so none can lapse silently, beside
+/// Q630's chat tie above. The first is the value the limit's own file documents;
+/// the second is the pin's cut itself, `NPCAvatar.cs` 101–111 taking
+/// `value.Substring(0, 255)` behind a `value.Length > 255` — a tie and not a
+/// test's expected value, because every cut assertion in the suite reads this
+/// constant and a wrong one therefore cannot go red; the third is the arithmetic
+/// the limit's file is justified by — the pin's cut leaves at most 255 code units
+/// and one code unit carries at most three UTF-8 bytes, so at most 765. A bound
+/// under that refuses a text the pin's own setter keeps whole, which is the
+/// divergence this row would then be introducing rather than bounding.
+const _: () = assert!(
+    BOT_PROFILE_BYTES == 1024
+        && PROFILE_ABOUT_CHARACTERS == 255
+        && BOT_PROFILE_BYTES >= 3 * PROFILE_ABOUT_CHARACTERS,
+    "BOT_PROFILE_BYTES must stay 1024, the cut the pin's 255 and the bound not below 765"
+);
+
+/// The route the two profile doors report under (Q637). One bound and one route
+/// serve all three text fields, as one bound and one route serve Q630's four
+/// chat doors: the fields arrive together from one caller and a second route for
+/// them would say less than the readout does.
+pub(crate) const BOT_PROFILE_ROUTE: &str = "bot.profile";
+
+/// Charge the profile bound before any of `text` is copied or kept (Q637,
+/// `region.bot-profile-bytes`), the shape [`chat_within_bound`] gives and for
+/// the same reason: a refusal has to precede the copy it refuses.
+pub(crate) fn profile_within_bound(text: &str, route: &str) -> bool {
+    // The length fits a u64; the saturating add is not needed for one string,
+    // but the conversion keeps the comparison free of a cast that could wrap.
+    let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    if len > BOT_PROFILE_BYTES as u64 {
+        ferroan_diag::refuse(
+            ferroan_diag::BOT_PROFILE_BYTES,
+            Kind::Hard,
+            BOT_PROFILE_BYTES as u64,
+            len,
+            route,
+        );
+        return false;
+    }
+    true
+}
+
+/// `NPCAvatar.profileAbout`'s setter (`NPCAvatar.cs` 101–111): the first 255
+/// UTF-16 code units of what it is given, and the whole text when it is shorter.
+///
+/// The cut runs on a character border and not on a code-unit one, which is the
+/// one divergence here and the reason it is a function and not a `truncate`: a
+/// text whose 255th code unit is the high half of an astral pair keeps 254 units
+/// here, where the pin's `Substring(0, 255)` keeps a lone surrogate in a string
+/// .NET permits and no encoder renders. Every text of 255 code units or fewer is
+/// returned whole, so the border is reached only by a text the pin cuts too.
+///
+/// The setter also reads `value.Length` with no null test (106), so a null
+/// arrives as a `NullReferenceException` at the pin; `SetBotProfile` (1559)
+/// tests for null before it calls, so the throw is unreachable from the door
+/// this row ports and the LSL `osNpcSetProfileAbout` route (14473) passes
+/// `about ?? string.Empty`. Ferroan's argument is an `Option` and cannot be
+/// null.
+pub(crate) fn cap_profile_about(text: &str) -> String {
+    let mut units = 0usize;
+    for (byte, ch) in text.char_indices() {
+        // Every code point is at least one UTF-16 code unit, and one above
+        // U+FFFF is a surrogate pair and so two.
+        let width = 1 + usize::from(u32::from(ch) > 0xFFFF);
+        if units + width > PROFILE_ABOUT_CHARACTERS {
+            return text[..byte].to_owned();
+        }
+        units += width;
+    }
+    text.to_owned()
+}
+
+/// The money transfer `NPCAvatar.GiveMoney` (`NPCAvatar.cs` 163–166) raises, as
+/// its five arguments carry them (Q637).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BotMoneyTransfer {
+    /// 165: `m_uuid`, the avatar's own id. The avatar raises itself as the
+    /// source whatever the caller named, so a give out of a bot is always from
+    /// that bot.
+    pub source: Uuid,
+    /// 165: `target`, the avatar the give names. The pin tests nothing about
+    /// it — not the region, not the target's presence, not that it is not the
+    /// source — and raises it as given.
+    pub destination: Uuid,
+    /// 165: `amount`, as given. An `int` at both ends, so no bound and no
+    /// narrowing; a negative amount is one the module would refuse and this
+    /// raises the same.
+    pub amount: i32,
+    /// 165: the fixed `1`. `EventManager.MoneyTransferArgs` (`EventManager.cs`
+    /// 1083–1100) carries it and `authenticated` is false always, with the
+    /// comment saying so; the object-pays path passes `2`
+    /// (`SampleMoneyModule.cs` 212–222) and this is not that path.
+    pub transaction_type: i32,
+    /// 165: the fixed `"Payment"`, the description the args carry.
+    pub description: &'static str,
+}
+
+/// The transaction type `NPCAvatar.GiveMoney` passes (`NPCAvatar.cs` 165,
+/// Q637). The object-give twin passes `2` (`SampleMoneyModule.cs` 217) and the
+/// land-pass twin passes `LandPassSale` (5006, `parcels::buy_pass`), so the
+/// three are told apart by this one field and nothing else.
+pub const BOT_GIVE_TRANSACTION_TYPE: i32 = 1;
+
+/// The description `NPCAvatar.GiveMoney` passes (`NPCAvatar.cs` 165, Q637).
+pub const BOT_GIVE_DESCRIPTION: &str = "Payment";
+
+/// What a give door answers (Q637).
+///
+/// The pin's `GiveMoney` (163–166) answers void and raises
+/// `OnMoneyTransferRequest`. The subscription is the scene's own, installed at
+/// `Scene.cs` 3714, and its handler `Scene.ProcessMoneyTransferRequest`
+/// (`Scene.PacketHandlers.cs` 292–299) builds the args and calls
+/// `EventManager.TriggerMoneyTransfer` (`EventManager.cs` 1468). The tree ships
+/// two subscribers to it and neither posts from a give: `SampleMoneyModule`'s
+/// `MoneyTransferAction` (736–739, subscribed at 164) has an empty body, and
+/// `DTLNSLMoneyModule` subscribes its own at 487 with a handler (1098–1144)
+/// that reaches the currency module's `TransferMoney` (1740) at 1142 once
+/// selling is enabled (1102) and the sender and the receiver differ
+/// (1105–1108) — another module and another money path, a balance query against
+/// a money server (1755) and an XML-RPC transfer request in place of it, and one
+/// a region registers only when `[Economy]` names it, as
+/// [`crate::money::MoneyModule`]'s own doc records at length. So with no money
+/// module loaded and with `SampleMoneyModule` the observable outcome is the same
+/// one: nothing moves, no packet goes out and no alert is raised. That is what this row ports, and the
+/// transfer through a module is left open as Q38b's (P1.15a–h): Ferroan holds no
+/// `MoneyTransferRequest` handler and no money server, as
+/// `crates/ferroan-scene/src/money.rs`'s header records, and this row builds
+/// neither. [`crate::money::MoneyModule::do_money_transfer`] is **not** this
+/// path: the pin's give reaches it only through `ObjectGiveMoney` (212–222),
+/// which is the object-pays route and passes transaction type 2.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BotGiveVerdict {
+    /// The gate refused: `GetBotWithPermission` (`BotManager.cs` 276–282) would
+    /// have answered null, so nothing is raised.
+    ///
+    /// A divergence, recorded and not reproduced. The pin's `GiveMoney` has no
+    /// gate and no caller at all: `IBotManager.cs` declares no give door, and
+    /// nothing in the tree calls `NPCAvatar.GiveMoney` — a viewer's own give
+    /// arrives as a `MoneyTransferRequest` packet instead
+    /// (`LLClientView.cs` 8901–8909), a route this row does not touch. Ferroan's
+    /// bot doors are the region's permission surface, so an ungated one would
+    /// let any caller raise a transfer out of a bot it does not own; the door
+    /// runs the gate Q636's five run and
+    /// [docs/found/Q637.md](../../../docs/found/Q637.md) names the difference.
+    Gate,
+    /// The door ran and the avatar raised the request. No module subscribed, so
+    /// nothing moved and no packet went out — the pin's outcome with the shipped
+    /// module too, for the reason above.
+    Raised(BotMoneyTransfer),
+}
+
+/// The four profile fields `BotManager.GetBotProfile` (`BotManager.cs`
+/// 1565–1588) answers with (Q637): `BotData`'s four (69–72), with the NPC's two
+/// over them while the module holds an NPC for the id.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BotProfile {
+    /// 1575, then 1584 over it: `data.AboutText`, then `npc.profileAbout`. The
+    /// record's copy is the uncapped one (1547) and the NPC's is the cut one
+    /// (1559 through the setter at 101–111), so the two differ for a text past
+    /// 255 code units and only the record's survives the NPC's removal.
+    pub about_text: String,
+    /// 1573: `data.Email`. `INPC` carries no email field, so nothing overwrites
+    /// it and 1547 is its only writer.
+    pub email: String,
+    /// 1576, then 1585 over it: `data.ImageID`, then `npc.profileImage`.
+    pub image_id: Uuid,
+    /// 1574: `data.ProfileURL`. `INPC` carries no profile-url field either, so
+    /// 1550 is its only writer.
+    pub profile_url: String,
+}
+
+/// What a profile read answers (Q637): the pin's `bool` with its four `out`
+/// arguments as one value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BotProfileRead {
+    /// 1568–1571: `GetBot` (267–274) answered null, so the door returns false
+    /// and the four outs hold what 1568–1569 already put there — the three
+    /// strings empty and the id zero.
+    ///
+    /// **No gate runs on this one.** 1570 reads `GetBot` and not
+    /// `GetBotWithPermission`, so the pin lets any caller read any bot's profile
+    /// in the region, and Ferroan's door does the same. The write beside it
+    /// (1544) does gate, and the two doors therefore disagree about who may
+    /// touch a profile; that is the pin's own asymmetry and this row reproduces
+    /// it rather than settling it.
+    Unknown,
+    /// 1573–1586: the four fields, the NPC's two over the record's while the
+    /// module holds an NPC for the id. The pin's own comment at 1578–1579 gives
+    /// the reason — the LSL profile setters write only the NPC's fields — and
+    /// the overwrite is unconditional, so a record holding an about text and an
+    /// NPC holding an empty one answers empty.
+    ///
+    /// The four outs 1568–1569 put there before the read — three empty strings
+    /// and the zero id — are what this variant's absence leaves the caller with,
+    /// and [`BotProfileRead::Unknown`] is that case.
+    Found(BotProfile),
+}
+
+// ── Q638 (P5.47c): the outfit save and the change ────────────────────────────
+
+/// What `BotManager.SaveBotOutfit` (`BotManager.cs` 1628–1650) answers (Q638):
+/// the pin's `UUID` return with its `out reason` as one value, the shape
+/// [`BotProfileRead`] gives the profile read beside it. The reason strings the
+/// pin's three refusals carry are the variant's docs, and the test beside the
+/// fixture maps them; the production wording stays in the bodies.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BotSaveOutfitVerdict {
+    /// 1631: `string.IsNullOrWhiteSpace(outfitName)` — the reason
+    /// "No outfit name" and the zero key. The test runs before the gate, so a
+    /// stranger asking for a blank name is refused on the name and not on the
+    /// permission. Ferroan's `&str` is never null, and `trim().is_empty()` is
+    /// the counterpart of the whitespace half of the pin's test. The two agree
+    /// at every code unit the dump over U+0000 to U+3000 settled: twenty-five
+    /// each, U+001C to U+001F not among them, so a name of U+001C alone passes
+    /// the name test at the pin and passes it here
+    /// (`linkset_store::is_blank`, `docs/found/Q600.md`).
+    NoName,
+    /// 1632–1633: `GetBotWithPermission` (276–282) answered null — the reason
+    /// "Bot not found or no permission" and the zero key. The gate is the one
+    /// Q634's through Q637's doors run: the session's record, the module's
+    /// dictionary and [`crate::bot::permits`].
+    Gate,
+    /// 1634–1635: `GetBotSP` (317–321) found no presence — the reason
+    /// "Bot has no presence" and the zero key. The pin asks only that the
+    /// presence exists: no child test runs on the bot, where the owner's save
+    /// (1601–1606) refuses a child owner, and the recording carries the pair
+    /// as `save-outfit-child-presence`.
+    NoPresence,
+    /// Ferroan's own gap with no counterpart at the pin: 1638's `sp.Appearance`
+    /// is a property and never null there, while a Ferroan bot presence carries
+    /// its look on the NPC seat, and a presence holding neither seat nor viewer
+    /// has no look to copy. No production door creates that state — the create
+    /// seats every bot it stores — so the body answers this, leaves a
+    /// `log_boundary` readout under the save route, and the zero key answers,
+    /// the same shape Q515's look-less owner arm takes.
+    NoLook,
+    /// A bound the pin reads no cap for, refused with the zero key and no pin
+    /// reason: the name's bytes at the door's own bound, and in the body the
+    /// owner's entry count and the copied look's bytes, under
+    /// `region.bot-outfit-name-bytes`, `region.bot-outfit-entries` and
+    /// `region.bot-outfit-appearance-bytes` and the route `bot.save-outfit`.
+    /// The name bound runs before the post, so a past-bound name never reaches
+    /// the frame thread.
+    PastBound,
+    /// 1636–1649: the seat's look copied (1638) and both maps written under
+    /// the **caller's** owner argument's entry — 1636 keys on
+    /// `ownerID.ToString()`, the argument and not the record's owner, which
+    /// `save-outfit-nil-caller` separates — under one lock (1639–1647). The
+    /// reason stays null (1630) and the answer is the key 1649 returns.
+    Saved(Uuid),
+}
+
+/// What `BotManager.ChangeBotOutfit` (`BotManager.cs` 1666–1691) answers
+/// (Q638): the pin's void with its `out reason` as one value, and the module's
+/// dropped answer with it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BotChangeOutfitVerdict {
+    /// 1669–1670: `GetBotWithPermission` (276–282) answered null — the reason
+    /// "Bot not found or no permission", and no lookup runs.
+    Gate,
+    /// 1676–1684: the saved map holds no entry under the folded key, and the
+    /// lookup is keyed on the **caller's** owner argument too (1672–1673), so
+    /// the outfit an owner saved is not found under a nil caller. The variant
+    /// carries the door's own name, and the reason the pin builds at 1684 is
+    /// `"Outfit '" + outfitName + "' not found"` — the name verbatim, unfolded,
+    /// as the concatenation carries it. Q638 charges the door's name bound
+    /// before the post, so the copy this variant owns is at most
+    /// `region.bot-outfit-name-bytes` and the reply the frame enqueues for a
+    /// miss is bounded with it.
+    NotFound(String),
+    /// A bound the pin reads no cap for, with no pin reason: the name's bytes at
+    /// the door, under `region.bot-outfit-name-bytes` and the route
+    /// `bot.change-outfit`. The shape [`BotSaveOutfitVerdict::PastBound`] takes,
+    /// and for the same reason — the pin's reason vocabulary carries none for a
+    /// refusal it never made. A past-bound name never reaches the frame thread,
+    /// so the miss reply at [`crate::frame::SceneFrame::change_bot_outfit`]'s
+    /// body cannot carry an unbounded name.
+    PastBound,
+    /// 1688–1690: the module's call ran or refused, and the refusal was
+    /// dropped. 1690 discards `SetNPCAppearance`'s `bool`
+    /// (`NPCModule.cs` 121–149), which answers false for a missing presence, a
+    /// child presence, an id the module does not hold and a look past the
+    /// module's bound, so the reason stays null across all four and the door
+    /// cannot tell them; the recording carries the drop as
+    /// `change-outfit-without-presence` and `change-outfit-child-presence`.
+    Applied,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -911,5 +1514,149 @@ mod tests {
             before + 3,
             "the padded line refuses before the trim"
         );
+    }
+
+    /// Q637: the profile bound is charged in UTF-8 bytes under
+    /// [`BOT_PROFILE_ROUTE`], as Q630's chat bound is under its own route, and
+    /// the bound itself is admitted because the test is `> BOT_PROFILE_BYTES`.
+    ///
+    /// The counter is process-global, so the readings hold the lock every
+    /// counter-reading test takes (`crate::parcels::limits_lock`).
+    #[test]
+    fn the_profile_bound_refuses_past_1024_bytes_and_reports_it() {
+        let _lock = crate::parcels::limits_lock();
+        let before = limit_hits(ferroan_diag::BOT_PROFILE_BYTES);
+
+        assert!(profile_within_bound(
+            &"a".repeat(BOT_PROFILE_BYTES - 1),
+            BOT_PROFILE_ROUTE
+        ));
+        assert_eq!(limit_hits(ferroan_diag::BOT_PROFILE_BYTES), before);
+        // The bound itself is admitted: the test is `> BOT_PROFILE_BYTES`, and
+        // the bound is not below the pin's own 765-byte cut (the `const _: ()`
+        // above ties the two).
+        assert!(profile_within_bound(
+            &"a".repeat(BOT_PROFILE_BYTES),
+            BOT_PROFILE_ROUTE
+        ));
+        assert_eq!(limit_hits(ferroan_diag::BOT_PROFILE_BYTES), before);
+        assert!(!profile_within_bound(
+            &"a".repeat(BOT_PROFILE_BYTES + 1),
+            BOT_PROFILE_ROUTE
+        ));
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_PROFILE_BYTES),
+            before + 1,
+            "the refusal reports once"
+        );
+
+        // Bytes and not characters, so a multibyte field is refused for its
+        // bytes: 513 two-byte characters are 1026.
+        assert!(!profile_within_bound(
+            &"é".repeat(BOT_PROFILE_BYTES / 2 + 1),
+            BOT_PROFILE_ROUTE
+        ));
+        assert!(profile_within_bound(
+            &"é".repeat(BOT_PROFILE_BYTES / 2),
+            BOT_PROFILE_ROUTE
+        ));
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_PROFILE_BYTES),
+            before + 2,
+            "each refusal reports once"
+        );
+
+        // The three fields are charged one at a time and not short-circuiting,
+        // so a call past the bound in all three reports three times.
+        assert!(!profile_within_bound(
+            &"a".repeat(BOT_PROFILE_BYTES + 1),
+            BOT_PROFILE_ROUTE
+        ));
+        assert!(!profile_within_bound(
+            &"a".repeat(BOT_PROFILE_BYTES + 1),
+            BOT_PROFILE_ROUTE
+        ));
+        assert!(!profile_within_bound(
+            &"a".repeat(BOT_PROFILE_BYTES + 1),
+            BOT_PROFILE_ROUTE
+        ));
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_PROFILE_BYTES),
+            before + 5,
+            "every past-bound field reports"
+        );
+    }
+
+    /// Q637: the about text's cut, in UTF-16 code units, measured on its own and
+    /// not only through the two doors.
+    ///
+    /// `NPCAvatar.profileAbout`'s setter (`NPCAvatar.cs` 101–111) is
+    /// `if (value.Length > 255) m_profileAbout = value.Substring(0, 255); else
+    /// m_profileAbout = value;`, and both `Length` and `Substring` count code
+    /// units — so every code point is worth one here and one above U+FFFF is
+    /// worth two. This one holds the arithmetic alone, which is where a width
+    /// computed as "is it astral" rather than "one, plus two if astral" would
+    /// pass every text below the cut and cut nothing above it; the frame's own
+    /// test reads the same cut through the two stores and the two doors.
+    #[test]
+    fn the_about_cut_counts_code_units_and_not_characters_or_bytes() {
+        // Nothing to cut: at the cut, and under it.
+        let exact = "a".repeat(PROFILE_ABOUT_CHARACTERS);
+        assert_eq!(cap_profile_about(&exact), exact);
+        assert_eq!(cap_profile_about(""), "");
+        assert_eq!(cap_profile_about("about"), "about");
+
+        // One code unit over: cut to 255.
+        let over = "a".repeat(PROFILE_ABOUT_CHARACTERS + 1);
+        assert_eq!(cap_profile_about(&over).len(), PROFILE_ABOUT_CHARACTERS);
+        // Far over: still 255, and not the whole text.
+        let far = "a".repeat(10 * PROFILE_ABOUT_CHARACTERS);
+        assert_eq!(cap_profile_about(&far).len(), PROFILE_ABOUT_CHARACTERS);
+
+        // Code units and not bytes: 300 two-byte characters are 600 bytes and
+        // 300 code units, so the cut leaves 255 of them and 510 bytes.
+        let wide = "é".repeat(300);
+        let cut = cap_profile_about(&wide);
+        assert_eq!(cut.chars().count(), PROFILE_ABOUT_CHARACTERS);
+        assert_eq!(cut.len(), 2 * PROFILE_ABOUT_CHARACTERS);
+        // A three-byte code point counts one unit here too, so 255 of them are
+        // 765 bytes — the figure the bound's own justification above is built on.
+        let three = "\u{4e2c}".repeat(300);
+        let cut = cap_profile_about(&three);
+        assert_eq!(cut.chars().count(), PROFILE_ABOUT_CHARACTERS);
+        assert_eq!(cut.len(), 3 * PROFILE_ABOUT_CHARACTERS);
+
+        // Code units and not characters: an astral code point is two, so 200 of
+        // them are 400 units and the cut leaves 127 whole pairs, which is 254
+        // code units and 508 bytes.
+        let astral = "\u{1F600}".repeat(200);
+        let cut = cap_profile_about(&astral);
+        assert_eq!(
+            cut.chars().count(),
+            PROFILE_ABOUT_CHARACTERS / 2,
+            "127 pairs"
+        );
+        assert_eq!(cut.len(), 4 * (PROFILE_ABOUT_CHARACTERS / 2), "508 bytes");
+
+        // The cut runs on a character border and not on a code-unit one, which
+        // is the one divergence: a text whose 255th unit is the first half of an
+        // astral pair keeps 254 units here, where the pin's `Substring(0, 255)`
+        // keeps a lone surrogate .NET permits and no encoder renders.
+        let mixed = format!(
+            "{}{}",
+            "a".repeat(PROFILE_ABOUT_CHARACTERS - 1),
+            "\u{1F600}"
+        );
+        let cut = cap_profile_about(&mixed);
+        assert_eq!(cut.chars().count(), PROFILE_ABOUT_CHARACTERS - 1);
+        assert_eq!(cut.len(), PROFILE_ABOUT_CHARACTERS - 1);
+        assert!(!cut.contains('\u{1F600}'), "no half of the pair is left");
+        // The same text one code unit shorter keeps the whole pair.
+        let whole = format!(
+            "{}{}",
+            "a".repeat(PROFILE_ABOUT_CHARACTERS - 2),
+            "\u{1F600}"
+        );
+        assert_eq!(cap_profile_about(&whole), whole);
     }
 }

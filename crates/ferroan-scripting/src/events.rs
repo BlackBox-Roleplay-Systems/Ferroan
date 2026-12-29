@@ -38,6 +38,13 @@
 //   Source/InWorldz.Phlox/VM/RuntimeState.cs
 //   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// The two sweep events `SensorEvent` names (Q845) follow a fourth source, at the
+// later pin the rest of this row was read at:
+//   Source/Phlox.ScriptEngine/AsyncCommand/Plugins/SensorRepeat.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// No C# is copied: the enum, its indices and its names are new Ferroan code
+// under MIT that follows the pin, and the notice above is the pin's own for the
+// three files it names.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -74,11 +81,13 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::detect::{DetectVars, RestoredDetectRecord};
+use crate::listens::LISTEN_TEXT_BYTES;
 use crate::state_doc::ParamValue;
 
 use ferroan_diag::{
     Kind, SCRIPT_EVENT_QUEUE, SCRIPT_EVENT_RETAIN, SCRIPT_OTHER_ANSWER, drop_bound,
 };
+use uuid::Uuid;
 
 /// Events one script will still queue. Phlox `MAX_EVENT_QUEUE_DEPTH`.
 pub const EVENT_QUEUE_DEPTH: usize = 64;
@@ -261,7 +270,7 @@ impl EventQueue {
 pub struct ListenPost {
     /// The chat channel the line arrived on.
     pub channel: i32,
-    /// The speaker's name, at most [`POST_NAME_BYTES`] bytes.
+    /// The speaker's name, at most [`POST_LISTEN_NAME_BYTES`] bytes.
     pub name: Vec<u8>,
     /// The speaker's key, 16 bytes.
     pub key: [u8; 16],
@@ -269,31 +278,74 @@ pub struct ListenPost {
     pub message: Vec<u8>,
 }
 
-/// The cap on a posted listen event's name bytes. This is Ferroan's own bound
-/// on outside input, not a port: the pin bounds nothing on the listen path.
-/// `PhloxListenManager.DeliverChat` takes the speaker's name as a string
-/// (`PhloxListenManager.cs` 485) and `PostListenEvent` puts it in the event as
-/// `name ?? string.Empty` (751-769, the argument at 765), and that file carries
-/// no byte cap of any kind. The number is the pin's chat name field, which is
-/// the viewer's wire form of a name and not this event's argument:
-/// `LLClientView.SendChatMessage` (`LLClientView.cs` 1115) writes it with
-/// `osUTF8Getbytes` into a 255-byte destination (1125), and the call spends one
-/// byte of that on the terminator (`Util.cs` 2993, in the overload declared at
-/// 2991), so the field's own content is 254. Reusing 255 keeps one bound under
-/// the one id that reports both this route and that field (`script.chat-name`,
-/// the wire field at `crates/ferroan-scene/src/frame.rs` `OBJECT_SAY_NAME`,
-/// whose own `name_field` already cuts to `max_with_nul - 1`); a name the pin's
-/// listen path would pass whole is refused past 255 bytes here.
+/// The pin's chat name number, as an outside-input bound on the posted detect
+/// record's name and no longer on a listen's. This is Ferroan's own bound and
+/// not a port: the pin bounds nothing on either path.
+/// `LLClientView.SendChatMessage` (`LLClientView.cs` 1115) writes a sender name
+/// with `osUTF8Getbytes` into a 255-byte destination (1125), and the call spends
+/// one byte of that on the terminator (`Util.cs` 2993, in the overload declared
+/// at 2991), so the field's own content is 254. That is the viewer's wire form
+/// of a name — the field at `crates/ferroan-scene/src/frame.rs` `OBJECT_SAY_NAME`,
+/// whose own `name_field` cuts to `max_with_nul - 1` and reports under
+/// `script.chat-name` — and a listen event's name argument is not it: the match
+/// admits a speaker name up to [`LISTEN_TEXT_BYTES`] before it posts, so a post
+/// capped here would refuse a name the match admitted, which is why
+/// [`POST_LISTEN_NAME_BYTES`] carries the delivered-text bound and this number
+/// stays with the detect record, whose agent and prim names are the same texts
+/// the wire field carries.
 pub const POST_NAME_BYTES: usize = 255;
+
+/// The cap on a posted listen event's name bytes. As with the message below,
+/// this is Ferroan's own bound and not the pin's: `PhloxListenManager.DeliverChat`
+/// takes the speaker's name as a string (`PhloxListenManager.cs` 485) and
+/// `PostListenEvent` puts it in the event as `name ?? string.Empty`
+/// (751-769, the argument at 765), and that file carries no byte cap of any
+/// kind.
+///
+/// The number is the delivered-text bound and not the pin's chat name field.
+/// The store bounds a delivered speaker name and message together, once and
+/// before the copies, at [`LISTEN_TEXT_BYTES`] and reported under
+/// `script.listen-text-bytes` (`listens.rs`), so a cap under it refuses at the
+/// post a name the match already admitted — the shape the message's cap had and
+/// the same reason: the frame logs the refusal and drops the event
+/// (`crates/ferroan-scene/src/frame/scene_listen.rs`), so the pin passes a
+/// 300-byte part name whole to every listen on the channel and a narrower post
+/// would hear nothing. The engine head carries this number across the boundary
+/// as `FERROAN_EXECUTOR_POST_NAME_BYTES` (`ferroan_executor.h` 92), which pushes
+/// the head's bytes with `lua_pushlstring` and so wants no wider buffer.
+pub const POST_LISTEN_NAME_BYTES: usize = LISTEN_TEXT_BYTES;
 
 /// The cap on a posted listen event's message bytes. As with the name, this is
 /// Ferroan's own bound and not the pin's: `PostListenEvent` passes the message
-/// as `message ?? string.Empty` (`PhloxListenManager.cs` 767), and `CapChatBytes`
-/// is an outbound cap — `llSay` cuts the script's own message with it
-/// (`LSLSystemAPI.cs` 1541, the constant at 1563 and the cut at 1570) — not a
-/// cap on what a script hears. 1,024 is that number reused as an outside-input
-/// bound, the same value `script.chat-bytes` reports.
-pub const POST_MESSAGE_BYTES: usize = 1024;
+/// as `message ?? string.Empty` (`PhloxListenManager.cs` 767 at Pin10), and no
+/// cap of any kind sits on the pin's listen path.
+///
+/// The number is the delivered-text bound and not `CapChatBytes`. The match
+/// admits a line up to [`LISTEN_TEXT_BYTES`] (`listens.rs`, reported under
+/// `script.listen-text-bytes`) before it posts, and that bound is the densest
+/// legal line a wired source can speak — `llRegionSay`'s `CapCharacters` 1024
+/// UTF-16 code units at three UTF-8 bytes each (`LSLSystemAPI.cs` 1585-1591 at
+/// Pin10, the constant at 1564), which bounds no byte count. A post cap under
+/// it loses a line the pin delivers and this crate has already admitted: the
+/// frame logs the refusal and drops the event
+/// (`crates/ferroan-scene/src/frame/scene_listen.rs`), so the 1,024-byte
+/// object-chat cut — `CapChatBytes`, an *outbound* cap on `llSay`
+/// (`LSLSystemAPI.cs` 1541, 1563, 1570) and not a cap on what a script hears —
+/// would drop the 3,072-byte region say the manager let through. The two are
+/// therefore one number and one id: the tie is compile-time below, `ferroan-scene`
+/// ties `REGION_SAY_CHARACTERS * 3` to it, and the engine head carries the same
+/// value across the boundary as `FERROAN_EXECUTOR_POST_MESSAGE_BYTES`
+/// (`ferroan_executor.h` 93), which refuses a longer head at the shim.
+pub const POST_MESSAGE_BYTES: usize = LISTEN_TEXT_BYTES;
+
+// One number by definition, for both fields the posted event carries text in,
+// and asserted so that an edit replacing either alias with a figure of its own
+// fails the build here rather than at a listen in a running region:
+// `LISTEN_TEXT_BYTES` is the bound the match admits a speaker name and a message
+// to, `POST_LISTEN_NAME_BYTES` and `POST_MESSAGE_BYTES` the bounds the post
+// carries, and a post under the first drops a name or a line the pin delivers.
+const _: () = assert!(POST_LISTEN_NAME_BYTES == LISTEN_TEXT_BYTES);
+const _: () = assert!(POST_MESSAGE_BYTES == LISTEN_TEXT_BYTES);
 
 /// The five values one posted `remote_data` event carries beside the script
 /// item it belongs to: the event's type, the channel, the message id and the
@@ -471,7 +523,7 @@ impl ObjectEvent {
 
     /// True for the three touch kinds: the state machine the pin's scheduler
     /// keeps beside the queue (`CheckAndResetTouchWait`,
-    /// `PhloxExecutionScheduler.cs` 1634-1668) acts on them.
+    /// `PhloxExecutionScheduler.cs` 1634-1664) acts on them.
     pub fn is_touch(self) -> bool {
         matches!(self, Self::TouchStart | Self::Touch | Self::TouchEnd)
     }
@@ -522,6 +574,47 @@ impl ObjectPost {
     }
 }
 
+/// The linkset parts one viewer touch routes through (Q837): the touched
+/// part, and — when the pin's pass rule carries the touch to it — the root.
+/// The pin's `ProcessObjectGrab` walks the same two parts
+/// (`Scene.PacketHandlers.cs` 315-429 at Pin10 `7dbaf74dd6`): the touched
+/// part takes the post when its scripts subscribe the event, and the root
+/// takes it when the touched part did not handle the event or the part
+/// carries `llPassTouches` (`LSLSystemAPI.cs` 11351 writes the flag the
+/// handler reads). Each part's item list is its LSL items in inventory
+/// order, the order the pin's `DrainPrimLane` walks
+/// (`PhloxEngine.cs` 2036-2044), so the posts go out in the pin's order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectTouchRoute {
+    /// The touched part's local id, for the readouts that name the part.
+    /// The gate never reads it: the pin's gate reads the parts'
+    /// subscription masks, and the local id only says which parts they are.
+    pub touched: u32,
+    /// Whether the touched part carries `llPassTouches`. True carries the
+    /// touch to the root as well as the touched part; false stops the walk
+    /// when the touched part handled the event, as the pin's
+    /// `if (!part.PassTouches) return;` does.
+    pub pass_touches: bool,
+    /// The touched part's LSL items in inventory order.
+    pub items: Vec<Uuid>,
+    /// The root part when the touched part is not the root, and `None` when
+    /// they are the same part: the pin's root branch then stands down
+    /// (`partLocalId != rootLocalId`, `Scene.PacketHandlers.cs`), and the
+    /// touched part's own post is the root's.
+    pub root: Option<ObjectTouchPart>,
+}
+
+/// One part of a touch route: the pin's `obj.RootPart` beside the touched
+/// part in `ProcessObjectGrab` (`Scene.PacketHandlers.cs` 315-429 at Pin10
+/// `7dbaf74dd6`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectTouchPart {
+    /// The part's local id, for the readouts that name it.
+    pub local_id: u32,
+    /// The part's LSL items in inventory order.
+    pub items: Vec<Uuid>,
+}
+
 /// The detect records one touch or collision post may carry (Q272).
 /// Ferroan's own bound, not the pin's: `FilteredColliders` builds one record
 /// per collider with no cap (`PhloxEngine.cs` 1257-1276), and the touch posts
@@ -537,8 +630,9 @@ pub const POST_DETECT_RECORDS: usize = 64;
 /// every path that fills them (`ConvertDetectParams` stores `Key.ToString()`,
 /// `Owner.ToString()` and `Group.ToString()`, `PhloxEngine.cs` 2486-2490) —
 /// and the name at [`POST_NAME_BYTES`], the pin's chat name field the agent
-/// name and the prim name already ride under. A longer field refuses the
-/// whole post before the copy, under `script.object-post-detect`.
+/// name and the prim name ride on the wire and which no listen post carries.
+/// A longer field refuses the whole post before the copy, under
+/// `script.object-post-detect`.
 pub const POST_DETECT_KEY_BYTES: usize = POST_KEY_BYTES;
 pub const POST_DETECT_NAME_BYTES: usize = POST_NAME_BYTES;
 
@@ -733,6 +827,51 @@ pub struct HttpResponsePost {
 /// `docs/found/Q372.md` records with the transport row that owns the
 /// configured value named in it.
 pub const POST_HTTP_BODY_BYTES: usize = 16_384;
+
+/// An inbound `http_request` event's three values (Q844a), in the order the
+/// pin's handler posts them (`UrlModule.cs` 807 at Pin10
+/// `7dbaf74dd6`: `url.engine.PostScriptEvent(url.itemID, "http_request", new
+/// Object[] { requestID.ToString(), request.HttpMethod, requestBody })`). The
+/// request id is the poll service's own per-request `UUID.Random()`
+/// (`PollServiceHttpRequest.cs` 54), not the URL's code, and the body is the
+/// request's bytes read off the `InputStream` (794-802) as text — the pin
+/// hands the handler a `string`, so the bytes cross as UTF-8 text here too.
+///
+/// This is a [`SessionPost`] kind and rides [`PostedQueue`] as
+/// [`SessionPost::HttpRequest`], which is what Q844a's review found missing:
+/// the pin appends every event one script takes to the one
+/// `RuntimeState.QueueEvent` and delivers the oldest
+/// (`PhloxExecutionScheduler.cs` 1527 at Pin10 `7dbaf74dd6`), so a request
+/// arriving between two posted events runs between them and not after both,
+/// and one arriving while a service call owns the session queues until the
+/// script resumes instead of waking it. The engine's URL events keep the
+/// grant and the denial a URL call answers — those two are posted from inside
+/// the script's own handler, so nothing the script queued can be behind one —
+/// and the drive takes them only once the posted queue is empty.
+/// `ScriptThread::post_http_request` (`thread.rs`) carries the post.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpRequestPost {
+    /// The request's own id as its text, at most [`POST_KEY_BYTES`] bytes:
+    /// every posting path carries the 36-character UUID spelling.
+    pub request_id: Vec<u8>,
+    /// The request's method text (`request.HttpMethod`), at most
+    /// [`POST_KEY_BYTES`] bytes. Ferroan's own bound, not the pin's: the pin
+    /// posts the parser's text whole, and the parser reads it off the request
+    /// line, so the only ceiling is the server's request-line limit.
+    pub method: Vec<u8>,
+    /// The request's body, at most [`POST_HTTP_REQUEST_BODY_BYTES`] bytes.
+    pub body: Vec<u8>,
+}
+
+/// The cap on a posted inbound `http_request` event's body bytes
+/// (Q844a). Ferroan's own bound, not the pin's, and the module's number
+/// reused: the inbound body is read under the URL module's own cap before the
+/// post is built (`lsl_http.rs`'s `BODY_BYTE_CAP`, reported under
+/// `lsl-http.body-bytes`), so 16,384 is that cap, the shape
+/// [`POST_HTTP_BODY_BYTES`] takes from the outbound module's. A body past it
+/// is refused before the command queues and reported under
+/// `script.http-request-post-bytes`.
+pub const POST_HTTP_REQUEST_BODY_BYTES: usize = 16_384;
 
 /// The two damage events one posted damage post carries (Q474): the pin's
 /// `PhloxEngine` raises `on_damage` before the amounts land and
@@ -986,6 +1125,92 @@ pub struct TargetPost {
     pub rot: [f32; 4],
 }
 
+/// The two sensor events one posted sweep carries (Q845, P4.8a): the pin's
+/// `SensorRepeat.SensorSweep` posts `sensor` with the detected count and the
+/// records, or `no_sensor` with no arguments and the bot's own record when the
+/// sweep's host is a presence (`AsyncCommand/Plugins/SensorRepeat.cs` 205-247
+/// at Pin10 `7dbaf74dd6`, the two posts at 243-246 and 207-208 and 238-239).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SensorEvent {
+    /// `sensor`: the sweep found at least one entity, and the post carries
+    /// their count and their records.
+    Sensor,
+    /// `no_sensor`: the sweep found nothing, or every record it built threw
+    /// (`SensorRepeat.cs` 227-230's bare catch), and the post carries no
+    /// arguments and no records but the bot's.
+    NoSensor,
+}
+
+impl SensorEvent {
+    /// The engine's event index: the `LSLEvent` number the head carries
+    /// (`LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1 — `Sensor`
+    /// 15, `NoSensor` 16). The C boundary refuses an index outside the two.
+    pub const fn index(self) -> i32 {
+        match self {
+            Self::Sensor => 15,
+            Self::NoSensor => 16,
+        }
+    }
+
+    /// The event's name as the settled queue phrase and the trace spell it:
+    /// the pin's `SupportedEventList.Events` members
+    /// (`SupportedEventList.cs` 44 and 51, `NO_SENSOR` and `SENSOR`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sensor => "SENSOR",
+            Self::NoSensor => "NO_SENSOR",
+        }
+    }
+
+    /// Whether the pin's post of this kind carries the one integer argument.
+    /// `no_sensor` is raised with an empty `object[]` (207-208 and 238-239)
+    /// and its handler declares no parameter
+    /// (`SupportedEventList.cs` 216-221), so the drive hands it none.
+    pub const fn carries_count(self) -> bool {
+        matches!(self, Self::Sensor)
+    }
+}
+
+/// One posted sensor event and the data it carries (Q845): the event, the
+/// detected count `sensor` posts as its one integer argument
+/// (`new object[] { detected.Count }`, `SensorRepeat.cs` 245) and the detect
+/// records the post rides — the sweep's, in the order the sort and the cap
+/// left them, and the empty array a `no_sensor` carries.
+///
+/// The count is a length and not a caller's integer: the sweep builds the
+/// records itself and posts their number, so [`SensorPost::count`] reads the
+/// array it carries and the boundary's check is the record cap the frame
+/// bounded before it built the post (`POST_DETECT_RECORDS`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SensorPost {
+    /// Which of the two events this is.
+    pub event: SensorEvent,
+    /// The detect records the sweep built, in the order it posts them.
+    pub detect: DetectVars,
+}
+
+impl SensorPost {
+    /// The integer argument the engine posts with the event: the detected
+    /// count for `sensor` (`new object[] { detected.Count }`, `SensorRepeat.cs`
+    /// 245 at Pin10 `7dbaf74dd6`), and zero for a `no_sensor`, whose post
+    /// carries an empty `object[]` (208 and 239) whatever the detect array it rides
+    /// holds. That array is empty for a scripted object — the ordinary host of a
+    /// repeater — and holds the bot's own single record when a bot scripts the
+    /// sweep (`NoSensorDetect`, 253-256), so the count is the event's and not
+    /// the array's length: the `no_sensor` handler takes no argument in either
+    /// case.
+    ///
+    /// The record count is at [`POST_DETECT_RECORDS`], refused past it before
+    /// the copy, so the cast cannot overflow.
+    pub fn count(&self) -> i32 {
+        if self.event.carries_count() {
+            i32::try_from(self.detect.len()).unwrap_or(i32::MAX)
+        } else {
+            0
+        }
+    }
+}
+
 /// One event posted to a held session's queue: a fired timer's `TIMER`, a
 /// listen event with its four arguments, a `remote_data` event with the
 /// module's five (Q443), a touch or collision event with its detect records
@@ -993,11 +1218,13 @@ pub struct TargetPost {
 /// (Q375), a `changed` event with a part's mask, a `control` event with the
 /// agent's key and flags (Q432d), a `link_message` event with the pin's four
 /// (Q243), an `email` event with the mail's five (Q273a), an `http_response`
-/// event with the request id, status and body (Q372), a `linkset_data`
+/// event with the request id, status and body (Q372), an inbound
+/// `http_request` with the request's own three (Q844a), a `linkset_data`
 /// event with the store's three (Q440), an `object_rez` event with the
 /// rezzed root's key (Q450c), a damage event with the batch's count and
-/// the adjust handoff (Q474) or a target event with the values it posts
-/// (Q466).
+/// the adjust handoff (Q474), a target event with the values it posts
+/// (Q466) or a sensor event with the count and the detect records a sweep
+/// posts (Q845).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -1060,6 +1287,20 @@ pub enum SessionPost {
     /// and the metadata list the pin always leaves empty
     /// (`HttpRequest.cs` 76-110 at Pin10).
     HttpResponse(HttpResponsePost),
+    /// An `http_request` event the region's URL listener posts when a client
+    /// reaches a granted URL, with the three values its `http_request()`
+    /// handler reads (Q844a): the pin's `UrlModule.HttpRequestHandler` ends
+    /// with `url.engine.PostScriptEvent(url.itemID, "http_request", new
+    /// Object[] { requestID.ToString(), request.HttpMethod, requestBody })`
+    /// (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`), and that call appends to
+    /// the script's one event queue as every other event does
+    /// (`RuntimeState.cs` 482, `PhloxExecutionScheduler.cs` 1527), so this
+    /// kind queues here and not in a queue of the engine's own — a request
+    /// that arrives between two posted events runs between them, and one
+    /// that arrives while a service call owns the session waits for the
+    /// resume. The detect array is the one the pin's `PostScriptEvent`
+    /// overload builds, which [`PostedEvent::new`] carries.
+    HttpRequest(HttpRequestPost),
     /// An `object_rez` event, with the rezzed object's root key its
     /// `object_rez(key id)` handler reads (Q450c): the pin's `PostObjectRez`
     /// posts one per rezzed group to the calling prim
@@ -1071,6 +1312,21 @@ pub enum SessionPost {
     /// takes from `Uuid::as_bytes()`; the detect array is the empty one the call builds
     /// (`new DetectParams[0]`, 6420), which [`PostedEvent::new`] carries.
     ObjectRez([u8; 16]),
+    /// An `attach` event, with the wearer's key its `attach(key avatar)`
+    /// handler reads (Q478): the pin's `AttachmentsModule.AttachObjectInternal`
+    /// ends the attach with `EventManager.TriggerOnAttach(group.LocalId,
+    /// group.FromItemID, sp.UUID)` (`AttachmentsModule.cs` 743 at Pin10
+    /// `7dbaf74dd6`, the `else` arm of the resumeScripts branch, 730-743), and
+    /// `PhloxEngine.OnAttach` posts the avatar's key through
+    /// `PostObjectEvent(localID, new EventParams("attach", new object[] {
+    /// avatarID.ToString() }, s_emptyDetectParams))` (`PhloxEngine.cs`
+    /// 1315-1323), the item id the pin carries unused. The key is the wearer's
+    /// 16 bytes, in the order [`ControlPost`] states for the agent's key and a
+    /// frame-side producer takes from `Uuid::as_bytes()`; the detect array is
+    /// the empty one the post builds, which [`PostedEvent::new`] carries, and
+    /// the engine's lane hands the one `EventParams` to every `LSLText` item of
+    /// the prim it walked (`PhloxEngine.DrainPrimLane`, 2036-2044).
+    Attach([u8; 16]),
     /// A damage event, with the batch's count and the adjust handoff (Q474):
     /// the region's damage delivery posts one to every script on every worn
     /// attachment, as `PhloxEngine.OnAvatarDamage` and
@@ -1098,14 +1354,29 @@ pub enum SessionPost {
     /// script that missed, as the pin's `CheckAtTargets` posts them
     /// (`SceneObjectGroup.cs` 6415-6430 and 6462-6477).
     Target(TargetPost),
+    /// A sensor event, with the detected count and the sweep's detect records
+    /// (Q845, P4.8a): the region's frame posts one to the prim's script when
+    /// a due repeater's sweep found entities, and one with no records when it
+    /// found none, as `SensorRepeat.SensorSweep` posts them to
+    /// `PostScriptEvent(ts.itemID, …)` (`SensorRepeat.cs` 205-247 at Pin10
+    /// `7dbaf74dd6`). The post goes to the one item the repeater belongs to
+    /// and not to the prim's lane: the pin's `PostScriptEvent` takes an item
+    /// id and the sweep's record carries the arming script's, so a second
+    /// script in the same prim with no repeater of its own hears nothing. A
+    /// script whose state has no `sensor()` or `no_sensor()` handler never takes
+    /// a queue slot at all: `Command::PostSensor`'s arm asks the pin's
+    /// `FindEventHandler` question at admission, ahead of the depth cap, where
+    /// `PhloxExecutionScheduler.cs` 1811-1813 asks it inside `PostEvent`.
+    Sensor(SensorPost),
 }
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
     /// overflow kind, a listen event, a `remote_data` event, an object event,
     /// the asker's own `dataserver` copy, a `changed` event, a `control` event,
-    /// a `link_message`, an `email`, an `object_rez`, a `linkset_data` and a
-    /// target event ordinary ones — the pin keeps past the depth limit only
+    /// a `link_message`, an `email`, an `object_rez`, an `attach`, a
+    /// `linkset_data`, a target event and a sensor event ordinary ones — the pin keeps past
+    /// the depth limit only
     /// `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER`
     /// (`OverflowsQueueLimit`, `PhloxExecutionScheduler.cs` 1995-1997, whose
     /// four names carry no `OBJECT_REZ`, `LINKSET_DATA` or target kind) — and a
@@ -1123,11 +1394,14 @@ impl SessionPost {
             | Self::LinkMessage(_)
             | Self::Email(_)
             | Self::HttpResponse(_)
+            | Self::HttpRequest(_)
             | Self::LinksetData(_)
             | Self::ObjectRez(_)
+            | Self::Attach(_)
             | Self::Damage(_)
             | Self::RunTimePermissions(_)
-            | Self::Target(_) => Posted::Ordinary,
+            | Self::Target(_)
+            | Self::Sensor(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -1164,14 +1438,22 @@ enum PostPayload {
     /// An `http_response` event's three values (Q372); the metadata list is
     /// the empty table the push writes, and the payload carries no slot.
     Http(HttpResponsePost),
+    /// An inbound `http_request` event's three values (Q844a): the request's
+    /// id, its method and its body. The detect array is the empty one the
+    /// pin's post builds, so the payload carries no slot for it.
+    HttpRequest(HttpRequestPost),
     /// An `object_rez` event's rezzed root key (Q450c).
     ObjectRez([u8; 16]),
+    /// An `attach` event's wearer key (Q478).
+    Attach([u8; 16]),
     /// A damage event's kind, count and handoff (Q474).
     Damage(DamagePost),
     /// A `run_time_permissions` event's granted mask (Q809).
     RunTimePermissions(i32),
     /// A target event's values (Q466).
     Target(TargetPost),
+    /// A sensor event's count and detect records (Q845).
+    Sensor(SensorPost),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -1200,14 +1482,20 @@ pub enum PostRef<'a> {
     LinksetData(&'a LinksetDataPost),
     /// An `http_response` event, with its three values (Q372).
     HttpResponse(&'a HttpResponsePost),
+    /// An inbound `http_request` event, with its three values (Q844a).
+    HttpRequest(&'a HttpRequestPost),
     /// An `object_rez` event, with the rezzed root's key (Q450c).
     ObjectRez(&'a [u8; 16]),
+    /// An `attach` event, with the wearer's key (Q478).
+    Attach(&'a [u8; 16]),
     /// A damage event, with its kind, count and handoff (Q474).
     Damage(&'a DamagePost),
     /// A `run_time_permissions` event, with its granted mask (Q809).
     RunTimePermissions(&'a i32),
     /// A target event, with its values (Q466).
     Target(&'a TargetPost),
+    /// A sensor event, with its count and its detect records (Q845).
+    Sensor(&'a SensorPost),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -1221,10 +1509,13 @@ pub enum PostRef<'a> {
 /// kind's holds the query key and the answer's text (Q375), a `Changed`
 /// kind's its mask, a `Control` kind's its key and flags (Q432d), an `Email`
 /// kind's the mail's five (Q273a), an `HttpResponse` kind's holds the request
-/// id, status and body (Q372), a `LinksetData` kind's the store's three
-/// (Q440), an `ObjectRez` kind's the rezzed root's key (Q450c), a `Damage`
-/// kind's the batch's count and handoff (Q474) and a `Target` kind's the
-/// values the target check posts (Q466).
+/// id, status and body (Q372), an `HttpRequest` kind's the request's own
+/// three (Q844a), a `LinksetData` kind's the store's three
+/// (Q440), an `ObjectRez` kind's the rezzed root's key (Q450c), an `Attach`
+/// kind's the wearer's key (Q478), a `Damage` kind's the batch's count and
+/// handoff (Q474), a `Target` kind's the values the target check posts
+/// (Q466) and a `Sensor` kind's the count and the records a sweep posts
+/// (Q845).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), the queue a
@@ -1232,8 +1523,10 @@ pub enum PostRef<'a> {
 /// collision event waits in while its script sleeps or runs (Q272), the queue
 /// a `dataserver` answer waits in while its script sleeps on the reader's own
 /// pause (Q375), the queue a `changed` or `control` event waits in (Q432d),
-/// the queue an `email` event waits in (Q273a) and the queue a `linkset_data`
-/// event waits in (Q440). Delivery takes the front, as that queue runs.
+/// the queue an `email` event waits in (Q273a), the queue a `linkset_data`
+/// event waits in (Q440) and the queue an inbound `http_request` waits in
+/// while a service call owns the session or the minimum delay holds it
+/// (Q844a). Delivery takes the front, as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
@@ -1273,12 +1566,15 @@ impl PostedQueue {
             Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
             Some(Some(PostPayload::LinksetData(post))) => Some(PostRef::LinksetData(post)),
             Some(Some(PostPayload::Http(http))) => Some(PostRef::HttpResponse(http)),
+            Some(Some(PostPayload::HttpRequest(post))) => Some(PostRef::HttpRequest(post)),
             Some(Some(PostPayload::ObjectRez(root))) => Some(PostRef::ObjectRez(root)),
+            Some(Some(PostPayload::Attach(key))) => Some(PostRef::Attach(key)),
             Some(Some(PostPayload::Damage(damage))) => Some(PostRef::Damage(damage)),
             Some(Some(PostPayload::RunTimePermissions(mask))) => {
                 Some(PostRef::RunTimePermissions(mask))
             }
             Some(Some(PostPayload::Target(target))) => Some(PostRef::Target(target)),
+            Some(Some(PostPayload::Sensor(sensor))) => Some(PostRef::Sensor(sensor)),
             None => None,
         }
     }
@@ -1317,10 +1613,13 @@ impl PostedQueue {
             SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
             SessionPost::LinksetData(post) => Some(PostPayload::LinksetData(post)),
             SessionPost::HttpResponse(http) => Some(PostPayload::Http(http)),
+            SessionPost::HttpRequest(post) => Some(PostPayload::HttpRequest(post)),
             SessionPost::ObjectRez(root) => Some(PostPayload::ObjectRez(root)),
+            SessionPost::Attach(key) => Some(PostPayload::Attach(key)),
             SessionPost::Damage(damage) => Some(PostPayload::Damage(damage)),
             SessionPost::RunTimePermissions(mask) => Some(PostPayload::RunTimePermissions(mask)),
             SessionPost::Target(target) => Some(PostPayload::Target(target)),
+            SessionPost::Sensor(sensor) => Some(PostPayload::Sensor(sensor)),
         };
         self.payloads.push_back(payload);
         true
@@ -1342,12 +1641,15 @@ impl PostedQueue {
             Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
             Some(PostPayload::LinksetData(post)) => Some(SessionPost::LinksetData(post)),
             Some(PostPayload::Http(http)) => Some(SessionPost::HttpResponse(http)),
+            Some(PostPayload::HttpRequest(post)) => Some(SessionPost::HttpRequest(post)),
             Some(PostPayload::ObjectRez(root)) => Some(SessionPost::ObjectRez(root)),
+            Some(PostPayload::Attach(key)) => Some(SessionPost::Attach(key)),
             Some(PostPayload::Damage(damage)) => Some(SessionPost::Damage(damage)),
             Some(PostPayload::RunTimePermissions(mask)) => {
                 Some(SessionPost::RunTimePermissions(mask))
             }
             Some(PostPayload::Target(target)) => Some(SessionPost::Target(target)),
+            Some(PostPayload::Sensor(sensor)) => Some(SessionPost::Sensor(sensor)),
         }
     }
 
@@ -1427,13 +1729,18 @@ impl PostedQueue {
     /// event (Q432d), `LINK_MESSAGE` for a link message (Q243), `EMAIL` for
     /// an email event (Q273a), `LINKSET_DATA` for a linkset-data event (Q440,
     /// the pin's enum member at 60 in `SupportedEventList.cs`'s
-    /// `LINKSET_DATA`) and `OBJECT_REZ` for an `object_rez` event
+    /// `LINKSET_DATA`), `OBJECT_REZ` for an `object_rez` event
     /// (Q450c, the pin's own enum member `SupportedEventList.Events.OBJECT_REZ`
-    /// at 47, whose value is 24) and the event's own name for a target event
-    /// (Q466, the pin's own enum members `AT_ROT_TARGET` and `AT_TARGET` at 24
-    /// and 25 of `SupportedEventList.cs`, `NOT_AT_ROT_TARGET` and
-    /// `NOT_AT_TARGET` at 45 and 46), as the harness's `QueueText` spells the
-    /// event types.
+    /// at 47, whose value is 24), `HTTP_REQUEST` for an inbound request (Q844a,
+    /// the pin's own enum member `SupportedEventList.Events.HTTP_REQUEST` at 35,
+    /// whose value is 12), `ATTACH` for an `attach` event (Q478, the
+    /// pin's own enum member `SupportedEventList.Events.ATTACH` at 26, whose
+    /// value is 3) and the event's own name for a target event (Q466, the pin's
+    /// own enum members `AT_ROT_TARGET` and `AT_TARGET` at 24 and 25 of
+    /// `SupportedEventList.cs`, `NOT_AT_ROT_TARGET` and `NOT_AT_TARGET` at 45
+    /// and 46), `SENSOR` and `NO_SENSOR` for a sensor event (Q845, the pin's
+    /// own enum members at 51 and 44 of `SupportedEventList.cs`), as the
+    /// harness's `QueueText` spells the event types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
@@ -1447,10 +1754,13 @@ impl PostedQueue {
             Some(PostPayload::Email(_)) => "EMAIL",
             Some(PostPayload::LinksetData(_)) => "LINKSET_DATA",
             Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
+            Some(PostPayload::HttpRequest(_)) => "HTTP_REQUEST",
             Some(PostPayload::ObjectRez(_)) => "OBJECT_REZ",
+            Some(PostPayload::Attach(_)) => "ATTACH",
             Some(PostPayload::Damage(damage)) => damage.kind.name(),
             Some(PostPayload::RunTimePermissions(_)) => "RUN_TIME_PERMISSIONS",
             Some(PostPayload::Target(target)) => target.event.name(),
+            Some(PostPayload::Sensor(sensor)) => sensor.event.name(),
         })
     }
 }
@@ -3264,6 +3574,85 @@ mod tests {
         assert!(
             ordinary.push(dataserver(false, 7)),
             "the asker's copy was not admitted as an ordinary event"
+        );
+    }
+
+    /// The two sensor events, the engine's indices for them and the count each
+    /// post carries (Q845).
+    ///
+    /// The indices are the pin engine's own: `LUAU_LSL_EVENTS` in
+    /// `LSLBuiltins.h` in file order from 1, `sensor` the 15th `X(...)` row and
+    /// `no_sensor` the 16th, which `lslEventBit` holds as `1 << (index - 1)` for
+    /// either. The names are the pin's `SupportedEventList.cs` enum members
+    /// (`NO_SENSOR` 44 and `SENSOR` 51 at Pin10 `7dbaf74dd6`), spelled as the
+    /// ran codes read them.
+    ///
+    /// The count is the half of this that a delivery test cannot pin alone: a
+    /// `sensor` post's count is its array's length, and a `no_sensor` post's is
+    /// zero whatever that array holds, because the pin posts the empty
+    /// `object[]` for this event (`SensorRepeat.cs` 208 and 239) and the one-record
+    /// array `NoSensorDetect` builds for a bot's host (253-256) rides the post
+    /// without being an argument. A post whose two arrays have the same length
+    /// would pass either way, so both shapes are read here.
+    #[test]
+    fn the_sensor_events_carry_their_own_count() {
+        assert_eq!(SensorEvent::Sensor.index(), 15);
+        assert_eq!(SensorEvent::NoSensor.index(), 16);
+        assert!(SensorEvent::Sensor.carries_count());
+        assert!(!SensorEvent::NoSensor.carries_count());
+        assert_eq!(SensorEvent::Sensor.name(), "SENSOR");
+        assert_eq!(SensorEvent::NoSensor.name(), "NO_SENSOR");
+
+        let found = SensorPost {
+            event: SensorEvent::Sensor,
+            detect: DetectVars::many(vec![DetectRecord::default(), DetectRecord::default()]),
+        };
+        assert_eq!(found.count(), 2, "a sensor post's count is not its length");
+        let empty = SensorPost {
+            event: SensorEvent::Sensor,
+            detect: DetectVars::empty(),
+        };
+        assert_eq!(
+            empty.count(),
+            0,
+            "a sweep that found nothing counted itself"
+        );
+        let bot = SensorPost {
+            event: SensorEvent::NoSensor,
+            detect: DetectVars::one(DetectRecord::default()),
+        };
+        assert_eq!(
+            bot.count(),
+            0,
+            "a no_sensor post answered a count the pin's empty object[] carries not"
+        );
+        assert_eq!(
+            bot.detect.len(),
+            1,
+            "the bot's record left the post it rode"
+        );
+
+        // The queue admits a sweep as an ordinary post and names it by the
+        // event it raises: a region with many repeaters coming due at once fills
+        // the depth with sweeps and drops the excess the way the pin's queue
+        // drops any post past it, and the readout says which of the two events
+        // was dropped rather than naming a kind the pin does not have.
+        let mut queue = PostedQueue::new();
+        assert!(
+            queue.push(SessionPost::Sensor(SensorPost {
+                event: SensorEvent::NoSensor,
+                detect: DetectVars::empty(),
+            })),
+            "a sweep was refused at an empty depth"
+        );
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            vec!["NO_SENSOR"],
+            "the queue did not name the sweep by the event it raises"
+        );
+        assert!(
+            matches!(queue.front(), Some(PostRef::Sensor(_))),
+            "the queue's front is not the sweep it holds"
         );
     }
 }

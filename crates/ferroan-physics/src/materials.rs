@@ -348,6 +348,7 @@ mod replay {
                 friction: bits(t[at("friction")]),
                 restitution: bits(t[at("restitution")]),
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             });
         }
         assert_eq!(prims.len(), 9);
@@ -847,6 +848,7 @@ mod replay {
             friction: 0.7,
             restitution: 0.3,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -964,6 +966,7 @@ mod replay {
             friction: 0.7,
             restitution: 0.3,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics

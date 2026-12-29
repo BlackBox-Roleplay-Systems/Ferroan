@@ -112,6 +112,33 @@ pub const OVERRIDE_GLTF_EMISSIVE_FACTOR: i32 = 8;
 /// texture reads match a name against (Enums.cs).
 pub const ASSET_TYPE_MATERIAL: i32 = 57;
 
+/// `AssetType.Texture` — the inventory type `TextureKeyOrName`, `PrimMaterialMap`
+/// and `GltfTexture` match a name against (`LSLSystemAPI.cs` 7155-7167,
+/// 7343-7351 and 20052-20067 at Pin10 7dbaf74dd6). The enum is in the
+/// OpenMetaverse types package and not in the pin's tree; the value is the one
+/// [`crate::sky::ASSET_TYPE_TEXTURE`] carries, measured through
+/// `tools/skywater-oracle`.
+pub const ASSET_TYPE_TEXTURE: i32 = 0;
+
+/// `AssetType.Sound` — the inventory type Q504's `PRIM_COLLISION_SOUND` matches
+/// a name against (`LSLSystemAPI.cs` 9884-9894 at Pin10 7dbaf74dd6, which
+/// filters on `AssetType.Sound` and not on any of its sound spellings). The
+/// enum is in the OpenMetaverse types package and not in the pin's tree, as
+/// [`ASSET_TYPE_TEXTURE`]'s is; the value is the one
+/// [`crate::oar::save_assets::SOUND`] carries, and not `SoundWAV` 17, which the
+/// scan does not admit.
+pub const ASSET_TYPE_SOUND: i32 = 1;
+
+/// `GltfMaterialOverride.NullTextureOverride`
+/// (`GltfMaterialOverride.cs` 69 at Pin10): the all-ones key a GLTF override
+/// texture reads as "no texture". Q505's row recorded it as unreachable from
+/// the eight G12.8 functions, which is true of them — `llSetLinkGLTFOverrides`
+/// carries no texture parameter — and not of the four `PRIM_GLTF_*` rules,
+/// whose texture value is a key or `NULL_KEY` (Q503).
+pub const NULL_TEXTURE_OVERRIDE: Uuid = Uuid::from_bytes([
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+]);
+
 /// `UUID.Zero` rendered the way the pin answers it.
 fn nil_key() -> String {
     Uuid::nil().to_string()
@@ -144,6 +171,32 @@ impl GltfOverride {
     /// override is the null texture, not a zero key.
     fn set_texture(&mut self, slot: usize, id: Option<Uuid>) {
         self.texture[slot] = id.filter(|id| !id.is_nil());
+    }
+
+    /// `GetTexture`, `GetScale`, `GetOffset` and `GetRotation`
+    /// (`GltfMaterialOverride.cs`, read by `PrimGetGltfFace` at
+    /// `LSLSystemAPI.cs` 19986-20027 at Pin10 7dbaf74dd6): one slot's value,
+    /// `None` when the slot does not override it, which is what a script reads
+    /// as the empty string. Q505's row reached the eight scalars only; these
+    /// four are the texture column the four `PRIM_GLTF_*` rules read and write
+    /// (Q503).
+    pub fn texture(&self, slot: usize) -> Option<Uuid> {
+        self.texture[slot]
+    }
+
+    /// `GetScale`, the slot's texture scale.
+    pub fn scale(&self, slot: usize) -> Option<[f32; 2]> {
+        self.scale[slot]
+    }
+
+    /// `GetOffset`, the slot's texture offset.
+    pub fn offset(&self, slot: usize) -> Option<[f32; 2]> {
+        self.offset[slot]
+    }
+
+    /// `GetRotation`, the slot's texture rotation in radians.
+    pub fn rotation(&self, slot: usize) -> Option<f32> {
+        self.rotation[slot]
     }
 
     /// Whether any texture transform (offset, scale or rotation) is set on any
@@ -472,8 +525,11 @@ fn read_legacy_phlox_slot(
 }
 
 /// `UUID.TryParse` as an `Option`, so a zero key is told apart from one that
-/// did not parse (`omv_uuid` answers nil for both).
-fn omv_try_uuid(text: &str) -> Option<Uuid> {
+/// did not parse (`omv_uuid` answers nil for both). `pub(crate)` for Q504's
+/// `PRIM_COLLISION_SOUND`, whose resolution runs the parse **before** the
+/// inventory scan where [`resolve_texture`] runs it after, and so needs the
+/// test on its own.
+pub(crate) fn omv_try_uuid(text: &str) -> Option<Uuid> {
     let trimmed = text.trim_matches(' ');
     if matches!(trimmed.len(), 32 | 36)
         && let Ok(id) = Uuid::parse_str(trimmed)
@@ -498,8 +554,10 @@ pub fn get_render_material(part: &ObjectPart, face: i32) -> Uuid {
 }
 
 /// The override stored for a face; empty (never `None`) when the face has none
-/// — `GltfMaterialOverride.Get`.
-fn get_override(part: &ObjectPart, face: i32) -> GltfOverride {
+/// — `GltfMaterialOverride.Get`. Public for Q503's four `PRIM_GLTF_*` reads,
+/// which answer the stored override's own columns (`LSLSystemAPI.cs`
+/// 19986-20027 at Pin10 7dbaf74dd6); Q505's writes go through [`edit`].
+pub fn get_override(part: &ObjectPart, face: i32) -> GltfOverride {
     if let Some(overrides) = part
         .shape
         .materials
@@ -665,6 +723,16 @@ pub enum OverrideEdit {
     MetallicFactor(Option<f32>),
     RoughnessFactor(Option<f32>),
     EmissiveColor(Option<[f32; 3]>),
+    /// `SetTexture` on one slot, the four `PRIM_GLTF_*` rules' first write
+    /// (Q503). `None` clears the slot; a nil key is what [`set_texture`] drops,
+    /// which is why the pin's `NULL_KEY` arrives as [`NULL_TEXTURE_OVERRIDE`].
+    Texture(usize, Option<Uuid>),
+    /// `SetScale` on one slot, in repeats (Q503).
+    Scale(usize, Option<[f32; 2]>),
+    /// `SetOffset` on one slot (Q503).
+    Offset(usize, Option<[f32; 2]>),
+    /// `SetRotation` on one slot, in radians (Q503).
+    Rotation(usize, Option<f32>),
 }
 
 impl OverrideEdit {
@@ -678,6 +746,10 @@ impl OverrideEdit {
             Self::MetallicFactor(v) => ovr.metallic_factor = v,
             Self::RoughnessFactor(v) => ovr.roughness_factor = v,
             Self::EmissiveColor(v) => ovr.emissive_color = v,
+            Self::Texture(slot, v) => ovr.set_texture(slot, v),
+            Self::Scale(slot, v) => ovr.scale[slot] = v,
+            Self::Offset(slot, v) => ovr.offset[slot] = v,
+            Self::Rotation(slot, v) => ovr.rotation[slot] = v,
         }
     }
 }
@@ -749,20 +821,69 @@ fn asset_key_if_full_perm(asset_id: Uuid, owner_mask: u32) -> String {
 /// `llGetTexture` (`LSLSystemAPI.cs` 9540 at Pin10 7dbaf74dd6) both run it, so
 /// it is the shared rule and not the material row's.
 pub fn conditional_texture_name_or_uuid(part: &ObjectPart, asset_id: Uuid) -> String {
+    conditional_texture_name_or_uuid_from(part, part, asset_id)
+}
+
+/// `ConditionalTextureNameOrUUID(part, assetID, namesFrom)`
+/// (`LSLSystemAPI.cs` 9552-9562 at Pin10 7dbaf74dd6) with the two prims apart.
+/// The name is read from `names_from`'s task inventory and the key from
+/// `part`'s own owner mask, so a read of another prim's face answers the
+/// script's own prim's inventory name for an asset that sits there, and
+/// `NULL_KEY` for one that does not when the target is not full-perm.
+/// [`conditional_texture_name_or_uuid`] is this with both prims the same, which
+/// is what Q500's `llGetTexture` and Q505's render-material reads pass;
+/// Q503's `PRIM_TEXTURE` read is the one that names a face of another prim
+/// (`LSLSystemAPI.cs` 9074 at Pin10), so it passes the host and the target
+/// apart.
+pub fn conditional_texture_name_or_uuid_from(
+    names_from: &ObjectPart,
+    part: &ObjectPart,
+    asset_id: Uuid,
+) -> String {
     if asset_id.is_nil() {
         return nil_key();
     }
-    let name = inventory_name(&part.items, asset_id);
+    let name = inventory_name(&names_from.items, asset_id);
     if !name.is_empty() {
         return name;
     }
     asset_key_if_full_perm(asset_id, part.owner_mask)
 }
 
+/// `TextureKeyOrName`'s resolution (`LSLSystemAPI.cs` 7155-7167 at Pin10
+/// 7dbaf74dd6): the asset a texture rule names — a texture item in the prim's
+/// task inventory, matched by name and `AssetType.Texture`, else the text as a
+/// key. `None` when neither resolves, which is what `PRIM_TEXTURE`'s setter
+/// reads as "the texture stays as it is" and what the four `PRIM_GLTF_*` rules
+/// read as the shout they carry. Unlike [`key_or_name`] this filters the asset
+/// type, and unlike [`resolve_render_material`] it filters texture and not
+/// material.
+pub fn resolve_texture(part: &ObjectPart, name: &str) -> Option<Uuid> {
+    if name.is_empty() {
+        return None;
+    }
+    let from_inventory = part
+        .items
+        .iter()
+        .find(|item| item.asset_type == ASSET_TYPE_TEXTURE && item.name == name)
+        .map(|item| item.asset_id);
+    if let Some(id) = from_inventory
+        && !id.is_nil()
+    {
+        return Some(id);
+    }
+    // `UUID.TryParse(k, out id)`: a key resolves even to the zero key, so the
+    // parse answering nil is the nil the pin answers.
+    omv_try_uuid(name)
+}
+
 /// `ConditionalMaterialNameOrUUID`: a stored material key as a script may see
 /// it. A key that parses to a non-zero UUID reads as its name, its key on a
-/// full-perm object, or `NULL_KEY`; anything else reads as stored.
-fn conditional_material_name_or_uuid(part: &ObjectPart, stored: &str) -> String {
+/// full-perm object, or `NULL_KEY`; anything else reads as stored. `pub` for
+/// Q503's four `PRIM_GLTF_*` reads, which answer a face's stored override
+/// texture through it (`LSLSystemAPI.cs` 20002 at Pin10
+/// 7dbaf74dd6); Q505's `RenderMaterialAsSeen` runs it below.
+pub fn conditional_material_name_or_uuid(part: &ObjectPart, stored: &str) -> String {
     let id = omv_uuid(stored);
     if !id.is_nil() {
         conditional_texture_name_or_uuid(part, id)

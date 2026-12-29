@@ -30,9 +30,11 @@
 //! Source/OpenSim.Region.ClientStack.LindenCaps/EventQueue/ at Tranquillity
 //! 858321883f5487a5d192d36ea9d7b90fa468310c: polls can be held for 58 seconds.
 
+use std::future::Future;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -53,6 +55,36 @@ const MAX_REPLY_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_EXCHANGES: usize = 256;
 const MAX_INTERIM_RESPONSES: usize = 16;
 const MAX_FINISH_TIMEOUT: Duration = Duration::from_secs(320);
+
+/// What one connect step answers with.
+type ConnectFuture = Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send>>;
+
+/// The one step of an exchange that reaches the network: connect to the
+/// upstream.
+///
+/// The product's step is `TcpStream::connect`, and every public function in
+/// this file uses it through [`Connect::default`]. A test supplies its own, so
+/// the test that is about the refusal itself can be about this proxy's answer
+/// to a refusal and not about a port. Asking for a refused port instead asks a
+/// host for a promise it does not make: a number with nothing bound can be
+/// taken by another process between the draw and the connect (#297's race),
+/// and a socket held and never listened on is not refused on every host
+/// (TASKS.md's R41 row carries #311's record of macOS, where the connect ran
+/// to the host's timeout).
+///
+/// The seam is not public API. It is a parameter of this module's own private
+/// functions, and the crate's public exports carry nothing that reaches it; the
+/// tests below are the only caller that supplies one.
+#[derive(Clone)]
+struct Connect(Arc<dyn Fn(SocketAddr) -> ConnectFuture + Send + Sync>);
+
+impl Default for Connect {
+    fn default() -> Self {
+        Self(Arc::new(|upstream| -> ConnectFuture {
+            Box::pin(async move { TcpStream::connect(upstream).await })
+        }))
+    }
+}
 
 /// `TCP_NODELAY`, as `HttpListener.cs` does after accept and
 /// `OutboundUrlFilter.cs` does before connect. The same call as
@@ -231,11 +263,33 @@ pub async fn serve_on_with_status(
     reply_timeout: Duration,
     status: ProxyStatus,
 ) -> io::Result<()> {
+    serve_with_connect(
+        listener,
+        upstream,
+        path,
+        reply_timeout,
+        status,
+        Connect::default(),
+    )
+    .await
+}
+
+/// [`serve_on_with_status`] with the connect step supplied, which is the only
+/// difference between it and the public entry point. Private, and the tests
+/// below are its only caller with anything other than [`Connect::default`].
+async fn serve_with_connect(
+    listener: TcpListener,
+    upstream: SocketAddr,
+    path: &Path,
+    reply_timeout: Duration,
+    status: ProxyStatus,
+    connect: Connect,
+) -> io::Result<()> {
     let mut guard = RunGuard {
         status: status.clone(),
         completed: false,
     };
-    let result = serve_inner(listener, upstream, path, reply_timeout, &status).await;
+    let result = serve_inner(listener, upstream, path, reply_timeout, &status, &connect).await;
     if result.is_err() && status.failures() == 0 {
         status.failed();
     }
@@ -249,6 +303,7 @@ async fn serve_inner(
     path: &Path,
     reply_timeout: Duration,
     status: &ProxyStatus,
+    connect: &Connect,
 ) -> io::Result<()> {
     validate_timeout(reply_timeout)?;
     let mut file = std::fs::OpenOptions::new()
@@ -278,8 +333,10 @@ async fn serve_inner(
                 }
                 let capture = Arc::clone(&capture);
                 let status = status.clone();
+                let connect = connect.clone();
                 exchanges.spawn(async move {
-                    let result = forward(client, upstream, capture, reply_timeout, &status).await;
+                    let result =
+                        forward(client, upstream, capture, reply_timeout, &status, &connect).await;
                     if result.is_err() { status.failed(); }
                     result
                 });
@@ -479,6 +536,7 @@ async fn forward(
     capture: Arc<Capture>,
     reply_timeout: Duration,
     status: &ProxyStatus,
+    connect: &Connect,
 ) -> io::Result<()> {
     let Some(request) = read_message_or_unused(&mut client, true, IO_WAIT).await? else {
         // A connection pool may preconnect and close without sending HTTP.
@@ -500,7 +558,7 @@ async fn forward(
         time_ms: request_ms,
         bytes: forwarded.clone(),
     }])?;
-    let response = match exchange(&mut client, upstream, &forwarded, reply_timeout).await {
+    let response = match exchange(&mut client, upstream, &forwarded, reply_timeout, connect).await {
         Ok(Reply::Response(response)) => response,
         Ok(Reply::Gone(error)) => {
             if status.note_upstream_gone(upstream_stopping) {
@@ -571,8 +629,9 @@ async fn exchange(
     upstream: SocketAddr,
     forwarded: &[u8],
     reply_timeout: Duration,
+    connect: &Connect,
 ) -> io::Result<Reply> {
-    let connected = timeout(IO_WAIT, TcpStream::connect(upstream))
+    let connected = timeout(IO_WAIT, (connect.0)(upstream))
         .await
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "upstream connect timed out"))?;
     let mut server = match connected {
@@ -980,13 +1039,29 @@ mod tests {
         tokio::task::JoinHandle<io::Result<()>>,
         std::path::PathBuf,
     ) {
+        track_with(listener, upstream, wait, Connect::default())
+    }
+
+    /// [`track`] with the proxy's connect step supplied, which is how a test
+    /// that is about the refusal itself asks for one without drawing a port.
+    fn track_with(
+        listener: TcpListener,
+        upstream: SocketAddr,
+        wait: Duration,
+        connect: Connect,
+    ) -> (
+        SocketAddr,
+        ProxyStatus,
+        tokio::task::JoinHandle<io::Result<()>>,
+        std::path::PathBuf,
+    ) {
         let address = listener.local_addr().unwrap();
         let (_, path) = capture_file();
         let status = ProxyStatus::default();
         let child_status = status.clone();
         let child_path = path.clone();
         let task = tokio::spawn(async move {
-            serve_on_with_status(listener, upstream, &child_path, wait, child_status).await
+            serve_with_connect(listener, upstream, &child_path, wait, child_status, connect).await
         });
         (address, status, task, path)
     }
@@ -1206,32 +1281,54 @@ mod tests {
         }
     }
 
-    /// A port with nothing bound. `excluded` are listeners already bound.
-    /// Bind port 0 and drop it; the result is none of them. A connect is
-    /// refused on Linux, macOS and Windows. Do not bind port 0 after this:
-    /// that bind can be given the port (the #297 race). A socket held and
-    /// never listened on is not a closed port, because macOS does not refuse
-    /// that connect.
-    fn closed_port(excluded: &[SocketAddr]) -> SocketAddr {
-        for _ in 0..32 {
-            let socket = tokio::net::TcpSocket::new_v4().unwrap();
-            socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-            let address = socket.local_addr().unwrap();
-            drop(socket);
-            if !excluded.contains(&address) {
-                return address;
-            }
-        }
-        panic!("closed port collided with a proxy listener");
+    /// A connect step that answers every connect with a refusal, so the test
+    /// below is about this proxy's answer to a refusal and not about a port.
+    ///
+    /// The refusal is the one a host gives a connect to a port with nothing
+    /// bound, which is the answer the product's own arm is written for. Supplying
+    /// it is what keeps the test off a host's promise: a drawn closed port can be
+    /// taken by another process between the draw and the connect (#297's race),
+    /// and a socket held and never listened on is not refused on every host
+    /// (TASKS.md's R41 row carries #311's record of macOS).
+    fn refusing_connect() -> Connect {
+        Connect(Arc::new(|_| -> ConnectFuture {
+            Box::pin(async {
+                Err(io::Error::new(
+                    io::ErrorKind::ConnectionRefused,
+                    "this test's upstream refuses the connect",
+                ))
+            })
+        }))
     }
 
+    /// The refusal arm and its counters, with the refusal supplied.
+    ///
+    /// The upstream is a service that is there and answers, and the connect step
+    /// refuses, so the two are told apart by the assertion and not by a port: a
+    /// product that stopped reaching its upstream through the step would be
+    /// answered here, the client would get a response, and this test would fail
+    /// rather than pass on a stranger's port. The request is still queued as
+    /// evidence, which is the arm's whole claim.
     #[tokio::test]
     async fn a_refused_upstream_that_is_meant_to_be_up_fails_the_proxy() {
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_addr = upstream.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = upstream.accept().await.unwrap();
+            read_message(&mut socket, true, IO_WAIT).await.unwrap();
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+        });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let listen = listener.local_addr().unwrap();
-        let upstream = closed_port(&[listen]);
-        let (address, status, task, path) = track(listener, upstream, Duration::from_secs(1));
-        assert_ne!(address, upstream);
+        let (address, status, task, path) = track_with(
+            listener,
+            upstream_addr,
+            Duration::from_secs(1),
+            refusing_connect(),
+        );
+        assert_ne!(address, upstream_addr);
         assert!(request(address).await.is_empty());
         assert_eq!(
             timeout(IO_WAIT, task)
@@ -1245,12 +1342,33 @@ mod tests {
         assert_eq!(status.failures(), 1);
         assert_eq!(status.refused_after_stop(), 0);
         assert!(status.finish(IO_WAIT).await.is_err());
+        assert!(
+            !server.is_finished(),
+            "the upstream was reached, so the connect step was not what refused"
+        );
+        server.abort();
         let records = read_capture(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].kind, Kind::HttpRequest);
         std::fs::remove_file(path).unwrap();
     }
 
+    /// The one test in this family that still sees a real refusal, and the reason
+    /// it can: the upstream is the test's own listener and the test stops it
+    /// itself. It asks a host for no promise about a socket it holds — which
+    /// macOS does not refuse (#311's record, carried in TASKS.md's R41 row) —
+    /// only about a port with nothing bound, which that row records as refused
+    /// on Linux, macOS and Windows alike.
+    ///
+    /// It also accepts every error a stopped upstream can give, because its
+    /// assertions are on the product's counting and not on a kind: a refusal, a
+    /// reset, a close or a break before any response byte all reach the same
+    /// arm, all are counted by `refused_after_stop`, and none is a failure. The
+    /// one thing it would not survive is an error that arm does not classify,
+    /// and a loopback with nothing bound gives none. Should another process take
+    /// the stopped listener's number and listen on it, the late request would be
+    /// answered, the count below would stay at zero and the test would redden
+    /// rather than pass on a stranger's service.
     #[tokio::test]
     async fn a_request_after_the_upstream_was_stopped_is_not_a_failure() {
         let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1266,11 +1384,16 @@ mod tests {
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
                 .await
                 .unwrap();
+            // Handed back rather than dropped here, so the test is what stops
+            // the upstream and the moment it stops it is the test's own.
+            upstream
         });
         assert!(request(address).await.starts_with(b"HTTP/1.1 200 OK"));
-        server.await.unwrap();
-        // Now nothing listens there: the late request (C#'s CloseAgent from a
-        // neighbour still running) is refused and kept, and the proxy goes on.
+        let upstream = server.await.unwrap();
+        // The test stops its own upstream: from here the number is nothing's, and
+        // the late request (C#'s CloseAgent from a neighbour still running) meets
+        // a connect that is refused and is kept, and the proxy goes on.
+        drop(upstream);
         assert!(request(address).await.is_empty());
         assert!(request(address).await.is_empty());
         assert!(!task.is_finished());
@@ -1396,10 +1519,69 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert!(!finish.is_finished());
         release_tx.send(()).unwrap();
-        assert!(client.await.unwrap().starts_with(b"HTTP/1.1 200 OK"));
-        finish.await.unwrap().unwrap();
-        task.await.unwrap().unwrap();
-        server.await.unwrap();
+        // Every result is collected before any of them is reported. `finish`
+        // answers with the aggregate — "HTTP proxy recorded N failure(s)" — and
+        // names neither exchange nor reason, so unwrapping it on one line and
+        // reaching the serving task's own error on the next left that error
+        // unseen exactly when it was the one worth reading. The exchange is
+        // collected the same way and no longer asserted on the spot: an upstream
+        // that closes after the release without answering reddens the reply the
+        // client got *and* the serving task's own `UnexpectedEof`, and asserting
+        // the reply first reported only the former. Each handle is waited on
+        // under its own bound: a `finish` that ran out of time may leave the
+        // serving task running, and an unbounded await behind it would hang this
+        // binary instead of reporting what stopped it.
+        let mut reported: Vec<String> = Vec::new();
+        match timeout(IO_WAIT, client).await {
+            Err(_) => reported.push(format!(
+                "the client's exchange did not finish within {}s",
+                IO_WAIT.as_secs()
+            )),
+            Ok(Err(error)) => reported.push(format!("the client task did not join: {error}")),
+            Ok(Ok(reply)) if reply.starts_with(b"HTTP/1.1 200 OK") => {}
+            Ok(Ok(reply)) => reported.push(format!(
+                "the exchange was answered with {} byte(s) that are not the 200 this test \
+                 asked for, beginning {:?}",
+                reply.len(),
+                String::from_utf8_lossy(&reply[..reply.len().min(64)])
+            )),
+        }
+        match timeout(IO_WAIT, finish).await {
+            Err(_) => reported.push(format!(
+                "finish() did not return within {}s",
+                IO_WAIT.as_secs()
+            )),
+            Ok(Err(error)) => reported.push(format!("the finish task did not join: {error}")),
+            Ok(Ok(Err(error))) => reported.push(format!("finish() failed: {error}")),
+            Ok(Ok(Ok(()))) => {}
+        }
+        match timeout(IO_WAIT, task).await {
+            Err(_) => reported.push(format!(
+                "the serving task did not stop within {}s",
+                IO_WAIT.as_secs()
+            )),
+            Ok(Err(error)) => reported.push(format!("the serving task did not join: {error}")),
+            Ok(Ok(Err(error))) => reported.push(format!(
+                "the serving task's own error: {error:?} (kind {:?})",
+                error.kind()
+            )),
+            Ok(Ok(Ok(()))) => {}
+        }
+        match timeout(IO_WAIT, server).await {
+            Err(_) => reported.push(format!(
+                "the upstream did not finish its exchange within {}s",
+                IO_WAIT.as_secs()
+            )),
+            Ok(Err(error)) => reported.push(format!("the upstream task did not join: {error}")),
+            Ok(Ok(())) => {}
+        }
+        assert!(
+            reported.is_empty(),
+            "the exchange this test set up did not come back as asked, with \
+             {} recorded failure(s): {}",
+            status.failures(),
+            reported.join("; ")
+        );
         assert_eq!(status.failures(), 0);
         assert_eq!(
             read_capture(&std::fs::read(&path).unwrap()).unwrap().len(),
@@ -1466,6 +1648,7 @@ mod tests {
                     capture,
                     Duration::from_millis(100),
                     &ProxyStatus::default(),
+                    &Connect::default(),
                 )
                 .await
             });
@@ -1517,6 +1700,7 @@ mod tests {
                     capture.clone(),
                     IO_WAIT,
                     &ProxyStatus::default(),
+                    &Connect::default(),
                 )
                 .await
                 .unwrap();

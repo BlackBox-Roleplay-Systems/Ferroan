@@ -78,6 +78,12 @@ impl LoginStores for StubStores {
         refused()
     }
 
+    /// The endpoint read the admission makes over a destination row, which the
+    /// stub never reaches because `region_by_uuid` refuses first.
+    fn region_endpoint(&self, _: &RegionRow) -> LoginFuture<'_, Option<std::net::SocketAddr>> {
+        Box::pin(std::future::ready(None))
+    }
+
     fn presence_agents(
         &self,
         _: &[String],

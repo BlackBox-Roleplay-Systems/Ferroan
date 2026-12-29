@@ -47,6 +47,11 @@
 // It also writes scene-contacts.txt: the backend contact reports PushContact
 // builds for a watched drop, a quiet drop and a tilted spin onto one static
 // platform, driven on the backend itself (ContactsOracle.cs).
+// It also writes prim-contacts.txt: the four user-data words the solver path
+// carries, over prim against prim watched and quiet, a linkset's welded child
+// struck by a solo box, and a prim against the cooked heightfield, every report
+// line carrying all eleven ContactReport fields with the End phase included
+// (PrimContactsOracle.cs).
 // It also writes linkset.txt: a two-part linkset through the deferred weld,
 // its unequal densities and turned child, the mass-weighted centre, the
 // spinning-child delink and the shape counts (LinksetOracle.cs).
@@ -362,6 +367,7 @@ static partial class RecordOracle
         manifest.Append("hull-cells").Append('\n');
         manifest.Append("scene-contacts").Append('\n');
         manifest.Append("avatar-contacts").Append('\n');
+        manifest.Append("prim-contacts").Append('\n');
         manifest.Append("linkset").Append('\n');
         manifest.Append("linkset-cyl").Append('\n');
         manifest.Append("prim-cells").Append('\n');
@@ -409,6 +415,13 @@ static partial class RecordOracle
         manifest.Append("avatar-stand-60").Append('\n');
         manifest.Append("avatar-stairs").Append('\n');
         manifest.Append("avatar-loose-gate").Append('\n');
+        // Q174 (P3.26): the attachment force across and against the wearer's
+        // weight, and the hover flat and on the 15 degree slope, in the order
+        // Generate writes them.
+        manifest.Append("avatar-force-across").Append('\n');
+        manifest.Append("avatar-force-weight").Append('\n');
+        manifest.Append("avatar-hover").Append('\n');
+        manifest.Append("avatar-hover-15").Append('\n');
         // Q195 (P3.75): the two shuttle channels — the rider on the keyframed
         // deck, standing and dropped.
         manifest.Append("shuttle-keyframed-0").Append('\n');
@@ -571,6 +584,9 @@ static partial class RecordOracle
         string avatarContacts = AvatarContactsText();
         RejectMachinePaths(avatarContacts, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-contacts.txt"), avatarContacts);
+        string primContacts = PrimContactsText();
+        RejectMachinePaths(primContacts, reference);
+        File.WriteAllText(Path.Combine(directory, "prim-contacts.txt"), primContacts);
         string linkset = LinksetText();
         RejectMachinePaths(linkset, reference);
         File.WriteAllText(Path.Combine(directory, "linkset.txt"), linkset);
@@ -701,6 +717,20 @@ static partial class RecordOracle
         string avatarLooseGate = AvatarLooseGateText();
         RejectMachinePaths(avatarLooseGate, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-loose-gate.txt"), avatarLooseGate);
+        // Q174 (P3.26): the attachment force across and against the wearer's
+        // weight, and the hover flat and on the slope, in the manifest's order.
+        string avatarForceAcross = AvatarForceAcrossText();
+        RejectMachinePaths(avatarForceAcross, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-force-across.txt"), avatarForceAcross);
+        string avatarForceWeight = AvatarForceWeightText();
+        RejectMachinePaths(avatarForceWeight, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-force-weight.txt"), avatarForceWeight);
+        string avatarHover = AvatarHoverText();
+        RejectMachinePaths(avatarHover, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-hover.txt"), avatarHover);
+        string avatarHoverSlope = AvatarHoverSlopeText();
+        RejectMachinePaths(avatarHoverSlope, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-hover-15.txt"), avatarHoverSlope);
         // Q195 (P3.75): the two shuttle channels — the rider on the keyframed
         // deck, standing and dropped.
         string shuttleStand = AvatarShuttleStandText();

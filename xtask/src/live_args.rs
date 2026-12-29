@@ -69,6 +69,45 @@ impl Physics {
         }
     }
 
+    /// The words a report line or a refusal names this selection by.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Shipped => "no physics module",
+            Self::Basic => "BasicPhysics",
+            Self::Jolt => "Jolt",
+        }
+    }
+
+    /// The selection whose root-arrival fixture blocks a Ferroan run of this
+    /// selection reads (Q833).
+    ///
+    /// A Ferroan region's ini carries no `physics` key at all outside the Jolt
+    /// selection ([`Physics::ferroan_startup_lines`]), so a run that selected
+    /// nothing and one that selected BasicPhysics are one region reading one ini
+    /// and the extractor reads that absent key as the shipped selection. Measured
+    /// on the second login's stored row, the stand-in answers the BasicPhysics
+    /// capture bit for bit while the pin's own no-module run answers a different
+    /// Z, so every Ferroan run that selects no Jolt reads that capture and not
+    /// the no-module one. A C# run never reads the fixture this way: its arm
+    /// writes the observation and compares no position against it.
+    pub(crate) fn fixture_regime(self) -> Self {
+        match self {
+            Self::Jolt => Self::Jolt,
+            _ => Self::Basic,
+        }
+    }
+
+    /// The suffix the root-arrival fixture gives this selection's observation
+    /// blocks (Q833). Jolt keeps the fixture's original unsuffixed names, so the
+    /// blocks the earlier rows recorded keep the keys they were read under.
+    pub(crate) fn fixture_suffix(self) -> &'static str {
+        match self {
+            Self::Shipped => "_shipped",
+            Self::Basic => "_basic",
+            Self::Jolt => "",
+        }
+    }
+
     /// Parse a `--physics` value.
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
@@ -444,6 +483,12 @@ enum Command {
     Down,
     Run(RunSpec),
     RecordTwice,
+    /// The two-server motion comparator over Q830's course (Q834): two
+    /// pose-samples recordings, judged against Q153d's envelope table.
+    CompareCourse {
+        a: String,
+        b: String,
+    },
     RunningAssets {
         db: Database,
     },
@@ -455,6 +500,10 @@ enum Command {
     Fixture {
         kind: Fixture,
         path: String,
+        /// The second run directory, which only the root-arrival extractor takes:
+        /// one file holds one pair of observations per physics regime, so it is
+        /// made from two C# runs and not from one (Q833).
+        second: Option<String>,
     },
     Diag {
         urls: Vec<String>,
@@ -587,6 +636,7 @@ fn execute(command: Command) -> ExitCode {
         Command::Down => live::down(),
         Command::Run(spec) => run_spec(spec),
         Command::RecordTwice => live::record_twice(),
+        Command::CompareCourse { a, b } => crate::grid::course_compare::run(&a, &b),
         Command::RunningAssets { db } => match db.require_ready() {
             Ok(()) => live::run_running_assets(),
             Err(error) => live::finish(Err(error)),
@@ -596,7 +646,7 @@ fn execute(command: Command) -> ExitCode {
             db,
             backend,
         } => compare_service(&service, db, backend),
-        Command::Fixture { kind, path } => fixture(kind, &path),
+        Command::Fixture { kind, path, second } => fixture(kind, &path, second.as_deref()),
         Command::Diag { urls } => crate::diag_fetch::run(&urls),
         Command::Gate => crate::gate::run(),
         Command::Experience => crate::experience_live::run(),
@@ -714,8 +764,9 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
     }
 }
 
-fn fixture(kind: Fixture, path: &str) -> ExitCode {
+fn fixture(kind: Fixture, path: &str, second: Option<&str>) -> ExitCode {
     let path = std::path::Path::new(path);
+    let second = second.map(std::path::Path::new);
     match kind {
         Fixture::ParcelTiming => grid::parcel_timing_fixtures(path),
         Fixture::ParcelProperties => grid::parcel_properties_fixtures(path),
@@ -725,7 +776,7 @@ fn fixture(kind: Fixture, path: &str) -> ExitCode {
         Fixture::ScriptTeleport => grid::script_teleport_fixtures(path),
         Fixture::Caps => live::finish(crate::caps_fixtures::generate(path)),
         Fixture::Login => grid::login_fixtures(path),
-        Fixture::RootArrival => grid::root_arrival_fixtures(path),
+        Fixture::RootArrival => grid::root_arrival_fixtures(path, second),
         Fixture::RegionParity => grid::parity_fixtures(path),
         Fixture::Circuit => live::finish(crate::circuit_fixtures::generate(path)),
         Fixture::Arrival => live::finish(crate::arrival_fixtures::generate(path)),
@@ -811,6 +862,10 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
             urls: rest.iter().map(|url| (*url).to_owned()).collect(),
         }),
         ["record-twice"] => Ok(Command::RecordTwice),
+        ["compare-course", a, b] => Ok(Command::CompareCourse {
+            a: (*a).to_owned(),
+            b: (*b).to_owned(),
+        }),
         ["gate"] => Ok(Command::Gate),
         ["experience", rest @ ..] => {
             let flags = flags(rest)?;
@@ -945,6 +1000,24 @@ fn parse(args: &[&str]) -> Result<Command, ParseFail> {
             Ok(Command::Fixture {
                 kind,
                 path: (*path).to_string(),
+                second: None,
+            })
+        }
+        // The root-arrival extractor is the only fixture task that reads two run
+        // directories, because one file holds one pair of observations per
+        // physics regime (Q833). A third positional argument to any other
+        // fixture task is a typo and not a silently ignored directory.
+        [name, path, second]
+            if !name.starts_with('-') && !path.starts_with('-') && !second.starts_with('-') =>
+        {
+            let kind = fixture_kind(name).ok_or(ParseFail::Usage)?;
+            if kind != Fixture::RootArrival {
+                return Err(ParseFail::Usage);
+            }
+            Ok(Command::Fixture {
+                kind,
+                path: (*path).to_string(),
+                second: Some((*second).to_string()),
             })
         }
         _ => Err(ParseFail::Usage),
@@ -1996,8 +2069,30 @@ mod tests {
             parse(&["login-fixtures", "capture"]),
             Ok(Command::Fixture {
                 kind: Fixture::Login,
-                path
+                path,
+                second: None,
             }) if path == "capture"
+        ));
+        // Q833: the root-arrival extractor is the one fixture task that takes a
+        // second run directory, because one file holds one pair of observations
+        // per physics regime. A third positional argument to any other task is a
+        // typo and is refused rather than dropped.
+        assert!(matches!(
+            parse(&["root-arrival-fixtures", "jolt-run", "basic-run"]),
+            Ok(Command::Fixture {
+                kind: Fixture::RootArrival,
+                path,
+                second: Some(second),
+            }) if path == "jolt-run" && second == "basic-run"
+        ));
+        assert!(parse(&["login-fixtures", "capture", "extra"]).is_err());
+        assert!(matches!(
+            parse(&["root-arrival-fixtures", "one-run"]),
+            Ok(Command::Fixture {
+                kind: Fixture::RootArrival,
+                second: None,
+                ..
+            })
         ));
     }
 
@@ -2319,6 +2414,10 @@ mod tests {
             "bakes",
             "parcel-hide",
             "set-appearance",
+            // Q758 registered `group-activate` on the same two forms as
+            // `set-appearance`, and the tie-out below is what caught it.
+            "group-activate",
+            "physics-course",
             "not-a-scenario",
         ];
         for scenario in KNOWN {
@@ -2446,6 +2545,7 @@ mod tests {
                 | "bakes"
                 | "parcel-hide"
                 | "set-appearance"
+                | "group-activate"
         ) && region
             && !grid
         {
@@ -2536,6 +2636,7 @@ mod tests {
                 | "bakes"
                 | "parcel-hide"
                 | "set-appearance"
+                | "group-activate"
         ) && !region))
             && (!grid || region || !physics.is_basic())
         {

@@ -468,4 +468,25 @@ impl GroupsStoreBackend {
             Self::Postgres(store) => store.store_role_member(data).await,
         }
     }
+
+    /// `DeleteOldInvites` on whichever engine the pool names. The pin's timer
+    /// calls it once a day (`GroupsService.cs` 150-165), and this is the half
+    /// of that pair the service drives: `cleanup.rs` runs both passes.
+    pub async fn delete_old_invites(&self) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(store) => store.delete_old_invites().await,
+            Self::Mysql(store) => store.delete_old_invites().await,
+            Self::Postgres(store) => store.delete_old_invites().await,
+        }
+    }
+
+    /// `DeleteOldNotices` on whichever engine the pool names, the other half of
+    /// the pair (`GroupsService.cs` 150-165).
+    pub async fn delete_old_notices(&self) -> Result<(), StoreError> {
+        match self {
+            Self::Sqlite(store) => store.delete_old_notices().await,
+            Self::Mysql(store) => store.delete_old_notices().await,
+            Self::Postgres(store) => store.delete_old_notices().await,
+        }
+    }
 }

@@ -222,6 +222,28 @@ pub trait LoginStores: Send + Sync {
         region: Uuid,
     ) -> super::service::LoginFuture<'_, Result<Option<RegionRow>, Failure>>;
 
+    /// `IGridRegion.ExternalEndPoint` (IGridService.cs 473–476) for a row the
+    /// conversion above answered no literal address for:
+    /// `Util.getEndPoint(m_externalHostName, m_internalEndPoint.Port)`
+    /// (`Util.cs` 1835–1883), which resolves the name through the runtime's
+    /// resolver, prefers an IPv4 answer and remembers it for 300 seconds
+    /// (`ExpiringCacheOS.cs` 179–199, 296–323). `None` is the pin's null — a
+    /// blank name, `IPAddress.Any`, `IPAddress.IPv6Any`, a name the resolver
+    /// does not answer, a wait that ran out, or a port the `IPEndPoint`
+    /// constructor refuses.
+    ///
+    /// This is the one read on the seam that is not a store read, and it is on
+    /// the seam because the pin's is on the region row and not on the login
+    /// service: `destination.ExternalEndPoint` is a property of the row
+    /// `FindDestination` answered. It never throws into the admission's catch
+    /// at 691–696 either — the pin's `getEndPoint` catches its resolver's
+    /// exception at 1855–1862 and answers null, and this answers null on every
+    /// path the pin's null covers.
+    fn region_endpoint(
+        &self,
+        row: &RegionRow,
+    ) -> super::service::LoginFuture<'_, Option<SocketAddr>>;
+
     /// `IPresenceService.GetAgents(new[] { userID })` (1238). `None` is the
     /// pin's null answer, which [`god_kill::online_flag_is_stale`] reads as
     /// not stale.
@@ -488,11 +510,12 @@ pub struct RegionRow {
     /// the pin's null answer — a blank host name, `IPAddress.Any`,
     /// `IPAddress.IPv6Any`, or a port the `IPEndPoint` constructor refuses —
     /// which `FillOutRegionData` (400) returns on, leaving every region field
-    /// at its default. The resolution is Ferroan's own policy and the one
-    /// [`super::response::Destination`] owed: a registered literal address
-    /// resolves without a lookup, and a host name that is not one would need
-    /// the pin's DNS lookup and its 300 s cache (1840, 1857, 1880), which no
-    /// Ferroan code performs (`docs/found/Q36e.md` records the divergence).
+    /// at its default. The row carries the getter's literal arm, which
+    /// [`super::adapter`] resolves without a lookup; a host name that is not a
+    /// literal is resolved here by [`LoginStores::region_endpoint`], the port
+    /// of [`RegionRow::internal_end_point_port`] and
+    /// [`super::endpoint`]'s cache and wait, and the answer is written back
+    /// into this field before the reply reads it.
     pub external_endpoint: Option<SocketAddr>,
     /// `m_externalHostName` (IGridService.cs 473–476's input): the host name
     /// the [`RegionRow::resolved_server_uri`] getter falls back to when the
@@ -501,6 +524,15 @@ pub struct RegionRow {
     /// is null — which the getter concatenates as the empty string and
     /// `getEndPoint` answers null on.
     pub external_host_name: Option<String>,
+    /// `m_internalEndPoint.Port` (IGridService.cs 473–476's second input): the
+    /// port the getter hands `Util.getEndPoint` beside the host name. `None` is
+    /// the pin's null internal endpoint, whose `.Port` read the getter
+    /// evaluates before `getEndPoint` can answer — a throw into the pin's
+    /// catch, which Ferroan answers as the null the getter's caller reads
+    /// (`docs/found/Q36g1.md` records the corner, which no recording reaches).
+    /// A port outside `u16` is the same throw, and [`LoginStores::region_endpoint`]
+    /// answers null on it.
+    pub internal_end_point_port: Option<i32>,
     /// `HttpPort` (IGridService.cs 144): the port the getter's fallback
     /// appends when non-zero. Every recorded row carries the default 0.
     pub http_port: u32,
@@ -676,6 +708,15 @@ pub struct LLLoginService {
     /// the reply's `libService != null` test (347) leaves out of the library
     /// sections the same way.
     library: Option<Library>,
+    /// Q832: the gate over repeated wrong passwords, which the pin leaves
+    /// switched off. Consulted at the top of [`Self::admit_inner`] and of
+    /// [`Self::set_level`], before any store read and before the password is
+    /// checked, which reserves the attempt a place until it is answered, and fed
+    /// at every answer the pin gives for a name it could not admit on its
+    /// credentials — not at the wrong password alone, or the pause text would say
+    /// whether an account exists.
+    /// [D-Q832](../../../../docs/decisions/D-Q832-login-failure-limit.md)
+    failure_limit: super::failure_limit::FailureGate,
 }
 
 impl std::fmt::Debug for LLLoginService {
@@ -705,6 +746,7 @@ impl LLLoginService {
     ) -> Self {
         let welcome_message = Mutex::new(startup.welcome_message.clone());
         let min_login_level = Mutex::new(startup.min_login_level);
+        let failure_limit = super::failure_limit::FailureGate::new(startup.failure_limit.clone());
         Self {
             startup,
             stores,
@@ -713,6 +755,7 @@ impl LLLoginService {
             min_login_level,
             welcome_message,
             library,
+            failure_limit,
         }
     }
 
@@ -763,6 +806,32 @@ impl LLLoginService {
     }
 
     async fn admit_inner(&self, request: &LoginRequest, session: Uuid) -> Result<Admission, ()> {
+        // Q832: the pause, answered before any store read and before the pin's
+        // own client rules, so a paused client is told to wait whatever else
+        // the section configures and the account's existence is never tested.
+        // The reason is the wrong-password reply's own, so the shape carries
+        // nothing that tells one name from another.
+        //
+        // The attempt the gate hands back is held to the end of the admission.
+        // That is what keeps logins arriving together from all passing the
+        // check before any of them is counted: each one takes its place under
+        // the same lock the check reads, and the place goes back when this
+        // function returns however it returns — on a wrong password the count
+        // takes it, on a right one or a store away it goes back untouched.
+        let attempt =
+            match self
+                .failure_limit
+                .reserve(request.viewer_source, &request.first, &request.last)
+            {
+                Ok(attempt) => attempt,
+                Err(retry_after) => {
+                    return Ok(Admission::Refused(FailedLoginResponse::new(
+                        "key",
+                        &super::failure_limit::pause_message(retry_after),
+                    )));
+                }
+            };
+
         // 381–385: the client name the two patterns are matched against. A
         // version with a space in it is the name on its own; otherwise the
         // channel and the version are joined with one space.
@@ -850,6 +919,14 @@ impl LLLoginService {
                 request.first,
                 request.last
             );
+            // Q832: a name the store holds no row for is counted the way a wrong
+            // password is, because the pin answers both with the same
+            // `UserProblem` and a gate that counted only the password would let
+            // the pause text say whether an account exists. The pin's line goes
+            // first and unchanged; the gate's own line is written inside
+            // `failure` and only when the failure starts a pause.
+            self.failure_limit
+                .failure(request.viewer_source, &request.first, &request.last);
             return Ok(Admission::Refused(FailedLoginResponse::user_problem()));
         };
 
@@ -874,6 +951,12 @@ impl LLLoginService {
         // 458–462: the services god agent is not a user. The pin's own
         // comment on these two lines is "really?".
         if account.principal_id == services_god_agent_id() {
+            // Q832: counted as the other two `UserProblem` answers below are,
+            // and for the same reason. The pin writes no line here, so the
+            // gate's own pause line — written only when the failure starts a
+            // pause — is the only one this refusal leaves.
+            self.failure_limit
+                .failure(request.viewer_source, &request.first, &request.last);
             return Ok(Admission::Refused(FailedLoginResponse::user_problem()));
         }
 
@@ -888,6 +971,10 @@ impl LLLoginService {
                 request.first,
                 request.last
             );
+            // Q832: the pin's `UserProblem` for it at 477, counted as the
+            // missing account's is. The pin's line goes first and unchanged.
+            self.failure_limit
+                .failure(request.viewer_source, &request.first, &request.last);
             return Ok(Admission::Refused(FailedLoginResponse::user_problem()));
         }
 
@@ -923,13 +1010,32 @@ impl LLLoginService {
             super::handlers::parse_pin_uuid(trimmed).ok()
         };
         let Some(secure_session) = secure_session else {
+            // Q832: one wrong password. The pin's own line goes first and
+            // unchanged; the gate writes its own line only when this failure
+            // starts a pause, and that line names the address and the two
+            // names and never a password or its hash. The gate call sits
+            // below the line because its warn is written inside `failure`
+            // and would precede the pin's from above it.
             tracing::info!(
                 "[LLOGIN SERVICE]: Login failed for {0} {1}, reason: authentication failed",
                 request.first,
                 request.last
             );
+            self.failure_limit
+                .failure(request.viewer_source, &request.first, &request.last);
+            // The count took this attempt's place, so the place goes back.
+            drop(attempt);
             return Ok(Admission::Refused(FailedLoginResponse::user_problem()));
         };
+        // Q832: the password was right, so this address and account's count
+        // goes. Everything below can still refuse the login — the grid record,
+        // the duplicate presence — and none of those refusals is a wrong
+        // password, so none of them counts.
+        self.failure_limit
+            .success(request.viewer_source, &request.first, &request.last);
+        // The password has been answered either way, so the place goes back and
+        // nothing below holds one.
+        drop(attempt);
 
         // 497–498: the GridUser record.
         let principal = account.principal_id.to_string();
@@ -1127,12 +1233,15 @@ impl LLLoginService {
             );
             return Ok(Admission::Refused(FailedLoginResponse::grid_problem()));
         }
-        if let Some(destination) = &decision.destination {
+        if let Some(destination) = decision.destination.as_mut() {
             // 616–621: the debug line. The pin's `{1}` is
             // `destination.ExternalEndPoint` (`IGridService.cs` 473–476),
             // which the seam now carries: a resolved address in the pin's
             // `IPEndPoint` string form, and the empty text the null answer
-            // formats to.
+            // formats to. The getter is a read, and C# evaluates its argument
+            // whatever the log level, so the row's endpoint is resolved here
+            // — before the line and before the launch — rather than inside it.
+            self.resolve_endpoint(destination).await;
             tracing::debug!(
                 "[LLOGIN SERVICE]: Found destination {0}, endpoint {1} for {2} {3}",
                 destination.region_name,
@@ -1202,11 +1311,16 @@ impl LLLoginService {
             }
             Launch::Landed {
                 circuit,
-                destination,
+                mut destination,
                 where_: landed_where,
             } => {
                 // 644: destination = dest — the landed region, a fallback's
-                // when one took the agent, with 1006's "safe" beside it.
+                // when one took the agent, with 1006's "safe" beside it. The
+                // reply's region section reads the landed row's own endpoint
+                // (LLLoginResponse.cs 397–413), and a fallback's row has not
+                // been read for one, so the getter is read here too — after
+                // the launch, the way the pin's response constructor reads it.
+                self.resolve_endpoint(&mut destination).await;
                 decision.destination = Some(destination);
                 decision.where_ = landed_where;
                 // 653–654: only now we can assume a login. The record the
@@ -1238,6 +1352,24 @@ impl LLLoginService {
                 })))
             }
         }
+    }
+
+    /// The pin's `ExternalEndPoint` getter (IGridService.cs 473–476) over one
+    /// row, read at the two places the login reads it: the debug line at
+    /// 616–621 and the reply's region section (LLLoginResponse.cs 397–413).
+    ///
+    /// A row that already carries an address keeps it —
+    /// [`super::adapter::endpoint_of`] is the getter's literal arm and answers
+    /// without a lookup — and a host name it answered no address for is
+    /// resolved through [`LoginStores::region_endpoint`], so one login reads
+    /// the getter at most twice: once for the destination and once for the row
+    /// a fallback relaunch landed. The cache inside that read makes the second
+    /// free when both rows register the same name.
+    async fn resolve_endpoint(&self, row: &mut RegionRow) {
+        if row.external_endpoint.is_some() {
+            return;
+        }
+        row.external_endpoint = self.stores.region_endpoint(row).await;
     }
 
     /// The reply's construction tail (656–689): the friends fetch, the
@@ -1845,7 +1977,14 @@ impl LLLoginService {
     /// `SetLevel` (303–352): gated by `AllowRemoteSetLoginLevel`, the reply
     /// mixes the string `"false"` at 307 with the bool `true` at 350, and the
     /// pin's own spelling of both is kept.
-    pub async fn set_level(&self, first: &str, last: &str, passwd: &str, level: i32) -> XmlValue {
+    pub async fn set_level(
+        &self,
+        first: &str,
+        last: &str,
+        passwd: &str,
+        level: i32,
+        client_ip: SocketAddr,
+    ) -> XmlValue {
         let refused = || {
             XmlValue::struct_of(vec![(
                 "success".to_string(),
@@ -1855,6 +1994,33 @@ impl LLLoginService {
         if !self.startup.allow_remote_set_login_level {
             return refused();
         }
+        // Q832: the pause, before the password is checked and after the pin's
+        // own gate, so a grid that leaves `AllowRemoteSetLoginLevel` off — the
+        // default — answers exactly what the pin answers and this adds nothing
+        // to that path. The address is the connection's own: the handler passes
+        // it, and neither the pin nor Ferroan reads a forwarded-for header on
+        // this method. The reply keeps the pin's `success` member and adds a
+        // `message`, which is a Ferroan difference the pin has no counterpart
+        // for and which is recorded as one.
+        //
+        // The attempt is held to the end of the method for the reason the
+        // admission's is, and the two refusals below that are the pin's own
+        // `UserProblem` answers are counted the way its authentication failure
+        // is, so the `message` appears for a name that does not exist as soon
+        // as it appears for one that does. The pin's catch is not one of them:
+        // an exception from a store is not a wrong password.
+        let attempt = match self.failure_limit.reserve(client_ip.ip(), first, last) {
+            Ok(attempt) => attempt,
+            Err(retry_after) => {
+                return XmlValue::struct_of(vec![
+                    ("success".to_string(), XmlValue::Text("false".to_string())),
+                    (
+                        "message".to_string(),
+                        XmlValue::Text(super::failure_limit::pause_message(retry_after)),
+                    ),
+                ]);
+            }
+        };
         let account = match self.stores.user_account(Uuid::nil(), first, last).await {
             Ok(Some(account)) => account,
             Ok(None) => {
@@ -1863,6 +2029,9 @@ impl LLLoginService {
                     first,
                     last
                 );
+                // Q832: the pin's 316–319, counted the way the bad-token
+                // refusal below is counted.
+                self.failure_limit.failure(client_ip.ip(), first, last);
                 return refused();
             }
             Err(_failure) => {
@@ -1875,6 +2044,9 @@ impl LLLoginService {
         };
         if account.user_level < 200 {
             tracing::info!("[LLOGIN SERVICE]: Set Level failed, reason: user level too low");
+            // Q832: the pin's 322–325, counted the way the bad-token refusal
+            // below is counted.
+            self.failure_limit.failure(client_ip.ip(), first, last);
             return refused();
         }
         // 331: "We don't support clear passwords here", so the same `$1$`
@@ -1896,9 +2068,18 @@ impl LLLoginService {
         if token.token.trim().is_empty()
             || super::handlers::parse_pin_uuid(token.token.trim()).is_err()
         {
+            // Q832: one wrong password, counted and logged by the gate as the
+            // admission's is, pin's line first.
             tracing::info!("[LLOGIN SERVICE]: SetLevel failed, reason: authentication failed");
+            self.failure_limit.failure(client_ip.ip(), first, last);
+            // The count took this attempt's place, so the place goes back.
+            drop(attempt);
             return refused();
         }
+        // Q832: the password was right, so this address and account's count goes.
+        self.failure_limit.success(client_ip.ip(), first, last);
+        // The password has been answered either way, so the place goes back.
+        drop(attempt);
         // 347: the pin's assignment, and the only thing `SetLevel` stores — the
         // reply carries no member for it, so the recording carries the stored
         // value beside the reply and `set_level_matches_the_recording` reads it
@@ -2102,16 +2283,18 @@ impl super::service::LoginService for LLLoginService {
     }
 
     /// `SetLevel` (303–352). The pin's fifth argument, `clientIP`, is never
-    /// read in its body, and neither is it here.
+    /// read in its body; Q832 reads it, because the wrong-password limit needs
+    /// an address and the handler hands it the connection's own — this method
+    /// reads no forwarded-for header, at the pin or here.
     fn set_level<'a>(
         &'a self,
         first: &'a str,
         last: &'a str,
         passwd: &'a str,
         level: i32,
-        _client_ip: SocketAddr,
+        client_ip: SocketAddr,
     ) -> super::service::LoginFuture<'a, XmlValue> {
-        Box::pin(async move { self.set_level(first, last, passwd, level).await })
+        Box::pin(async move { self.set_level(first, last, passwd, level, client_ip).await })
     }
 }
 
@@ -2270,8 +2453,11 @@ pub const COMMANDS: &[LoginCommand] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::IpAddr;
     use std::sync::Mutex as StdMutex;
 
+    use super::super::endpoint::{EndpointResolver, HostLookup, SystemClock};
+    use super::super::failure_limit::Verdict;
     use super::super::service::LoginService;
     use crate::login::startup::{ACCESS_CONTROL_BYTE_CAP, Startup};
     use ferroan_config::Config;
@@ -2340,7 +2526,21 @@ mod tests {
             region_loc_y: 0,
             external_endpoint: None,
             external_host_name: None,
+            internal_end_point_port: None,
             http_port: 0,
+        }
+    }
+
+    /// A region row registered under a host name: the shape the grid's
+    /// `serverIP` cell produces when it holds a name and not an address. It
+    /// carries no literal endpoint, so the login has to read the getter for the
+    /// address and the row's internal endpoint port is the port it reads it
+    /// over (IGridService.cs 473–476).
+    fn hosted_region(id: Uuid, name: &str, host: &str, port: i32) -> RegionRow {
+        RegionRow {
+            external_host_name: Some(host.to_string()),
+            internal_end_point_port: Some(port),
+            ..region(id, name)
         }
     }
 
@@ -2394,6 +2594,34 @@ mod tests {
         logged_in: Result<GridUserInfoRow, Failure>,
         friends: Result<Option<Vec<FriendInfo>>, Failure>,
         gestures: Result<Option<Vec<ItemBase>>, Failure>,
+        /// The addresses the case's table answers for a host name, and the
+        /// only source [`LoginStores::region_endpoint`] has for one. The
+        /// table holds an address and not an endpoint, so the port in a
+        /// reply can only come from the row it is read over, and no case can
+        /// pass by spelling a port out beside a name. Empty is the resolver's
+        /// null for a name the table does not carry, which every case above
+        /// registers no host name for.
+        endpoints: Vec<(String, IpAddr)>,
+    }
+
+    /// The resolver's one network call, answered from the case's own table: a
+    /// name the table carries answers that address, and any other name
+    /// answers the empty list the pin's resolver answers when it finds no
+    /// host (Util.cs 1864–1865), which the resolver reads as the pin's null.
+    /// The port is not the lookup's to answer — it is the row's, and the
+    /// resolver joins the two the way `Util.getEndPoint` does.
+    struct TableLookup(Vec<(String, IpAddr)>);
+
+    impl HostLookup for TableLookup {
+        fn lookup(&self, host: &str) -> super::super::service::LoginFuture<'_, Vec<IpAddr>> {
+            let answers = self
+                .0
+                .iter()
+                .find(|(name, _)| name == host)
+                .map(|(_, address)| vec![*address])
+                .unwrap_or_default();
+            Box::pin(std::future::ready(answers))
+        }
     }
 
     impl Mock {
@@ -2443,6 +2671,7 @@ mod tests {
                 // 670's answer: the configured inventory service with no
                 // active gestures.
                 gestures: Ok(Some(Vec::new())),
+                endpoints: Vec::new(),
             }
         }
 
@@ -2535,6 +2764,29 @@ mod tests {
                 region,
             });
             Box::pin(std::future::ready(Ok(true)))
+        }
+
+        /// The getter's answer, run through the resolver the login runs in
+        /// production over the case's own table: the host name and the port
+        /// are both read off the row, so the address and the port in a reply
+        /// are the ones the resolver computes from that row and not ones the
+        /// mock spells out beside it. A row carrying no host name, a name the
+        /// table does not carry, and a row whose port is absent or past `u16`
+        /// all answer the pin's null the way the resolver answers them.
+        fn region_endpoint(
+            &self,
+            row: &RegionRow,
+        ) -> super::super::service::LoginFuture<'_, Option<SocketAddr>> {
+            let host = row.external_host_name.clone().unwrap_or_default();
+            let port = row.internal_end_point_port;
+            let table = self.endpoints.clone();
+            Box::pin(async move {
+                // A resolver per read: the cache is the resolver's own, and
+                // this seam's cases are about the row's two inputs, so nothing
+                // is remembered between them.
+                let resolver = EndpointResolver::with(TableLookup(table), SystemClock);
+                resolver.endpoint(&host, port).await
+            })
         }
 
         fn region_by_uuid(
@@ -2908,6 +3160,20 @@ mod tests {
         super::super::startup::reads(&config).unwrap()
     }
 
+    /// `startup()` with the limit at one, so the first wrong password starts
+    /// the pause and the gate writes its line.
+    fn pause_startup() -> Startup {
+        let mut config = Config::default();
+        config.set("LoginService", "UserAccountService", "UserAccountService");
+        config.set(
+            "LoginService",
+            "AuthenticationService",
+            "PasswordAuthenticationService",
+        );
+        config.set("LoginService", "LoginFailureLimit", "1");
+        super::super::startup::reads(&config).unwrap()
+    }
+
     fn login_request() -> LoginRequest {
         LoginRequest {
             first: "Fixture".into(),
@@ -2926,6 +3192,12 @@ mod tests {
             client_ip: "192.0.2.10:50000".parse().unwrap(),
             viewer_source: "192.0.2.10".parse().unwrap(),
         }
+    }
+
+    /// The address [`login_request`] connects from, which `SetLevel`'s fifth
+    /// argument takes since Q832.
+    fn client_address() -> SocketAddr {
+        "192.0.2.10:50000".parse().unwrap()
     }
 
     /// A store nothing configures.
@@ -3227,6 +3499,7 @@ mod tests {
                 region_loc_y: 2048,
                 external_endpoint: Some("192.0.2.20:9001".parse().unwrap()),
                 external_host_name: Some("192.0.2.20".to_string()),
+                internal_end_point_port: Some(9001),
                 http_port: 0,
             }]));
         });
@@ -3240,6 +3513,178 @@ mod tests {
         assert_eq!(reply.sections.region_y, 2048);
         assert_eq!(reply.sections.region_size_x, 256);
         assert_eq!(reply.sections.region_size_y, 512);
+    }
+
+    /// The same section for a region registered under a host name: the row
+    /// carries no literal endpoint, so the address the reply carries came from
+    /// the seam's read of the getter (Util.cs 1835–1883) over the row's name,
+    /// and the port it carries is the row's own internal endpoint port — the
+    /// table answers an address and not an endpoint, so 9001 has nowhere else
+    /// to come from (IGridService.cs 473–476).
+    #[tokio::test]
+    async fn a_host_name_resolves_to_the_replys_region_fields() {
+        let stores = mock(|m| {
+            m.defaults = Ok(Some(vec![hosted_region(
+                Uuid::parse_str("00000000-0000-4000-8000-000000000030").unwrap(),
+                "Endpoint Region",
+                "sim.example.org",
+                9001,
+            )]));
+            m.endpoints = vec![("sim.example.org".to_string(), "192.0.2.7".parse().unwrap())];
+        });
+        let login = service(stores);
+        let LoginReply::Success(reply) = login.login(&login_request()).await else {
+            panic!("a resolved endpoint still answers the reply");
+        };
+        assert_eq!(reply.sections.sim_address.as_deref(), Some("192.0.2.7"));
+        assert_eq!(reply.sections.sim_port, 9001);
+    }
+
+    /// The row's port is the getter's second argument, and the pin evaluates
+    /// `m_internalEndPoint.Port` before `getEndPoint` runs
+    /// (IGridService.cs 473–476), so a registered name whose row carries no
+    /// port resolves to nothing: the table answers an address for the name
+    /// here, so the null can only come from the row, and the reply writes no
+    /// region field (LLLoginResponse.cs 397–413) while still answering
+    /// success.
+    #[tokio::test]
+    async fn a_host_name_whose_row_carries_no_port_leaves_the_region_fields() {
+        let stores = mock(|m| {
+            m.defaults = Ok(Some(vec![RegionRow {
+                external_host_name: Some("sim.example.org".to_string()),
+                ..region(
+                    Uuid::parse_str("00000000-0000-4000-8000-000000000030").unwrap(),
+                    "Endpoint Region",
+                )
+            }]));
+            m.endpoints = vec![("sim.example.org".to_string(), "192.0.2.7".parse().unwrap())];
+        });
+        let login = service(stores);
+        let LoginReply::Success(reply) = login.login(&login_request()).await else {
+            panic!("a row with no port still answers the reply");
+        };
+        assert_eq!(reply.sections.sim_address, None);
+        assert_eq!(reply.sections.sim_port, 0);
+    }
+
+    /// A name the resolver does not answer is the pin's null (Util.cs
+    /// 1854–1865), which the reply reads as "write no region field"
+    /// (LLLoginResponse.cs 397–413): the region fields stay at their defaults
+    /// and the login still answers success.
+    #[tokio::test]
+    async fn a_host_name_the_resolver_does_not_answer_leaves_the_region_fields() {
+        let stores = mock(|m| {
+            m.defaults = Ok(Some(vec![hosted_region(
+                Uuid::parse_str("00000000-0000-4000-8000-000000000030").unwrap(),
+                "Endpoint Region",
+                "nowhere.example.org",
+                9001,
+            )]));
+        });
+        let login = service(stores);
+        let LoginReply::Success(reply) = login.login(&login_request()).await else {
+            panic!("the null endpoint still answers the reply");
+        };
+        assert_eq!(reply.sections.sim_address, None);
+        assert_eq!(reply.sections.sim_port, 0);
+    }
+
+    /// 644 from the relaunch: the row a fallback landed on is read for its
+    /// endpoint after the launch, so the reply carries the landed region's own
+    /// address and its own port and not the home region's. The port is the
+    /// landed row's and not a number beside the name in the table, which
+    /// answers an address only.
+    #[tokio::test]
+    async fn the_landed_fallback_region_carries_its_own_endpoint() {
+        let home = region(
+            Uuid::parse_str("00000000-0000-4000-8000-000000000050").unwrap(),
+            "Home Region",
+        );
+        let landed = hosted_region(
+            Uuid::parse_str("00000000-0000-4000-8000-000000000040").unwrap(),
+            "Fallback Region",
+            "landed.example.org",
+            9102,
+        );
+        let stores = mock(|m| {
+            m.grid_user = Ok(Some(GridUserInfoRow {
+                online: false,
+                last_region: Uuid::nil(),
+                last_position: "128, 128, 30".into(),
+                last_look: "0, 0, 0".into(),
+                home_region: home.region_id,
+                home_position: "128, 128, 30".into(),
+                home_look: "0, 0, 0".into(),
+            }));
+            m.region = Ok(Some(home));
+            m.fallbacks = Ok(Some(vec![landed]));
+            m.endpoints = vec![(
+                "landed.example.org".to_string(),
+                "192.0.2.44".parse().unwrap(),
+            )];
+        });
+        let launch = launch_recorder();
+        launch.answer_first_create(b"false");
+        launch.answer_create_retry(b"{\"success\":false,\"reason\":\"error\"}");
+        let login = service_with(stores, sender(), launch);
+        let mut request = login_request();
+        request.start_location = "home".into();
+        let outcome = login.admit(&request).await;
+        let Admission::Admitted(admitted) = &outcome else {
+            panic!("the relaunch lands: {outcome:?}");
+        };
+        assert_eq!(admitted.decision.where_, "safe");
+        assert_eq!(
+            admitted
+                .decision
+                .destination
+                .as_ref()
+                .and_then(|row| row.external_endpoint),
+            Some("192.0.2.44:9102".parse().unwrap()),
+            "the landed row's own endpoint"
+        );
+    }
+
+    /// 616–621: the destination line's endpoint is the getter's answer, and C#
+    /// evaluates a log argument whatever the level, so the row is resolved
+    /// before the line and the line carries the resolved address — before the
+    /// launch, which is the only place this read is observable.
+    #[tokio::test]
+    async fn the_destination_line_carries_the_resolved_endpoint() {
+        let stores = mock(|m| {
+            m.defaults = Ok(Some(vec![hosted_region(
+                Uuid::parse_str("00000000-0000-4000-8000-000000000030").unwrap(),
+                "Endpoint Region",
+                "sim.example.org",
+                9001,
+            )]));
+            m.endpoints = vec![("sim.example.org".to_string(), "192.0.2.7".parse().unwrap())];
+        });
+        let login = service(stores);
+        let lines = Arc::new(StdMutex::new(Vec::new()));
+        let capture = ferroan_testkit::log_capture::set_default(LineStore(Arc::clone(&lines)));
+        let admission = login.admit(&login_request()).await;
+        drop(capture);
+        assert!(
+            matches!(admission, Admission::Admitted(_)),
+            "the resolved endpoint still admits: {admission:?}"
+        );
+        // Cloned out so the guard does not outlive this line, as the request
+        // line's own capture test does.
+        let logged: Vec<String> = lines.lock().unwrap().clone();
+        let found: Vec<&String> = logged
+            .iter()
+            .filter(|message| message.starts_with("[LLOGIN SERVICE]: Found destination"))
+            .collect();
+        assert_eq!(
+            found.len(),
+            1,
+            "exactly one destination line per admission: {logged:?}"
+        );
+        assert_eq!(
+            found[0].as_str(),
+            "[LLOGIN SERVICE]: Found destination Endpoint Region, endpoint 192.0.2.7:9001 for Fixture Resident"
+        );
     }
 
     /// 691–696, from the tail: the friends fetch's refusal runs the catch —
@@ -4043,15 +4488,18 @@ mod tests {
         assert!(launch.sends().is_empty());
     }
 
-    /// A subscriber that keeps every line at INFO and above, so the admission's
-    /// own log output can be required of a run.
+    /// A subscriber that keeps every line, the admission's INFO lines and its
+    /// DEBUG lines alike, so either can be required of a run.
     struct LineStore(Arc<StdMutex<Vec<String>>>);
 
     impl tracing::Subscriber for LineStore {
         fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
             matches!(
                 *metadata.level(),
-                tracing::Level::ERROR | tracing::Level::WARN | tracing::Level::INFO
+                tracing::Level::ERROR
+                    | tracing::Level::WARN
+                    | tracing::Level::INFO
+                    | tracing::Level::DEBUG
             )
         }
         fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
@@ -4117,6 +4565,248 @@ mod tests {
             requests[0].as_str(),
             "[LLOGIN SERVICE]: Login request for Fixture Resident at last using viewer Unknown, channel Unknown, IP 192.0.2.10, Mac Unknown, Id0 Unknown "
         );
+    }
+
+    /// The index of the first captured line that starts with `prefix`, or a
+    /// panic naming what was captured.
+    fn line_position(lines: &[String], prefix: &str) -> usize {
+        lines
+            .iter()
+            .position(|message| message.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no captured line starts with {prefix:?}: {lines:?}"))
+    }
+
+    /// D-Q832's order over a real admission: the pin's own failure line goes
+    /// first and unchanged, and the gate's pause line — written inside
+    /// `failure`, when this wrong password starts the pause — follows it. With
+    /// the gate call above the pin's line the two swap and this test is red.
+    #[tokio::test]
+    async fn the_wrong_password_logs_the_pins_line_before_the_gate_s_pause_line() {
+        let stores = mock(|m| {
+            m.token = Ok(AuthToken {
+                token: String::new(),
+                real_id: Uuid::nil(),
+            })
+        });
+        let login = LLLoginService::new(pause_startup(), stores, sender(), launch_recorder(), None);
+        let lines = Arc::new(StdMutex::new(Vec::new()));
+        let capture = ferroan_testkit::log_capture::set_default(LineStore(Arc::clone(&lines)));
+        let admission = login.admit(&login_request()).await;
+        drop(capture);
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::user_problem())
+        );
+        let logged: Vec<String> = lines.lock().unwrap().clone();
+        let pin = line_position(&logged, "[LLOGIN SERVICE]: Login failed for");
+        let gate = line_position(&logged, "[LOGIN FAILURE LIMIT]: pausing");
+        assert!(
+            pin < gate,
+            "the pin's line goes first, as D-Q832 records: {logged:?}"
+        );
+    }
+
+    /// The same order at `set_level`, whose gate counts and logs as the
+    /// admission's does: the pin's own line at 337 first, the gate's pause
+    /// line after it.
+    #[tokio::test]
+    async fn the_set_level_wrong_password_logs_the_pins_line_before_the_gate_s_pause_line() {
+        let stores = mock(|m| {
+            m.account = Some(AccountRow {
+                principal_id: Uuid::new_v4(),
+                scope_id: Uuid::nil(),
+                user_level: 200,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
+                service_urls: None,
+            });
+            m.token = Ok(AuthToken {
+                token: String::new(),
+                real_id: Uuid::nil(),
+            })
+        });
+        let mut config = pause_startup();
+        config.allow_remote_set_login_level = true;
+        let login = LLLoginService::new(config, stores, sender(), launch_recorder(), None);
+        let lines = Arc::new(StdMutex::new(Vec::new()));
+        let capture = ferroan_testkit::log_capture::set_default(LineStore(Arc::clone(&lines)));
+        let reply = login.set_level("F", "L", "p", 5, client_address()).await;
+        drop(capture);
+        assert_eq!(
+            reply,
+            XmlValue::struct_of(vec![(
+                "success".to_string(),
+                XmlValue::Text("false".to_string())
+            )])
+        );
+        let logged: Vec<String> = lines.lock().unwrap().clone();
+        let pin = line_position(
+            &logged,
+            "[LLOGIN SERVICE]: SetLevel failed, reason: authentication failed",
+        );
+        let gate = line_position(&logged, "[LOGIN FAILURE LIMIT]: pausing");
+        assert!(
+            pin < gate,
+            "the pin's line goes first, as the admission's does: {logged:?}"
+        );
+    }
+
+    /// Q832 counts the services god agent's refusal the way a wrong password's
+    /// is (the pin's 458–462), and this is that witness: with the limit at one,
+    /// one refusal fills it, the table then holds a pause, and the next attempt
+    /// is answered by the pause before the branch runs again. Deleting the gate
+    /// call at 458–462 leaves this red — the refusal itself is the same either
+    /// way, and only the table says whether the branch counted.
+    #[tokio::test]
+    async fn the_services_god_agent_counts_toward_the_failure_limit() {
+        let stores = mock(|m| {
+            m.account = Some(AccountRow {
+                principal_id: services_god_agent_id(),
+                scope_id: Uuid::nil(),
+                user_level: 200,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
+                service_urls: None,
+            })
+        });
+        let login = LLLoginService::new(
+            pause_startup(),
+            stores.clone(),
+            sender(),
+            launch_recorder(),
+            None,
+        );
+        let request = login_request();
+        let first = login.admit(&request).await;
+        assert_eq!(first.refusal(), Some(FailedLoginResponse::user_problem()));
+        assert_ne!(
+            login
+                .failure_limit
+                .check(request.viewer_source, "Fixture", "Resident"),
+            Verdict::Allowed,
+            "458–462 counts as the wrong password does"
+        );
+        // The pause answers the second attempt before the store is read again, so
+        // the name is asked once and not twice, and the answer is not the
+        // branch's own.
+        let second = login.admit(&request).await;
+        assert_eq!(stores.names(), vec!["user_account"]);
+        assert_ne!(second.refusal(), Some(FailedLoginResponse::user_problem()));
+    }
+
+    /// The same witness for the pin's 464–479 scope rule, whose `UserProblem`
+    /// the gate counts as the missing account's is.
+    #[tokio::test]
+    async fn a_scope_the_account_is_not_in_counts_toward_the_failure_limit() {
+        let account_scope = Uuid::parse_str("00000000-0000-4000-8000-000000000077").unwrap();
+        let stores = mock(|m| {
+            m.account = Some(AccountRow {
+                principal_id: Uuid::new_v4(),
+                scope_id: account_scope,
+                user_level: 0,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
+                service_urls: None,
+            })
+        });
+        let mut request = login_request();
+        request.scope_id = Uuid::parse_str("00000000-0000-4000-8000-000000000099").unwrap();
+        let login = LLLoginService::new(
+            pause_startup(),
+            stores.clone(),
+            sender(),
+            launch_recorder(),
+            None,
+        );
+        let first = login.admit(&request).await;
+        assert_eq!(first.refusal(), Some(FailedLoginResponse::user_problem()));
+        assert_ne!(
+            login
+                .failure_limit
+                .check(request.viewer_source, "Fixture", "Resident"),
+            Verdict::Allowed,
+            "464–479 counts as the missing account does"
+        );
+        let second = login.admit(&request).await;
+        assert_eq!(stores.names(), vec!["user_account"]);
+        assert_ne!(second.refusal(), Some(FailedLoginResponse::user_problem()));
+    }
+
+    /// The same witness at `set_level` for the pin's 316–319, whose missing
+    /// account the gate counts as its authentication failure is. The two replies
+    /// this method can answer before the store is read are the plain refusal and
+    /// the paused one, so a second answer that is not the first is the pause.
+    #[tokio::test]
+    async fn the_set_level_missing_account_counts_toward_the_failure_limit() {
+        let stores = mock(|m| m.account = None);
+        let mut config = pause_startup();
+        config.allow_remote_set_login_level = true;
+        let login = LLLoginService::new(config, stores.clone(), sender(), launch_recorder(), None);
+        let first = login
+            .set_level("Fixture", "Resident", "secret", 5, client_address())
+            .await;
+        assert_eq!(
+            first,
+            XmlValue::struct_of(vec![(
+                "success".to_string(),
+                XmlValue::Text("false".to_string())
+            )])
+        );
+        assert_ne!(
+            login
+                .failure_limit
+                .check(client_address().ip(), "Fixture", "Resident"),
+            Verdict::Allowed,
+            "316–319 counts as the bad token does"
+        );
+        let second = login
+            .set_level("Fixture", "Resident", "secret", 5, client_address())
+            .await;
+        assert_eq!(stores.names(), vec!["user_account"]);
+        assert_ne!(second, first);
+    }
+
+    /// And for the pin's 322–325, the level under 200. The pin answers this one
+    /// `LoginBlockedProblem` on the admission path and is not counted there; on
+    /// `set_level` it is a `UserProblem` and is counted, which is the difference
+    /// the two paths carry.
+    #[tokio::test]
+    async fn the_set_level_low_level_counts_toward_the_failure_limit() {
+        let stores = mock(|m| {
+            m.account = Some(AccountRow {
+                principal_id: Uuid::new_v4(),
+                scope_id: Uuid::nil(),
+                user_level: 0,
+                first_name: "Fixture".to_string(),
+                last_name: "Resident".to_string(),
+                service_urls: None,
+            })
+        });
+        let mut config = pause_startup();
+        config.allow_remote_set_login_level = true;
+        let login = LLLoginService::new(config, stores.clone(), sender(), launch_recorder(), None);
+        let first = login
+            .set_level("Fixture", "Resident", "secret", 5, client_address())
+            .await;
+        assert_eq!(
+            first,
+            XmlValue::struct_of(vec![(
+                "success".to_string(),
+                XmlValue::Text("false".to_string())
+            )])
+        );
+        assert_ne!(
+            login
+                .failure_limit
+                .check(client_address().ip(), "Fixture", "Resident"),
+            Verdict::Allowed,
+            "322–325 counts as the bad token does"
+        );
+        let second = login
+            .set_level("Fixture", "Resident", "secret", 5, client_address())
+            .await;
+        assert_eq!(stores.names(), vec!["user_account"]);
+        assert_ne!(second, first);
     }
 
     #[tokio::test]
@@ -4543,6 +5233,7 @@ mod tests {
                 region_loc_y: 0,
                 external_endpoint: None,
                 external_host_name: None,
+                internal_end_point_port: None,
                 http_port: 0,
             }));
         });
@@ -4719,7 +5410,7 @@ mod tests {
             launch_recorder(),
             None,
         );
-        let reply = login.set_level("F", "L", "p", 5).await;
+        let reply = login.set_level("F", "L", "p", 5, client_address()).await;
         assert_eq!(
             reply,
             XmlValue::struct_of(vec![(
@@ -4741,7 +5432,7 @@ mod tests {
             })
         });
         let login = LLLoginService::new(startup, stores.clone(), sender(), launch_recorder(), None);
-        let reply = login.set_level("F", "L", "p", 5).await;
+        let reply = login.set_level("F", "L", "p", 5, client_address()).await;
         // 350: the bool `true`, against 307's string `"false"`.
         assert_eq!(
             reply,
@@ -4957,7 +5648,7 @@ mod tests {
         // and so is the site the finding's "reports a change that never
         // landed" is strongest at.
         assert_eq!(
-            login.set_level("F", "L", "p", 5).await,
+            login.set_level("F", "L", "p", 5, client_address()).await,
             XmlValue::struct_of(vec![("success".to_string(), XmlValue::Bool(true))])
         );
         assert_eq!(login.min_login_level(), 5, "SetLevel's write did not land");

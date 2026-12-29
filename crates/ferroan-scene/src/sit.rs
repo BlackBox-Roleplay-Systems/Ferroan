@@ -95,6 +95,15 @@ pub const SIT_TARGET_ADJUSTMENT: [f32; 3] = [0.0, 0.0, 0.4];
 /// presence's pose so every reader (the avatar block, the camera, the logout
 /// report) sees it, and the avatar block's zeroing rule keeps the full
 /// rotation while the avatar sits on an object.
+///
+/// What the pose carries is the pin's `m_bodyRot` (3775), not the seat part's
+/// own world rotation. `ScenePresence.GetWorldRotation` (1062-1073) composes
+/// the seat's `GetWorldRotation` with `Rotation` for a seated presence, and
+/// Q468's push reads that product and not the pose alone — so a seat composed
+/// here twice into the pose would be composed twice more there. On a child
+/// seat the pin's `RotationOffset` does enter twice, once through
+/// `GetWorldRotation` and once through the 3757 composition `m_bodyRot`
+/// carries, and the product the push forms is the same one the pin forms.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjectSeat {
     /// The seated part's full UUID (`ParentPart.UUID`), which the
@@ -359,11 +368,26 @@ pub fn seat_pose(part: &ObjectPart, legacy: bool, avatar_height: f32) -> ([f32; 
 /// `GetWorldRotation` is its own `RotationOffset`, which Ferroan stores as
 /// `rotation`.
 pub fn seated_world_position(root: &ObjectPart, offset: [f32; 3]) -> [f32; 3] {
-    let turned = rotate_vec(offset, root.rotation);
+    seated_world_position_terms(root.group_position, root.rotation, offset)
+}
+
+/// The same getter on the root's own two figures, for a caller that holds them
+/// from the store rather than from an [`ObjectPart`]: the group's region
+/// position (`ParentGroup.AbsolutePosition`, `SceneObjectGroup.cs` 931-934) and
+/// the root's `RotationOffset` (812-819), which
+/// [`crate::stored_scene::SitFacts`] carries as `group_absolute` and
+/// `root_rotation`. Q479's `llUnSit` reads the getter this way, on the seat the
+/// land lookup names, so a moved or turned seat moves the point with it.
+pub fn seated_world_position_terms(
+    group_position: [f32; 3],
+    root_rotation: [f32; 4],
+    offset: [f32; 3],
+) -> [f32; 3] {
+    let turned = rotate_vec(offset, root_rotation);
     [
-        root.group_position[0] + turned[0],
-        root.group_position[1] + turned[1],
-        root.group_position[2] + turned[2],
+        group_position[0] + turned[0],
+        group_position[1] + turned[1],
+        group_position[2] + turned[2],
     ]
 }
 

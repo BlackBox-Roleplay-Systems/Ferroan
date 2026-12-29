@@ -45,8 +45,9 @@
 //!   message alone and delivers it through the same frame walk; the estate
 //!   filter and `FindScene` around it are degenerate in one process per
 //!   region, as the found doc records. The connector's post to the estate's
-//!   other regions (`EstateModule.cs` 235–236) is P5.17c's (Q725) and is
-//!   not raised here.
+//!   other regions (`EstateModule.cs` 235–236) is Q725's, and the handler
+//!   runs it after the local half — this module raises the event and posts
+//!   nothing itself.
 //!
 //! The raise is awaited on the circuit's task, as Q741's `setregiondebug`
 //! is: the delivery runs on the frame thread and the handler's warn log is

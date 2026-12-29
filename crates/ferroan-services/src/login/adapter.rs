@@ -19,9 +19,9 @@
 //!   [`RegionRow::resolved_server_uri`] mirrors.
 //! - `Source/OpenSim.Services.Interfaces/IGridService.cs` (150–177,
 //!   473–476) with `Source/OpenSim.Framework/Util.cs` (1835–1883): the
-//!   `ServerURI` getter and `ExternalEndPoint`'s resolution, which the row
-//!   conversion below carries with the literal-address-only policy
-//!   (`docs/found/Q36e.md` records the DNS divergence).
+//!   `ServerURI` getter and `ExternalEndPoint`'s resolution, whose literal arm
+//!   the row conversion below carries and whose host-name arm
+//!   [`super::endpoint`] resolves when the login reads a row's endpoint.
 //! - `Source/OpenSim.Services.LLLoginService/GridUserService.cs` (233–255):
 //!   `LoggedIn`'s read-create-store-cache-answer, which Ferroan's
 //!   grid-user service already is.
@@ -48,7 +48,9 @@ use crate::grid::{GridHttp, GridRegion};
 use crate::griduser::{GridUserHttp, Vec3, parse_vector};
 use crate::inventory::{FolderBase, FolderView, InventoryHttp, ItemBase, ItemView};
 use crate::presence::{PresenceHttp, PresenceInfo};
+use crate::storelog::{NO_PRINCIPAL, log_store_error};
 
+use super::endpoint::EndpointResolver;
 use super::god_kill::Session;
 use super::native::{AccountRow, AuthToken, Failure, GridUserInfoRow, LoginStores, RegionRow};
 use super::service::LoginFuture;
@@ -75,11 +77,17 @@ pub struct ServiceStores {
     /// when it configures none — the pin's null `m_FriendsService`, whose
     /// guard at 658 the seam's `None` answer carries.
     friends: Option<FriendsHttp>,
+    /// `Util.getEndPoint`'s resolver and its `dnscache` (Util.cs 1743,
+    /// 1835–1883), which [`LoginStores::region_endpoint`] answers from. One
+    /// per process, as the pin's static cache is one per process.
+    endpoints: EndpointResolver,
 }
 
 impl ServiceStores {
     /// The mount's one construction: the seven services the login mount
-    /// requires and the friends service the grid may or may not configure.
+    /// requires, the friends service the grid may or may not configure, and
+    /// the endpoint resolver the mount configures nothing for — the pin's
+    /// `dnscache` is a static with no key, so neither is this.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         account: AccountHttp,
@@ -100,6 +108,7 @@ impl ServiceStores {
             avatar,
             inventory,
             friends,
+            endpoints: EndpointResolver::new(),
         }
     }
 }
@@ -119,8 +128,9 @@ fn account_row(account: Account) -> AccountRow {
 }
 
 /// `GridRegion` as the login seam reads it: the raw URI the god-kill posts
-/// to, the sizes and location the clamp reads, the resolved endpoint and the
-/// two inputs the `ServerURI` getter's fallback reads.
+/// to, the sizes and location the clamp reads, the resolved endpoint, the two
+/// inputs the `ServerURI` getter's fallback reads, and the internal endpoint
+/// port the `ExternalEndPoint` getter resolves the host name over.
 fn region_row(region: &GridRegion) -> RegionRow {
     RegionRow {
         server_uri: region.server_uri.clone().unwrap_or_default(),
@@ -132,6 +142,7 @@ fn region_row(region: &GridRegion) -> RegionRow {
         region_loc_y: region.region_loc_y,
         external_endpoint: endpoint_of(region),
         external_host_name: region.external_host_name.clone(),
+        internal_end_point_port: region.internal_end_point_port,
         http_port: region.http_port,
     }
 }
@@ -140,10 +151,11 @@ fn region_row(region: &GridRegion) -> RegionRow {
 /// `Util.getEndPoint` (Util.cs 1835–1883): a blank host name answers null,
 /// a literal address resolves beside the row's internal endpoint port — the
 /// any-addresses answering null and a port the `IPEndPoint` constructor
-/// refuses answering null the way the pin's catch does — and a host name
-/// that is not a literal would need the pin's DNS lookup and its 300 s
-/// cache, which no Ferroan code performs: it answers null and
-/// `docs/found/Q36e.md` records the divergence.
+/// refuses answering null the way the pin's catch does. This is the getter's
+/// literal arm and the only part of it a row conversion can answer without
+/// asking the runtime: a host name that is not a literal answers null here and
+/// [`super::endpoint`] resolves it when the login reads the row's endpoint, so
+/// a null from this function is the row that read is for.
 ///
 /// The literal's own parse is Rust's `IpAddr` parse, stricter than the
 /// runtime's `IPAddress.TryParse` (Util.cs 1844) at the exotic spellings it
@@ -159,7 +171,14 @@ fn region_row(region: &GridRegion) -> RegionRow {
 /// can answer — a throw into the pin's catch. Ferroan answers null and the
 /// login proceeds with the region fields at their defaults;
 /// `docs/found/Q36g1.md` records the corner, which no recording reaches.
-fn endpoint_of(region: &GridRegion) -> Option<SocketAddr> {
+///
+/// The map image connector reads the same endpoint the same way
+/// (`MapAddServerConnector.cs`'s `ExternalEndPoint.Address`), with one
+/// difference in what a null means there: the pin's NRE lands in the
+/// connector's catch and answers "Unexpected server error", so mapimage's
+/// grid check maps every `None` to that verdict rather than proceeding the
+/// way login does.
+pub(crate) fn endpoint_of(region: &GridRegion) -> Option<SocketAddr> {
     let host = region.external_host_name.as_deref()?;
     if host.trim().is_empty() {
         return None;
@@ -281,6 +300,7 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_by_name(scope, &first, &last)
                 .await
+                .inspect_err(|error| log_store_error(error, "login", "user_account", NO_PRINCIPAL))
                 .map_err(|_| Failure)?;
             Ok(account.map(account_row))
         })
@@ -306,6 +326,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .authenticate(principal, &passwd, lifetime)
                 .await
+                // `principal` and not `passwd`: the line carries who asked,
+                // never the secret they asked with.
+                .inspect_err(|error| log_store_error(error, "login", "authenticate", principal))
                 .map_err(|_| Failure)?;
             Ok(AuthToken {
                 token,
@@ -329,6 +352,7 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_info(&principal)
                 .await
+                .inspect_err(|error| log_store_error(error, "login", "grid_user_info", &principal))
                 .map_err(|_| Failure)?;
             Ok(info.map(|info| GridUserInfoRow {
                 online: info.online,
@@ -368,6 +392,7 @@ impl LoginStores for ServiceStores {
                     parse_vector(&look).unwrap_or(Vec3::ZERO),
                 )
                 .await
+                .inspect_err(|error| log_store_error(error, "login", "logged_out", &principal))
                 .map_err(|_| Failure)
         })
     }
@@ -384,9 +409,25 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_region_by_uuid(scope, region)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "region_by_uuid", NO_PRINCIPAL)
+                })
                 .map_err(|_| Failure)?;
             Ok(region.as_ref().map(region_row))
         })
+    }
+
+    /// `IGridRegion.ExternalEndPoint` (IGridService.cs 473–476) over the row's
+    /// host name and internal endpoint port: [`super::endpoint`]'s resolver,
+    /// which is the pin's `Util.getEndPoint` with its 300-second cache and its
+    /// two-second wait. A row that already carries an address never reaches
+    /// here — [`region_row`] is the getter's literal arm — and a row whose host
+    /// name is null answers the pin's null, which an empty name does too
+    /// (Util.cs 1837–1838).
+    fn region_endpoint(&self, row: &RegionRow) -> LoginFuture<'_, Option<SocketAddr>> {
+        let host = row.external_host_name.clone().unwrap_or_default();
+        let port = row.internal_end_point_port;
+        Box::pin(async move { self.endpoints.endpoint(&host, port).await })
     }
 
     /// `IPresenceService.GetAgents(new[] { userID })` (1238). Ferroan's
@@ -403,6 +444,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_agents(&users)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "presence_agents", NO_PRINCIPAL)
+                })
                 .map_err(|_| Failure)?;
             Ok(Some(
                 sessions
@@ -423,6 +467,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .logout_agent(session)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "presence_logout", NO_PRINCIPAL)
+                })
                 .map_err(|_| Failure)
         })
     }
@@ -449,6 +496,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_inventory_skeleton(principal)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "inventory_skeleton", principal)
+                })
                 .map_err(|_| Failure)?;
             let Some(folders) = folders else {
                 return Ok(None);
@@ -474,6 +524,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .login_agent(&principal, session, secure_session)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "presence_login_agent", &principal)
+                })
                 .map_err(|_| Failure)
         })
     }
@@ -493,6 +546,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_region_by_name(scope, &name)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "region_by_name", NO_PRINCIPAL)
+                })
                 .map_err(|_| Failure)?;
             Ok(region.as_ref().map(region_row))
         })
@@ -523,6 +579,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_default_regions(scope)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "default_regions", NO_PRINCIPAL)
+                })
                 .map_err(|_| Failure)?;
             Ok(Some(regions.iter().map(region_row).collect()))
         })
@@ -543,6 +602,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_fallback_regions(scope, x, y)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "fallback_regions", NO_PRINCIPAL)
+                })
                 .map_err(|_| Failure)?;
             Ok(Some(regions.iter().map(region_row).collect()))
         })
@@ -564,6 +626,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_online_regions(scope, x, y, max_count)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "online_regions", NO_PRINCIPAL)
+                })
                 .map_err(|_| Failure)?;
             Ok(Some(regions.iter().map(region_row).collect()))
         })
@@ -581,6 +646,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_appearance(principal)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "avatar_appearance", principal)
+                })
                 .map_err(|_| Failure)
         })
     }
@@ -605,6 +673,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_by_principal(scope, principal)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "store_user_account", principal)
+                })
                 .map_err(|_| Failure)?
             else {
                 return Err(Failure);
@@ -614,6 +685,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .store_user(&stored)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "store_user_account", principal)
+                })
                 .map_err(|_| Failure)
         })
     }
@@ -633,6 +707,9 @@ impl LoginStores for ServiceStores {
                 .service()
                 .logged_in(&principal)
                 .await
+                .inspect_err(|error| {
+                    log_store_error(error, "login", "grid_user_logged_in", &principal)
+                })
                 .map_err(|_| Failure)?;
             Ok(GridUserInfoRow {
                 online: info.online,
@@ -663,6 +740,7 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_friends(principal)
                 .await
+                .inspect_err(|error| log_store_error(error, "login", "friends", principal))
                 .map_err(|_| Failure)?;
             let bytes = list.iter().map(friend_row_bytes).sum();
             // Dominated by the store's own cumulative bound on every
@@ -693,6 +771,7 @@ impl LoginStores for ServiceStores {
                 .service()
                 .get_active_gestures(principal)
                 .await
+                .inspect_err(|error| log_store_error(error, "login", "active_gestures", principal))
                 .map_err(|_| Failure)?;
             let rows: Vec<ItemBase> = list.into_iter().map(item_base).collect();
             let bytes = rows.iter().map(item_row_bytes).sum();
@@ -793,8 +872,9 @@ mod tests {
         assert_eq!(resolved("192.0.2.20", None), None);
         assert_eq!(resolved("192.0.2.20", Some(70000)), None);
         assert_eq!(resolved("192.0.2.20", Some(-1)), None);
-        // The host name that is not a literal: the pin's DNS lookup and its
-        // 300 s cache, which no Ferroan code performs.
+        // The host name that is not a literal: this row conversion answers the
+        // getter's literal arm alone, and the login's own resolver in
+        // `endpoint.rs` resolves the name when it reads the row's endpoint.
         assert_eq!(resolved("region.example.com", Some(9001)), None);
         // The runtime's literal parse accepts five spellings beyond the
         // dotted quad that Rust's refuses, and the pin resolves each: the
@@ -813,8 +893,11 @@ mod tests {
 
     /// The row conversion: the raw URI and the name the null cell leaves
     /// empty, the identity and the sizes and location the clamp reads, the
-    /// three the endpoint and the `ServerURI` getter read, and the getter's
-    /// non-zero port arm no recording reaches.
+    /// four the endpoint and the `ServerURI` getter read — including the
+    /// internal endpoint port the `ExternalEndPoint` getter resolves a host
+    /// name over, which no recording reaches because no recorded row
+    /// registers a name — and the getter's non-zero port arm no recording
+    /// reaches.
     #[test]
     fn the_region_row_carries_the_raw_uri_and_the_getters_inputs() {
         let region = grid_region(Some("192.0.2.20"), Some(9001));
@@ -832,6 +915,7 @@ mod tests {
             Some("192.0.2.20:9001".parse().unwrap())
         );
         assert_eq!(row.external_host_name.as_deref(), Some("192.0.2.20"));
+        assert_eq!(row.internal_end_point_port, Some(9001));
         assert_eq!(row.http_port, 0);
         assert_eq!(row.resolved_server_uri(), "http://192.0.2.20:9000/");
 
@@ -843,6 +927,7 @@ mod tests {
         let row = region_row(&bare);
         assert_eq!(row.server_uri, "");
         assert_eq!(row.region_name, "");
+        assert_eq!(row.internal_end_point_port, None);
         assert_eq!(row.resolved_server_uri(), "http:///");
 
         // The getter's non-zero port arm (IGridService.cs 158–159): a row
@@ -1907,6 +1992,48 @@ mod tests {
             assert!(!row.online);
             assert_eq!(row.last_region, region.to_string());
             assert!(row.logout > 0);
+        }
+
+        /// The seam's own endpoint resolution, over the harness's real stores.
+        /// `IGridRegion.ExternalEndPoint` (IGridService.cs 473–476) puts the row's
+        /// host name and the row's internal endpoint port through
+        /// `Util.getEndPoint` (Util.cs 1835–1883), and this is the one test that
+        /// drives the production [`ServiceStores::region_endpoint`]: the two
+        /// other implementations of the method are test doubles, so a body
+        /// answering a constant null, or reading the row's `http_port` where the
+        /// pin reads `internal_end_point_port`, would leave every other test in
+        /// the crate green while a host-name login silently answered no region
+        /// field. The hosts are literal addresses, so the resolver answers them
+        /// at its literal arm and never asks a resolver of this machine; the
+        /// name's own arm is `endpoint.rs`'s to test.
+        #[tokio::test]
+        async fn the_region_endpoint_method_resolves_the_rows_host_and_its_port() {
+            let harness = MethodHarness::new().await;
+            let row = region_row(&grid_region(Some("192.0.2.20"), Some(9001)));
+            assert_eq!(
+                harness.stores.region_endpoint(&row).await,
+                Some("192.0.2.20:9001".parse().unwrap()),
+                "the row's host name beside the row's internal endpoint port"
+            );
+
+            // The port is the internal endpoint's and not the HTTP one the row
+            // carries beside it: `grid_region` leaves `http_port` at 0, so a
+            // body reading that field answers `:0` and reddens here.
+            let other = region_row(&grid_region(Some("192.0.2.21"), Some(19001)));
+            assert_eq!(other.http_port, 0, "the field this answer is not from");
+            assert_eq!(
+                harness.stores.region_endpoint(&other).await,
+                Some("192.0.2.21:19001".parse().unwrap())
+            );
+
+            // The two nulls the resolver answers without a lookup: the absent
+            // name (Util.cs 1837–1838), and the port the getter reads before
+            // `getEndPoint` runs, which a row whose map carries no `serverPort`
+            // leaves null (`docs/found/Q36g1.md`).
+            let nameless = region_row(&grid_region(None, Some(9001)));
+            assert_eq!(harness.stores.region_endpoint(&nameless).await, None);
+            let portless = region_row(&grid_region(Some("192.0.2.20"), None));
+            assert_eq!(harness.stores.region_endpoint(&portless).await, None);
         }
     }
 }

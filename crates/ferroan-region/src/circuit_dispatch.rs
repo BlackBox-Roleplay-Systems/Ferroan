@@ -18,12 +18,16 @@
 //! it. The measurement behind the split and the rest of the map are
 //! in [docs/found/Q795.md](../../../docs/found/Q795.md).
 
-use super::scene_call::scene_call;
+use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
+use super::presence_bridge::presence_notifications;
+use super::profile_bridge::generic_message;
+use super::scene_call::{scene_call, scene_call_with_address};
 use super::*;
 use ferroan_client::CircuitServer;
 use ferroan_client::CircuitStop;
 use ferroan_client::SceneCall;
 use ferroan_region::simulation::DISPATCH_CAPACITY;
+use ferroan_region::simulation::SimulationState;
 use ferroan_region::simulation::release_callback;
 use ferroan_region::source_hop::HopEnv;
 use ferroan_region::source_hop::HopLogin;
@@ -49,6 +53,10 @@ pub(super) struct DispatchCtx {
     /// The estate staff and god flags, sharing the admission level cache.
     /// The login flow reads the viewer-god flag from it at attach.
     pub(super) staff: StaffGate,
+    /// The arrival walk's single-flight book (Q571e1): one walk per avatar,
+    /// refused and reported under `region.attachment-walks` while one runs, and
+    /// ended at the avatar's departure.
+    pub(super) attachment_walks: Arc<ferroan_region::attachment_walk::AttachmentWalks>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -74,6 +82,23 @@ pub(super) async fn dispatch_circuits(
     // raise's event has no subscriber, exactly as the pin's
     // `EstateModule.RegionLoaded` leaves it unsubscribed.
     estate_handler: Option<Arc<ferroan_region::estate::EstateHandler>>,
+    // The estate connector (Q725) the (260) `estatechangeinfo` completion
+    // posts through — the pin's `TriggerEstateInfoChange` at
+    // `EstateManagementModule.cs` 2275: `None` is the module off, which the
+    // pin's `Initialise` leaves connector-less — its early return at 77
+    // precedes the build at 88 — or the token unset,
+    // which Ferroan does not post with (docs/found/Q725.md).
+    estate_connector: Option<Arc<ferroan_region::estate_connector::EstateConnector>>,
+    // The estate fan-out queue (Q719): when the gate's send carries the
+    // `doOtherEstates` facts, the frame's pending verdict joins it here and
+    // the region's worker walks the owner's other estates. `None` is no
+    // estate store to walk, and the delta stays with this estate alone.
+    estate_fanout: Option<mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
+    // Q726: the region's simulation state, which the (260) `teleporthomeuser`
+    // and `kickestate` raises hand the `EstateModule` override's kick leg
+    // (`EstateModule.cs` 263, the presence's close); the home leg does not read
+    // it. The dispatch arm clones it per call, the closure holding one.
+    simulation: SimulationState,
 ) -> Result<(), GridError> {
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
@@ -99,8 +124,9 @@ pub(super) async fn dispatch_circuits(
     ));
     let owners = ferroan_region::owners::RegionOwners::new(&config, names);
     // GroupsModule: a 386 `AgentDataUpdateRequest` is answered from the group
-    // connector and the account service, not the frame. With the module off —
-    // the shipped config — the bridge answers no group and no 387 goes out.
+    // connector and the account service, not the frame, and so are Q758's (368),
+    // (237), (351) and (375). With the module off — the shipped config — the
+    // bridge answers no group and no packet goes out.
     let groups = config.groups.clone();
     // The same module gates the 207 `ParcelDeedToGroup` packet one layer
     // earlier: `HandleParcelDeedToGroup` (LLClientView.cs 12126-12133)
@@ -108,25 +134,96 @@ pub(super) async fn dispatch_circuits(
     // drops the deed packet unless the module is registered. The flag rides
     // every later serve; the shipped config leaves it off.
     circuit.set_groups_module(groups.registered());
+    // GroupsMessagingModule (P5.23c, Q753): a group chat session's four dialogs
+    // are answered here and not by the frame, for the same reason the 386 above
+    // is — the module reads the groups connector and writes the caps registry's
+    // event queues, and neither is the frame's. The gate is
+    // `[Groups] MessagingModule` (83-127), which the shipped region leaves
+    // unset, so `active()` answers false and the arm below posts nothing. The
+    // caps handle is copied out here because the terrain block below moves it.
+    let group_chat = ferroan_region::group_chat::GroupChat::new(
+        config.group_chat.clone(),
+        groups.clone(),
+        caps.clone(),
+    );
+    // The places a session packet may hold in flight, one region's worth. The
+    // module's two connector calls are async here and the circuit posts the
+    // packet fire-and-forget, so its work rides a spawned task and this is
+    // what bounds those tasks (`group_chat_post`).
+    let group_chat_posts = Arc::new(Semaphore::new(MAX_GROUP_CHAT_POSTS));
+    // UserProfileModule (P5.107, Q860): the four generic messages the module
+    // registers — the (42) classifieds, the (176) notes, the (178) picks and the
+    // (184) pick record — are answered from the profiles connector and not from
+    // the frame, and the connector is `[UserProfiles] ProfileServiceURL`. With
+    // the section absent or its URI empty the connector is unregistered and the
+    // bridge answers nothing for every method, which is the pin's
+    // `m_genericPacketHandlers.Count == 0` return at `LLClientView.cs`
+    // 8985-8986. Copied out here because the login-scene closure below is
+    // `move` and `config` moves into the dispatch context further down.
+    let profiles = config.profiles.clone();
+    // The arrival walk's book and its inventory client (Q571e1). Built here and
+    // not inside the frame block below because the login-scene closure is
+    // `move`, and because `config` moves into the dispatch context further
+    // down. A `None` client is a region with no `[InventoryService]
+    // InventoryServerURI`, and no walk is started for it, which is the pin's
+    // null connector at `AttachmentsModule.cs` 495–497 answering nothing.
+    let attachment_walks = Arc::new(ferroan_region::attachment_walk::AttachmentWalks::default());
+    let walk_inventory =
+        ferroan_region::attachment_walk::inventory_client(&config.inventory_server_uri);
+    // Q862: the presence connector the `requestonlinenotification` method
+    // answers from. Built here and not inside the terrain block below because
+    // the login-scene closure is `move`, and because `config` moves into the
+    // dispatch context further down.
+    let presence = PresenceClient::new(&config.presence_server_uri);
+    // The module that registers the method gates the request one layer earlier,
+    // the way `GroupsModule` gates the 207 deed packet above:
+    // `PresenceModule.OnNewClient` (`PresenceModule.cs` 111-114) registers
+    // `requestonlinenotification` only from a loaded module, and a region whose
+    // `[Modules]` section says `Setup_PresenceModule = disabled`
+    // (`RegionModulesControllerPlugin.cs` 104 and 259-266) never loads it, so
+    // `HandleGenericMessage` returns at `LLClientView.cs` 8985-8986 before it
+    // reads the packet and the service is asked nothing. The flag rides every
+    // later serve. A stock region names no key and loads the module, so the
+    // connector is built and the method is answered; the connector itself is not
+    // gated, because `[PresenceService] PresenceServerURI` is required and a
+    // connector that cannot answer refuses the post instead.
+    circuit.set_presence_module(config.presence_module);
+    // Q758: the caps registry the membership rows leave as an
+    // `AgentGroupDataUpdate` event while the viewing agent's event queue is
+    // open (`LLClientView.cs` 4221-4225), the 389 being the path a region with
+    // no `IEventQueue` takes (4228-4246). Copied out before `caps` moves into
+    // the terrain branch below.
+    circuit.set_caps_registry(caps.clone());
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();
+        // The arrival walk's book and its inventory client (Q571e1), copied out
+        // for the same reason; the book also rides the dispatch context so the
+        // avatar's departure can end its walk.
+        let walks = attachment_walks.clone();
+        let walk_inventory = walk_inventory.clone();
+        // Q758: the (351) profile's god override reads the same gate, and the
+        // closure below captures its own handle for the same reason.
+        let profile_staff = staff.clone();
         let capacity = config.agent_capacity;
         let terrain_caps = caps;
         // The god mark's two existence tests (Q706): the account service and
         // the groups connector, neither of which the frame thread can reach;
-        // the administrator rule that gates them, which is the frame's own;
         // and the cap on the resolutions in flight.
         let mark_services = GodMarkServices {
-            staff: staff.clone(),
             land: config.land_management.clone(),
             account_uri: config.user_account_server_uri.clone(),
             scope: config.scope_id,
             groups: groups.clone(),
             marks: Arc::new(AtomicUsize::new(0)),
         };
+        // The two wear posts' cap (Q571e1), per region as the god marks' is: the
+        // posts are tasks of their own, the frame's request channel refuses for
+        // no room, and this count is the only bound a flood of 395s or 396s
+        // leaves.
+        let wear_posts = Arc::new(AtomicUsize::new(0));
         // The commands module's presence for the (260) `setregiondebug`
         // request (Q741), resolved from `[Modules]` at startup and copied out
         // for the same reason.
@@ -136,9 +233,118 @@ pub(super) async fn dispatch_circuits(
         // (`EstateManagementModule.cs` 2409), which is the configured region
         // id the handler holds beside it.
         let region_id = config.id;
+        // Q726: the (260) `restart` command's gate, `AllowRegionRestartFromClient`
+        // (`EstateManagementModule.cs` 760), copied out before `config` moves
+        // into the dispatch context below.
+        let allow_restart = config.allow_region_restart_from_client;
+        // Q374a: the login-scene closure reads the owner viewer's circuit address
+        // at the arrival seat, so it holds a handle on the address board and not
+        // on the server. The closure is stored on `CircuitInner`, so one that
+        // captured the server would hold an `Arc<CircuitInner>` from inside the
+        // field that owns it: the count would never reach zero, `CircuitInner`'s
+        // `Drop` would never abort the reader or stop the map's workers, and a
+        // region stop would leave the UDP socket bound. `circuit` itself moves
+        // into the dispatch context below.
+        let scene_addresses = circuit.viewer_addresses();
+        // Q720: the region's door over one queued estate Experience request,
+        // installed before the closure below can post one. This task is the
+        // region's one accept loop and not one per circuit — `stage_circuits`
+        // spawns it once per region start and `serve_agent` is the per-circuit
+        // half — so the door and the counter inside it are built once per
+        // region, which is what makes `estate.experience-inflight` the
+        // per-region bound its own limit file states, and what keeps the door
+        // the closure below posts through and the one the frame's arm settles
+        // through one counter and not two. A later start builds a later frame
+        // (`load_terrain`) and installs its own door on it, and `run_starts`
+        // runs the starts one after another, so no frame holds two.
+        //
+        // The pin's worker asks the client's liveness and the requester's
+        // rights at dequeue (`EstateManagementModule.cs` 1359-1360 and
+        // 1376-1382) because its queue is a queue of its own, and this frame's
+        // request channel is one
+        // for the same reason — the frame loop runs on its own thread (D6) and
+        // the circuit is free to accept the next packet the moment it posts — so
+        // the door carries both answers across to the arm that consumes the
+        // request, and the place a posted request holds under
+        // `estate.experience-inflight` is given back through it. The install
+        // rides the same channel as the deltas it governs, so it lands in the
+        // queue's order and no delta is consumed before it.
+        let experience_door = ferroan_region::estate_experience_door::ExperienceDoor::new(
+            staff.clone(),
+            simulation.clone(),
+        );
+        let installed =
+            Arc::clone(&experience_door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        match frame.set_experience_door(Some(installed)) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the estate experience door was not installed, so a queued Experience delta is neither rechecked at consumption nor bounded: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the estate experience door was not installed, so a queued Experience delta is neither rechecked at consumption nor bounded: {error}"
+                );
+            }
+        }
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
+            }
+            // Q753: a group chat session's four dialogs — `SessionAdd` (13),
+            // `SessionGroupStart` (15), `SessionSend` (17) and `SessionDrop`
+            // (18). The pin raises `OnInstantMessage` from
+            // `HandlerImprovedInstantMessage` (`LLClientView.cs` 9126-9149) and
+            // `GroupsMessagingModule.OnInstantMessage` (649-725) answers with
+            // two event-queue elements and no packet at all. The circuit posts
+            // this fire-and-forget and drops the answer it is handed, so the
+            // module's two async connector calls ride a spawned task: a
+            // `Waiting` answer here would be cancelled unpolled and the module
+            // would never run. The outcome the module reached is read off the
+            // agent's queue and off its session state, not off the answer — the
+            // pin gives the viewer no answer to read either.
+            if let SceneCall::GroupChat(packet) = call {
+                return group_chat_post(&group_chat, &group_chat_posts, agent, packet);
+            }
+            // Q758: the (368), (237), (351) and (375) join the same bridge and
+            // the same module test, each answering from the connector and not
+            // from the frame. The profile also reads the staff gate for the
+            // god's open-enrolment override (`LLClientView.cs` 11923-11933),
+            // which is the one group call that is not the module's alone.
+            if let SceneCall::ActivateGroup(group) = call {
+                return group_activate(groups.clone(), Arc::clone(&grid_names), agent, group);
+            }
+            if let SceneCall::GroupNames(ids) = call {
+                return group_names(groups.clone(), agent, ids);
+            }
+            if let SceneCall::GroupProfile(group) = call {
+                return group_profile(groups.clone(), profile_staff.clone(), Arc::clone(&frame), agent, group);
+            }
+            if let SceneCall::GroupTitles(group) = call {
+                return group_titles(groups.clone(), agent, group);
+            }
+            // Q862: the `GenericMessage` (261) method `requestonlinenotification`,
+            // which `PresenceModule.OnNewClient` (`PresenceModule.cs` 113)
+            // registers. The method table is the client's own at the pin and the
+            // circuit holds the one name this row answers; the answer is the
+            // presence connector's, because the frame holds no presence record of
+            // its own.
+            if let SceneCall::RequestOnlineNotification(args) = call {
+                return presence_notifications(presence.clone(), args);
+            }
+            // Q860: the (261) generic messages join the same routing. The
+            // circuit has already lower-cased and trimmed the packet's method
+            // name (`LLClientView.cs` 8990), so what reaches here is the key the
+            // module's dictionary is looked up by, and `profile_bridge::HANDLERS`
+            // holds the four methods `UserProfileModule.OnNewClient` registers
+            // (433, 439, 440 and 445) in name order. A method the table does not
+            // hold answers nothing, as the pin's dictionary lookup that misses
+            // does (8992); `autopilot`, registered at `LLClientView.cs` 8759, is
+            // one such method here and not in Ferroan at all.
+            if let SceneCall::GenericMessage { method, args } = call {
+                return generic_message(profiles.clone(), agent, &method, &args);
             }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
@@ -207,6 +413,29 @@ pub(super) async fn dispatch_circuits(
             if let SceneCall::BakeTerrain = call {
                 return bake_terrain(&frame, estate_gate.clone(), agent);
             }
+            // Q737: `terrain`/`download filename` joins the same routed calls.
+            // Its gate is the packet's `CanIssueEstateCommand` at 11236 — the
+            // download's only one, since `HandleTerrainRequest`
+            // (`EstateManagementModule.cs` 1858-1891) runs no owner gate,
+            // unlike the bake's `TerrainModule.cs` 1551 — and it runs here,
+            // where the staff state lives, before the frame sees the call. The
+            // viewer's file name rides the post for the frame to echo back.
+            if let SceneCall::RequestTerrain(client_filename) = call {
+                return request_terrain(&frame, estate_gate.clone(), agent, client_filename);
+            }
+            // Q738: `terrain`/`upload filename` joins the same routed calls
+            // and takes the same gate. The pin reads both parameters inside the
+            // one `CanIssueEstateCommand(agentId, false)` ask at
+            // `LLClientView.cs` 11236 — `upload filename` is a case of the
+            // switch at 11241, and `HandleUploadTerrain`
+            // (`EstateManagementModule.cs` 1826-1856) runs no gate of its own,
+            // unlike the bake's `TerrainModule.cs` 1551 — so the rights check
+            // is the download's, word for word, and a failure is the pin's
+            // silent return at 11262: no alert, no `RequestXfer`, and the
+            // connection lives.
+            if let SceneCall::UploadTerrain(client_filename) = call {
+                return upload_terrain(&frame, estate_gate.clone(), agent, client_filename);
+            }
             if let SceneCall::SetRegionDebug(debug) = call {
                 return set_region_debug(&frame, &estate_gate, scene_commands, agent, debug);
             }
@@ -265,10 +494,190 @@ pub(super) async fn dispatch_circuits(
                     &estate_gate,
                     agent,
                     change,
+                    estate_connector.clone(),
+                );
+            }
+            // Q743: `telehub` (LLClientView.cs 11273-11288) joins the same
+            // routed calls, and the region's write queue like `estatechangeid`
+            // does. The gate is the pin's `CanIssueEstateCommand` at 11274,
+            // asked before either parameter is read, and a refusal is the
+            // case's silent `return` at 11288: no conversion, no event, no
+            // packet, no alert and no error. The word and `param1` are already
+            // converted at the circuit — `info ui` reads no second block, and a
+            // word that will not convert leaves `param1` at zero (11276-11284)
+            // — so a packet that arrives here has passed the pin's own
+            // conversions.
+            if let SceneCall::Telehub(message) = call {
+                return ferroan_region::telehub::estate_telehub(
+                    region_writes.clone(),
+                    &estate_gate,
+                    agent,
+                    message,
                 );
             }
             if let SceneCall::EstateAccessDelta(delta) = call {
-                return estate_access_delta(&frame, estate_gate.clone(), agent, delta);
+                return estate_access_delta(
+                    &frame,
+                    estate_gate.clone(),
+                    agent,
+                    delta,
+                    estate_fanout.as_ref(),
+                );
+            }
+            // Q720: `estateexperiencedelta` (LLClientView.cs 11156–11164), the
+            // pin's second estate delta worker. The outer gate at 11157 is the
+            // same call 11148 makes for the delta above, so the arm sits beside
+            // it and asks the same gate; the six bits mean something else to
+            // this worker than they do to that one, and the gate answers them
+            // with the three lists' branch instructions. There is no owner drop
+            // (1281–1299 has no counterpart of 816–817) and no identities
+            // commit, so unlike the arm above this is not the posted form.
+            //
+            // The call's second field is the circuit's own identity — the
+            // session id and the generation, which the packet does not carry:
+            // the pin's request holds `public IClientAPI remote_client;` beside
+            // its three converted fields (`EstateManagementModule.cs`
+            // 1271–1277 at Pin10 `7dbaf74dd6`), so its dequeue liveness test
+            // (1359–1360) and its flush's reply (1344–1345) reach the
+            // connection the request arrived on. Both are carried down as that
+            // circuit and not as the agent alone, which is what lets a
+            // replacement leave the old request's work behind instead of
+            // inheriting it — the generation included, because a replayed
+            // admission can keep the session id and still replace the circuit.
+            if let SceneCall::EstateExperienceDelta(delta, circuit) = call {
+                return estate_experience_delta(
+                    &frame,
+                    estate_gate.clone(),
+                    agent,
+                    circuit,
+                    delta,
+                    estate_fanout.as_ref(),
+                    &experience_door,
+                );
+            }
+            // Q726: `restart` (LLClientView.cs 11126–11136) posts one call
+            // carrying every converted delay, and the gate at 11127 is the
+            // region's, asked once per packet as the pin's `foreach` sees it
+            // once; a refusal is the case's silent return at 11129. Each delay
+            // then answers `HandleEstateRestartSimRequest`
+            // (EstateManagementModule.cs 758–785): the disabled alert to this
+            // client alone (762), the `-1` delay (769–777) or `ScheduleRestart`
+            // (783), the pin's ladder now this region's `estate_restart`, whose
+            // last hop is the one restart door the admin restart reaches. The
+            // arm is synchronous because the circuit posts the call
+            // (`post_scene` drops the answer), so an awaited answer would be
+            // dropped before it ran.
+            if let SceneCall::EstateRestart(seconds) = call {
+                if estate_gate.can_issue_estate_command(agent) {
+                    for delay in seconds {
+                        if !allow_restart {
+                            match frame.admin_alert_user(
+                                agent,
+                                "Region restart has been disabled on this simulator.".to_owned(),
+                            ) {
+                                Ok(_) => {}
+                                Err(error) => tracing::warn!(
+                                    "ferroan-region: the restart-disabled alert was not sent: {error}"
+                                ),
+                            }
+                        } else if delay == -1 {
+                            ferroan_region::estate_restart::delay();
+                        } else {
+                            ferroan_region::estate_restart::schedule(delay);
+                        }
+                    }
+                }
+                return SceneAnswer::Ready(Ok(SceneReply::Applied));
+            }
+            // Q726: `teleporthomeuser` (11216–11222) and `kickestate`
+            // (11319–11327) raise the `EstateModule` override
+            // (EstateModule.cs 239–279), awaited on the circuit's task — send
+            // the prey home, or kick it out when the override's `kick` is set,
+            // while it is a root presence of this region, else post the estate
+            // connector's one-user home. The gate at 11217 and 11321 is the
+            // region's; a refusal is the pin's silent return. The raise is
+            // awaited here and not posted, as `forward_estate_home_one` says,
+            // because the override's legs run on the answer's future.
+            if let SceneCall::EstateTeleportHomeOne { prey, kick } = call {
+                if !estate_gate.can_issue_estate_command(agent) {
+                    return SceneAnswer::Ready(Ok(SceneReply::Applied));
+                }
+                let handler = estate_handler.clone();
+                let simulation = simulation.clone();
+                return SceneAnswer::wait(async move {
+                    if let Some(handler) = handler {
+                        handler.raise_home_one(&simulation, prey, kick).await;
+                    }
+                    Ok(SceneReply::Applied)
+                });
+            }
+            // Q726: `teleporthomeallusers` (11223–11228) raises the override's
+            // all-users form (EstateModule.cs 281–312) — every root of this
+            // region sent home and the estate's other regions asked — awaited as
+            // the one user's is. The gate at 11224 is the region's.
+            if let SceneCall::EstateTeleportHomeAll = call {
+                if !estate_gate.can_issue_estate_command(agent) {
+                    return SceneAnswer::Ready(Ok(SceneReply::Applied));
+                }
+                let handler = estate_handler.clone();
+                return SceneAnswer::wait(async move {
+                    if let Some(handler) = handler {
+                        handler.raise_home_all().await;
+                    }
+                    Ok(SceneReply::Applied)
+                });
+            }
+            // Q374a: only the arrival seat reads the address, so an `Arrive`
+            // consults the board and rides into `scene_call_with_address`, which
+            // carries it onto the presence the frame seats. Every other call
+            // takes the plain path, except the two wear arms below. The pin
+            // reads the address off the owner's `ControllingClient`
+            // (`LSLSystemAPI.cs` 15387), never off a forwarded-for header. The
+            // board cannot be empty here for want of a publish:
+            // `UseCircuitCode` publishes before any other packet is read, and
+            // `State::handle` drops every packet that is not one while the
+            // serve has no peer, so the arrival — dispatched from
+            // `send_arrival`, which the serve loop reaches only with a peer
+            // set — always reads a peer this serve opened, and the latest one
+            // where a child re-opened the circuit from another endpoint.
+            // Q571e1: `ScenePresence.CompleteMovement`'s attachment block
+            // (2531–2546), which the pin runs on the scene's thread inside the
+            // movement completion and whose one arrival the circuit raises as
+            // this call. The arrival posts first — `scene_call_with_address`
+            // posts it synchronously and the frame answers its requests in
+            // post order, so the walk reads the appearance the arrival
+            // installed — and the walk starts behind it, off this thread
+            // (D39). A walk the book refuses costs the arrival nothing: it is
+            // already posted.
+            if matches!(call, SceneCall::Arrive(..)) {
+                let viewer_address = scene_addresses.address(agent);
+                let answer = scene_call_with_address(&frame, agent, call, viewer_address);
+                if let Some(inventory) = walk_inventory.as_ref() {
+                    walks.start(Arc::clone(&frame), inventory.clone(), agent);
+                }
+                return answer;
+            }
+            // The viewer's own two wear requests, which the pin subscribes at
+            // `AttachmentsModule.cs` 997–998 and answers synchronously on its
+            // scene thread. Neither sends anything back (9385 and 9399 invoke
+            // and drop), so both post and answer applied, and both take one of
+            // the region's wear-post slots before either asks the frame.
+            if let SceneCall::RezSingleAttachmentFromInv(item_id, point) = call {
+                return rez_single_attachment_post(
+                    Arc::clone(&frame),
+                    &wear_posts,
+                    agent,
+                    item_id,
+                    point,
+                );
+            }
+            if let SceneCall::RezMultipleAttachmentsFromInv(items) = call {
+                return rez_multiple_attachments_post(
+                    Arc::clone(&frame),
+                    &wear_posts,
+                    agent,
+                    items,
+                );
             }
             scene_call(&frame, agent, call)
         }));
@@ -286,6 +695,7 @@ pub(super) async fn dispatch_circuits(
         hop,
         owners,
         staff,
+        attachment_walks,
     };
     tracing::debug!(
         alias = ctx.owners.alias_enabled(),
@@ -403,6 +813,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         clients,
         hop,
         staff,
+        attachment_walks,
         ..
     } = ctx;
     let LifecycleClients {
@@ -435,13 +846,47 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         let members = group_powers.keys().copied().collect();
         (position, land, members, group_powers)
     };
+    // Q829: the arrival this region reports is the centre the frame creates the
+    // character at on a region whose pose owner is the character leg, and the
+    // seat `terrain_login` lifted to on one the stand-in owns. The pin builds
+    // the actor at the arrival centre in `JoltScene.CreateAvatar` (1164-1204)
+    // and `ActivityDetector` samples `SceneAgent.AbsolutePosition` after it, so
+    // its arrival is the centre on all three axes: that getter writes
+    // `m_pos = PhysicsActor.Position` and returns it once `MakeRootAgent` has
+    // created the actor (`ScenePresence.cs` 784-790), and `CompleteMovement`
+    // re-reads it for `MoveAgentIntoRegion` (2325-2331, 2375, 2451), so the
+    // packet carries the centre over the `StartPos` the field held at the head
+    // of that method. `ArrivalCentreZ` has that one production caller and no
+    // other, so a region on any other backend takes the position as given and
+    // reports the seat it has. This region's half of the centre is the
+    // `GridUser` row and the spawn; the packet's half is the frame's `Arrive`
+    // answer, which runs the same arithmetic over the pose the record keeps, so
+    // all three carry one number either way. The pose the region steps from is
+    // the seat. A region with no map, or a frame that cannot answer, reports the
+    // seat it has, as `terrain_login` does.
+    let arrival_centre = match terrain.as_deref() {
+        Some(frame) => match frame.arrival_centre(position) {
+            Ok(pending) => match pending.wait().await {
+                Ok(centre) => centre,
+                Err(error) => {
+                    tracing::error!("ferroan-region: arrival centre: {error}");
+                    position
+                }
+            },
+            Err(error) => {
+                tracing::error!("ferroan-region: arrival centre: {error}");
+                position
+            }
+        },
+        None => position,
+    };
     // Logout reports this. It starts as the login position and follows a local landing.
     let landed = Arc::new(Mutex::new(position));
     // `LLClientView.IsActive`: the frame sends minimap dots only once the
     // viewer's `UseCircuitCode` has opened the circuit.
     let circuit_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if !already_stopped {
-        let mut avatar = ferroan_region::avatar::load(
+        let (mut avatar, stored_attachments) = ferroan_region::avatar::load(
             &config.avatar_server_uri,
             agent.expect.agent_id,
             &agent.first_name,
@@ -450,7 +895,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         .await;
         let expect = agent.expect;
         let half_height = avatar.height / 2.0;
-        let mut arrival = config.arrival(position);
+        let mut arrival = config.arrival(arrival_centre);
         arrival.land = land;
         arrival.teleport_flags = agent.teleport_flags;
         arrival.crossing_flags = 0;
@@ -490,13 +935,14 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
             None => Vec::new(),
         };
         arrival.overlay = overlay_chunks(packets);
-        // `GodController`'s initial `IsViewerUIGod`, built at the same point
-        // as the C# presence (`ScenePresence.cs` 1208–1218). The account
-        // lookup runs for every grid-god candidate, estate staff included,
-        // as C# fetches the account for every presence, and shares the
-        // admission cache; a failure reads as no level.
+        // The presence's `GodController`, built at the same point as the C#
+        // one (`ScenePresence.cs` 1208–1218) and carried on the viewer's link
+        // from there (Q858). The account lookup runs for every grid-god
+        // candidate, estate staff included, as C# fetches the account for
+        // every presence, and shares the admission cache; a failure reads as
+        // no level.
         let god_level = staff.god_level(expect.agent_id).await;
-        let viewer_god = staff.viewer_ui_god(expect.agent_id, god_level);
+        let god = staff.god_controller(expect.agent_id, god_level);
         // The owner and the frame use the same region id space, even if attach fails.
         let attached = if let Some(frame) = terrain.as_deref() {
             let feed = frame.new_feed();
@@ -518,13 +964,26 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                     groups: group_powers.clone(),
                     ..ferroan_scene::DeleteRights::default()
                 },
-                viewer_god,
+                god,
             };
             let attached = match frame.attach(expect.agent_id, link) {
                 Ok(pending) => pending.wait().await.ok(),
                 Err(_) => None,
             };
             if attached.is_some() {
+                // Q571e: the stored `_ap_` rows the pin's appearance carries
+                // from the presence's construction, posted between the attach
+                // and the arrival the circuit raises inside `serve_login`
+                // below. The frame answers requests in the order they arrive,
+                // so the arrival finds them; a refusal leaves the arriving
+                // presence with the constructor's empty attachment half, as a
+                // failed `getavatar` does. An attach that failed posts nothing,
+                // because there is no viewer for the rows to wait beside.
+                if let Err(error) = frame.stored_attachments(expect.agent_id, stored_attachments) {
+                    tracing::warn!(
+                        "ferroan-region: the stored attachments were not posted: {error}"
+                    );
+                }
                 let events = {
                     let hop = hop.clone();
                     let viewer = expect.agent_id;
@@ -673,6 +1132,9 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                         CircuitStop::Disable | CircuitStop::Shutdown => {
                             tracing::info!("ferroan-region: circuit replaced by a new login")
                         }
+                        CircuitStop::Kick(_) => {
+                            tracing::info!("ferroan-region: estate command kicked the agent")
+                        }
                     }
                     if let Some(tx) = close_tx.take() {
                         let _ = tx.send(kind);
@@ -706,7 +1168,14 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                             let _guard = agent.lock_lifecycle().await;
                             if agent.is_current() && !agent.return_slot.is_view() {
                                 agent.mark_root();
-                                notify_root_arrival(&grid_user, &presence, &config, &agent, position).await;
+                                notify_root_arrival(
+                                    &grid_user,
+                                    &presence,
+                                    &config,
+                                    &agent,
+                                    arrival_centre,
+                                )
+                                .await;
                             }
                         };
                         tokio::pin!(reporting);
@@ -869,6 +1338,12 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
             }
         }
     }
+    // Q571e1: the arrival walk ends before the presence leaves the frame. A
+    // walk still holding the frame's plan answer would post its rezzes and its
+    // appearance lifts to a frame that no longer holds this viewer, which the
+    // pin cannot reach: its `RezAttachments` runs to completion on the scene's
+    // thread inside `CompleteMovement`, before any departure.
+    attachment_walks.end(agent.expect.agent_id).await;
     // The serve is over: the presence leaves the frame, so nothing reads a
     // ghost and a later login of this agent posts a fresh pose and filter.
     // A same-agent replacement waits for this generation to finish cleanup
@@ -910,4 +1385,385 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         logout_look,
     )
     .await;
+}
+
+/// Wear posts one region holds in flight, bounded as [`MAX_GOD_MARKS`] bounds the
+/// region's god marks (Q571e1). Both 395 and 396 start a task of their own, and
+/// the frame's request channel is a `std::sync::mpsc` one that refuses for no
+/// room (`frame.rs`'s `Request` sender), so this is the only count between a flood
+/// of either packet and an unbounded task set: one slot per packet, held until
+/// the frame's answer arrives and the rez is posted.
+///
+/// 64 is above what a region's agents produce in one tick. A post lives one frame
+/// round trip and the frame answers its requests on its next tick, so the count a
+/// flood reaches is a same-tick burst and not a rate; an arrival's own rezzes ride
+/// the arrival walk under `region.attachment-walks` and not this count, and a
+/// viewer wears in one packet per gesture, a batch being one packet however many
+/// pairs it carries.
+const MAX_WEAR_POSTS: usize = 64;
+
+/// One wear post's slot in [`MAX_WEAR_POSTS`], returned on every exit path.
+///
+/// The task that holds one gives its slot back when it ends, and the post that
+/// never starts a task — the frame's door answering an error — gives it back on
+/// the way out of the function. A task that ends early, a panic in the wait or a
+/// cancellation added later, drops this and so holds no slot.
+struct WearSlot(Arc<AtomicUsize>);
+
+impl Drop for WearSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Take one of the region's wear-post slots, or report the bound and answer
+/// `None` past the cap.
+///
+/// The count is raised before the frame's door is asked and lowered again here,
+/// so a post the cap refuses queues no request nobody reads: a refused post costs
+/// its caller one comparison and one readout under
+/// `region.attachment-wear-posts`
+/// ([docs/limits/region.attachment-wear-posts.md](../../../docs/limits/region.attachment-wear-posts.md)),
+/// observed at the count that would have been in flight, as [`god_mark_post`]
+/// observes `parcel.god-marks` at `MAX_GOD_MARKS + 1`.
+fn wear_slot(posts: &Arc<AtomicUsize>) -> Option<WearSlot> {
+    let waiting = posts.fetch_add(1, Ordering::AcqRel);
+    if waiting >= MAX_WEAR_POSTS {
+        posts.fetch_sub(1, Ordering::AcqRel);
+        ferroan_diag::refuse(
+            ferroan_diag::REGION_ATTACHMENT_WEAR_POSTS,
+            ferroan_diag::Kind::Hard,
+            MAX_WEAR_POSTS as u64,
+            waiting as u64 + 1,
+            "attachment wear posts",
+        );
+        return None;
+    }
+    Some(WearSlot(Arc::clone(posts)))
+}
+
+/// The viewer's one wear request (395, Q571e1): ask the frame for the plan its
+/// gates leave, then post the rez that plan answers.
+///
+/// `Client_OnRezSingleAttachmentFromInv` (`AttachmentsModule.cs` 1429–1443)
+/// answers the presence test with a `LogError` and null, and calls
+/// `RezSingleAttachmentFromInventory` (763–800), whose 799 call is
+/// `RezSingleAttachmentFromInventoryInternal` (1279–1382) — and the pin runs all
+/// of it on the scene's thread inside the packet's handler (9382–9387). Ferroan
+/// splits it at the thread boundary D39 draws: the frame's door answers the plan
+/// the gates leave, and the post to the region's rez worker is made from here,
+/// because the worker's queue is a `TerrainFrame` field and `Scene` sits inside
+/// the frame thread and cannot reach it.
+///
+/// One task per packet, as `god_mark_post` makes one per god mark: the circuit's
+/// arm posts and drops the answer, so a future that had to await the plan would
+/// be dropped unpolled. A 396 is one task however many blocks it carries,
+/// because the frame's own door loops as 802–816 does.
+///
+/// And counted as `god_mark_post`'s marks are, because nothing else counts them.
+/// The frame's request channel is a `std::sync::mpsc` one that refuses for no
+/// room, so [`MAX_WEAR_POSTS`] slots per region are the only bound on the task
+/// set a flood of 395s leaves, and [`wear_slot`] takes one before the frame's
+/// door is asked, so a refused post queues no request nobody reads. The post's
+/// own outward effect stays [`TerrainFrame::rez_object`] — a `try_send` into the
+/// region's rez worker, capped at 16 jobs and refusing with a readout under
+/// `region.inventory-rez-jobs`
+/// ([docs/limits/region.inventory-rez-jobs.md](../../../docs/limits/region.inventory-rez-jobs.md))
+/// when the worker is behind — which is why this cap is not that one: the two
+/// count different things, and a post past this one is reported under
+/// `region.attachment-wear-posts`
+/// ([docs/limits/region.attachment-wear-posts.md](../../../docs/limits/region.attachment-wear-posts.md)).
+fn rez_single_attachment_post(
+    frame: Arc<TerrainFrame>,
+    posts: &Arc<AtomicUsize>,
+    agent: Uuid,
+    item_id: Uuid,
+    point: u8,
+) -> SceneAnswer {
+    let Some(slot) = wear_slot(posts) else {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    };
+    // The handle is dropped, as `god_mark_post` drops its own: the task lives
+    // one frame round trip and the circuit holds no join point for it. The slot
+    // rides the task and is given back when it ends, and is given back here too
+    // when the frame refused the door and no task was started.
+    match frame.rez_attachment_from_inv(agent, item_id, point) {
+        Ok(pending) => {
+            tokio::spawn(async move {
+                // A named binding, not `let _`: that drops the slot at the end
+                // of the statement and spends it on every post.
+                let _slot = slot;
+                match pending.wait().await {
+                    // 765–766's disabled gate and 777–794's already-worn
+                    // refusal both answer null, and the pin sends nothing for
+                    // either: 9385 invokes the event and drops its
+                    // `ISceneEntity`.
+                    Ok(Some(request)) => {
+                        if let Err(error) = frame.rez_object(request) {
+                            tracing::warn!(
+                                "ferroan-region: the attachment rez of item {item_id} was not posted for {agent}: {error}"
+                            );
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(
+                            "ferroan-region: the frame stopped before the attachment plan for item {item_id} of {agent}: {error}"
+                        );
+                    }
+                }
+            });
+        }
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the attachment plan for item {item_id} of {agent} was not posted: {error}"
+            );
+        }
+    }
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
+/// The viewer's batch wear request (396, Q571e1), and the same split as
+/// [`rez_single_attachment_post`] over the frame's own loop.
+///
+/// `Client_OnRezMultipleAttachmentsFromInv` (1445–1452) answers the presence
+/// test with a `LogError` and calls `RezMultipleAttachmentsFromInventory`
+/// (802–816), which raises the save queue once at 815 and then calls
+/// `RezSingleAttachmentFromInventory` per pair at 813 — so the pairs are the
+/// frame's to split and the save is the frame's to arm, and what comes back here
+/// is one request per pair the gates let through, posted in the packet's order.
+/// `HeaderData.TotalObjects` is not read: the pin's handler loops
+/// `rez.ObjectData` (9396–9397) and never consults it, and the count byte that
+/// does precede the blocks is decode's own, so an over-claimed one fails decode
+/// and the circuit's arm posts nothing rather than posting a short batch.
+///
+/// [`rez_single_attachment_post`]'s cap applies here as it does there: a batch
+/// holds one slot of [`MAX_WEAR_POSTS`] however many pairs it carries, as it
+/// starts one task, and a batch past the cap queues no request at all.
+fn rez_multiple_attachments_post(
+    frame: Arc<TerrainFrame>,
+    posts: &Arc<AtomicUsize>,
+    agent: Uuid,
+    items: Vec<(Uuid, u8)>,
+) -> SceneAnswer {
+    let count = items.len();
+    let Some(slot) = wear_slot(posts) else {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    };
+    // The slot is taken before the frame's door, and the batch holds one whatever
+    // the pair count is, as the packet holds one task.
+    match frame.rez_attachments_from_inv(agent, items) {
+        Ok(pending) => {
+            tokio::spawn(async move {
+                // A named binding, not `let _`: that drops the slot at the end of
+                // the statement and spends it on every post.
+                let _slot = slot;
+                match pending.wait().await {
+                    Ok(requests) => {
+                        for request in requests {
+                            // A pair the gates refused is `None` in its place, as
+                            // 813's loop drops it; the rest post in order.
+                            let Some(request) = request else {
+                                continue;
+                            };
+                            if let Err(error) = frame.rez_object(request) {
+                                tracing::warn!(
+                                    "ferroan-region: an attachment rez of the {count}-pair batch was not posted for {agent}: {error}"
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            "ferroan-region: the frame stopped before the {count}-pair attachment plan of {agent}: {error}"
+                        );
+                    }
+                }
+            });
+        }
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the {count}-pair attachment plan of {agent} was not posted: {error}"
+            );
+        }
+    }
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn agent(tail: u128) -> Uuid {
+        Uuid::from_u128(0x571e_3000_0000_4000_8000_0000_0000_0000 | tail)
+    }
+
+    /// This bound's refusal count, read the way this crate's counter tests read
+    /// theirs: the metrics text's one line per (limit, action) pair. The route is
+    /// not a metrics label, so what the count proves is that the funnel's own
+    /// `refuse` ran twice; the readout's text below carries the route, the kind
+    /// and the two numbers the limits row names.
+    fn wear_post_refusals() -> u64 {
+        let needle = format!(
+            "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
+            ferroan_diag::REGION_ATTACHMENT_WEAR_POSTS
+        );
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// [`MAX_WEAR_POSTS`]'s bound, at both of the region's wear packets and read
+    /// off the counter and off the registry's readout.
+    ///
+    /// The counter is preset to the cap rather than filled by 64 posts, as
+    /// `the_god_mark_bound_refuses_past_the_cap_and_reports_it` presets its own:
+    /// what the bound owes is what happens on the 65th, and a test that reached
+    /// 64 through the frame's door would be racing the frame thread for the
+    /// answer instead of reading the cap. Both packets are called because they
+    /// are two call sites over one counter, and a cap applied at one of them is
+    /// a cap on one packet and not on the other.
+    ///
+    /// The frame holds no presence for the agent, so a post this cap admits would
+    /// answer its plan with nothing and post no rez; none is admitted, and the
+    /// region's outbound calls are not reached either way.
+    #[tokio::test]
+    async fn a_wear_post_past_the_cap_is_refused_at_both_packets_and_reports_it() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let posts = Arc::new(AtomicUsize::new(MAX_WEAR_POSTS));
+        let before = wear_post_refusals();
+
+        let single = rez_single_attachment_post(
+            Arc::clone(&frame),
+            &posts,
+            agent(0x00a1),
+            Uuid::from_u128(0x11),
+            0,
+        );
+        let batch = rez_multiple_attachments_post(
+            Arc::clone(&frame),
+            &posts,
+            agent(0x00a2),
+            vec![(Uuid::from_u128(0x21), 0), (Uuid::from_u128(0x22), 1)],
+        );
+        for (packet, answer) in [("395", single), ("396", batch)] {
+            assert!(
+                matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                "a refused {packet} still answers applied, as 9385 and 9399 invoke and drop"
+            );
+        }
+        assert_eq!(
+            posts.load(Ordering::Acquire),
+            MAX_WEAR_POSTS,
+            "neither refusal spent a slot, and neither gave back one it had not taken"
+        );
+        assert_eq!(
+            wear_post_refusals(),
+            before + 2,
+            "each packet reported its own refusal, and no other bound's"
+        );
+        let report = ferroan_diag::render();
+        assert!(
+            report.contains(&format!(
+                "limit {} hard refuse configured={MAX_WEAR_POSTS} observed={} route=attachment wear posts",
+                ferroan_diag::REGION_ATTACHMENT_WEAR_POSTS,
+                MAX_WEAR_POSTS + 1
+            )),
+            "the readout names the bound, the count in flight and the route: {report}"
+        );
+    }
+
+    /// A post holds its slot across the frame's round trip and gives it back when
+    /// its task ends, which is what makes the cap a bound on the posts in flight
+    /// and not a budget the region spends once and never recovers.
+    ///
+    /// The first assertion needs no yield: `tokio::spawn` schedules and the test
+    /// body owns the thread until it awaits, so the task has not run and the slot
+    /// is the post's alone — the shape
+    /// `a_second_walk_for_one_avatar_is_refused_while_the_first_runs` relies on.
+    /// The second waits on the frame thread with a deadline and not with a count
+    /// of turns, because when the answer arrives is the frame's and not the
+    /// runtime's.
+    #[tokio::test]
+    async fn a_wear_post_holds_its_slot_until_the_frame_answers() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let posts = Arc::new(AtomicUsize::new(0));
+
+        let answer = rez_single_attachment_post(
+            Arc::clone(&frame),
+            &posts,
+            agent(0x00b1),
+            Uuid::from_u128(0x31),
+            0,
+        );
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        assert_eq!(
+            posts.load(Ordering::Acquire),
+            1,
+            "the post holds its slot while the frame's plan is outstanding"
+        );
+
+        let released = tokio::time::timeout(Duration::from_secs(10), async {
+            while posts.load(Ordering::Acquire) != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(
+            released.is_ok(),
+            "the frame answered the post's plan request within ten seconds"
+        );
+
+        // The slot is back, so the next post is admitted and holds one again.
+        let again =
+            rez_single_attachment_post(frame, &posts, agent(0x00b2), Uuid::from_u128(0x32), 0);
+        assert!(matches!(again, SceneAnswer::Ready(Ok(SceneReply::Applied))));
+        assert_eq!(
+            posts.load(Ordering::Acquire),
+            1,
+            "a region that stops flooding is admitted again"
+        );
+    }
+
+    /// A batch holds one slot whatever its pair count is, as it starts one task
+    /// and the frame's door loops the pairs itself (802–816). The count the pairs
+    /// carry is not the count the cap spends, and a cap that charged one slot per
+    /// pair would refuse a region wearing three items at once.
+    #[tokio::test]
+    async fn a_wear_batch_holds_one_slot_however_many_pairs_it_carries() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let posts = Arc::new(AtomicUsize::new(0));
+
+        let answer = rez_multiple_attachments_post(
+            Arc::clone(&frame),
+            &posts,
+            agent(0x00c1),
+            vec![
+                (Uuid::from_u128(0x41), 0),
+                (Uuid::from_u128(0x42), 1),
+                (Uuid::from_u128(0x43), 2),
+            ],
+        );
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        assert_eq!(posts.load(Ordering::Acquire), 1, "three pairs, one slot");
+
+        let released = tokio::time::timeout(Duration::from_secs(10), async {
+            while posts.load(Ordering::Acquire) != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert!(
+            released.is_ok(),
+            "the frame answered the batch's plan request within ten seconds"
+        );
+    }
 }

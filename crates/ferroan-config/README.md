@@ -8,6 +8,12 @@ Nini's source is not in this repository. `tools/config-oracle` calls the `nini-c
 
 Tranquillity INI loading: Nini's parser, includes, and `${Section|key}` substitution. The region and grid loaders keep their different include order.
 
+## The grid identity
+
+`src/grid_info.rs` is not an INI reader. It holds the grid identity both grid sides read: `GridInfo`, the `OSHHTPHost` parse behind it, and `IsLocalGrid`, which answers whether a region URI names this grid or another. It follows `Source/OpenSim.Framework/GridInfo.cs` and `Source/OpenSim.Framework/Util.cs` at Pin10 `7dbaf74dd6`. The region resolves it from its own config and installs it on the frame at startup; `ferroan-services`' hypergrid linker asks the same identity about a host-bearing URI. It moved here from `ferroan-scene` in Q37a2a, which re-exports `ferroan_config::grid_info` so the region's `crate::grid_info::GridInfo` and the frame's recorded replay keep reading the paths they already do. The move added no dependency edge in either direction and changed no behaviour ([the decision](../../docs/decisions/D-Q37a2a-the-grid-identity-lives-in-the-crate-both-sides-use.md)).
+
+Two differences from the pin. `GatekeeperURIAlias` keeps the first 64 valid hosts and reports the rest under `grid.gatekeeper-aliases`; the pin splits the value and keeps every valid host with no cap (`GridInfo.cs` 411-423). And the pin's second `IsLocalGrid`, which resolves its argument through DNS and can answer `-2`, is not ported, because the linker reads the one-argument form (`HypergridLinker.cs` 248).
+
 ## What matches
 
 - `;` starts a comment. `#` does not: a line that begins with `#` is a parse error, and `#` after a value stays in the value.

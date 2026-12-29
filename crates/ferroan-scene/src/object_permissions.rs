@@ -55,6 +55,9 @@
 // CanControlPrimMedia, CanInteractWithPrimMedia, GenericPrimMediaPermission,
 // IsGroupMember and CanSellObjectByUserID at Tranquillity
 // 7dbaf74dd6d4c520d31875b7e37a31fade29323a.
+//
+// CanResetScript, CanEditScript, CanViewScript and
+// GetObjectItemPermissions at the same revision (Q846).
 
 //! Scene permission decisions for building and inventory operations.
 
@@ -63,9 +66,9 @@ use uuid::Uuid;
 
 use crate::client_flags::{
     LinksetPermissions, OBJECT_MANIPULATE, OBJECT_SET_FOR_SALE, PartPermissions, PermissionMode,
-    ViewerPermissions,
+    TargetPart, ViewerPermissions,
 };
-use crate::{ObjectPart, parcels::Parcel};
+use crate::{objects::InventoryItem, parcels::Parcel};
 
 const ALLOW_REZ: u64 = 1 << 25;
 const CREATE_OBJECTS: u32 = 1 << 6;
@@ -85,9 +88,16 @@ pub enum PresenceState {
 }
 
 /// The addressed part and the root of its linkset, resolved by the caller.
-pub struct ActionTarget<'a> {
-    pub root: &'a ObjectPart,
-    pub part: &'a ObjectPart,
+///
+/// Both are [`TargetPart`]s and not parts: the contents door builds this
+/// **before** the file's byte bound runs, so a target that held a
+/// [`crate::ObjectPart`] would copy every inventory name and description in the
+/// addressed part on every viewer's open, admitted or refused (Q856).
+/// [`TargetPart`]'s own doc names the gates and the four scalars they read, which
+/// is the whole of what this carries.
+pub struct ActionTarget {
+    pub root: TargetPart,
+    pub part: TargetPart,
     pub masks: LinksetPermissions,
     pub attachment: bool,
     pub deleted: bool,
@@ -132,6 +142,12 @@ pub struct ActionPermissions<'a> {
     pub administrator: bool,
     /// The permissions console's forced result in bypass mode (initially true).
     pub bypass_value: bool,
+    /// `m_allowedScriptEditors == UserSet.Administrators`
+    /// (`PermissionsModule.cs` 102, 177-178), the region's
+    /// `allowed_script_editors` key: true refuses an ordinary owner at
+    /// [`Self::can_edit_script`] (1426-1427), the one gate that reads it. Every
+    /// other gate here passes the region's default, false.
+    pub script_editors_admins_only: bool,
     pub service_group_powers: &'a dyn Fn(Uuid) -> Option<u64>,
     pub friend_grant: &'a dyn Fn(Uuid, Uuid) -> bool,
 }
@@ -160,7 +176,7 @@ impl ActionPermissions<'_> {
 
     /// Selection uses the addressed part's viewer flags, including when no
     /// permission handler is installed.
-    pub fn can_select(&self, target: Option<&ActionTarget<'_>>) -> bool {
+    pub fn can_select(&self, target: Option<&ActionTarget>) -> bool {
         target.is_some_and(|obj| {
             (self.mode == PermissionMode::NoModule || self.presence != PresenceState::Missing)
                 && PartPermissions::new(obj.part, obj.masks, obj.attachment).selectable(
@@ -184,8 +200,143 @@ impl ActionPermissions<'_> {
     /// `IsAdministrator` arm through `privileged`, as every other gate does.
     /// The entry and face halves the pin runs first live in
     /// [`crate::media_write`], which asks this only for a stored entry.
-    pub fn can_control_media(&self, target: &ActionTarget<'_>) -> bool {
+    pub fn can_control_media(&self, target: &ActionTarget) -> bool {
         self.object_mask(target, false, self.administrator, false) & PERM_MODIFY != 0
+    }
+
+    /// `CanResetScript` (`PermissionsModule.cs` 2540–2553 at Pin10): the group
+    /// has to resolve and `GetObjectPermissions(agentID, sog, false)` has to
+    /// carry the Modify bit. The pin's third argument is `denyOnLocked` (933),
+    /// and it is false here — a locked root strips nothing, unlike
+    /// [`Self::can_edit_script`], whose `CanViewScript` passes true (2137) —
+    /// and it reads no item permission at all, so a no-mod script inside a
+    /// moddable object still resets. There is no administrator arm ahead of it
+    /// either, unlike `CanViewScript` (2089–2090): the admin answers through
+    /// `GetObjectPermissions`'s own `IsAdministrator` arm (944–950), which
+    /// returns `AllEffective` because `locked` is false on that call. Its one
+    /// caller is `Scene.PacketHandlers.cs` 480–491, which resolves the part
+    /// first and returns without a trigger when the part is null.
+    ///
+    /// Ferroan's `by_id` is not the pin's `denyOnLocked`. It says which of the
+    /// pin's two `GetObjectPermissions` overloads the call came through, and
+    /// both script gates came through the user-id one (933), whose group slot is
+    /// `GroupMemberPowers(groupID, userID, …)` over
+    /// `GroupsModule.GetMembershipData` (546–560) — the group service, which
+    /// `by_id: true` reads. The presence overload (987) is the one whose slot is
+    /// the client's membership cache, and neither gate reaches it. The same
+    /// reading [`Self::allows`] gives its `EditById` and `SellById` variants.
+    ///
+    /// The pin's two arms ahead of the mask come first, as [`Self::can_rez`]
+    /// runs them (Q846's review FIX): `m_bypassPermissions` returns
+    /// `m_bypassPermissionsValue` at 2543, before `GetGroupByPrim` and before
+    /// `GetObjectPermissions`, and a region with no permissions module installed
+    /// has no handler for the scene to consult, so `Scene.CanResetScript`
+    /// (`Scene.Permissions.cs` 814–826) answers true. Ferroan's two modes are
+    /// those two arms and [`PermissionMode::Enforce`] is the mask below.
+    pub fn can_reset_script(&self, target: &ActionTarget) -> bool {
+        match self.mode {
+            PermissionMode::NoModule => return true,
+            PermissionMode::Bypass => return self.bypass_value,
+            PermissionMode::Enforce => {}
+        }
+        self.object_mask(target, true, self.administrator, false) & PERM_MODIFY != 0
+    }
+
+    /// `CanEditScript` (`PermissionsModule.cs` 1421–1433 at Pin10) over
+    /// `CanViewScript`'s prim-inventory branch (2083–2164): an administrator
+    /// answers, then the object's Modify mask with the lock honoured
+    /// (`denyOnLocked` true at 2137), then the item's own Modify and Copy
+    /// bits (2149–2160).
+    ///
+    /// The pin's two arms ahead of them come first, as [`Self::can_reset_script`]
+    /// gives for the reset (Q846's review FIX): `m_bypassPermissions` returns
+    /// `m_bypassPermissionsValue` at 1424, and a region with no permissions
+    /// module installed has no handler for the scene to consult, so
+    /// `Scene.CanEditScript` (`Scene.Permissions.cs` 675–687, true at 686)
+    /// answers true.
+    ///
+    /// `CanEditScript`'s own `allowed_script_editors` rule (1426–1427) runs in
+    /// the pin's place, ahead of the masks and behind the two arms above:
+    /// `m_allowedScriptEditors` starts at `UserSet.All` (102), only the
+    /// `allowed_script_editors` key moves it (177–178), and the rule refuses
+    /// anyone the module does not regard as an administrator when it reads
+    /// `Administrators`. [`Self::script_editors_admins_only`] is that value,
+    /// which `crates/ferroan-region/src/config.rs` reads from the key with the
+    /// pin's `gods` alias (590–593) and its case-insensitive parse (598) — which
+    /// takes a decimal integer as well as a name, so `1` and `01` are
+    /// `Administrators` and `2` is not — and the region installs on the scene
+    /// once at startup (Q846). An ordinary
+    /// owner of a modifiable object holding a copyable, modifiable script is
+    /// refused under it, which is what the rule is for; an administrator passes
+    /// it and then answers through the arm below, as 1426–1427 falls through to
+    /// `CanViewScript`'s administrator branch (944–950).
+    ///
+    /// The sibling key `allowed_script_creators` (175–176) and the `GrantLSL`
+    /// compile gate (185–194, read by `CanCompileScript` 2555–2566) are not
+    /// here: no Ferroan gate reads them, and
+    /// [docs/found/Q846.md](../../../docs/found/Q846.md) records that.
+    ///
+    /// The item is `None` where the pin's `GetInventoryItem(script)` answers
+    /// null (2141–2143), which refuses. The user-inventory branch (2092–2126)
+    /// is not here: the viewer's checkbox and reset always name a prim, and
+    /// `Scene.SetScriptRunning` (3561–3574) passes the packet's object id
+    /// straight through.
+    pub fn can_edit_script(&self, target: &ActionTarget, item: Option<&InventoryItem>) -> bool {
+        match self.mode {
+            PermissionMode::NoModule => return true,
+            PermissionMode::Bypass => return self.bypass_value,
+            PermissionMode::Enforce => {}
+        }
+        // `if (m_allowedScriptEditors == UserSet.Administrators &&
+        // !IsAdministrator(userID)) return false;` (1426–1427), ahead of the
+        // masks the pin reaches through `CanViewScript` (1432).
+        if self.script_editors_admins_only && !self.administrator {
+            return false;
+        }
+        if self.administrator {
+            return true;
+        }
+        if self.object_mask(target, true, false, true) & PERM_MODIFY == 0 {
+            return false;
+        }
+        let Some(item) = item else { return false };
+        let mask = self.item_mask(item);
+        mask & (PERM_MODIFY | PERM_COPY) == PERM_MODIFY | PERM_COPY
+    }
+
+    /// `GetObjectItemPermissions(userID, ti)` (`PermissionsModule.cs`
+    /// 1042–1068 at Pin10): the item's own mask for its owner and for a
+    /// friend, every bit for an administrator, and for a group member the
+    /// group's mask — or the owner's under ObjectManipulate when the group
+    /// owns the item itself. Nobody else gets nothing. The presence overload
+    /// (1070) is not here: both callers reach this one through a UUID.
+    ///
+    /// The group slot reads the group service, `by_id: true`, for the reason
+    /// [`Self::can_reset_script`] gives: the pin's `GroupMemberPowers(ti.GroupID,
+    /// userID, ref powers)` (1053) is the user-id overload over
+    /// `GroupsModule.GetMembershipData` (546–560), and the presence overload's
+    /// client-cache slot (562–574) is not what either caller reaches. Ferroan
+    /// wires no friend grant, so the third arm is dead here as the
+    /// `friend_grant: &no_friend_grant` every by-id gate passes makes it.
+    fn item_mask(&self, item: &InventoryItem) -> u32 {
+        if item.owner_id == self.agent {
+            return item.current_permissions;
+        }
+        if self.administrator {
+            return PERM_ALL_EFFECTIVE;
+        }
+        if self.has_friend_grant(self.agent, item.owner_id) {
+            return item.current_permissions;
+        }
+        if !item.group_id.is_nil()
+            && let Some(powers) = self.member_powers(item.group_id, true)
+        {
+            if item.group_id == item.owner_id && powers & OBJECT_MANIPULATE != 0 {
+                return item.current_permissions;
+            }
+            return item.group_permissions;
+        }
+        0
     }
 
     /// `IsGroupMember(groupID, agentID, 0)` (`PermissionsModule.cs`
@@ -207,7 +358,7 @@ impl ActionPermissions<'_> {
 
     /// An unresolved object is passed as None. The scene's null/deleted guards
     /// run at different points for UUID and live-client calls.
-    pub fn allows(&self, action: ObjectAction<'_>, target: Option<&ActionTarget<'_>>) -> bool {
+    pub fn allows(&self, action: ObjectAction<'_>, target: Option<&ActionTarget>) -> bool {
         use ObjectAction::*;
         if self.mode == PermissionMode::NoModule {
             return true;
@@ -327,7 +478,7 @@ impl ActionPermissions<'_> {
 
     fn object_mask(
         &self,
-        obj: &ActionTarget<'_>,
+        obj: &ActionTarget,
         by_id: bool,
         privileged: bool,
         honor_lock: bool,
@@ -371,6 +522,7 @@ fn can_copy(mask: u32, own: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ObjectPart;
 
     fn no_service_powers(_: Uuid) -> Option<u64> {
         None
@@ -382,6 +534,7 @@ mod tests {
 
     fn actor_with(membership: Option<(Uuid, u64)>) -> ActionPermissions<'static> {
         ActionPermissions {
+            script_editors_admins_only: false,
             agent: Uuid::from_u128(1),
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -428,6 +581,7 @@ mod tests {
         let stranger = Uuid::from_u128(4);
         let service = |group: Uuid| (group == part_group).then_some(1 << 25);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent: Uuid::from_u128(1),
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -470,14 +624,15 @@ mod tests {
         root.owner_mask = PERM_ALL_EFFECTIVE;
         let masks = LinksetPermissions::from_parts(&root, &[]);
         let target = ActionTarget {
-            root: &root,
-            part: &root,
+            root: (&root).into(),
+            part: (&root).into(),
             masks,
             attachment: false,
             deleted: false,
         };
         let service = |asked: Uuid| (asked == group).then_some(OBJECT_SET_FOR_SALE);
         let service_actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent: seller,
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -489,6 +644,7 @@ mod tests {
             friend_grant: &no_friend,
         };
         let cache_actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent: seller,
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -546,13 +702,14 @@ mod tests {
         root.owner_mask = PERM_ALL_EFFECTIVE;
         let masks = LinksetPermissions::from_parts(&root, &[]);
         let target = ActionTarget {
-            root: &root,
-            part: &root,
+            root: (&root).into(),
+            part: (&root).into(),
             masks,
             attachment: false,
             deleted: false,
         };
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent: Uuid::nil(),
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -571,6 +728,642 @@ mod tests {
                 Some(&target)
             ),
             "1896 refuses the nil actor before the owner comparison at 1914"
+        );
+    }
+
+    // ---- Q846's two script gates -----------------------------------------
+
+    /// The agent the viewer's checkbox and reset belong to, the owner the object
+    /// and its script belong to, and the group both read. Each test turns the
+    /// three into `Uuid`s once, because a mask helper takes ids and not words.
+    const SCRIPT_AGENT: u128 = 1;
+    const SCRIPT_OTHER: u128 = 10;
+    const SCRIPT_GROUP: u128 = 2;
+
+    /// The actor the two gates run as, wired the way the frame's own by-id gates
+    /// wire one (`Scene::allows_by_id`, frame.rs 37999–38015): a single agent,
+    /// `Enforce`, no friend grant — Ferroan wires none, as [`no_friend`] says —
+    /// and the group service the frame fills from the agent's login groups. That
+    /// service is what the pin's user-id `GetObjectPermissions`
+    /// (PermissionsModule.cs 933) reads through `GroupMemberPowers(groupID,
+    /// userID, …)` (546–560) and `GetObjectItemPermissions` (1053) reads the same
+    /// way, so `membership` — the presence overload's client cache (987,
+    /// 562–574) — stays `None` here and an arm that read it would refuse every
+    /// group case below.
+    fn script_actor<'a>(
+        powers: &'a dyn Fn(Uuid) -> Option<u64>,
+        agent: Uuid,
+        administrator: bool,
+    ) -> ActionPermissions<'a> {
+        ActionPermissions {
+            script_editors_admins_only: false,
+            agent,
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            membership: None,
+            presence: PresenceState::Active,
+            administrator,
+            bypass_value: true,
+            service_group_powers: powers,
+            friend_grant: &no_friend,
+        }
+    }
+
+    /// One prim as the two gates see it: whose it is, what group it belongs to,
+    /// and the three masks. `base_mask` is what the object may give at all
+    /// (client_flags.rs 137) and `owner_mask` the owner's own bits; the Move bit
+    /// of `owner_mask` is also the lock, because `unlocked` (150) reads it and
+    /// `object_mask`'s `honor_lock` arm (436–438) strips Modify and Move when it
+    /// is off. `everyone_mask` stays zero, which is the shipped stance for a
+    /// non-deeded object and keeps the public slot out of every case below.
+    fn script_root(
+        owner: Uuid,
+        group: Uuid,
+        base: u32,
+        owner_mask: u32,
+        group_mask: u32,
+    ) -> ObjectPart {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(0x8460_0001);
+        root.owner_id = owner;
+        root.group_id = group;
+        root.base_mask = base;
+        root.owner_mask = owner_mask;
+        root.group_mask = group_mask;
+        root
+    }
+
+    /// The target `with_target` (frame.rs 40173–40175) builds, over
+    /// `with_target_attachment` (40199): the four scalars of one part and of its
+    /// own root, the masks derived from it, and neither the attachment nor the
+    /// deleted flag either gate can reach from a packet.
+    fn script_target(root: &ObjectPart) -> ActionTarget {
+        let masks = LinksetPermissions::from_parts(root, &[]);
+        ActionTarget {
+            root: TargetPart::from(root),
+            part: TargetPart::from(root),
+            masks,
+            attachment: false,
+            deleted: false,
+        }
+    }
+
+    /// [`script_target`] with the worn flag set, the one field
+    /// `Scene::with_target_attachment` (frame.rs 40199) fills from
+    /// `StoredScene::is_attachment` and `Scene::with_target` (40173) leaves false.
+    fn script_worn_target(root: &ObjectPart) -> ActionTarget {
+        let masks = LinksetPermissions::from_parts(root, &[]);
+        ActionTarget {
+            root: TargetPart::from(root),
+            part: TargetPart::from(root),
+            masks,
+            attachment: true,
+            deleted: false,
+        }
+    }
+
+    /// [`script_actor`] with the region's permissions mode and the value a bypass
+    /// answers set. Those are the two fields the script gates read ahead of every
+    /// mask, and the region fills them from `StaffPermissions`
+    /// (`ferroan-region/src/main.rs` 489–493).
+    fn in_mode<'a>(
+        actor: &ActionPermissions<'a>,
+        mode: PermissionMode,
+        bypass_value: bool,
+    ) -> ActionPermissions<'a> {
+        ActionPermissions {
+            agent: actor.agent,
+            is_god: actor.is_god,
+            mode,
+            membership: actor.membership,
+            presence: actor.presence,
+            administrator: actor.administrator,
+            bypass_value,
+            script_editors_admins_only: actor.script_editors_admins_only,
+            service_group_powers: actor.service_group_powers,
+            friend_grant: actor.friend_grant,
+        }
+    }
+
+    /// One task-inventory row, the shape `GetObjectItemPermissions`
+    /// (PermissionsModule.cs 1042–1068) reads: its owner, its group and the two
+    /// permission words. `ScriptRunning` and the grant pair are Q509a's and Q809's
+    /// and play no part here.
+    fn script_item(
+        owner: Uuid,
+        group: Uuid,
+        current: u32,
+        group_permissions: u32,
+    ) -> InventoryItem {
+        InventoryItem {
+            item_id: Uuid::from_u128(0x8460_0011),
+            parent_part_id: Uuid::nil(),
+            asset_id: Uuid::from_u128(0x8460_0021),
+            parent_id: Uuid::nil(),
+            inv_type: crate::INV_TYPE_LSL,
+            asset_type: crate::stored_scene::ASSET_TYPE_LSL_TEXT,
+            name: "counter".to_owned(),
+            description: String::new(),
+            creation_date: 0,
+            creator_id: String::new(),
+            xml_creator_data: None,
+            owner_id: owner,
+            last_owner_id: Uuid::nil(),
+            group_id: group,
+            next_permissions: current,
+            current_permissions: current,
+            base_permissions: current,
+            everyone_permissions: 0,
+            group_permissions,
+            flags: 0,
+            experience_id: Uuid::nil(),
+            running: true,
+            perms_granter: Uuid::nil(),
+            perms_mask: 0,
+        }
+    }
+
+    /// `CanResetScript` (PermissionsModule.cs 2540–2553) reads the object mask
+    /// and nothing else, and it reads it without the lock: the pin's third
+    /// argument is `denyOnLocked` and it is false here (2549), so a locked root
+    /// strips nothing (940–941) and the gate answers on the group slot alone.
+    ///
+    /// Four things would pass a gate that read the item, honoured the lock, or
+    /// asked the presence's membership cache instead of the group service, and
+    /// each is red on one arm below: a stranger with no membership, a member
+    /// whose powers the service holds and the cache does not, the same member on
+    /// a locked root, and an administrator on an object whose masks give nothing
+    /// at all.
+    #[test]
+    fn the_reset_gate_reads_the_object_mask_alone() {
+        let group = Uuid::from_u128(SCRIPT_GROUP);
+        let agent = Uuid::from_u128(SCRIPT_AGENT);
+        let other = Uuid::from_u128(SCRIPT_OTHER);
+        // Moddable and copyable to the group, and not to the public: the
+        // everyone slot carries no Modify whatever (client_flags.rs 140).
+        let open = script_root(
+            other,
+            group,
+            PERM_ALL_EFFECTIVE,
+            PERM_MODIFY | PERM_COPY | PERM_MOVE,
+            PERM_MODIFY | PERM_COPY,
+        );
+        let target = script_target(&open);
+
+        // A stranger with no membership in the group.
+        let stranger = script_actor(&no_service_powers, agent, false);
+        assert!(
+            !stranger.can_reset_script(&target),
+            "1039's everyone slot carries no Modify"
+        );
+
+        // A member whose powers the group service holds. The wired `membership`
+        // is `None`, so an arm that read the cache would refuse this too.
+        let member = |asked: Uuid| (asked == group).then_some(0);
+        let member = script_actor(&member, agent, false);
+        assert!(
+            member.can_reset_script(&target),
+            "977 reads the group slot for a member of the object's group"
+        );
+
+        // The same member on a locked root: Move off, so `unlocked` is false and
+        // `honor_lock` would strip Modify. `CanResetScript` passes false, so it
+        // does not — and this is the one arm the edit gate answers differently.
+        let locked = script_root(
+            other,
+            group,
+            PERM_ALL_EFFECTIVE,
+            PERM_MODIFY | PERM_COPY,
+            PERM_MODIFY | PERM_COPY,
+        );
+        let locked_target = script_target(&locked);
+        assert!(
+            member.can_reset_script(&locked_target),
+            "2549 passes denyOnLocked false, so the lock strips nothing"
+        );
+        let full = script_item(other, Uuid::nil(), PERM_MODIFY | PERM_COPY, 0);
+        assert!(
+            !member.can_edit_script(&locked_target, Some(&full)),
+            "2137 passes denyOnLocked true, so the same locked root strips Modify \
+             from the edit gate and not from the reset gate"
+        );
+
+        // An administrator, on an object whose masks give nothing to anyone.
+        // There is no administrator arm ahead of `CanResetScript` (2540–2553):
+        // the admin answers through `GetObjectPermissions`'s own arm (944–950),
+        // which returns `AllEffective` because `locked` is false on that call.
+        let bare = script_root(other, Uuid::nil(), 0, 0, 0);
+        let bare_target = script_target(&bare);
+        let admin = script_actor(&no_service_powers, agent, true);
+        assert!(
+            admin.can_reset_script(&bare_target),
+            "944–950 answers AllEffective for an administrator"
+        );
+        assert!(
+            admin.can_edit_script(&bare_target, None),
+            "CanViewScript 2089–2090 answers true for an administrator ahead of every mask"
+        );
+    }
+
+    /// `CanEditScript` (PermissionsModule.cs 1421–1433) over `CanViewScript`'s
+    /// prim-inventory branch (2083–2164): the object's Modify mask with the lock
+    /// honoured (2137), then the item's own Modify and Copy bits (2149–2160),
+    /// and a null item refuses (2141–2143).
+    ///
+    /// The item half is `GetObjectItemPermissions` (1042–1068), so the item arms
+    /// below are its answers: the item's own word for its owner, the group's
+    /// word for a member of the group the item belongs to, the owner's word for
+    /// a member with ObjectManipulate when the group owns the item itself, and
+    /// nothing for anyone else. A gate that asked only the object's mask would
+    /// pass the owner's item and be red on the last two, and one that asked only
+    /// the item would pass all of them and be red on the two object arms. The
+    /// administrator answer is the last pair of
+    /// `the_reset_gate_reads_the_object_mask_alone` above, because 1426's rule
+    /// sends it away before either mask.
+    ///
+    /// The lock is the third difference from `can_reset_script`: the pin passes
+    /// `denyOnLocked` false at 2549 and true at 2137.
+    #[test]
+    fn the_edit_gate_needs_the_object_modify_and_the_items_full_perms() {
+        let group = Uuid::from_u128(SCRIPT_GROUP);
+        let agent = Uuid::from_u128(SCRIPT_AGENT);
+        let other = Uuid::from_u128(SCRIPT_OTHER);
+        let member = |asked: Uuid| (asked == group).then_some(0);
+        let manipulator = |asked: Uuid| (asked == group).then_some(OBJECT_MANIPULATE);
+        let actor = script_actor(&member, agent, false);
+
+        // The item the packet names is the one read: `Scene.SetScriptRunning`
+        // (3561–3574) passes the packet's item id straight to `CanEditScript`,
+        // and `CanViewScript` takes it off the part's inventory at 2141. The
+        // object is the agent's own, so the object gate answers at 963 and only
+        // the item can refuse below.
+        let mine = script_root(
+            agent,
+            Uuid::nil(),
+            PERM_ALL_EFFECTIVE,
+            PERM_MODIFY | PERM_COPY | PERM_MOVE,
+            0,
+        );
+        let mine_target = script_target(&mine);
+        let full = script_item(agent, Uuid::nil(), PERM_MODIFY | PERM_COPY, 0);
+        assert!(
+            actor.can_edit_script(&mine_target, Some(&full)),
+            "1046 answers the item's own word for its owner, and it carries Modify and Copy"
+        );
+
+        // Modify without Copy, and Copy without Modify: both refuse, which is
+        // the commented-out Transfer term at 2149–2158 leaving the pair alone.
+        let mod_only = script_item(agent, Uuid::nil(), PERM_MODIFY, 0);
+        let copy_only = script_item(agent, Uuid::nil(), PERM_COPY, 0);
+        assert!(
+            !actor.can_edit_script(&mine_target, Some(&mod_only)),
+            "a no-copy script is not editable"
+        );
+        assert!(
+            !actor.can_edit_script(&mine_target, Some(&copy_only)),
+            "a no-mod script is not editable"
+        );
+
+        // A part with no such item answers the pin's null (2142–2143) and
+        // refuses, however moddable the object is.
+        assert!(
+            !actor.can_edit_script(&mine_target, None),
+            "2141–2143 refuses a missing item"
+        );
+
+        // An object whose mask gives the agent no Modify refuses whatever the
+        // item says: 2137–2139 runs ahead of the item read. The base mask drops
+        // Modify as well, because 133 re-adds it to the owner's word out of
+        // `owner_mask` and 137 caps both words at the base.
+        let no_modify = script_root(
+            agent,
+            Uuid::nil(),
+            PERM_ALL_EFFECTIVE & !PERM_MODIFY,
+            PERM_COPY | PERM_MOVE,
+            0,
+        );
+        let no_modify_target = script_target(&no_modify);
+        assert!(
+            !actor.can_edit_script(&no_modify_target, Some(&full)),
+            "2137 refuses before the item is read"
+        );
+        // …and the reset gate on the same object reads the same word without the
+        // lock, so it refuses too: the two gates differ on the lock and on the
+        // item, not on the object's Modify.
+        assert!(
+            !actor.can_reset_script(&no_modify_target),
+            "CanResetScript reads the same object mask (2549)"
+        );
+
+        // The lock, on an object the agent owns and an item carrying both bits.
+        // Move off makes `unlocked` false (client_flags.rs 150), and 450 then
+        // strips Modify for the gate that honours the lock and not for the one
+        // that does not.
+        let locked = script_root(
+            agent,
+            Uuid::nil(),
+            PERM_ALL_EFFECTIVE,
+            PERM_MODIFY | PERM_COPY,
+            0,
+        );
+        let locked_target = script_target(&locked);
+        assert!(
+            actor.can_reset_script(&locked_target),
+            "2549 passes denyOnLocked false, so the lock strips nothing"
+        );
+        assert!(
+            !actor.can_edit_script(&locked_target, Some(&full)),
+            "2137 passes denyOnLocked true, so the same locked root strips Modify \
+             from the edit gate and not from the reset gate"
+        );
+
+        // The item's group. A member of a group the item belongs to reads the
+        // item's group word (1058), and a member with ObjectManipulate on an
+        // item the group itself owns reads the owner's word (1053–1057).
+        let deeded = script_root(
+            group,
+            group,
+            PERM_ALL_EFFECTIVE,
+            PERM_ALL_EFFECTIVE,
+            PERM_ALL_EFFECTIVE,
+        );
+        let deeded_target = script_target(&deeded);
+        let group_word = script_item(other, group, PERM_MODIFY, PERM_MODIFY | PERM_COPY);
+        let member_of_group = script_actor(&member, agent, false);
+        assert!(
+            member_of_group.can_edit_script(&deeded_target, Some(&group_word)),
+            "1058 answers the item's group word for a member"
+        );
+        let owner_word = script_item(group, group, PERM_MODIFY | PERM_COPY, 0);
+        let manipulator_actor = script_actor(&manipulator, agent, false);
+        assert!(
+            manipulator_actor.can_edit_script(&deeded_target, Some(&owner_word)),
+            "1053–1057 answers the owner's word under ObjectManipulate"
+        );
+        // …and without that power the same item answers the group word, which
+        // here carries no Copy, so it refuses.
+        assert!(
+            !member_of_group.can_edit_script(&deeded_target, Some(&owner_word)),
+            "without ObjectManipulate the group word answers and it carries no Copy"
+        );
+
+        // Nobody else gets nothing (1067). The object is the agent's own, so the
+        // object gate answers, and the item belongs to a group the agent is not a
+        // member of: the powers lookup answers nothing and the item's two words
+        // are never read, however full they are. A gate that read the group slot
+        // out of the wired membership cache instead of the group service would
+        // answer nothing here too — which is why the member arms above are the
+        // ones that pin the slot down.
+        let deeded_item = script_item(
+            other,
+            group,
+            PERM_MODIFY | PERM_COPY,
+            PERM_MODIFY | PERM_COPY,
+        );
+        let outsider = script_actor(&no_service_powers, agent, false);
+        assert!(
+            !outsider.can_edit_script(&mine_target, Some(&deeded_item)),
+            "1067 answers 0 for a non-member"
+        );
+    }
+
+    /// `CanEditScript`'s `allowed_script_editors` rule
+    /// (`PermissionsModule.cs` 1426–1427), which an ordinary owner of a
+    /// modifiable object holding a copyable, modifiable script passes under
+    /// `UserSet.All` (102) and fails under `Administrators` (Q846's review
+    /// FIX). One actor and one object throughout, so every assertion below is
+    /// decided by the setting and not by a mask: the object is the actor's own,
+    /// moddable and copyable to them, and the script's two words carry Modify
+    /// and Copy (2149–2160), which is exactly the case the review names.
+    ///
+    /// Five things would pass a gate that read the setting in the wrong place,
+    /// read it on the reset gate too, or dropped it: the same actor under `All`,
+    /// an administrator under it (1426–1427 falls through to `CanViewScript`'s
+    /// administrator arm, 944–950), the two mode arms ahead of it (1424 and the
+    /// handler-less scene, `Scene.Permissions.cs` 675–687), and the reset, whose
+    /// method (2540–2553) reads no such field.
+    #[test]
+    fn the_script_editors_setting_refuses_an_ordinary_owner_alone() {
+        let agent = Uuid::from_u128(SCRIPT_AGENT);
+        let root = script_root(
+            agent,
+            Uuid::nil(),
+            PERM_ALL_EFFECTIVE,
+            PERM_MODIFY | PERM_COPY | PERM_MOVE,
+            0,
+        );
+        let target = script_target(&root);
+        let item = script_item(agent, Uuid::nil(), PERM_MODIFY | PERM_COPY, 0);
+
+        // The pin's default admits the owner, so the rule below is the only
+        // difference between this actor and the one next to it.
+        let all = script_actor(&no_service_powers, agent, false);
+        assert!(
+            all.can_edit_script(&target, Some(&item)),
+            "102's UserSet.All leaves the owner's own masks to decide"
+        );
+        assert!(
+            all.can_reset_script(&target),
+            "the same owner resets, which 2540–2553 decides on the object alone"
+        );
+
+        let mut restricted = script_actor(&no_service_powers, agent, false);
+        restricted.script_editors_admins_only = true;
+        assert!(
+            !restricted.can_edit_script(&target, Some(&item)),
+            "1426–1427 refuses an owner the module does not regard as an \
+             administrator, ahead of the masks 1432 reaches"
+        );
+        assert!(
+            restricted.can_reset_script(&target),
+            "CanResetScript (2540–2553) reads no allowed-script-editors field, \
+             so the setting must not reach it"
+        );
+
+        let mut admin = script_actor(&no_service_powers, agent, true);
+        admin.script_editors_admins_only = true;
+        assert!(
+            admin.can_edit_script(&target, Some(&item)),
+            "1426–1427 passes an administrator through to CanViewScript"
+        );
+
+        // The two arms ahead of the rule: `m_bypassPermissions` returns its
+        // value at 1424, and a region with no module answers true.
+        for mode in [PermissionMode::Bypass, PermissionMode::NoModule] {
+            let actor = in_mode(&restricted, mode, true);
+            assert!(
+                actor.can_edit_script(&target, Some(&item)),
+                "{mode:?} answers before 1426–1427 is reached"
+            );
+        }
+    }
+
+    /// The region's own permissions mode, ahead of every mask on both gates
+    /// (Q846's review FIX 3).
+    ///
+    /// `CanResetScript`'s first statement is `if (m_bypassPermissions) return
+    /// m_bypassPermissionsValue;` (`PermissionsModule.cs` 2543), ahead of
+    /// `GetGroupByPrim` (2545) and of `GetObjectPermissions` (2549), and
+    /// `CanEditScript`'s is the same line at 1424, ahead of the
+    /// `allowed_script_editors` rule (1426) and of `CanViewScript` (1432). A
+    /// region with no `DefaultPermissionsModule` installed has no handler for the
+    /// scene to consult, so the handler-less `Scene.CanResetScript`
+    /// (`Scene.Permissions.cs` 814–826) and `Scene.CanEditScript` (675–687) both
+    /// reach their last line and answer true. Ferroan's two other modes are those
+    /// two arms and `PermissionMode::Enforce` is the mask below (`client_flags.rs`
+    /// 78–83); the region fills all three from `StaffPermissions`
+    /// (`ferroan-region/src/main.rs` 489–493).
+    ///
+    /// One actor and two objects, so that no assertion below is decided by a mask
+    /// that would answer the same twice: the object belongs to somebody else and
+    /// its three masks are zero, so `Enforce` refuses this actor on it, and the
+    /// second is the actor's own and moddable to them, so `Enforce` admits them.
+    /// A gate that read the mode after the mask, or read it on one gate and not
+    /// the other, is red on at least one of the eight.
+    #[test]
+    fn both_script_gates_read_the_regions_mode_before_the_mask() {
+        let agent = Uuid::from_u128(SCRIPT_AGENT);
+        let other = Uuid::from_u128(SCRIPT_OTHER);
+        let bare = script_root(other, Uuid::nil(), 0, 0, 0);
+        let bare_target = script_target(&bare);
+        let theirs = script_item(other, Uuid::nil(), PERM_MODIFY | PERM_COPY, 0);
+        let mine = script_root(
+            agent,
+            Uuid::nil(),
+            PERM_ALL_EFFECTIVE,
+            PERM_MODIFY | PERM_COPY | PERM_MOVE,
+            0,
+        );
+        let mine_target = script_target(&mine);
+        let own = script_item(agent, Uuid::nil(), PERM_MODIFY | PERM_COPY, 0);
+        let actor = script_actor(&no_service_powers, agent, false);
+
+        // `Enforce`: the masks decide, and on the two objects they decide
+        // differently for the same actor.
+        assert!(
+            !actor.can_reset_script(&bare_target),
+            "1039's everyone slot carries no Modify"
+        );
+        assert!(
+            !actor.can_edit_script(&bare_target, Some(&theirs)),
+            "the same, and the item belongs to somebody else too"
+        );
+        assert!(
+            actor.can_reset_script(&mine_target),
+            "963 gives the owner Modify"
+        );
+        assert!(
+            actor.can_edit_script(&mine_target, Some(&own)),
+            "1046 answers the item's own word for its owner"
+        );
+
+        // No module: the handler-less scene answers true on both objects and
+        // whatever the bypass value says, because there is no handler to consult
+        // and the value is a field of the module that is not there.
+        let none = in_mode(&actor, PermissionMode::NoModule, false);
+        assert!(
+            none.can_reset_script(&bare_target),
+            "814–826 reaches its last line with no handler installed"
+        );
+        assert!(
+            none.can_edit_script(&bare_target, Some(&theirs)),
+            "675–687 does the same for the edit gate"
+        );
+
+        // Bypass answers the configured value and nothing else: a value of true
+        // carries this actor through an object that refuses them, and a value of
+        // false refuses them on an object whose mask admits. Both are red on a
+        // gate that weighed the mask first.
+        let granting = in_mode(&actor, PermissionMode::Bypass, true);
+        assert!(
+            granting.can_reset_script(&bare_target),
+            "2543 returns m_bypassPermissionsValue, not the mask"
+        );
+        assert!(
+            granting.can_edit_script(&bare_target, Some(&theirs)),
+            "1424 does the same ahead of CanViewScript"
+        );
+        let refusing = in_mode(&actor, PermissionMode::Bypass, false);
+        assert!(
+            !refusing.can_reset_script(&mine_target),
+            "a bypass configured to refuse refuses the owner too"
+        );
+        assert!(
+            !refusing.can_edit_script(&mine_target, Some(&own)),
+            "and the edit gate answers the value on its own"
+        );
+    }
+
+    /// The worn flag, on the object arm both gates share (Q846's review FIX 4).
+    ///
+    /// `GetObjectPermissions`'s arms run administrator (944–950), owner
+    /// (958–959), **worn** (`if (group.IsAttachment) return 0`, 961–962), then
+    /// the friend grant (969–970) and the group and everyone slots. Ferroan's
+    /// `object_mask` (451–487) runs the same four in the same order and its worn
+    /// arm answers zero, so the rule did not change and what changed is the flag
+    /// it reads: both gates built their target through `Scene::with_target`,
+    /// whose `attachment: false` is the derez path's on purpose (`frame.rs`
+    /// 40173–40175), and a viewer standing inside the object it is asking about
+    /// was weighed as if the object were on the ground.
+    ///
+    /// The actor is a member of the object's group with no powers, so the group
+    /// slot answers `Modify` and the unworn object is writable by them; the worn
+    /// one is not, whatever the slot says. Each actor acts on an item of their
+    /// own, so 1046 answers each word and the object's mask is the only arm that
+    /// can refuse either. A second actor owns the object, because 958–959 runs
+    /// ahead of 961–962 and the worn flag must not reach the owner arm: a gate
+    /// that read `with_target`'s false is red on the two member assertions, and
+    /// one that read the flag where the owner arm belongs is red on the last pair.
+    #[test]
+    fn both_script_gates_refuse_a_worn_object_though_the_group_slot_admits() {
+        let group = Uuid::from_u128(SCRIPT_GROUP);
+        let owner = Uuid::from_u128(SCRIPT_OTHER);
+        let member = Uuid::from_u128(SCRIPT_AGENT);
+        // Moddable to the group and to nobody else: the object is not deeded, so
+        // the everyone slot carries no Modify whatever and the group slot is what
+        // a member reads.
+        let root = script_root(
+            owner,
+            group,
+            PERM_ALL_EFFECTIVE,
+            PERM_MODIFY | PERM_COPY | PERM_MOVE,
+            PERM_MODIFY | PERM_COPY,
+        );
+        let unworn = script_target(&root);
+        let worn = script_worn_target(&root);
+        // One item per actor, each its own, so 1046 answers each word and the
+        // object's mask is the only arm that can refuse either.
+        let item = script_item(member, Uuid::nil(), PERM_MODIFY | PERM_COPY, 0);
+        let owned_item = script_item(owner, Uuid::nil(), PERM_MODIFY | PERM_COPY, 0);
+        let powers = |asked: Uuid| (asked == group).then_some(0);
+        let member_actor = script_actor(&powers, member, false);
+        let owner_actor = script_actor(&no_service_powers, owner, false);
+
+        assert!(
+            member_actor.can_reset_script(&unworn),
+            "977 reads the group slot for a member of the object's group"
+        );
+        assert!(
+            member_actor.can_edit_script(&unworn, Some(&item)),
+            "the same object and the same member, on the edit gate"
+        );
+        assert!(
+            !member_actor.can_reset_script(&worn),
+            "961–962 answers 0 for a worn group, ahead of the group slot"
+        );
+        assert!(
+            !member_actor.can_edit_script(&worn, Some(&item)),
+            "and the edit gate reads the same object mask at 2137"
+        );
+
+        // The owner, on the worn object: 958–959 returns before 961–962.
+        assert!(
+            owner_actor.can_reset_script(&worn),
+            "958–959 runs ahead of the worn arm"
+        );
+        assert!(
+            owner_actor.can_edit_script(&worn, Some(&owned_item)),
+            "and so does the edit gate"
         );
     }
 }

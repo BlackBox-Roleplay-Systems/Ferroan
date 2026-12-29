@@ -4159,7 +4159,10 @@ static class FlowOracle
         builder.Append("fields carry is recorded beside the region rows that resolve one —\n");
         builder.Append("Util.getEndPoint (Util.cs 1835-1883) over a registered literal address,\n");
         builder.Append("the host name the pin's DNS lookup and its 300 s cache would serve for\n");
-        builder.Append("anything else, which no Ferroan code performs (docs/found/Q36e.md).\n");
+        builder.Append("anything else. Q825 ports that lookup into Ferroan's own login\n");
+        builder.Append("(crates/ferroan-services/src/login/endpoint.rs), and no recorded\n");
+        builder.Append("row registers a host name, so no recorded answer moved\n");
+        builder.Append("(docs/found/Q825.md, docs/found/Q36e.md).\n");
         builder.Append("\n");
         builder.Append("A loopback port is replaced by the token <port> wherever one appears. The\n");
         builder.Append("operating system hands the listener its port out and it differs on every run,\n");

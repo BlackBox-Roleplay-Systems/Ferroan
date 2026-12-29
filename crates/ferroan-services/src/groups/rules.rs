@@ -112,6 +112,15 @@ pub const CHANGE_ACTIONS: u64 = 1 << 10;
 /// OpenMetaverse `GroupPowers.ChangeIdentity`, bit 11: charter, insignia,
 /// listing, mature and publishing.
 pub const CHANGE_IDENTITY: u64 = 1 << 11;
+/// OpenMetaverse `GroupPowers.JoinChat`, bit 16: "Join group chat". One of the
+/// seven bits `GroupsService.DefaultEveryonePowers` (`GroupsService.cs` 44-51 at
+/// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) gives every member, and the
+/// bit `GroupsMessagingModule.MayChat` (261-265) tests before it lets an agent
+/// open or talk in a group chat session. Its value is the pin's own enumeration
+/// mirrored in `os-webrtc-janus` as `GroupVoicePolicy.PowerJoinSession`
+/// (`GroupVoicePolicy.cs` 46, `1UL << 16`), which the pin's test asserts equal to
+/// `(ulong)GroupPowers.JoinChat` (`GroupVoiceTests.cs` 98).
+pub const JOIN_CHAT: u64 = 1 << 16;
 /// OpenMetaverse `GroupPowers.SendNotices`, bit 42: "Send Notices to group".
 pub const SEND_NOTICES: u64 = 1 << 42;
 

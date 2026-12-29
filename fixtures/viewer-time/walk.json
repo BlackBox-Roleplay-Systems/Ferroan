@@ -1,0 +1,1805 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "region_id": "11111111-1111-1111-1111-111111111111",
+  "module": "OpenSim.Region.CoreModules.World.LightShare.EnvironmentModule",
+  "gate_seconds": 2.5,
+  "frozen_day_length": 2147483647,
+  "rigs": [
+    {
+      "name": "branches",
+      "estate_override": true,
+      "land_objects": true,
+      "region_environment": false,
+      "default_preset": true,
+      "viewer_cache": true,
+      "clients": 7,
+      "presences": 7,
+      "viewers": [
+        {
+          "name": "low",
+          "agent": "569e0000-0000-4000-8000-12514d6741f3",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            128,
+            128,
+            25
+          ],
+          "source": "land",
+          "day_length": 2147483647,
+          "day_offset": -1583475787
+        },
+        {
+          "name": "quarter",
+          "agent": "569e0000-0000-4000-8000-b5a2afc18319",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            256,
+            128,
+            25
+          ],
+          "source": "land",
+          "day_length": 2147483647,
+          "day_offset": -1261353240
+        },
+        {
+          "name": "fourth",
+          "agent": "569e0000-0000-4000-8000-76e50f09e283",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            384,
+            128,
+            25
+          ],
+          "source": "land",
+          "day_length": 2147483647,
+          "day_offset": -1153979058
+        },
+        {
+          "name": "third",
+          "agent": "569e0000-0000-4000-8000-bb54fe65c944",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            512,
+            128,
+            25
+          ],
+          "source": "land",
+          "day_length": 2147483647,
+          "day_offset": -724482328
+        },
+        {
+          "name": "upper-third",
+          "agent": "569e0000-0000-4000-8000-629d3cc7d601",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            640,
+            128,
+            25
+          ],
+          "source": "land",
+          "day_length": 2147483647,
+          "day_offset": -294985599
+        },
+        {
+          "name": "high",
+          "agent": "569e0000-0000-4000-8000-c903123fb16f",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            768,
+            128,
+            25
+          ],
+          "source": "land",
+          "day_length": 2147483647,
+          "day_offset": 134511130
+        },
+        {
+          "name": "advanced",
+          "agent": "569e0000-0000-4000-8000-22c73084a6ad",
+          "handshake": 32768,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            896,
+            128,
+            25
+          ],
+          "source": "land",
+          "day_length": 2147483647,
+          "day_offset": -724482328
+        }
+      ],
+      "steps": [
+        {
+          "name": "gate-open",
+          "thrown": null,
+          "clients": 7,
+          "estate_override": true,
+          "framets_before": 855633.983507268,
+          "framets_after": 855634.1193240371,
+          "framets_delta": 3,
+          "raised": "on-frame",
+          "enabled": true,
+          "sent": [
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224152422301,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 5.0265484,
+              "sun_phase_bits": 1084283260,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF00969DE7D4AF7963060040380000C06A02000000000000000000000000007CD9A040000000000000000000000000"
+            },
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224152423305,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 5.4977875,
+              "sun_phase_bits": 1085271520,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF009689EBD4AF7963060040380000C06A0200000000000000000000000000E0EDAF40000000000000000000000000"
+            },
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224152423329,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 5.9690266,
+              "sun_phase_bits": 1086259780,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096A1EBD4AF7963060040380000C06A02000000000000000000000000004402BF40000000000000000000000000"
+            },
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224152423332,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 1.5707964,
+              "sun_phase_bits": 1070141403,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096A4EBD4AF7963060040380000C06A0200000000000000000000000000DB0FC93F000000000000000000000000"
+            },
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224152423335,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 3.4557517,
+              "sun_phase_bits": 1079847689,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096A7EBD4AF7963060040380000C06A0200000000000000000000000000092B5D40000000000000000000000000"
+            },
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224152423338,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 4.3982296,
+              "sun_phase_bits": 1082965580,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096AAEBD4AF7963060040380000C06A02000000000000000000000000004CBE8C40000000000000000000000000"
+            },
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224152423342,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 3.1415927,
+              "sun_phase_bits": 1078530011,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096AEEBD4AF7963060040380000C06A0200000000000000000000000000DB0F4940000000000000000000000000"
+            }
+          ],
+          "refresh": [],
+          "viewers": [
+            {
+              "viewer": "low",
+              "source": "land",
+              "day_fraction_before": 0.1,
+              "day_fraction_after": 0.1,
+              "frozen": true
+            },
+            {
+              "viewer": "quarter",
+              "source": "land",
+              "day_fraction_before": 0.25,
+              "day_fraction_after": 0.25,
+              "frozen": true
+            },
+            {
+              "viewer": "fourth",
+              "source": "land",
+              "day_fraction_before": 0.3,
+              "day_fraction_after": 0.3,
+              "frozen": true
+            },
+            {
+              "viewer": "third",
+              "source": "land",
+              "day_fraction_before": 0.5,
+              "day_fraction_after": 0.5,
+              "frozen": true
+            },
+            {
+              "viewer": "upper-third",
+              "source": "land",
+              "day_fraction_before": 0.7,
+              "day_fraction_after": 0.7,
+              "frozen": true
+            },
+            {
+              "viewer": "high",
+              "source": "land",
+              "day_fraction_before": 0.9,
+              "day_fraction_after": 0.9,
+              "frozen": true
+            },
+            {
+              "viewer": "advanced",
+              "source": "land",
+              "day_fraction_before": 0.5,
+              "day_fraction_after": 0.5,
+              "frozen": true
+            }
+          ],
+          "logs": []
+        },
+        {
+          "name": "gate-closed",
+          "thrown": null,
+          "clients": 7,
+          "estate_override": true,
+          "framets_before": 855634.1193240371,
+          "framets_after": 855634.128460232,
+          "framets_delta": 0,
+          "raised": "on-frame",
+          "enabled": true,
+          "sent": [],
+          "refresh": [],
+          "viewers": [
+            {
+              "viewer": "low",
+              "source": "land",
+              "day_fraction_before": 0.1,
+              "day_fraction_after": 0.1,
+              "frozen": true
+            },
+            {
+              "viewer": "quarter",
+              "source": "land",
+              "day_fraction_before": 0.25,
+              "day_fraction_after": 0.25,
+              "frozen": true
+            },
+            {
+              "viewer": "fourth",
+              "source": "land",
+              "day_fraction_before": 0.3,
+              "day_fraction_after": 0.3,
+              "frozen": true
+            },
+            {
+              "viewer": "third",
+              "source": "land",
+              "day_fraction_before": 0.5,
+              "day_fraction_after": 0.5,
+              "frozen": true
+            },
+            {
+              "viewer": "upper-third",
+              "source": "land",
+              "day_fraction_before": 0.7,
+              "day_fraction_after": 0.7,
+              "frozen": true
+            },
+            {
+              "viewer": "high",
+              "source": "land",
+              "day_fraction_before": 0.9,
+              "day_fraction_after": 0.9,
+              "frozen": true
+            },
+            {
+              "viewer": "advanced",
+              "source": "land",
+              "day_fraction_before": 0.5,
+              "day_fraction_after": 0.5,
+              "frozen": true
+            }
+          ],
+          "logs": []
+        },
+        {
+          "name": "gate-below",
+          "thrown": null,
+          "clients": 7,
+          "estate_override": true,
+          "framets_before": 855634.128460232,
+          "framets_after": 855631.7285936461,
+          "framets_delta": 2.4,
+          "raised": "on-frame",
+          "enabled": true,
+          "sent": [],
+          "refresh": [],
+          "viewers": [
+            {
+              "viewer": "low",
+              "source": "land",
+              "day_fraction_before": 0.1,
+              "day_fraction_after": 0.1,
+              "frozen": true
+            },
+            {
+              "viewer": "quarter",
+              "source": "land",
+              "day_fraction_before": 0.25,
+              "day_fraction_after": 0.25,
+              "frozen": true
+            },
+            {
+              "viewer": "fourth",
+              "source": "land",
+              "day_fraction_before": 0.3,
+              "day_fraction_after": 0.3,
+              "frozen": true
+            },
+            {
+              "viewer": "third",
+              "source": "land",
+              "day_fraction_before": 0.5,
+              "day_fraction_after": 0.5,
+              "frozen": true
+            },
+            {
+              "viewer": "upper-third",
+              "source": "land",
+              "day_fraction_before": 0.7,
+              "day_fraction_after": 0.7,
+              "frozen": true
+            },
+            {
+              "viewer": "high",
+              "source": "land",
+              "day_fraction_before": 0.9,
+              "day_fraction_after": 0.9,
+              "frozen": true
+            },
+            {
+              "viewer": "advanced",
+              "source": "land",
+              "day_fraction_before": 0.5,
+              "day_fraction_after": 0.5,
+              "frozen": true
+            }
+          ],
+          "logs": []
+        },
+        {
+          "name": "gate-above",
+          "thrown": null,
+          "clients": 7,
+          "estate_override": true,
+          "framets_before": 855631.7285936461,
+          "framets_after": 855634.1286998681,
+          "framets_delta": 2.6,
+          "raised": "on-frame",
+          "enabled": true,
+          "sent": [
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224152427745,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 5.0265484,
+              "sun_phase_bits": 1084283260,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096E1FCD4AF7963060040380000C06A02000000000000000000000000007CD9A040000000000000000000000000"
+            },
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224152427749,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 5.4977875,
+              "sun_phase_bits": 1085271520,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096E5FCD4AF7963060040380000C06A0200000000000000000000000000E0EDAF40000000000000000000000000"
+            },
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224152427752,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 5.9690266,
+              "sun_phase_bits": 1086259780,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096E8FCD4AF7963060040380000C06A02000000000000000000000000004402BF40000000000000000000000000"
+            },
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224152427755,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 1.5707964,
+              "sun_phase_bits": 1070141403,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096EBFCD4AF7963060040380000C06A0200000000000000000000000000DB0FC93F000000000000000000000000"
+            },
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224152427757,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 3.4557517,
+              "sun_phase_bits": 1079847689,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096EDFCD4AF7963060040380000C06A0200000000000000000000000000092B5D40000000000000000000000000"
+            },
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224152427765,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 4.3982296,
+              "sun_phase_bits": 1082965580,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096F5FCD4AF7963060040380000C06A02000000000000000000000000004CBE8C40000000000000000000000000"
+            },
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224152427767,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 3.1415927,
+              "sun_phase_bits": 1078530011,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096F7FCD4AF7963060040380000C06A0200000000000000000000000000DB0F4940000000000000000000000000"
+            }
+          ],
+          "refresh": [],
+          "viewers": [
+            {
+              "viewer": "low",
+              "source": "land",
+              "day_fraction_before": 0.1,
+              "day_fraction_after": 0.1,
+              "frozen": true
+            },
+            {
+              "viewer": "quarter",
+              "source": "land",
+              "day_fraction_before": 0.25,
+              "day_fraction_after": 0.25,
+              "frozen": true
+            },
+            {
+              "viewer": "fourth",
+              "source": "land",
+              "day_fraction_before": 0.3,
+              "day_fraction_after": 0.3,
+              "frozen": true
+            },
+            {
+              "viewer": "third",
+              "source": "land",
+              "day_fraction_before": 0.5,
+              "day_fraction_after": 0.5,
+              "frozen": true
+            },
+            {
+              "viewer": "upper-third",
+              "source": "land",
+              "day_fraction_before": 0.7,
+              "day_fraction_after": 0.7,
+              "frozen": true
+            },
+            {
+              "viewer": "high",
+              "source": "land",
+              "day_fraction_before": 0.9,
+              "day_fraction_after": 0.9,
+              "frozen": true
+            },
+            {
+              "viewer": "advanced",
+              "source": "land",
+              "day_fraction_before": 0.5,
+              "day_fraction_after": 0.5,
+              "frozen": true
+            }
+          ],
+          "logs": []
+        },
+        {
+          "name": "gate-again",
+          "thrown": null,
+          "clients": 7,
+          "estate_override": true,
+          "framets_before": 855634.1286998681,
+          "framets_after": 855634.1286998681,
+          "framets_delta": null,
+          "raised": "on-frame",
+          "enabled": true,
+          "sent": [],
+          "refresh": [],
+          "viewers": [
+            {
+              "viewer": "low",
+              "source": "land",
+              "day_fraction_before": 0.1,
+              "day_fraction_after": 0.1,
+              "frozen": true
+            },
+            {
+              "viewer": "quarter",
+              "source": "land",
+              "day_fraction_before": 0.25,
+              "day_fraction_after": 0.25,
+              "frozen": true
+            },
+            {
+              "viewer": "fourth",
+              "source": "land",
+              "day_fraction_before": 0.3,
+              "day_fraction_after": 0.3,
+              "frozen": true
+            },
+            {
+              "viewer": "third",
+              "source": "land",
+              "day_fraction_before": 0.5,
+              "day_fraction_after": 0.5,
+              "frozen": true
+            },
+            {
+              "viewer": "upper-third",
+              "source": "land",
+              "day_fraction_before": 0.7,
+              "day_fraction_after": 0.7,
+              "frozen": true
+            },
+            {
+              "viewer": "high",
+              "source": "land",
+              "day_fraction_before": 0.9,
+              "day_fraction_after": 0.9,
+              "frozen": true
+            },
+            {
+              "viewer": "advanced",
+              "source": "land",
+              "day_fraction_before": 0.5,
+              "day_fraction_after": 0.5,
+              "frozen": true
+            }
+          ],
+          "logs": []
+        }
+      ],
+      "wire": [
+        {
+          "sun_phase": 1.5707964,
+          "sun_phase_bits": 1070141403,
+          "length": 54,
+          "header_hex": "800000000000",
+          "bytes_hex": "800000000000FFFF0096000000000000000040380000C06A0200000000000000000000000000DB0FC93F000000000000000000000000"
+        },
+        {
+          "sun_phase": 3.1415927,
+          "sun_phase_bits": 1078530011,
+          "length": 54,
+          "header_hex": "800000000000",
+          "bytes_hex": "800000000000FFFF0096000000000000000040380000C06A0200000000000000000000000000DB0F4940000000000000000000000000"
+        },
+        {
+          "sun_phase": 3.4557517,
+          "sun_phase_bits": 1079847689,
+          "length": 54,
+          "header_hex": "800000000000",
+          "bytes_hex": "800000000000FFFF0096000000000000000040380000C06A0200000000000000000000000000092B5D40000000000000000000000000"
+        },
+        {
+          "sun_phase": 4.3982296,
+          "sun_phase_bits": 1082965580,
+          "length": 54,
+          "header_hex": "800000000000",
+          "bytes_hex": "800000000000FFFF0096000000000000000040380000C06A02000000000000000000000000004CBE8C40000000000000000000000000"
+        },
+        {
+          "sun_phase": 5.0265484,
+          "sun_phase_bits": 1084283260,
+          "length": 54,
+          "header_hex": "800000000000",
+          "bytes_hex": "800000000000FFFF0096000000000000000040380000C06A02000000000000000000000000007CD9A040000000000000000000000000"
+        },
+        {
+          "sun_phase": 5.4977875,
+          "sun_phase_bits": 1085271520,
+          "length": 54,
+          "header_hex": "800000000000",
+          "bytes_hex": "800000000000FFFF0096000000000000000040380000C06A0200000000000000000000000000E0EDAF40000000000000000000000000"
+        },
+        {
+          "sun_phase": 5.9690266,
+          "sun_phase_bits": 1086259780,
+          "length": 54,
+          "header_hex": "800000000000",
+          "bytes_hex": "800000000000FFFF0096000000000000000040380000C06A02000000000000000000000000004402BF40000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "name": "skips",
+      "estate_override": true,
+      "land_objects": false,
+      "region_environment": false,
+      "default_preset": true,
+      "viewer_cache": true,
+      "clients": 5,
+      "presences": 5,
+      "viewers": [
+        {
+          "name": "root",
+          "agent": "569e0000-0000-4000-8000-83379609c65f",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            128,
+            128,
+            25
+          ],
+          "source": "default",
+          "day_length": 2147483647,
+          "day_offset": -337935276
+        },
+        {
+          "name": "deleted",
+          "agent": "569e0000-0000-4000-8000-a34dd2968aec",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": true,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            128,
+            128,
+            25
+          ],
+          "source": "default",
+          "day_length": 2147483647,
+          "day_offset": -337935276
+        },
+        {
+          "name": "in-transit",
+          "agent": "569e0000-0000-4000-8000-90ba5a11d766",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": true,
+          "npc": false,
+          "position": [
+            128,
+            128,
+            25
+          ],
+          "source": "default",
+          "day_length": 2147483647,
+          "day_offset": -337935276
+        },
+        {
+          "name": "npc",
+          "agent": "569e0000-0000-4000-8000-b45142d02ff2",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": true,
+          "position": [
+            128,
+            128,
+            25
+          ],
+          "source": "default",
+          "day_length": 2147483647,
+          "day_offset": -337935276
+        },
+        {
+          "name": "child",
+          "agent": "569e0000-0000-4000-8000-c4810446eddb",
+          "handshake": 0,
+          "child_agent": true,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            128,
+            128,
+            25
+          ],
+          "source": "default",
+          "day_length": 2147483647,
+          "day_offset": -337935276
+        }
+      ],
+      "steps": [
+        {
+          "name": "gate-open",
+          "thrown": null,
+          "clients": 5,
+          "estate_override": true,
+          "framets_before": 855638.181223858,
+          "framets_after": 855638.183460416,
+          "framets_delta": 3,
+          "raised": "on-frame",
+          "enabled": true,
+          "sent": [
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224156482501,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 3.2672563,
+              "sun_phase_bits": 1079057082,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096C5DB12B07963060040380000C06A0200000000000000000000000000BA1A5140000000000000000000000000"
+            }
+          ],
+          "refresh": [],
+          "viewers": [
+            {
+              "viewer": "root",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            },
+            {
+              "viewer": "deleted",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            },
+            {
+              "viewer": "in-transit",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            },
+            {
+              "viewer": "npc",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            },
+            {
+              "viewer": "child",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            }
+          ],
+          "logs": []
+        }
+      ],
+      "wire": [
+        {
+          "sun_phase": 3.2672563,
+          "sun_phase_bits": 1079057082,
+          "length": 54,
+          "header_hex": "800000000000",
+          "bytes_hex": "800000000000FFFF0096000000000000000040380000C06A0200000000000000000000000000BA1A5140000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "name": "lookup-land",
+      "estate_override": true,
+      "land_objects": true,
+      "region_environment": false,
+      "default_preset": true,
+      "viewer_cache": true,
+      "clients": 3,
+      "presences": 3,
+      "viewers": [
+        {
+          "name": "cell",
+          "agent": "569e0000-0000-4000-8000-e0a88de9dc1f",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            128,
+            128,
+            25
+          ],
+          "source": "land",
+          "day_length": 2147483647,
+          "day_offset": -896281026
+        },
+        {
+          "name": "bare-cell",
+          "agent": "569e0000-0000-4000-8000-bfc67d4d0562",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            256,
+            128,
+            25
+          ],
+          "source": "default",
+          "day_length": 2147483647,
+          "day_offset": -337935278
+        },
+        {
+          "name": "own",
+          "agent": "569e0000-0000-4000-8000-90513ef99ee5",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            384,
+            128,
+            25
+          ],
+          "source": "presence",
+          "day_length": 2147483647,
+          "day_offset": -939230699
+        }
+      ],
+      "steps": [
+        {
+          "name": "gate-open",
+          "thrown": null,
+          "clients": 3,
+          "estate_override": true,
+          "framets_before": 855640.201133077,
+          "framets_after": 855640.2027082761,
+          "framets_delta": 3,
+          "raised": "on-frame",
+          "enabled": true,
+          "sent": [
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224158501759,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 0.81681406,
+              "sun_phase_bits": 1062279866,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF00967FAB31B07963060040380000C06A0200000000000000000000000000BA1A513F000000000000000000000000"
+            },
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224158501765,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 3.2672563,
+              "sun_phase_bits": 1079057082,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF009685AB31B07963060040380000C06A0200000000000000000000000000BA1A5140000000000000000000000000"
+            },
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224158501767,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 0.6283187,
+              "sun_phase_bits": 1059117439,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF009687AB31B07963060040380000C06A02000000000000000000000000007FD9203F000000000000000000000000"
+            }
+          ],
+          "refresh": [],
+          "viewers": [
+            {
+              "viewer": "cell",
+              "source": "land",
+              "day_fraction_before": 0.42,
+              "day_fraction_after": 0.42,
+              "frozen": true
+            },
+            {
+              "viewer": "bare-cell",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            },
+            {
+              "viewer": "own",
+              "source": "presence",
+              "day_fraction_before": 0.4,
+              "day_fraction_after": 0.4,
+              "frozen": true
+            }
+          ],
+          "logs": []
+        }
+      ],
+      "wire": [
+        {
+          "sun_phase": 0.6283187,
+          "sun_phase_bits": 1059117439,
+          "length": 54,
+          "header_hex": "800000000000",
+          "bytes_hex": "800000000000FFFF0096000000000000000040380000C06A02000000000000000000000000007FD9203F000000000000000000000000"
+        },
+        {
+          "sun_phase": 0.81681406,
+          "sun_phase_bits": 1062279866,
+          "length": 54,
+          "header_hex": "800000000000",
+          "bytes_hex": "800000000000FFFF0096000000000000000040380000C06A0200000000000000000000000000BA1A513F000000000000000000000000"
+        },
+        {
+          "sun_phase": 3.2672563,
+          "sun_phase_bits": 1079057082,
+          "length": 54,
+          "header_hex": "800000000000",
+          "bytes_hex": "800000000000FFFF0096000000000000000040380000C06A0200000000000000000000000000BA1A5140000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "name": "lookup-region",
+      "estate_override": true,
+      "land_objects": true,
+      "region_environment": true,
+      "default_preset": false,
+      "viewer_cache": true,
+      "clients": 1,
+      "presences": 1,
+      "viewers": [
+        {
+          "name": "region",
+          "agent": "569e0000-0000-4000-8000-01bc5e1e320b",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            128,
+            128,
+            25
+          ],
+          "source": "region",
+          "day_length": 2147483647,
+          "day_offset": -617108154
+        }
+      ],
+      "steps": [
+        {
+          "name": "gate-open",
+          "thrown": null,
+          "clients": 1,
+          "estate_override": true,
+          "framets_before": 855642.219187706,
+          "framets_after": 855642.220187479,
+          "framets_delta": 3,
+          "raised": "on-frame",
+          "enabled": true,
+          "sent": [
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224160519236,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 2.0420356,
+              "sun_phase_bits": 1073918134,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096447450B07963060040380000C06A0200000000000000000000000000B6B00240000000000000000000000000"
+            }
+          ],
+          "refresh": [],
+          "viewers": [
+            {
+              "viewer": "region",
+              "source": "region",
+              "day_fraction_before": 0.55,
+              "day_fraction_after": 0.55,
+              "frozen": true
+            }
+          ],
+          "logs": []
+        }
+      ],
+      "wire": [
+        {
+          "sun_phase": 2.0420356,
+          "sun_phase_bits": 1073918134,
+          "length": 54,
+          "header_hex": "800000000000",
+          "bytes_hex": "800000000000FFFF0096000000000000000040380000C06A0200000000000000000000000000B6B00240000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "name": "no-viewer-cache",
+      "estate_override": true,
+      "land_objects": true,
+      "region_environment": false,
+      "default_preset": true,
+      "viewer_cache": false,
+      "clients": 2,
+      "presences": 2,
+      "viewers": [
+        {
+          "name": "advanced-masked",
+          "agent": "569e0000-0000-4000-8000-3f9413365f59",
+          "handshake": 32768,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            128,
+            128,
+            25
+          ],
+          "source": "land",
+          "day_length": 2147483647,
+          "day_offset": -724482337
+        },
+        {
+          "name": "legacy",
+          "agent": "569e0000-0000-4000-8000-2b0addc27e24",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            256,
+            128,
+            25
+          ],
+          "source": "land",
+          "day_length": 2147483647,
+          "day_offset": -294985608
+        }
+      ],
+      "steps": [
+        {
+          "name": "gate-open",
+          "thrown": null,
+          "clients": 2,
+          "estate_override": true,
+          "framets_before": 855643.2361966751,
+          "framets_after": 855643.237421627,
+          "framets_delta": 3,
+          "raised": "on-frame",
+          "enabled": true,
+          "sent": [
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224161536467,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 1.5707964,
+              "sun_phase_bits": 1070141403,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096D3F95FB07963060040380000C06A0200000000000000000000000000DB0FC93F000000000000000000000000"
+            },
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224161536476,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 3.4557517,
+              "sun_phase_bits": 1079847689,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096DCF95FB07963060040380000C06A0200000000000000000000000000092B5D40000000000000000000000000"
+            }
+          ],
+          "refresh": [],
+          "viewers": [
+            {
+              "viewer": "advanced-masked",
+              "source": "land",
+              "day_fraction_before": 0.5,
+              "day_fraction_after": 0.5,
+              "frozen": true
+            },
+            {
+              "viewer": "legacy",
+              "source": "land",
+              "day_fraction_before": 0.7,
+              "day_fraction_after": 0.7,
+              "frozen": true
+            }
+          ],
+          "logs": []
+        }
+      ],
+      "wire": [
+        {
+          "sun_phase": 1.5707964,
+          "sun_phase_bits": 1070141403,
+          "length": 54,
+          "header_hex": "800000000000",
+          "bytes_hex": "800000000000FFFF0096000000000000000040380000C06A0200000000000000000000000000DB0FC93F000000000000000000000000"
+        },
+        {
+          "sun_phase": 3.4557517,
+          "sun_phase_bits": 1079847689,
+          "length": 54,
+          "header_hex": "800000000000",
+          "bytes_hex": "800000000000FFFF0096000000000000000040380000C06A0200000000000000000000000000092B5D40000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "name": "reset",
+      "estate_override": true,
+      "land_objects": false,
+      "region_environment": false,
+      "default_preset": true,
+      "viewer_cache": true,
+      "clients": 1,
+      "presences": 1,
+      "viewers": [
+        {
+          "name": "root",
+          "agent": "569e0000-0000-4000-8000-83379609c65f",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            128,
+            128,
+            25
+          ],
+          "source": "default",
+          "day_length": 2147483647,
+          "day_offset": -337935283
+        }
+      ],
+      "steps": [
+        {
+          "name": "preset",
+          "thrown": null,
+          "clients": 1,
+          "estate_override": true,
+          "framets_before": 855644.7551351391,
+          "framets_after": 855644.7557530451,
+          "framets_delta": 100,
+          "raised": "on-frame",
+          "enabled": true,
+          "sent": [
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224163054794,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 3.2672563,
+              "sun_phase_bits": 1079057082,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096CA2477B07963060040380000C06A0200000000000000000000000000BA1A5140000000000000000000000000"
+            }
+          ],
+          "refresh": [],
+          "viewers": [
+            {
+              "viewer": "root",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            }
+          ],
+          "logs": []
+        },
+        {
+          "name": "closed",
+          "thrown": null,
+          "clients": 1,
+          "estate_override": true,
+          "framets_before": 855644.7557530451,
+          "framets_after": 855644.7559673331,
+          "framets_delta": 0,
+          "raised": "on-frame",
+          "enabled": true,
+          "sent": [],
+          "refresh": [],
+          "viewers": [
+            {
+              "viewer": "root",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            }
+          ],
+          "logs": []
+        },
+        {
+          "name": "reset-on-load",
+          "thrown": null,
+          "clients": 1,
+          "estate_override": true,
+          "framets_before": 855644.7559673331,
+          "framets_after": 855644.755989516,
+          "framets_delta": null,
+          "raised": "region-loaded",
+          "enabled": true,
+          "sent": [
+            {
+              "type": "SimulatorViewerTimeMessage",
+              "length": 54,
+              "category": 4,
+              "reliable": false,
+              "zerocoded": true,
+              "usec_since_start": 1798224163055028,
+              "sec_per_day": 14400,
+              "sec_per_year": 158400,
+              "sun_direction": [
+                0,
+                0,
+                0
+              ],
+              "sun_phase": 3.2672563,
+              "sun_phase_bits": 1079057082,
+              "sun_ang_velocity": [
+                0,
+                0,
+                0
+              ],
+              "bytes_hex": "800000000000FFFF0096B42577B07963060040380000C06A0200000000000000000000000000BA1A5140000000000000000000000000"
+            }
+          ],
+          "refresh": [],
+          "viewers": [
+            {
+              "viewer": "root",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            }
+          ],
+          "logs": []
+        },
+        {
+          "name": "after-reset",
+          "thrown": null,
+          "clients": 1,
+          "estate_override": true,
+          "framets_before": 855644.755989516,
+          "framets_after": 855644.755989516,
+          "framets_delta": null,
+          "raised": "on-frame",
+          "enabled": true,
+          "sent": [],
+          "refresh": [],
+          "viewers": [
+            {
+              "viewer": "root",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            }
+          ],
+          "logs": []
+        }
+      ],
+      "wire": [
+        {
+          "sun_phase": 3.2672563,
+          "sun_phase_bits": 1079057082,
+          "length": 54,
+          "header_hex": "800000000000",
+          "bytes_hex": "800000000000FFFF0096000000000000000040380000C06A0200000000000000000000000000BA1A5140000000000000000000000000"
+        }
+      ]
+    },
+    {
+      "name": "entry",
+      "estate_override": false,
+      "land_objects": false,
+      "region_environment": false,
+      "default_preset": true,
+      "viewer_cache": true,
+      "clients": 4,
+      "presences": 4,
+      "viewers": [
+        {
+          "name": "legacy",
+          "agent": "569e0000-0000-4000-8000-2b0addc27e24",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            128,
+            128,
+            25
+          ],
+          "source": "default",
+          "day_length": 2147483647,
+          "day_offset": -337935284
+        },
+        {
+          "name": "advanced",
+          "agent": "569e0000-0000-4000-8000-22c73084a6ad",
+          "handshake": 32768,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            128,
+            128,
+            25
+          ],
+          "source": "default",
+          "day_length": 2147483647,
+          "day_offset": -337935284
+        },
+        {
+          "name": "npc",
+          "agent": "569e0000-0000-4000-8000-b45142d02ff2",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": true,
+          "position": [
+            128,
+            128,
+            25
+          ],
+          "source": "default",
+          "day_length": 2147483647,
+          "day_offset": -337935284
+        },
+        {
+          "name": "own",
+          "agent": "569e0000-0000-4000-8000-90513ef99ee5",
+          "handshake": 0,
+          "child_agent": false,
+          "deleted": false,
+          "in_transit": false,
+          "npc": false,
+          "position": [
+            128,
+            128,
+            25
+          ],
+          "source": "presence",
+          "day_length": 2147483647,
+          "day_offset": -939230705
+        }
+      ],
+      "steps": [
+        {
+          "name": "estate-off",
+          "thrown": null,
+          "clients": 4,
+          "estate_override": false,
+          "framets_before": 855645.7721545311,
+          "framets_after": 855645.7721545311,
+          "framets_delta": null,
+          "raised": "parcel-entry",
+          "enabled": true,
+          "sent": [],
+          "refresh": [],
+          "viewers": [
+            {
+              "viewer": "legacy",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            },
+            {
+              "viewer": "advanced",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            },
+            {
+              "viewer": "npc",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            },
+            {
+              "viewer": "own",
+              "source": "presence",
+              "day_fraction_before": 0.4,
+              "day_fraction_after": 0.4,
+              "frozen": true
+            }
+          ],
+          "logs": []
+        },
+        {
+          "name": "estate-on",
+          "thrown": null,
+          "clients": 4,
+          "estate_override": true,
+          "framets_before": 855645.7721545311,
+          "framets_after": 855645.7721545311,
+          "framets_delta": null,
+          "raised": "parcel-entry",
+          "enabled": true,
+          "sent": [],
+          "refresh": [
+            {
+              "interpolate": 1,
+              "viewer": "legacy",
+              "agent": "569e0000-0000-4000-8000-2b0addc27e24"
+            }
+          ],
+          "viewers": [
+            {
+              "viewer": "legacy",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            },
+            {
+              "viewer": "advanced",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            },
+            {
+              "viewer": "npc",
+              "source": "default",
+              "day_fraction_before": 0.68,
+              "day_fraction_after": 0.68,
+              "frozen": true
+            },
+            {
+              "viewer": "own",
+              "source": "presence",
+              "day_fraction_before": 0.4,
+              "day_fraction_after": 0.4,
+              "frozen": true
+            }
+          ],
+          "logs": []
+        }
+      ],
+      "wire": []
+    }
+  ]
+}

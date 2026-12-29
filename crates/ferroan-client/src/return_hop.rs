@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::agent_animations::AgentAnimations;
 use crate::circuit::RootArrival;
+use crate::cross_attachment::CrossAttachment;
 
 /// How long `CompleteMovement` waits for the child update.
 pub const UPDATE_WAIT: Duration = Duration::from_secs(10);
@@ -26,7 +27,9 @@ pub const ROOT_WAIT: Duration = Duration::from_secs(25);
 /// Position and heading the return arrival packet uses, the source region,
 /// and the movement fields `CopyFrom` takes from the returning `UpdateAgent`.
 /// The frame stores those, and the animator fields, on the presence when
-/// the child becomes root.
+/// the child becomes root. A hop also carries the attachments worn at
+/// departure (`CrossAttachment`), which the frame lands through its
+/// crossing receiver (`AttachmentsModule.CopyAttachments`'s counterpart).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReturnPose {
     pub position: [f32; 3],
@@ -39,6 +42,9 @@ pub struct ReturnPose {
     pub control_flags: u32,
     pub always_run: bool,
     pub animations: AgentAnimations,
+    /// The worn attachments the departing region sent, `attach_objects` of the
+    /// returning `UpdateAgent`. Empty when the hop carried none.
+    pub attachments: Vec<CrossAttachment>,
 }
 
 impl Default for ReturnPose {
@@ -55,6 +61,7 @@ impl Default for ReturnPose {
             control_flags: 0,
             always_run: false,
             animations: AgentAnimations::default(),
+            attachments: Vec::new(),
         }
     }
 }

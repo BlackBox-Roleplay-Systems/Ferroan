@@ -1539,6 +1539,7 @@ mod tests {
             friction: 0.6,
             restitution: part.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 

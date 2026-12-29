@@ -1,0 +1,5 @@
+prim-count		osGetPrimCount()
+prim-count-key		osGetPrimCount("00000000-0000-0000-0000-00000541100d")
+sit-count		osGetSittingAvatarsCount()
+sit-count-key		osGetSittingAvatarsCount("00000000-0000-0000-0000-00000541100d")
+force	osForceCreateLink("00000000-0000-0000-0000-00000541100e", LINK_SET);	llGetNumberOfPrims()

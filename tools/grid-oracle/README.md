@@ -239,8 +239,9 @@ stays out of a committed fixture (AGENTS.md section 4).
 The sixteen methods this build serves are the only ones recorded. The name
 lookups cover the two read styles the handlers differ in — `GetRegionByName`
 and `GetLocalRegionByName` type-test `NAME`, `GetRegionsByName` calls
-`ToString()` on it — and the three answers a host-bearing URI gets while
-hypergrid map search stays off (D201). The list steps cover every filter and
+`ToString()` on it — and the three answers a host-bearing URI gets, which the
+oracle's `0.0.0.0` host settles at the DNS step before the map search is
+reached (D201). The list steps cover every filter and
 sort the pin runs: the range box's snap corners, negative and inverted forms,
 the default, hypergrid-default, fallback, online and hyperlink lists with the
 rows each filter keeps and drops, the online cut at its positive, zero,
@@ -270,3 +271,121 @@ this oracle's incomplete linker setup answer rather than what the pin answers:
 resolve recorded the null one. `Util.GetHostFromDNS` (`Util.cs` 1774–1800)
 refuses `0.0.0.0` without a DNS query, so that step records the same bytes
 everywhere. Resolvable hosts stay in the `uri` steps, which perform no lookup.
+
+## Linker
+
+`cargo xtask grid linker-generate` and `linker-verify` run the pinned
+`HypergridLinker` over the Null provider and a loopback stub gatekeeper, and
+write or check `fixtures/grid/linker.json`. This leg replays nothing: it builds
+the pinned oracle and records or compares these bytes, and the comparison of the
+port's own answers against them is `cargo test`'s, in
+`crates/ferroan-services/tests/grid_linker_console.rs`. The command reaches no
+grid, no database and no container, and takes the same `RobustPrivate` port slot
+`grid service-generate` takes; the two are separate invocations and never bind at
+once.
+
+The stub is a `BaseHttpServer` on 127.0.0.1 that answers every inbound
+`link_region` with a canned success, or with a nil UUID or a fault for the two
+names that ask for one, and this grid's own configured gatekeeper is 127.0.0.2
+on the same allocated port. `OSHHTPHost.Equals` (`GridInfo.cs` 338–345) compares
+host and port, so the two are different grids and `IsLocalGrid` answers false at
+`HypergridLinker.cs` 327 and the links happen; the own host is also aimed at
+deliberately in one step, so the same-grid refusal is recorded rather than merely
+avoided.
+
+The oracle does not construct the linker. `GridService.cs` 140 builds one itself
+when `[GridService] HypergridLinker` is true, and a second construction would
+register the five commands twice on a console that does not deduplicate, so the
+run lets the pin's own wiring do it and asserts what came back: eleven
+registrations, the last five of them the linker's, none of them shared. The
+`registrations` step carries those two counts and the five command words.
+
+`[GridService] ConnectionString` is not `"!static"`, which every other mode of
+this oracle uses. `NullRegionData`'s constructor leaves the static `Instance`
+null for that string, and the private `Get(int regionFlags, UUID scopeID)` at
+286–289 — the one every flag list routes through — reads `Instance != this` with
+none of the `m_useStaticInstance` guards its eight siblings carry, so
+`GetHyperlinks` throws `NullReferenceException` and `show hyperlinks` would
+record nothing but an exception. The Null section above records that defect on
+purpose as that mode's first call; here it would take the headline case with it.
+
+The file carries the five registrations verbatim and the four commands
+`CommandConsole` collapses them to, with the delegate count each ends up holding
+and the help text the collapse keeps. The two `link-region` registrations are one
+command and one delegate. The rule is `CommandConsole.cs` 290–323, read rather
+than guessed, and `LinkerMode.Collapse` restates it in a comment before applying
+it, because a port that kept both help texts or answered a fifth command fails
+here.
+
+Five step kinds. A `console` step invokes one command line and records the
+`Output` lines it wrote, the raw request bodies the step caused as lower-case
+hex, and — unlike the `service` fixture's `console` steps, which carry only the
+type name — the exception's type **and message** where the handler threw, because
+`RunHGCommand` 653 splices `e.Message` into a line the console shows and the
+message is .NET's own text. A `seed` step stores one row and records what the
+pin's `Store` answered. A `probe` step reads the store's hyperlink rows back,
+which is how the recording says which of two same-named rows `TryUnlinkRegion`
+picked: it reads only `regions[0]` (424–427) and only when that row's own `flags`
+cell carries the `Hyperlink` bit, so the duplicated name is unlinked from neither
+row and answers "region not found" with a hyperlink of that name still standing
+(TB466). A `nini` step opens one link file through `XmlReader.Create(path)`
+exactly as `LoadXmlLinkFile` 697 does — not through `new XmlConfigSource(path)`,
+which does not refuse a document type declaration — and records the section
+names, every key and value Nini answered, and the seven keys `ReadLinkFromConfig`
+reads with the value it answered for each. A `registrations` step is the one
+above. The malformed `flags` rows are seeded last, because the provider's own
+scan converts every row's cell and a malformed one would take the probe with it;
+the scan over them is the fixture's final step and throws `KeyNotFoundException`.
+
+The request bodies are the one observation the Rust side cannot infer, and they
+carry two different answers under one member name. The three-word `http…` form
+leaves `remoteName` null (`RunLinkRegionCommand` 570–571), which
+`TryCreateLinkImpl` 319's `remoteRegionName != string.Empty` passes, so the
+assignment overwrites `GridRegion`'s `m_regionName = String.Empty` default
+(`IGridService.cs` 198) with null and the connector
+(`GatekeeperServiceConnector.cs` 84) puts that null straight into the request's
+hashtable; the serializer writes it as a bare `<value />`. Every link-file
+section and the deprecated four-word command send `string.Empty`, which fails the
+same test, keeps the default, and serializes as `<value><string /></value>`.
+
+The link-file steps cover the exclude word in lower, mixed and empty case, a
+section whose `xloc` is not a number — which stops the whole file, because
+`LoadXmlLinkFile`'s one `try` at 695 and `catch` at 733 leave the `for` loop at
+713, so the recording says how many sections linked before the throw and that the
+console carries no line at all — a section with no `Name` attribute and one
+carrying the same key twice, both of which Nini throws on and the port has to
+refuse, a document with a `<!DOCTYPE …>`, which `XmlReader.Create`'s default
+`DtdProcessing.Prohibit` refuses before Nini sees anything, and a section whose
+`xloc` carries a minus sign. That last one records less than the two negative
+command steps do, and the difference is the `catch` and not the conversion: 748's
+`Convert.ToUInt32` throws the same `OverflowException` on `-1` that 644 and 646
+do, but 733 takes it and 735 logs `e.ToString()` to `m_log`, which nothing here
+captures, so the step carries no output, no request and no `threw`, and the Nini
+step beside it is the whole record — `xloc` answered `"-1"`. Both arms of the
+`real-xloc`/`real-yloc` rule at 761–763 are walked by seven single-section files
+at coordinates chosen by reasoning about `uint` wrap-around, each recording the
+values it carries and the arm it reached: `real-wrap-x` is the one a signed
+reading would refuse, `real-xloc` 4294967290 against `xloc` 5 making
+`xloc - realXLoc` wrap to 11. The two-section files are spaced 512 region
+coordinates apart, not 256, because `TryCreateLinkImpl` 335–343 refuses a
+coordinate a row already holds and a 256 stride lands one file's second section
+exactly on the next file's first.
+
+The `link-mapping` steps write no console output on any path — 582–599 has no
+`Output` call — so each records an empty `outputs` array and the statics' effect
+is witnessed through a link file run at each stage and the probe after it: the
+row lands at its own coordinates before any mapping, at
+`(xloc % 100) + m_autoMappingX` after `link-mapping 5 7`, and back at its own
+coordinates after a mapping word that is not a number, because the `catch` at
+592–597 resets both statics.
+
+Two things are not recorded. The map tile directory, which the constructor would
+create in the run directory and which `GetMapImage` never reaches because no
+`AssetService` is configured, so `MapTileDirectory` is set empty and the
+`Directory.CreateDirectory` block at `HypergridLinker.cs` 103–114 is not entered.
+And the allocated port, which appears in the gatekeeper URI, in the `host:port`
+command words and in the file texts the run writes; all three carry the
+`@@PORT@@` token in the fixture and the resolved port on disk, and the link
+files' temporary directory carries `@temp@/` for the same reason, so a
+regeneration on another host, on another day or on another port writes the same
+bytes.

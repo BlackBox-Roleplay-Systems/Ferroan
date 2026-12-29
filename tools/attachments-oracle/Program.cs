@@ -44,6 +44,21 @@
 // The config round additionally records the gate's warning text, which
 // `RegionLoaded` (119) logs when the scene holds no inventory-access module.
 //
+// The crossing round records Q571i's two directions of `CopyAttachments`
+// (AttachmentsModule.cs 315-345 sender, 347-397 receiver) over two real test
+// scenes: a source that wears the dress, and a destination whose scene carries
+// the pin's own `EntityTransferModule` so the landing runs the pin's whole
+// chain `IncomingAttechments` (Scene.cs 3217-3230) →
+// `HandleIncomingAttachments` (EntityTransferModule.cs 3147-3172) →
+// `AddSceneObject` (Scene.cs 3240+) → `AttachObject` and not a transcription
+// of it. Between the two sides the wire is the pin's own `AgentData.Pack`
+// (ChildAgentDataUpdate.cs 437, attachment leg 574-598) →
+// `OSDParser.SerializeJsonString` → `DeserializeJson` → `Unpack` (619,
+// attachment leg 892-908), so the receiver consumes bytes the sender wrote;
+// the two owner-filter cases fabricate their batch the way the pin's own
+// `ForeignObjectExperienceLinkTests` (283-293) does, because the sender only
+// ever copies the wearer's own dress, and still run it through the same wire.
+//
 // It writes fixtures/attachments/. Ordinary `cargo xtask check` does not run
 // it. See README.md.
 
@@ -55,15 +70,20 @@ using System.Security.Cryptography;
 using System.Text;
 using Nini.Config;
 using OpenMetaverse;
+using OpenMetaverse.StructuredData;
 using OpenSim.Framework.Console;
 // The detach round's test-scene stack (Q571d). `OpenSim.Framework` is
 // deliberately not imported: it holds a nested `Console` namespace, which
 // would collide with `System.Console` at every one of this file's call sites,
-// so the three types the round needs from it — `IClientAPI`,
-// `TaskInventoryItem` and `AvatarAttachment` — are written out in full.
+// so the types the rounds need from it — `IClientAPI`, `TaskInventoryItem`,
+// `AvatarAttachment`, and for the crossing round `AgentData`,
+// `EntityTransferContext`, `Util` and `FireAndForgetMethod` — are written out
+// in full.
 using OpenSim.Region.CoreModules.Avatar.Attachments;
 using OpenSim.Region.CoreModules.Avatar.AvatarFactory;
+using OpenSim.Region.CoreModules.Framework.EntityTransfer;
 using OpenSim.Region.CoreModules.Framework.InventoryAccess;
+using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Services.Interfaces;
 using OpenSim.Tests.Common;
@@ -82,6 +102,8 @@ static class AttachmentsOracle
     const string AttachDigestFile = "attach-digest.txt";
     const string ExitFile = "exit.txt";
     const string ExitDigestFile = "exit-digest.txt";
+    const string CrossingFile = "crossing.txt";
+    const string CrossingDigestFile = "crossing-digest.txt";
 
     static int Main(string[] args)
     {
@@ -121,6 +143,7 @@ static class AttachmentsOracle
         string detach = RenderDetach(revision);
         string attach = RenderAttach(revision);
         string exit = RenderExit(revision);
+        string crossing = RenderCrossing(revision);
         string scratch = directory + ".partial";
         if (Directory.Exists(scratch))
             Directory.Delete(scratch, true);
@@ -137,6 +160,8 @@ static class AttachmentsOracle
         File.WriteAllText(Path.Combine(scratch, AttachDigestFile), Sha256Line(attach));
         File.WriteAllText(Path.Combine(scratch, ExitFile), exit);
         File.WriteAllText(Path.Combine(scratch, ExitDigestFile), Sha256Line(exit));
+        File.WriteAllText(Path.Combine(scratch, CrossingFile), crossing);
+        File.WriteAllText(Path.Combine(scratch, CrossingDigestFile), Sha256Line(crossing));
         Publish(scratch, directory);
         Directory.Delete(scratch, true);
         Console.WriteLine(
@@ -144,8 +169,9 @@ static class AttachmentsOracle
             + ReportCases().Count + " report cases, "
             + CommandCases().Count + " command cases, "
             + DetachCases().Count + " detach cases, "
-            + AttachCases().Count + " attach cases and "
-            + ExitCases().Count + " exit cases over the pinned stack");
+            + AttachCases().Count + " attach cases, "
+            + ExitCases().Count + " exit cases and "
+            + CrossingCases().Count + " crossing cases over the pinned stack");
     }
 
     static void Verify(string directory, string revision)
@@ -156,13 +182,15 @@ static class AttachmentsOracle
         Compare(directory, DetachFile, DetachDigestFile, RenderDetach(revision));
         Compare(directory, AttachFile, AttachDigestFile, RenderAttach(revision));
         Compare(directory, ExitFile, ExitDigestFile, RenderExit(revision));
+        Compare(directory, CrossingFile, CrossingDigestFile, RenderCrossing(revision));
         Console.WriteLine(
             "verify: " + ConfigVariants.Length + " config variants, "
             + ReportCases().Count + " report cases, "
             + CommandCases().Count + " command cases, "
             + DetachCases().Count + " detach cases, "
-            + AttachCases().Count + " attach cases and "
-            + ExitCases().Count + " exit cases match the pin");
+            + AttachCases().Count + " attach cases, "
+            + ExitCases().Count + " exit cases and "
+            + CrossingCases().Count + " crossing cases match the pin");
     }
 
     static void Compare(string directory, string file, string digestFile, string expected)
@@ -205,6 +233,8 @@ static class AttachmentsOracle
                 AttachDigestFile,
                 ExitFile,
                 ExitDigestFile,
+                CrossingFile,
+                CrossingDigestFile,
             }
         )
         {
@@ -1980,7 +2010,25 @@ static class AttachmentsOracle
         public string WriteMessage = "";
         public UUID FromItemIdBefore = UUID.Zero;
 
-        public DetachRig(DetachCase c)
+        /// <param name="c">The case the rig sets up.</param>
+        /// <param name="withEntityTransfer">
+        /// The crossing round's destination scenes carry the pin's own
+        /// `EntityTransferModule`: `IncomingAttechments` (Scene.cs 3217-3230)
+        /// does not null-check `Scene.EntityTransferModule` (777), and the
+        /// property is only ever assigned from `SetModuleInterfaces` (1704), so
+        /// a landing without it dies on a null reference. The module's
+        /// `Initialise` (EntityTransferModule.cs 337-349) enables itself only
+        /// under its own config key, whose value is its `Name` (332-335). The
+        /// detach and attach rounds pass nothing and see no change: the default
+        /// keeps their scenes exactly as they were.
+        /// </param>
+        /// <param name="uuidTail">
+        /// The uuid tail the rig's own group takes. The crossing round's
+        /// destination must not hold a group under the uuid an incoming clone
+        /// carries, or "landed" would read true for the rig's own object; the
+        /// default keeps every earlier round's group at `0x10`.
+        /// </param>
+        public DetachRig(DetachCase c, bool withEntityTransfer = false, int uuidTail = DetachUuidTail)
         {
             Case = c;
 
@@ -1992,13 +2040,25 @@ static class AttachmentsOracle
             Scene = helpers.SetupScene(DetachRegionName, DetachRegion, 1024, 1024);
 
             var config = new IniConfigSource();
-            config.AddConfig("Modules").Set("InventoryAccessModule", "BasicInventoryAccessModule");
+            // One `"Modules"` section holds both keys: `AddConfig` throws on a
+            // name it already holds, and the crossing destination is the first
+            // rig to set the entity-transfer key beside the inventory-access
+            // one. The detach and attach rounds set only the first, so their
+            // scenes are unchanged.
+            var moduleConfig = config.AddConfig("Modules");
+            moduleConfig.Set("InventoryAccessModule", "BasicInventoryAccessModule");
+            EntityTransferModule entityTransfer = withEntityTransfer ? new EntityTransferModule() : null;
+            if (entityTransfer is not null)
+                moduleConfig.Set("EntityTransferModule", entityTransfer.Name);
             if (c.Enabled == "off")
                 config.AddConfig("Attachments").Set("Enabled", "false");
 
             Module = new AttachmentsModule();
             Factory = new AvatarFactoryModule();
-            SceneHelpers.SetupSceneModules(Scene, config, Module, new BasicInventoryAccessModule(), Factory);
+            object[] modules = entityTransfer is null
+                ? new object[] { Module, new BasicInventoryAccessModule(), Factory }
+                : new object[] { Module, new BasicInventoryAccessModule(), Factory, entityTransfer };
+            SceneHelpers.SetupSceneModules(Scene, config, modules);
 
             // The factory's update timer (55, its 500 ms interval from
             // m_checkTime 54, armed by RegionLoaded 151-157) would fire HandleAppearanceUpdateTimer (830-882) while
@@ -2036,7 +2096,7 @@ static class AttachmentsOracle
             // The script item the pin's own test wears (AttachmentCameraTests
             // 66-88): one fixed LSL item in the root part's inventory, granted
             // to the wearer with both permissions the detach tail strips.
-            Group = SceneHelpers.AddSceneObject(Scene, DetachParts, DetachAgent, "hud", DetachUuidTail);
+            Group = SceneHelpers.AddSceneObject(Scene, DetachParts, DetachAgent, "hud", uuidTail);
             ScriptItem = new OpenSim.Framework.TaskInventoryItem
             {
                 Name = "script",
@@ -3536,6 +3596,571 @@ static class AttachmentsOracle
     static string AvatarRole(UUID avatar, UUID wearer, UUID other) => avatar.IsZero()
         ? "zero"
         : avatar.Equals(wearer) ? "wearer" : avatar.Equals(other) ? "other" : "unknown";
+
+    // --- the crossing round (Q571i) -------------------------------------------
+
+    /// <summary>
+    /// The crossing outcomes (P2.13f2, Q571i): what the pin's
+    /// `CopyAttachments` puts into an agent data on the sending side
+    /// (AttachmentsModule.cs 315-345) and what it lands on the receiving side
+    /// (347-397), over two real test scenes — a source that wears the dress and
+    /// a destination whose scene carries the pin's own `EntityTransferModule`,
+    /// so the landing runs the pin's whole chain `IncomingAttechments`
+    /// (Scene.cs 3217-3230) → `HandleIncomingAttachments`
+    /// (EntityTransferModule.cs 3147-3172) → `AddSceneObject` (Scene.cs 3240+)
+    /// → `AttachObject` and not a transcription of it. Between the two sides
+    /// the wire is the pin's own `AgentData.Pack`
+    /// (ChildAgentDataUpdate.cs 437, attachment leg 574-598) →
+    /// `OSDParser.SerializeJsonString` → `DeserializeJson` → `Unpack` (619,
+    /// attachment leg 892-908), so every receiver case consumes bytes the
+    /// sender wrote; the two owner-filter cases fabricate their batch the way
+    /// the pin's own `ForeignObjectExperienceLinkTests` (283-293) does, because
+    /// the sender only ever copies the wearer's own dress, and still run it
+    /// through the same wire.
+    ///
+    /// The bound cases — a peer's size, count and depth limits, a bad object
+    /// refused alone — are not here: the pin's sender cannot produce them and
+    /// its receiver bounds nothing, so what a port refuses the pin never sees.
+    /// `crates/ferroan-region/src/simulation.rs` carries those against the
+    /// wire the pin does write, and the undecodable case below records the one
+    /// divergence they turn on: the pin throws the whole batch at its caller
+    /// where a port refuses that one object alone.
+    /// </summary>
+
+    /// <summary>
+    /// The uuid tails the crossing round adds. `0x18` is the destination rig's
+    /// own group — the detach round's `0x10` belongs to the source's scripted
+    /// group, and the destination scene must not hold a group under the uuid an
+    /// incoming clone carries, or "landed" would read true for the rig's own
+    /// object. `0x30` the old group the replaces case wears, `0x40` the plain
+    /// second group and `0x50` the other-owner group the filter cases
+    /// fabricate.
+    /// </summary>
+    const int CrossingDestTail = 0x18;
+    const int CrossingOldTail = 0x30;
+    const int CrossingPlainTail = 0x40;
+    const int CrossingOtherTail = 0x50;
+
+    /// <summary>
+    /// The offset the harness writes into every group's `AttachedPos` and
+    /// `GroupPosition` after its wear. The wear path (AttachmentsModule.cs
+    /// 1147-1148) writes the attach point chain's resolved offset into both
+    /// fields, and on this stack that resolves to zero in every case — the
+    /// attach round's README records it — so without the write the sender's
+    /// `clone.RootPart.GroupPosition = sog.RootPart.AttachedPos` (330) would
+    /// carry nothing a port could tell apart from a default.
+    /// </summary>
+    static readonly Vector3 CrossingAttachOffset = new(1.5f, -0.5f, 2.25f);
+
+    /// <summary>
+    /// The state the script stand-in answers `GetXMLState` with. The snapshot
+    /// (SceneObjectGroup.Inventory.cs 486-527) parses it and imports its
+    /// `<State>` root into `<ScriptData><ScriptStates>`; `SetState` (529-604)
+    /// reads each `<State>` child's `UUID` attribute, so the fixture state
+    /// carries the script item's own uuid the way a real engine's does.
+    /// </summary>
+    static readonly string CrossingScriptState =
+        "<State UUID=\"" + DetachScriptItem + "\"><Var value=\"42\" name=\"crossed\" /></State>";
+
+    /// <summary>
+    /// One crossing case: the two sender cases and the five receiver cases, in
+    /// the order the round renders them. The receiver cases consume the wire
+    /// the `sender-two-worn` case wrote.
+    /// </summary>
+    sealed record CrossingCase(string Id, string Side);
+
+    static List<CrossingCase> CrossingCases() => new()
+    {
+        new CrossingCase("sender-empty", "sender"),
+        new CrossingCase("sender-two-worn", "sender"),
+        new CrossingCase("receiver-clean", "receiver"),
+        new CrossingCase("receiver-replaces", "receiver"),
+        new CrossingCase("receiver-other-owner", "receiver"),
+        new CrossingCase("receiver-all-refused", "receiver"),
+        new CrossingCase("receiver-undecodable", "receiver"),
+    };
+
+    /// <summary>
+    /// A stand-in `IScriptModule` on the source scene, registered the way the
+    /// pin's own `ForeignObjectExperienceLinkTests` registers its stand-ins
+    /// (`Scene.RegisterModuleInterface`, SceneBase.cs 407-420):
+    /// `GetScriptStates` (SceneObjectPartInventory.cs 1943-1985) asks every
+    /// registered engine for each script item's state, and a scene with no
+    /// engine answers the empty snapshot — the rig's scripted group would cross
+    /// with no `state` at all. Only `GetXMLState` and the engine name answer
+    /// anything; nothing else on this stack calls the interface, and the rest
+    /// answer default the way `AvatarProxy` answers default.
+    /// </summary>
+    public class ScriptStandIn : DispatchProxy
+    {
+        public static IScriptModule For()
+        {
+            ScriptStandIn proxy = (ScriptStandIn)(object)Create<IScriptModule, ScriptStandIn>();
+            return (IScriptModule)(object)proxy;
+        }
+
+        protected override object Invoke(MethodInfo method, object[] args)
+        {
+            // DispatchProxy unboxes every `out`/`ref` slot back into the caller
+            // once `Invoke` returns, and a value-type slot left null throws that
+            // unbox — so give each one its default first. The pin reaches this
+            // through `HasScript(itemID, out bool running)` (IScriptModule.cs 94),
+            // asked at SceneObjectPartInventory.cs 323 while the sender's
+            // `CloneForNewScene` copies a scripted part whose scene holds this
+            // stand-in; leaving the slot null is what turned the first crossing
+            // sender case into a NullReferenceException.
+            ParameterInfo[] ps = method.GetParameters();
+            for (int i = 0; i < ps.Length && i < args.Length; i++)
+            {
+                if (args[i] != null || !(ps[i].IsOut || ps[i].ParameterType.IsByRef))
+                    continue;
+                Type t = ps[i].ParameterType.IsByRef
+                    ? ps[i].ParameterType.GetElementType()
+                    : ps[i].ParameterType;
+                if (t.IsValueType)
+                    args[i] = Activator.CreateInstance(t);
+            }
+            if (method.Name == "GetXMLState")
+                return args.Length > 0 && args[0] is UUID item && item.Equals(DetachScriptItem)
+                    ? CrossingScriptState
+                    : "";
+            if (method.Name == "get_ScriptEngineName")
+                return "FerroanStandin";
+            return method.ReturnType.IsValueType ? Activator.CreateInstance(method.ReturnType) : null;
+        }
+    }
+
+    /// <summary>
+    /// One crossing round's two scenes. The source rig is built once and wears
+    /// the dress through the pin's own `AttachObject`; each receiver case builds
+    /// its own destination rig on the same stack plus the pin's own
+    /// `EntityTransferModule`. `Incoming` collects the uuids the destination's
+    /// `OnIncomingSceneObject` event fires with — `IncomingAttechments` raises
+    /// it once per collected group (Scene.cs 3226-3228), so the count tells the
+    /// landing branch (390) from the `GotAttachmentsData`-only branch (394-396)
+    /// without the fixture guessing either.
+    /// </summary>
+    sealed class CrossingRig
+    {
+        public readonly DetachRig Source;
+        public DetachRig Dest;
+        public readonly SceneObjectGroup Scripted;
+        public readonly SceneObjectGroup Plain;
+        public readonly SceneObjectGroup OtherOwned;
+        public SceneObjectGroup OldOnDest;
+        public string Wire = "";
+        public readonly List<UUID> Incoming = new();
+
+        public CrossingRig()
+        {
+            Source = new DetachRig(
+                new DetachCase("crossing", "unworn", "detach-ground", false, "wearer", false, "on", null, null));
+            Scripted = Source.Group;
+            // The stand-in engine goes on before anything asks for a state.
+            // `m_scripts` is already filled: AddInventoryItem
+            // (SceneObjectPartInventory.cs 1088-1092) collects LSL items as
+            // they are added, and the rig's scripted group carries one.
+            Source.Scene.RegisterModuleInterface(ScriptStandIn.For());
+            Plain = SceneHelpers.AddSceneObject(
+                Source.Scene, DetachParts, DetachAgent, "cross", CrossingPlainTail);
+            // The other-owner group the filter cases fabricate: owned by an
+            // avatar this scene holds no presence for, because the sender only
+            // ever copies the wearer's own dress and the owner filter (366) is
+            // what the case is about.
+            OtherOwned = SceneHelpers.AddSceneObject(
+                Source.Scene, DetachParts, DetachOtherAgent, "other", CrossingOtherTail);
+            WriteAttachOffset(OtherOwned);
+        }
+
+        /// <summary>
+        /// Wears the dress with the pin's own recipe the detach and attach
+        /// rounds use — silent, `addToInventory` so the copy path stamps a
+        /// `FromItemID` the wire's `extra` carries, appended so the second group
+        /// does not lift the first, no experience — and then writes the fixture
+        /// offset and the changed flags the sender reads.
+        /// </summary>
+        public void WearTheDress()
+        {
+            if (!Source.Module.AttachObject(
+                    Source.Wearer, Scripted, (uint)AttachmentPoint.Chest, true, true, true, UUID.Zero))
+                throw new InvalidOperationException("the pin refused the scripted group");
+            if (!Source.Module.AttachObject(
+                    Source.Wearer, Plain, (uint)AttachmentPoint.Chest, true, true, true, UUID.Zero))
+                throw new InvalidOperationException("the pin refused the plain group");
+            WriteAttachOffset(Scripted);
+            WriteAttachOffset(Plain);
+            // HasGroupChanged decides which entries carry the wire's `modified`
+            // key once the serializer drops the false: the scripted group true,
+            // the four-key entry; the plain group false, the two-key one.
+            Scripted.HasGroupChanged = true;
+            Plain.HasGroupChanged = false;
+        }
+
+        /// <summary>
+        /// Builds the destination rig for one receiver case: the same stack plus
+        /// the pin's own `EntityTransferModule` under its config key, the save
+        /// queue drained the way the detach round's `Run` drains it, and the
+        /// incoming event subscribed. `wearOld` puts an old group on the
+        /// destination presence first — the thing the delete-first leg (357) is
+        /// about.
+        /// </summary>
+        public void NewDest(string id, bool wearOld)
+        {
+            Dest = new DetachRig(
+                new DetachCase(id, "unworn", "detach-ground", false, "wearer", false, "on", null, null),
+                withEntityTransfer: true,
+                uuidTail: CrossingDestTail);
+            Dest.SaveQueue.TryRemove(DetachAgent, out _);
+            Incoming.Clear();
+            Dest.Scene.EventManager.OnIncomingSceneObject += group => Incoming.Add(group.UUID);
+            OldOnDest = null;
+            if (wearOld)
+            {
+                OldOnDest = SceneHelpers.AddSceneObject(
+                    Dest.Scene, DetachParts, DetachAgent, "old", CrossingOldTail);
+                if (!Dest.Module.AttachObject(
+                        Dest.Wearer, OldOnDest, (uint)AttachmentPoint.Chest, true, true, true, UUID.Zero))
+                    throw new InvalidOperationException("the pin refused the old group");
+            }
+        }
+
+        /// <summary>
+        /// The hand-built batch the two owner-filter cases consume: the sender's
+        /// own three clone writes (327-331) over the clone the pin's
+        /// `CloneForNewScene` (6816) makes. The mixed batch carries the wearer's
+        /// scripted group and — second — the other-owner group, so the filter
+        /// (366) lands the first and refuses the second; the all-refused batch
+        /// carries the other-owner group alone, so every entry is refused and
+        /// the receiver ends on its `GotAttachmentsData`-only leg (395). The
+        /// states are empty: the cases are about the filter, and `SetState`'s
+        /// empty-state return (536-538) is already witnessed by the plain
+        /// group's landing.
+        /// </summary>
+        public OpenSim.Framework.AgentData HandBuilt(string id)
+        {
+            var ad = new OpenSim.Framework.AgentData
+            {
+                AttachmentObjects = new List<OpenSim.Framework.ISceneObject>(),
+                AttachmentObjectStates = new List<string>(),
+            };
+            if (id == "receiver-all-refused")
+            {
+                ad.AttachmentObjects.Add(SenderStyleClone(OtherOwned));
+                ad.AttachmentObjectStates.Add("");
+            }
+            else
+            {
+                ad.AttachmentObjects.Add(SenderStyleClone(Scripted));
+                ad.AttachmentObjectStates.Add("");
+                if (id == "receiver-other-owner")
+                {
+                    ad.AttachmentObjects.Add(SenderStyleClone(OtherOwned));
+                    ad.AttachmentObjectStates.Add("");
+                }
+            }
+            return ad;
+        }
+
+        static SceneObjectGroup SenderStyleClone(SceneObjectGroup sog)
+        {
+            SceneObjectGroup clone = (SceneObjectGroup)sog.CloneForNewScene();
+            clone.RootPart.GroupPosition = sog.RootPart.AttachedPos;
+            clone.IsAttachment = false;
+            return clone;
+        }
+
+        static void WriteAttachOffset(SceneObjectGroup group)
+        {
+            group.RootPart.AttachedPos = CrossingAttachOffset;
+            group.RootPart.GroupPosition = CrossingAttachOffset;
+        }
+    }
+
+    static string RenderCrossing(string revision)
+    {
+        Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+        // The landing path reaches SceneGraph code that can defer work to the
+        // thread pool; the pin's own crossing tests force everything onto one
+        // thread for the same reason (SceneObjectCrossingTests 46-58), and the
+        // round restores the default afterwards so no other round sees it.
+        OpenSim.Framework.FireAndForgetMethod previous = OpenSim.Framework.Util.FireAndForgetMethod;
+        OpenSim.Framework.Util.FireAndForgetMethod = OpenSim.Framework.FireAndForgetMethod.RegressionTest;
+        try
+        {
+            var text = new StringBuilder();
+            text.Append("pin ").Append(revision).Append('\n');
+            text.Append("openmetaverse ").Append(OpenMetaverseVersion()).Append('\n');
+            text.Append("env culture=").Append(CultureInfo.CurrentCulture.Name).Append('\n');
+            text.Append("source Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs (CopyAttachments sender 315-345, CopyAttachments receiver 347-397, DeleteAttachmentsFromScene 576-593, AttachObject 594-601, AttachToAgent 1122-1181)\n");
+            text.Append("source Source/OpenSim.Framework/ChildAgentDataUpdate.cs (AgentData 327, AttachmentObjects and AttachmentObjectStates 412-413, Pack 437 attachment leg 574-598, Unpack 619 attachment leg 892-908), EntityTransferContext.cs (32)\n");
+            text.Append("source Source/OpenSim.Region.Framework/Scenes/Scene.cs (IncomingAttechments 3217-3230, AddSceneObject 3240+, DeserializeObject 6144, EntityTransferModule property 777, SetModuleInterfaces 1704), ScenePresence.cs (CopyTo 5204 sender call 5269, CopyFrom receiver call 5363, GotAttachmentsData 88, InTransitScriptStates 496), SceneObjectGroup.cs (HasGroupChanged 232, IsAttachment 319, IsTemporary 524-527, CloneForNewScene 6816, Copy 3398), SceneObjectGroup.Inventory.cs (GetStateSnapshot 486-527, SetState 529-604), SceneObjectPartInventory.cs (AddInventoryItem 1032-1107, GetScriptStates 1943-1985)\n");
+            text.Append("source Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/EntityTransferModule.cs (Name 332-335, Initialise 337-349, AddRegion 465+, RegionLoaded 568-574, HandleIncomingAttachments 3147-3172)\n");
+            text.Append("sender the pin's own methods run over two real test scenes on the detach round's stack: CopyAttachments in both directions over a default AgentData — the data ScenePresence.CopyTo (5204) fills and calls it over at 5269 — and the whole landing chain IncomingAttechments, HandleIncomingAttachments, AddSceneObject and AttachObject, with DeleteAttachmentsFromScene ahead of them\n");
+            text.Append("harness the source rig wears the dress with AttachObject (594-601) — silent, addToInventory, appended — and the destination rig carries the pin's own EntityTransferModule under its config key, because IncomingAttechments does not null-check Scene.EntityTransferModule and the property is only assigned from SetModuleInterfaces\n");
+            text.Append("harness a stand-in IScriptModule is registered on the source scene the way the pin's own ForeignObjectExperienceLinkTests register stand-ins (RegisterModuleInterface, SceneBase.cs 407), so GetStateSnapshot sees a state and the wire's `state` key carries one; the destination holds no engine, so SetState's no-engine return (540-556) is what the recording witnesses and `dest-engines` measures it\n");
+            text.Append("harness the wear writes the point chain's resolved offset into AttachedPos and GroupPosition (1147-1148), zero in every case on this stack; the harness writes a fixture offset into both fields of every group that crosses, and HasGroupChanged the scripted group's true and the plain group's false, so the wire's `modified` and `group-position` are fixture values\n");
+            text.Append("harness the two owner-filter cases fabricate their batch the way ForeignObjectExperienceLinkTests 283-293 does — the sender only ever copies the wearer's own dress — with the sender's own three clone writes (327-331), and still run it through Pack, JSON and Unpack so every receiver case consumes wire bytes\n");
+            text.Append("harness the undecodable case corrupts the first entry's `sog` in the parsed wire and lets Unpack meet it: the pin throws the whole batch at its caller where a port refuses that one object alone, and the case records the exception's type\n");
+            text.Append("harness no local id is a fixture value (Scene.cs 870 seeds the counter from Random.Shared): the parent a landing writes is recorded by role (zero|own|other) and the FromItemID the copy path stamps by presence (set|zero) plus whether the landed group carries the one Unpack restored\n");
+            text.Append("harness no absolute time, no UUID.Random and no dictionary order reaches the file: the pack key lists are the pin's own write order, the wire key lists sorted ordinal, floats invariant R, the uuids the fixed tails 0x10 0x18 0x30 0x40 0x50 and the script state the fixture's\n");
+            CrossingRig rig = new();
+            foreach (CrossingCase c in CrossingCases())
+                text.Append(c.Side == "sender" ? RenderSenderCase(rig, c) : RenderReceiverCase(rig, c));
+            return text.ToString();
+        }
+        finally
+        {
+            OpenSim.Framework.Util.FireAndForgetMethod = previous;
+        }
+    }
+
+    static string RenderSenderCase(CrossingRig rig, CrossingCase c)
+    {
+        var text = new StringBuilder();
+        text.Append("case ").Append(c.Id).Append('\n');
+        if (c.Id == "sender-two-worn")
+            rig.WearTheDress();
+        text.Append("worn ").Append(rig.Source.Wearer.GetAttachmentsCount()).Append('\n');
+        var ad = new OpenSim.Framework.AgentData();
+        rig.Source.Module.CopyAttachments(rig.Source.Wearer, ad);
+        text.Append("objects ")
+            .Append(ad.AttachmentObjects is null ? "null" : ad.AttachmentObjects.Count.ToString(CultureInfo.InvariantCulture))
+            .Append('\n');
+        if (ad.AttachmentObjects is not null)
+        {
+            for (int index = 0; index < ad.AttachmentObjects.Count; index++)
+            {
+                SceneObjectGroup clone = (SceneObjectGroup)ad.AttachmentObjects[index];
+                string state = ad.AttachmentObjectStates[index];
+                text.Append("object ").Append(index).Append(" uuid ").Append(clone.UUID)
+                    .Append(" owner ").Append(clone.OwnerID.Equals(DetachOtherAgent) ? "other" : "wearer")
+                    .Append(" is-attachment ").Append(clone.IsAttachment)
+                    .Append(" group-position ").Append(Vector(clone.RootPart.GroupPosition))
+                    .Append(" from-item ").Append(clone.FromItemID.IsZero() ? "zero" : "set")
+                    .Append(" state ").Append(StateShape(state))
+                    .Append(" state-length ").Append(state.Length)
+                    .Append('\n');
+            }
+            text.Append("originals-intact ")
+                .Append(rig.Scripted.IsAttachment && rig.Plain.IsAttachment)
+                .Append('\n');
+            text.Append("in-transit ").Append(rig.Source.Wearer.InTransitScriptStates.Count).Append('\n');
+        }
+        OSDMap packed = ad.Pack(new OpenSim.Framework.EntityTransferContext());
+        text.Append("pack-keys ").Append(string.Join(" ", packed.Keys)).Append('\n');
+        text.Append("pack-attach-objects ")
+            .Append(packed.TryGetValue("attach_objects", out OSD slot) && slot is OSDArray array
+                ? ((OSDArray)array).Count.ToString(CultureInfo.InvariantCulture)
+                : "absent")
+            .Append('\n');
+        if (packed.TryGetValue("attach_objects", out OSD entriesSlot) && entriesSlot is OSDArray entries)
+        {
+            for (int index = 0; index < entries.Count; index++)
+            {
+                OSDMap entry = (OSDMap)entries[index];
+                SceneObjectGroup clone = (SceneObjectGroup)ad.AttachmentObjects[index];
+                string sog = entry["sog"].AsString();
+                string extra = entry["extra"].AsString();
+                string carried = FromItemIn(extra);
+                text.Append("pack entry ").Append(index).Append(" uuid ").Append(clone.UUID)
+                    .Append(" keys ").Append(string.Join(" ", entry.Keys))
+                    .Append(" modified ").Append(entry["modified"].AsBoolean())
+                    .Append(" state ").Append(StateShape(entry["state"].AsString()))
+                    .Append(" state-length ").Append(entry["state"].AsString().Length)
+                    .Append(" sog-length ").Append(sog.Length)
+                    .Append(" sog-marks-uuid ").Append(sog.Contains(clone.UUID.ToString(), StringComparison.Ordinal))
+                    .Append(" extra-from-item ").Append(carried.Length == 0 ? "zero" : "set")
+                    .Append(" extra-matches-from-item ").Append(carried.Equals(clone.FromItemID.ToString(), StringComparison.Ordinal))
+                    .Append('\n');
+            }
+        }
+        string wire = OSDParser.SerializeJsonString(packed);
+        OSDMap parsed = (OSDMap)OSDParser.DeserializeJson(wire);
+        text.Append("wire-keys ").Append(SortedKeys(parsed)).Append('\n');
+        if (parsed.TryGetValue("attach_objects", out OSD wireSlot) && wireSlot is OSDArray wireEntries)
+        {
+            for (int index = 0; index < wireEntries.Count; index++)
+            {
+                OSDMap entry = (OSDMap)wireEntries[index];
+                text.Append("wire entry ").Append(index).Append(" keys ").Append(SortedKeys(entry))
+                    .Append(" modified ").Append(entry.ContainsKey("modified") ? "true" : "absent")
+                    .Append(" state ").Append(entry.ContainsKey("state") ? "present" : "absent")
+                    .Append('\n');
+            }
+        }
+        text.Append("wire-bytes ").Append(wire.Length).Append('\n');
+        if (c.Id == "sender-two-worn")
+            rig.Wire = wire;
+        return text.ToString();
+    }
+
+    static string RenderReceiverCase(CrossingRig rig, CrossingCase c)
+    {
+        var text = new StringBuilder();
+        text.Append("case ").Append(c.Id).Append('\n');
+        bool hand = c.Id is "receiver-other-owner" or "receiver-all-refused";
+        rig.NewDest(c.Id, c.Id == "receiver-replaces");
+        DetachRig dest = rig.Dest;
+        Scene scene = dest.Scene;
+
+        text.Append("dest-worn ").Append(dest.Wearer.GetAttachmentsCount()).Append('\n');
+        text.Append("dest-engines ").Append(scene.RequestModuleInterfaces<IScriptModule>().Length).Append('\n');
+        if (rig.OldOnDest is not null)
+            text.Append("old-group ").Append(rig.OldOnDest.UUID).Append('\n');
+
+        OSDMap map;
+        if (hand)
+        {
+            OpenSim.Framework.AgentData built = rig.HandBuilt(c.Id);
+            map = (OSDMap)OSDParser.DeserializeJson(
+                OSDParser.SerializeJsonString(built.Pack(new OpenSim.Framework.EntityTransferContext())));
+        }
+        else
+            map = (OSDMap)OSDParser.DeserializeJson(rig.Wire);
+        if (c.Id == "receiver-undecodable")
+        {
+            // The first entry's sog becomes garbage XML: the pin's Unpack reads
+            // it through Scene.DeserializeObject (6144) with no guard and throws
+            // the whole batch at its caller.
+            OSDArray entries = (OSDArray)map["attach_objects"];
+            ((OSDMap)entries[0])["sog"] = OSD.FromString("<SceneObjectGroup><broken");
+        }
+
+        var ad = new OpenSim.Framework.AgentData();
+        string threw = "";
+        try
+        {
+            ad.Unpack(map, scene, new OpenSim.Framework.EntityTransferContext());
+        }
+        catch (Exception exception)
+        {
+            threw = exception.GetType().Name;
+        }
+        text.Append(threw.Length == 0 ? "unpack ok" : "unpack threw " + threw).Append('\n');
+
+        // What Unpack restored, read before CopyAttachments nulls the lists
+        // (392-393): the uuid each entry deserialized to and the FromItemID its
+        // `extra` carried back.
+        var unpackedFromItems = new Dictionary<UUID, UUID>();
+        if (threw.Length == 0 && ad.AttachmentObjects is not null)
+        {
+            for (int index = 0; index < ad.AttachmentObjects.Count; index++)
+            {
+                SceneObjectGroup group = (SceneObjectGroup)ad.AttachmentObjects[index];
+                unpackedFromItems[group.UUID] = group.FromItemID;
+                text.Append("unpacked ").Append(index).Append(" uuid ").Append(group.UUID)
+                    .Append(" from-item ").Append(group.FromItemID.IsZero() ? "zero" : "set")
+                    .Append('\n');
+            }
+        }
+
+        // The delete-first leg's own sends, cleared so the count is the call's
+        // and not the fixture's — the detach round's Run clears the same logs.
+        dest.Sends.Entries.Clear();
+        dest.Deletes.Entries.Clear();
+        dest.Module.CopyAttachments(ad, dest.Wearer);
+
+        if (rig.OldOnDest is not null)
+            text.Append("old-removed ").Append(scene.GetSceneObjectGroup(rig.OldOnDest.UUID) is null).Append('\n');
+        text.Append("sends ").Append(dest.Sends.Entries.Count).Append('\n');
+        for (int index = 0; index < dest.Sends.Entries.Count; index++)
+            text.Append("send ").Append(index).Append(' ').Append(dest.Sends.Entries[index].Kind).Append('\n');
+        text.Append("delete-inventory ").Append(dest.Deletes.Entries.Count).Append('\n');
+        text.Append("save-queue ").Append(dest.SaveQueue.ContainsKey(DetachAgent) ? "present" : "absent").Append('\n');
+        text.Append("incoming-count ").Append(rig.Incoming.Count).Append('\n');
+        for (int index = 0; index < rig.Incoming.Count; index++)
+            text.Append("incoming ").Append(index).Append(' ').Append(rig.Incoming[index]).Append('\n');
+        text.Append("got-attachments-data ").Append(dest.Wearer.GotAttachmentsData).Append('\n');
+        text.Append("attachment-count ").Append(dest.Wearer.GetAttachmentsCount()).Append('\n');
+
+        // One landed line per group the case's own batch carries, in batch
+        // order: the two wire cases and the undecodable case read the sender's
+        // two clones — the undecodable one's are the failed hop's, where
+        // neither may land and nothing may double — the mixed filter case the
+        // scripted clone and the other-owner clone, and the all-refused case
+        // the other-owner clone alone.
+        int landed = 0;
+        if (c.Id is "receiver-clean" or "receiver-replaces" or "receiver-undecodable")
+        {
+            AppendLanded(text, landed++, dest, rig.Scripted, "wearer", unpackedFromItems);
+            AppendLanded(text, landed++, dest, rig.Plain, "wearer", unpackedFromItems);
+        }
+        else if (c.Id == "receiver-other-owner")
+        {
+            AppendLanded(text, landed++, dest, rig.Scripted, "wearer", unpackedFromItems);
+            AppendLanded(text, landed++, dest, rig.OtherOwned, "other", unpackedFromItems);
+        }
+        else
+        {
+            AppendLanded(text, landed++, dest, rig.OtherOwned, "other", unpackedFromItems);
+        }
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// One fixture group's landing on the destination: whether the scene holds
+    /// it under its uuid at all, and — when it does — what the landing chain
+    /// left on it. The parent is by role and the FromItemID by presence for the
+    /// reason the attach round gives: the local id comes off a counter Scene.cs
+    /// 870 seeds from Random.Shared, and the item id is the copy path's random
+    /// one; `from-item-matches-unpacked` is the witness that the uuid the
+    /// `extra` restored survived the landing.
+    /// </summary>
+    static void AppendLanded(
+        StringBuilder text, int index, DetachRig dest, SceneObjectGroup source,
+        string ownerRole, Dictionary<UUID, UUID> unpackedFromItems)
+    {
+        SceneObjectGroup landed = dest.Scene.GetSceneObjectGroup(source.UUID);
+        text.Append("landed ").Append(index).Append(" uuid ").Append(source.UUID)
+            .Append(" owner ").Append(ownerRole)
+            .Append(" present ").Append(landed is not null)
+            .Append('\n');
+        if (landed is null)
+            return;
+        string parentRole =
+            landed.RootPart.ParentID == 0 ? "zero"
+            : landed.RootPart.ParentID == dest.Wearer.LocalId ? "own"
+            : "other";
+        bool matches = unpackedFromItems.TryGetValue(source.UUID, out UUID carried)
+            && carried.Equals(landed.FromItemID);
+        text.Append("landed-detail ").Append(index)
+            .Append(" is-attachment ").Append(landed.IsAttachment)
+            .Append(" point ").Append(landed.RootPart.Shape.LastAttachPoint)
+            .Append(" attached-pos ").Append(Vector(landed.RootPart.AttachedPos))
+            .Append(" group-position ").Append(Vector(landed.RootPart.GroupPosition))
+            .Append(" parent ").Append(parentRole)
+            .Append(" temp ").Append(landed.IsTemporary)
+            .Append(" from-item ").Append(landed.FromItemID.IsZero() ? "zero" : "set")
+            .Append(" from-item-matches-unpacked ").Append(matches)
+            .Append('\n');
+    }
+
+    static string StateShape(string state) =>
+        state.Length == 0
+            ? "empty"
+            : state.StartsWith("<ScriptData>", StringComparison.Ordinal) ? "script-data" : "other";
+
+    static string SortedKeys(OSDMap map)
+    {
+        var keys = new List<string>(map.Keys);
+        keys.Sort(StringComparer.Ordinal);
+        return string.Join(" ", keys);
+    }
+
+    /// <summary>
+    /// The item id an entry's `extra` carries, or "" — the pin's
+    /// `ExtraToXmlString` (SceneObjectGroup.cs 6828) writes exactly this shape.
+    /// </summary>
+    static string FromItemIn(string extra)
+    {
+        const string open = "<ExtraFromItemID>";
+        int start = extra.IndexOf(open, StringComparison.Ordinal);
+        if (start < 0)
+            return "";
+        start += open.Length;
+        int end = extra.IndexOf("</ExtraFromItemID>", start, StringComparison.Ordinal);
+        return end < 0 ? "" : extra.Substring(start, end - start);
+    }
 
     // --- the shared helpers --------------------------------------------------
 

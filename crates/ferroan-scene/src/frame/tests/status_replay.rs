@@ -1359,6 +1359,18 @@ fn ran_name(event: RanEvent) -> &'static str {
         // post-payload name and `executor.rs`'s `RanEvent` display carry for
         // it, so the three vocabularies agree, as the damage arms' did.
         RanEvent::RunTimePermissions => "RUN_TIME_PERMISSIONS",
+        // Q478's, which this row's own variant left the match non-exhaustive —
+        // the break after Q809's, and the third the row's own commits caused
+        // rather than one main grew. No script of this file posts one, but the
+        // row's own replay does: `attach_replay.rs`'s granted, worn-hud and
+        // temp-granted sections wear a group, the pin posts the event from
+        // `TriggerOnAttach` (AttachmentsModule.cs 743), and the drain waits on
+        // this arm's completion rather than on the start alone. The word is the
+        // pin's own — `SupportedEventList.cs` 26 at Pin10 7dbaf74dd6 spells the
+        // event `ATTACH`, which is also what `events.rs`'s post-payload name and
+        // `executor.rs`'s `RanEvent` display carry for it, so the three
+        // vocabularies agree, as the permission arm's did.
+        RanEvent::Attach => "ATTACH",
         // Q466's four target events, which this row adds. Unlike the control,
         // http-response, object-rez and linkset-data variants above — which
         // main grew between rounds — these four are the merging row's own, and
@@ -1375,6 +1387,31 @@ fn ran_name(event: RanEvent) -> &'static str {
         RanEvent::NotAtTarget => "NOT_AT_TARGET",
         RanEvent::AtRotTarget => "AT_ROT_TARGET",
         RanEvent::NotAtRotTarget => "NOT_AT_ROT_TARGET",
+        // Q844a's, which this row's own variant left the match non-exhaustive:
+        // the URL ran event is the row's own, and no script of this file calls
+        // `llRequestURL`, so nothing here posts one and the arm carries no
+        // section. It is here for the same reason the rest are, so a variant the
+        // engine grows cannot reach a trace comparison unnamed. The word is the
+        // pin's own — `SupportedEventList.cs` 35 at Pin10 7dbaf74dd6 spells the
+        // event `HTTP_REQUEST`, which is also what `events.rs`'s post-payload
+        // name and `executor.rs`'s `RanEvent` `Display` carry for it, so the
+        // three vocabularies agree, as the attach arm's did.
+        RanEvent::HttpRequest => "HTTP_REQUEST",
+        // Q845's two sweep events, which this row's own variants left the match
+        // non-exhaustive: the break after Q844a's, and the first the sensor row
+        // causes. No script of this file posts one — the sweep that raises them
+        // is the frame-side repeater Q845's second part lands, and this row's
+        // slice posts them from `ScriptThread::post_sensor` in the scripting
+        // crate's own tests — so nothing here carries a section and both arms
+        // carry no verdict. They are here for the same reason the rest are, so a
+        // variant the engine grows cannot reach a trace comparison unnamed. The
+        // words are the pin's own — `SupportedEventList.cs` 44 and 51 at Pin10
+        // 7dbaf74dd6 spell the events `NO_SENSOR` and `SENSOR`, which is also
+        // what `events.rs`'s `SensorEvent::name` and `executor.rs`'s `RanEvent`
+        // `Display` carry for them, so the three vocabularies agree, as the
+        // attach arm's did.
+        RanEvent::Sensor => "SENSOR",
+        RanEvent::NoSensor => "NO_SENSOR",
     }
 }
 

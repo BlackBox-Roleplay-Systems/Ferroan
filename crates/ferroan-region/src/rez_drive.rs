@@ -81,6 +81,15 @@ use crate::remote_asset::AssetClient;
 /// seeds bounds both.
 const MAX_REZ_SCRIPT_SEEDS: usize = 256;
 
+/// The start parameter the estate owner's packet rez hands the rezzed object's
+/// scripts (Q450b): the agent-inventory door passes 0 to
+/// `CreateScriptInstances` (`InventoryAccessModule.cs` 1114), and a rez that
+/// arrives as a packet has no LSL call to take a parameter from. A script's own
+/// `llRezObject` carries one — `Scene.Inventory.cs` 3472 passes the call's —
+/// and [`start_rez_scripts`] takes it as an argument so the script-rez worker
+/// (Q450e) passes that one through the same door.
+const REZ_START_PARAMETER: i32 = 0;
+
 /// Spawn the one rez worker. The inbox comes from
 /// [`TerrainFrame::inventory_rez_inbox`]; `propagate` and `bypass` are the
 /// region's `Permissions.PropagatePermissions()` and
@@ -88,13 +97,21 @@ const MAX_REZ_SCRIPT_SEEDS: usize = 256;
 /// name the per-object refusal alert quotes.
 ///
 /// The script facts (Q450b): `engines` is the region's engine layout, as the
-/// region-start walk's is; `scripts_disabled` the stored
-/// `RegionSettings.DisableScripts` answer the pin's `CreateScriptInstance`
-/// gates on (`SceneObjectPartInventory.cs` 494); and `chat` the started
-/// items' chat route, which the rezzed object's `on_rez` says ride. The
-/// route is the region's, shared with the region-start walk under the
-/// region's mutex; `None` — a region without a frame, which has no rez
-/// queue either — starts the scripts with a sink that drops their notes.
+/// region-start walk's is, and `chat` the started items' chat route, which
+/// the rezzed object's `on_rez` says ride. The route is the region's, shared
+/// with the region-start walk under the region's mutex; `None` — a region
+/// without a frame, which has no rez queue either — starts the scripts with a
+/// sink that drops their notes.
+///
+/// The stored `DisableScripts` answer is not among them (Q450e's review): the
+/// pin tests the flag per script instance — `CreateScriptInstances` calls
+/// `CreateScriptInstance` once per inventory script
+/// (`SceneObjectPartInventory.cs` 383), and each call gates on
+/// `RegionInfo.RegionSettings.DisableScripts` (494) — so the walk
+/// [`start_rez_scripts`] runs reads the frame's live flag at each script's
+/// admission, as the script-rez worker's walk does. An estate write that
+/// moves the flag while the region runs governs the scripts and the rezzes
+/// after it.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn(
     frame: Arc<TerrainFrame>,
@@ -106,7 +123,6 @@ pub fn spawn(
     bypass: bool,
     region_name: String,
     engines: EngineLayout,
-    scripts_disabled: bool,
     chat: Option<Arc<Mutex<StartChat>>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -120,7 +136,6 @@ pub fn spawn(
             bypass,
             region_name,
             engines,
-            scripts_disabled,
             chat,
         )
         .await;
@@ -138,7 +153,6 @@ async fn run(
     bypass: bool,
     region_name: String,
     engines: EngineLayout,
-    scripts_disabled: bool,
     chat: Option<Arc<Mutex<StartChat>>>,
 ) {
     while let Some(request) = inbox.recv().await {
@@ -152,7 +166,6 @@ async fn run(
             bypass,
             &region_name,
             &engines,
-            scripts_disabled,
             chat.as_ref(),
         )
         .await;
@@ -171,7 +184,6 @@ async fn rez_job(
     bypass: bool,
     region_name: &str,
     engines: &EngineLayout,
-    scripts_disabled: bool,
     chat: Option<&Arc<Mutex<StartChat>>>,
 ) {
     let RezObjectRequest {
@@ -183,6 +195,7 @@ async fn rez_job(
         ray_target,
         ray_end_is_intersection,
         rez_selected,
+        attachment,
     } = request;
 
     // `InventoryService.GetItem`, then `LibraryService.GetItem`
@@ -244,6 +257,7 @@ async fn rez_job(
         propagate,
         bypass,
         region_name: region_name.to_owned(),
+        attachment,
     };
     let answer = match frame.rez_from_inventory(agent, rez) {
         Ok(pending) => match pending.wait().await {
@@ -266,7 +280,15 @@ async fn rez_job(
     // LSL item's `on_rez` through the load with the start parameter 0 — and
     // a consumed item is deleted only after its seeds are under way.
     if !answer.seeds.is_empty() {
-        start_rez_scripts(frame, assets, engines, scripts_disabled, chat, answer.seeds).await;
+        start_rez_scripts(
+            frame,
+            assets,
+            engines,
+            chat,
+            REZ_START_PARAMETER,
+            answer.seeds,
+        )
+        .await;
     }
     if !answer.consumed {
         return;
@@ -297,40 +319,54 @@ async fn rez_job(
 /// own text, and an absent asset with the pin's `StoreScriptError` shape
 /// ("asset ID {0} could not be found",
 /// `SceneObjectPartInventory.cs` 536-544). The door posts the load the
-/// agent-inventory rez posts: `state_entry`, then `on_rez` with the start
-/// parameter the door passes — 0, `InventoryAccessModule.cs` 1114 — and no
-/// arrival changed (`ArrivalChange`'s `NewRez` default,
-/// `PhloxExecutionScheduler.cs` 619-638). The parcel allows the script
-/// until Phase 5 supplies parcel script rules, as the walk's answer does.
+/// rez posts: `state_entry`, then `on_rez` with the start parameter the door
+/// passes — `start_parameter`, 0 from the agent-inventory rez
+/// (`InventoryAccessModule.cs` 1114) and the call's own from a script rez
+/// (`Scene.Inventory.cs` 3472, Q450e) — and no arrival changed
+/// (`ArrivalChange`'s `NewRez` default, `PhloxExecutionScheduler.cs` 619-638).
+/// An attachment's seeds come through the same door with the pin's 730
+/// `StateSource.AttachedRez`, whose `ArrivalChange` is that same `default`
+/// arm's 0 — and the seat has landed by the time they start, 725 before 730,
+/// because the frame answers the rez before this walk runs. The parcel allows
+/// the script until Phase 5 supplies parcel script rules, as the walk's answer
+/// does.
 ///
-/// `scripts_disabled` is the stored `RegionSettings.DisableScripts`: the
-/// pin's `CreateScriptInstance` returns before starting the item
-/// (`SceneObjectPartInventory.cs` 494), so the seeds are counted and passed
-/// over with one info line, as the walk's gate does — and the consumed
-/// delete still follows, the rez itself having happened.
-async fn start_rez_scripts(
+/// Both doors walk it, and the log lines say `rez:` because both are a rez:
+/// the estate owner's packet rez (Q73) and the script's `llRezObject` (Q450e).
+/// The fan-out bound is per rez and shared, so one object's many items cannot
+/// spend the other's.
+///
+/// The gate is the frame's live `RegionSettings.DisableScripts`, read at each
+/// script's admission: the pin's `CreateScriptInstances` calls
+/// `CreateScriptInstance` once per inventory script
+/// (`SceneObjectPartInventory.cs` 383), and each call adds the scripted flag
+/// and only then tests the flag (494) — ahead of that script's asset fetch
+/// (536). So an estate write that lands while this walk runs, during a
+/// preceding seed's fetch say, governs the seeds after it, and a re-enabled
+/// region starts the next seed again. A skipped seed is counted and reported
+/// in the walk's summary, and the consumed delete still follows, the rez
+/// itself having happened. A frame that has stopped answers nothing, and the
+/// walk ends where it stands: the scene that would have received the scripts
+/// is gone with it, and guessing the flag instead of reading it is not a
+/// default a shutdown should fold into.
+pub(crate) async fn start_rez_scripts(
     frame: &TerrainFrame,
     assets: &AssetClient,
     engines: &EngineLayout,
-    scripts_disabled: bool,
     chat: Option<&Arc<Mutex<StartChat>>>,
+    start_parameter: i32,
     seeds: Vec<RegionScriptItem>,
 ) {
-    if scripts_disabled {
-        tracing::info!(
-            "ferroan-region: rez: scripts disabled by region settings; {} LSL items not started",
-            seeds.len()
-        );
-        return;
-    }
-    // One rez packet's object can carry many LSL items and the pin's door
-    // starts every one (`CreateScriptInstances`, `InventoryAccessModule.cs`
-    // 1114) with no cap. The bound is on the fan-out one rez drives on this
-    // worker: the seeds start in the object's inventory order, and the ones
-    // past the bound stay unstarted and are reported under the limit id —
-    // the shape `iar.load-items` uses, the seeds before the refusal point
-    // starting. The rez itself and the consumed item's delete are not the
-    // bound's to refuse.
+    // One rez's object can carry many LSL items and the pin's door starts
+    // every one (`CreateScriptInstances`, `InventoryAccessModule.cs` 1114 for
+    // the packet rez and `Scene.Inventory.cs` 3472 for a script's) with no cap.
+    // The bound is on the fan-out one rez drives: the seeds start in the
+    // object's inventory order, and the ones past the bound stay unstarted and
+    // are reported under the limit id — the shape `iar.load-items` uses, the
+    // seeds before the refusal point starting. The rez itself and the consumed
+    // item's delete are not the bound's to refuse. Both doors share the bound
+    // and each walk reports its own count against it, so a script-rez walk
+    // past the cap does not silence the packet rez's readout.
     let seeds = if seeds.len() > MAX_REZ_SCRIPT_SEEDS {
         ferroan_diag::refuse(
             REGION_REZ_SCRIPT_SEEDS,
@@ -343,6 +379,14 @@ async fn start_rez_scripts(
     } else {
         seeds
     };
+    // The count and the parameter at the one point both doors' walks share
+    // (Q450e): the parameter is what `on_rez` reads and what a viewer-side
+    // report cannot show, so the line an operator has when a rezzed object's
+    // script says the wrong number is the one that names what was handed over.
+    tracing::debug!(
+        "ferroan-region: rez: starting {} script item(s) with start parameter {start_parameter}",
+        seeds.len()
+    );
     let mut started = 0usize;
     let mut paused = 0usize;
     let mut stopped = 0usize;
@@ -350,7 +394,32 @@ async fn start_rez_scripts(
     let mut failed = 0usize;
     let mut refused = 0usize;
     let mut yengine_only = 0usize;
+    let mut disabled = 0usize;
     for seed in seeds {
+        // The pin's gate, read per script instead of per object: each
+        // `CreateScriptInstance` tests `RegionInfo.RegionSettings.DisableScripts`
+        // (`SceneObjectPartInventory.cs` 494) before that script's fetch
+        // (536), so the frame's live model is asked at this seed's admission
+        // and not once for the object. The frame thread owns the model (D39),
+        // so the read is a request like the walk's others.
+        let live = match frame.region_info_state() {
+            Ok(pending) => pending.wait().await.ok(),
+            Err(_) => None,
+        };
+        let Some((model, _)) = live else {
+            tracing::warn!(
+                "ferroan-region: the frame did not answer the scripts-disabled read mid-walk; it has stopped, so the rezzed object's remaining scripts do not start"
+            );
+            break;
+        };
+        if model.settings.disable_scripts {
+            disabled += 1;
+            tracing::info!(
+                "ferroan-region: rez: scripts disabled by region settings; item {} not started",
+                seed.item_id,
+            );
+            continue;
+        }
         let fetched = assets.get_asset(seed.asset_id).await;
         let outcome = match fetched {
             // The service failed: a transport failure, an oversized reply
@@ -374,7 +443,14 @@ async fn start_rez_scripts(
                         .sink(seed.part_id, seed.item_id),
                     None => Box::new(|_| {}),
                 };
-                match frame.start_rez_script(seed, &data, true, sink, engines.clone(), 0) {
+                match frame.start_rez_script(
+                    seed,
+                    &data,
+                    true,
+                    sink,
+                    engines.clone(),
+                    start_parameter,
+                ) {
                     Ok(pending) => pending
                         .wait()
                         .await
@@ -403,6 +479,16 @@ async fn start_rez_scripts(
                     } else {
                         " (parked; engine holds the drive)".to_owned()
                     },
+                );
+            }
+            // The rez drive starts the rezzed object's scripts fresh and
+            // never sends the restore (Q802), so this cannot fire; the
+            // arm keeps the match exhaustive and the warn witnesses the
+            // day it does.
+            RegionScriptOutcome::Restored { .. } => {
+                tracing::warn!(
+                    "ferroan-region: rez: item {} answered a restore outcome, which the rez drive cannot produce",
+                    seed.item_id,
                 );
             }
             RegionScriptOutcome::Paused {
@@ -450,7 +536,7 @@ async fn start_rez_scripts(
         }
     }
     tracing::info!(
-        "ferroan-region: rez: {} started, {} paused, {} stopped, {} missing assets, {} fetch failures, {} refused, {} only YEngine can compile",
+        "ferroan-region: rez: {} started, {} paused, {} stopped, {} missing assets, {} fetch failures, {} refused, {} only YEngine can compile, {} disabled by region settings",
         started,
         paused,
         stopped,
@@ -458,6 +544,7 @@ async fn start_rez_scripts(
         failed,
         refused,
         yengine_only,
+        disabled,
     );
 }
 
@@ -542,6 +629,13 @@ mod tests {
     const FULL_PERMS: u32 = 0x9e000;
     /// `PermissionMask.Move | Modify | Transfer | Export`: no copy.
     const NO_COPY_PERMS: u32 = 0x96000;
+    /// `InventoryItemFlags.ObjectHasMultipleItems`, bit 21 (`0x200000`): a
+    /// coalesced inventory bundle. Held here rather than read from
+    /// `ferroan_scene::take::ITEM_FLAG_HAS_MULTIPLE_ITEMS`, so the mock answers
+    /// the pin's bit and a change to that constant turns this test red instead
+    /// of moving with it; `<Flags>` carries it as the decimal the connector
+    /// writes.
+    const MULTIPLE_ITEMS: u32 = 0x200_000;
 
     #[test]
     fn a_library_item_carries_every_field_the_rez_reads() {
@@ -589,6 +683,10 @@ mod tests {
         Copyable,
         /// The same item without the copy permission.
         NoCopy,
+        /// The copyable item with `ObjectHasMultipleItems` (bit 21) set: a
+        /// coalesced inventory bundle, which `InventoryAccessModule.cs`
+        /// 917–922 refuses as an attachment.
+        Coalesced,
         /// The service has no such item: an empty `ServerResponse`.
         Missing,
         /// The item's asset id is zero.
@@ -679,14 +777,15 @@ mod tests {
     /// 736–772, `ServerUtils.cs` 417–460): the `item type="List"` element
     /// with every field the connector's `BuildItem` reads.
     fn item_reply(mode: ItemMode) -> String {
-        let (current, sale_type, asset) = match mode {
-            ItemMode::NoCopy => (NO_COPY_PERMS, 0, ASSET_ID),
-            ItemMode::ZeroAsset => (FULL_PERMS, 0, Uuid::nil()),
-            ItemMode::BadSale => (FULL_PERMS, 300, ASSET_ID),
-            _ => (FULL_PERMS, 0, ASSET_ID),
+        let (current, sale_type, asset, flags) = match mode {
+            ItemMode::NoCopy => (NO_COPY_PERMS, 0, ASSET_ID, 0),
+            ItemMode::ZeroAsset => (FULL_PERMS, 0, Uuid::nil(), 0),
+            ItemMode::BadSale => (FULL_PERMS, 300, ASSET_ID, 0),
+            ItemMode::Coalesced => (FULL_PERMS, 0, ASSET_ID, MULTIPLE_ITEMS),
+            _ => (FULL_PERMS, 0, ASSET_ID, 0),
         };
         format!(
-            r#"<?xml version="1.0"?><ServerResponse><item type="List"><AssetID>{asset}</AssetID><AssetType>8</AssetType><BasePermissions>{FULL_PERMS}</BasePermissions><CreationDate>1700000000</CreationDate><ExperienceID>00000000-0000-0000-0000-000000000000</ExperienceID><CreatorId>00000000-0000-0000-0000-000000000003</CreatorId><CreatorData></CreatorData><CurrentPermissions>{current}</CurrentPermissions><Description>inventory box</Description><EveryOnePermissions>0</EveryOnePermissions><Flags>0</Flags><Folder>{FOLDER_ID}</Folder><GroupID>00000000-0000-0000-0000-000000000000</GroupID><GroupOwned>False</GroupOwned><GroupPermissions>0</GroupPermissions><ID>{ITEM_ID}</ID><InvType>6</InvType><Name>Inv Box</Name><NextPermissions>557056</NextPermissions><Owner>{AGENT}</Owner><SalePrice>0</SalePrice><SaleType>{sale_type}</SaleType></item></ServerResponse>"#
+            r#"<?xml version="1.0"?><ServerResponse><item type="List"><AssetID>{asset}</AssetID><AssetType>8</AssetType><BasePermissions>{FULL_PERMS}</BasePermissions><CreationDate>1700000000</CreationDate><ExperienceID>00000000-0000-0000-0000-000000000000</ExperienceID><CreatorId>00000000-0000-0000-0000-000000000003</CreatorId><CreatorData></CreatorData><CurrentPermissions>{current}</CurrentPermissions><Description>inventory box</Description><EveryOnePermissions>0</EveryOnePermissions><Flags>{flags}</Flags><Folder>{FOLDER_ID}</Folder><GroupID>00000000-0000-0000-0000-000000000000</GroupID><GroupOwned>False</GroupOwned><GroupPermissions>0</GroupPermissions><ID>{ITEM_ID}</ID><InvType>6</InvType><Name>Inv Box</Name><NextPermissions>557056</NextPermissions><Owner>{AGENT}</Owner><SalePrice>0</SalePrice><SaleType>{sale_type}</SaleType></item></ServerResponse>"#
         )
     }
 
@@ -858,6 +957,29 @@ mod tests {
         )
     }
 
+    /// The estate's write landing on the frame's live model before the walk
+    /// runs, installed the way `write_region_debug` moves it in production and
+    /// read back as [`crate::script_rez_drive`]'s tests install it: the pin's
+    /// gate reads the live setting per script instance
+    /// (`SceneObjectPartInventory.cs` 494), so the test moves the frame's own
+    /// model rather than passing a value down to the walk.
+    async fn open_with_scripts_disabled(frame: &TerrainFrame) {
+        let mut model = frame
+            .region_info_state()
+            .expect("a live frame answers the read")
+            .wait()
+            .await
+            .expect("a live frame answers its own read")
+            .0;
+        model.settings.disable_scripts = true;
+        frame
+            .set_region_info_model(model)
+            .expect("the frame takes the model")
+            .wait()
+            .await
+            .expect("the frame installs it");
+    }
+
     async fn attach_viewer(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
         let feed = frame.new_feed();
         let link = ViewerLink {
@@ -875,7 +997,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(agent, link).unwrap().wait().await.unwrap();
         let pose = Presence {
@@ -898,6 +1020,7 @@ mod tests {
     /// circuit passes them.
     fn request() -> RezObjectRequest {
         RezObjectRequest {
+            attachment: None,
             agent: AGENT,
             item_id: ITEM_ID,
             group: Uuid::nil(),
@@ -959,7 +1082,6 @@ mod tests {
             false,
             "Fixture",
             &shipped_engines(),
-            false,
             None,
         )
         .await;
@@ -1034,7 +1156,6 @@ mod tests {
             false,
             "Fixture",
             &shipped_engines(),
-            false,
             None,
         )
         .await;
@@ -1106,6 +1227,143 @@ mod tests {
         assert!(second.5.is_nil(), "a no-copy item does not link back");
     }
 
+    /// The coalesced-attachment refusal on the worker's whole path (Q571e1):
+    /// `GETITEM` answers an item whose `<Flags>` carry `ObjectHasMultipleItems`,
+    /// the request carries an attachment point as `AttachmentsModule.cs` 1303
+    /// builds it, and the plan the worker hands the frame refuses at
+    /// `InventoryAccessModule.cs` 917–922 — so the wearer's feed carries 920's
+    /// `SendAlertMessage` text, no prim reaches the viewer, and the item is
+    /// neither consumed nor deleted.
+    ///
+    /// The control is the same request over an item whose flag is clear, and it
+    /// is what keeps the first half from passing on a worker that never read the
+    /// flags off the wire: that one lands its prim with the seat's point written
+    /// onto it, so the refusal above is the item's and not the request's.
+    ///
+    /// The pin returns null at 921 before it asks the asset service; Ferroan's
+    /// worker fetches first and has no client-send path of its own, so the fetch
+    /// is spent before the plan refuses. Nothing a viewer reads differs, and
+    /// `crates/ferroan-scene/entries/arrival-walk-q571e1.md` records it.
+    #[tokio::test]
+    async fn a_coalesced_attachment_is_refused_on_the_workers_path_and_an_ordinary_one_seats() {
+        use ferroan_scene::inventory_rez::AttachmentRez;
+
+        /// The rezzed part's uuid, name, position and shape state: the seat
+        /// writes the attachment point onto the root's `state`, and the drain is
+        /// destructive, so one pass collects every field the control reads.
+        fn seated_parts(feed: &ViewerFeed) -> Vec<(Uuid, String, [f32; 3], u8)> {
+            let mut found: Vec<(Uuid, String, [f32; 3], u8)> = Vec::new();
+            feed.drain_pass(
+                false,
+                &mut found,
+                |_, _| true,
+                |batch, update| {
+                    if let ViewerUpdate::Full { part, .. } = update {
+                        let row = (
+                            part.uuid,
+                            part.name.clone(),
+                            part.group_position,
+                            part.shape.state,
+                        );
+                        if !batch.iter().any(|seen| seen.0 == row.0) {
+                            batch.push(row);
+                        }
+                    }
+                },
+            );
+            found
+        }
+
+        let (base, services) = mock_services(ItemMode::Coalesced).await;
+        let (inventory, assets) = mock_clients(&base);
+        let frame = rez_frame(AGENT);
+        let feed = attach_viewer(&frame, AGENT).await;
+        // 1303's arguments: the bypass set, the intersection true, `RezSelected`
+        // and `RemoveItem` both false, and the seat's own point and append.
+        let wear = RezObjectRequest {
+            attachment: Some(AttachmentRez {
+                point: 4,
+                append: true,
+            }),
+            ..request()
+        };
+
+        rez_job(
+            wear,
+            &frame,
+            &inventory,
+            &assets,
+            &Library::root_only("OpenSim Library"),
+            true,
+            false,
+            "Fixture",
+            &shipped_engines(),
+            None,
+        )
+        .await;
+
+        let rezzed = seated_parts(&feed);
+        let alerts: Vec<String> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                ferroan_scene::AvatarPacket::Alert(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            alerts,
+            ["You can't attach multiple objects to one spot"],
+            "920's `SendAlertMessage` is the wearer's only answer"
+        );
+        assert!(
+            rezzed.is_empty(),
+            "921's null rezzes nothing, so no prim reaches the viewer: {rezzed:?}"
+        );
+        assert!(
+            services.bodies("METHOD=DELETEITEMS").is_empty(),
+            "a refused rez consumes nothing whatever the item's copyability"
+        );
+
+        // The control: the same request over the copyable item, which the pin
+        // rezzes and seats.
+        *services
+            .mode
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = ItemMode::Copyable;
+        rez_job(
+            RezObjectRequest {
+                attachment: Some(AttachmentRez {
+                    point: 4,
+                    append: true,
+                }),
+                ..request()
+            },
+            &frame,
+            &inventory,
+            &assets,
+            &Library::root_only("OpenSim Library"),
+            true,
+            false,
+            "Fixture",
+            &shipped_engines(),
+            None,
+        )
+        .await;
+        let seated = seated_parts(&feed);
+        assert_eq!(
+            seated.len(),
+            1,
+            "the ordinary attachment rezzes and seats: {seated:?}"
+        );
+        assert_eq!(seated[0].1, "Inv Box", "the item renames the root");
+        assert_eq!(
+            seated[0].3, 4,
+            "and the seat wrote its point onto the root, which a ground rez \
+             leaves at zero"
+        );
+    }
+
     /// The item the user inventory lacks is the library's: `LibraryService
     /// .GetItem` (910–914) answers it and the rez proceeds over its asset.
     #[tokio::test]
@@ -1166,7 +1424,6 @@ mod tests {
             false,
             "Fixture",
             &shipped_engines(),
-            false,
             None,
         )
         .await;
@@ -1207,7 +1464,6 @@ mod tests {
             false,
             "Fixture",
             &shipped_engines(),
-            false,
             None,
         )
         .await;
@@ -1235,7 +1491,6 @@ mod tests {
             false,
             "Fixture",
             &shipped_engines(),
-            false,
             None,
         )
         .await;
@@ -1263,7 +1518,6 @@ mod tests {
             false,
             "Fixture",
             &shipped_engines(),
-            false,
             None,
         )
         .await;
@@ -1286,7 +1540,6 @@ mod tests {
             false,
             "Fixture",
             &shipped_engines(),
-            false,
             None,
         )
         .await;
@@ -1314,7 +1567,6 @@ mod tests {
             false,
             "Fixture",
             &shipped_engines(),
-            false,
             None,
         )
         .await;
@@ -1605,7 +1857,6 @@ mod tests {
             false,
             "Fixture",
             &shipped_engines(),
-            false,
             Some(&chat),
         )
         .await;
@@ -1653,11 +1904,14 @@ mod tests {
         );
     }
 
-    /// The stored `DisableScripts` setting gates the seeds (Q450b): the pin's
-    /// `CreateScriptInstance` returns before starting the item
-    /// (`SceneObjectPartInventory.cs` 494), so no script asset is fetched and
-    /// nothing is said — while the rez itself happens and the consumed item
-    /// is still deleted, the object having landed.
+    /// The `DisableScripts` setting gates the seeds (Q450b, and read live off
+    /// the frame since Q450e's review): the pin's `CreateScriptInstance`
+    /// returns before starting the item (`SceneObjectPartInventory.cs` 494),
+    /// so no script asset is fetched and nothing is said — while the rez
+    /// itself happens and the consumed item is still deleted, the object
+    /// having landed. The walk reads the frame's live flag at each script's
+    /// admission, which [`open_with_scripts_disabled`] moves the way the
+    /// estate's write does; the stored row plays no part here.
     #[tokio::test]
     async fn the_disabled_setting_passes_the_scripts_over_but_still_rezzes_and_deletes() {
         let (base, services) = mock_services(ItemMode::NoCopy).await;
@@ -1673,6 +1927,7 @@ mod tests {
             Some(scripted_asset_data(SCRIPT_ITEM_ID, SCRIPT_ASSET_ID));
         let (inventory, assets) = mock_clients(&base);
         let frame = rez_frame(AGENT);
+        open_with_scripts_disabled(&frame).await;
         let feed = attach_viewer(&frame, AGENT).await;
         let chat = Arc::new(Mutex::new(StartChat::new(&frame)));
 
@@ -1686,7 +1941,6 @@ mod tests {
             false,
             "Fixture",
             &shipped_engines(),
-            true,
             Some(&chat),
         )
         .await;
@@ -1745,7 +1999,6 @@ mod tests {
             false,
             "Fixture",
             &shipped_engines(),
-            false,
             None,
         )
         .await;
@@ -1825,7 +2078,6 @@ mod tests {
             false,
             "Fixture",
             &shipped_engines(),
-            false,
             Some(&chat),
         )
         .await;
@@ -1900,7 +2152,6 @@ mod tests {
             false,
             "Fixture",
             &shipped_engines(),
-            false,
             Some(&chat),
         )
         .await;
@@ -1946,8 +2197,8 @@ mod tests {
                 &frame,
                 &assets,
                 &shipped_engines(),
-                false,
                 Some(&chat),
+                REZ_START_PARAMETER,
                 vec![
                     RegionScriptItem {
                         item_id: SCRIPT_ITEM_ID,
@@ -2102,7 +2353,6 @@ mod tests {
             false,
             "Fixture",
             &shipped_engines(),
-            false,
             None,
         )
         .await;

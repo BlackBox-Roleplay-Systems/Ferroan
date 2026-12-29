@@ -29,7 +29,8 @@
 //     292–312)
 //   Source/OpenSim.Region.CoreModules/World/Estate/EstateModule.cs
 //     (`Initialise` 67–96, `SetLocalCovenant` 190–204, `OnEstateMessage`
-//     216–237)
+//     216–237, `OnEstateTeleportOneUserHomeRequest` 239–279 and
+//     `OnEstateTeleportAllUsersHomeRequest` 281–312)
 //   Source/OpenSim.Region.CoreModules/World/Estate/EstateConnector.cs
 //     (the five forms 59–134, the post target 203–205)
 //   Source/OpenSim.Region.CoreModules/Avatar/Dialog/DialogModule.cs
@@ -132,6 +133,8 @@ use ferroan_scene::region_info::EstateInfo;
 use ferroan_services::parse_i32;
 
 use crate::config::RegionConfig;
+use crate::estate_connector::EstateConnector;
+use crate::simulation::SimulationState;
 
 /// The module name the `[Estates] EstateCommunicationsHandler` key is
 /// compared against (`EstateModule.cs` 74, `Name` 143–146).
@@ -531,6 +534,15 @@ pub struct EstateHandler {
     estate_kind: Option<ObjectStoreKind>,
     /// The region's id, the `FindScene` leg of [`EstateHandler::on_estate_message`].
     region_id: Uuid,
+    /// The region's estate connector (Q725), when the module is on and the
+    /// token is set. Two receive-side legs run through it: the
+    /// `SetLocalCovenant` action's known-covenant record (the
+    /// `m_knownCovenants` write `EstateModule.cs` 200–201 makes, which
+    /// `frame.rs`'s `Request::SetLocalCovenant` doc assigned to this row) and
+    /// the estate message's post to the estate's other regions (235–236).
+    /// `None` is the tokenless region — the route stays and refuses every
+    /// request, and nothing is posted (docs/found/Q725.md).
+    connector: Option<Arc<EstateConnector>>,
 }
 
 /// The handler when the estate module is on, and `None` when `[Estates]`
@@ -541,11 +553,16 @@ pub struct EstateHandler {
 /// happens — the pin's `instantmessage` raise then meets an event with no
 /// listener, and [`crate::estate_messages`]' raise helper answers the same
 /// `None` with the pin's silence. The route and the raise share the one
-/// instance [`attach`] returns.
+/// instance [`attach`] returns. The connector (Q725) is passed in, not built
+/// here: `stage_estate` builds it after the region-info model is installed, so
+/// its seed reads the load's covenant, and a `None` — the module off, or no
+/// token — leaves the handler's two connector legs (the known-covenant record
+/// and the message post) inert.
 pub fn handler(
     config: &RegionConfig,
     frame: Option<&Arc<TerrainFrame>>,
     hub: &ServerTeleportHub,
+    connector: Option<Arc<EstateConnector>>,
 ) -> Option<Arc<EstateHandler>> {
     if !config.estates.enabled {
         // A disabled module is not validated and its keys are not logged (the
@@ -560,6 +577,7 @@ pub fn handler(
         estate_store: config.estate_store.clone(),
         estate_kind: config.estate_kind,
         region_id: config.id,
+        connector,
     }))
 }
 
@@ -572,14 +590,17 @@ pub fn handler(
 /// [`crate::currency::routes`] documents for the money paths). The answer
 /// carries the handler beside the router (Q664): the circuit dispatch's
 /// `instantmessage` raise delivers through the same instance the route reads,
-/// and `None` is the module off — no route and no subscriber.
+/// and `None` is the module off — no route and no subscriber. The connector
+/// (Q725) is passed through to [`handler`], which holds it for the
+/// receive-side record and the estate message's post.
 pub fn attach(
     app: Router,
     config: &RegionConfig,
     frame: Option<&Arc<TerrainFrame>>,
     hub: &ServerTeleportHub,
+    connector: Option<Arc<EstateConnector>>,
 ) -> (Router, Option<Arc<EstateHandler>>) {
-    let Some(handler) = handler(config, frame, hub) else {
+    let Some(handler) = handler(config, frame, hub, connector) else {
         // A disabled module registers no route: `Initialise` returns at 77
         // before the registration at 94–95, and the `Port` and `Token` reads
         // sit behind that return, so a disabled section is not validated and
@@ -708,17 +729,33 @@ impl EstateHandler {
                 // `SetLocalCovenant`'s loop (EstateModule.cs 192-203): the
                 // filter and the one memory-only assignment, which the frame
                 // request runs on the frame thread. The bool it answers is
-                // that filter's own verdict, and nothing reads it: the pin's
-                // method answers void (190) and the handler ignores it too.
+                // that filter's own verdict — whether this region's estate
+                // matched and the write ran — and Q725 reads it: the pin notes
+                // the covenant as known inside the same loop (200-201), so the
+                // record lands when the write did.
                 if let Some(frame) = &self.frame {
                     match frame.set_local_covenant(estate_id, covenant) {
-                        Ok(pending) => {
-                            if let Err(error) = pending.wait().await {
-                                tracing::warn!(
-                                    "ferroan-region: the estate covenant was not written: {error}"
-                                );
+                        Ok(pending) => match pending.wait().await {
+                            Ok(true) => {
+                                // The receive side's record: the connector's
+                                // known map notes the covenant, and this
+                                // region's own later region-info trigger does
+                                // not send it back — what keeps the ping-pong
+                                // down (A posts, B records, B's trigger
+                                // dedups). Nothing posts here: the pin's
+                                // handler calls the dialog module directly and
+                                // fires no event (EstateRequestHandler.cs
+                                // 246-263), and the dead `m_InInfoUpdate`
+                                // guard is not ported (docs/found/Q725.md).
+                                if let Some(connector) = &self.connector {
+                                    connector.record_local_covenant(covenant);
+                                }
                             }
-                        }
+                            Ok(false) => {}
+                            Err(error) => tracing::warn!(
+                                "ferroan-region: the estate covenant was not written: {error}"
+                            ),
+                        },
                         Err(error) => tracing::warn!(
                             "ferroan-region: the estate covenant was not written: {error}"
                         ),
@@ -749,7 +786,9 @@ impl EstateHandler {
 
     /// `Scene.ReloadEstateData` (`Scene.cs` 6319–6332 at Pin10
     /// `7dbaf74dd6`), the `update_estate` action: the store's row read, then
-    /// the estate half of the live model replaced in place (6327).
+    /// the estate half of the live model replaced in place (6327), with the row
+    /// itself carried along as the base every later estate write overlays onto
+    /// (Q723).
     ///
     /// The `ClearAllParcelEnvironments` leg (6328–6330) has no Ferroan
     /// counterpart yet — the parcel environment cells are read live, with no
@@ -762,15 +801,20 @@ impl EstateHandler {
         else {
             return;
         };
-        let estate = match open_stored_estate_on(connection, kind, self.region_id).await {
-            Ok(Some(row)) => EstateInfo::from_stored(&row),
+        // The model and the write base are one read and both travel: a base
+        // left behind by a reload would store the pre-reload experience lists
+        // and sun columns onto the next write, and a base installed without
+        // the model would answer the pin's 6327 with the old flags.
+        let (estate, base) = match open_stored_estate_on(connection, kind, self.region_id).await {
+            Ok(Some(row)) => (EstateInfo::from_stored(&row), Some(row)),
             // No row for this region. The pin's data layer answers a fresh
             // `EstateSettings` on every store — SQLite's `DoLoad` constructs
             // one and fills it from the reader when the row reads
             // (SQLiteEstateData.cs), PostgreSQL and MySQL likewise — so the
             // assignment at 6327 stores the defaults, and the region's live
-            // estate keeps those.
-            Ok(None) => EstateInfo::default(),
+            // estate keeps those. There is no row to write either, so the base
+            // is `None` and no estate write is admitted.
+            Ok(None) => (EstateInfo::default(), None),
             // A read the store refused. The pin's SQLite leg logs and answers
             // the fresh settings too (`DoLoad` catches the `SQLiteException`
             // and returns the constructed object); the PostgreSQL and MySQL
@@ -782,11 +826,11 @@ impl EstateHandler {
                     "ferroan-region: the estate reload read failed: {error}; the live estate \
                      keeps the fresh EstateSettings defaults"
                 );
-                EstateInfo::default()
+                (EstateInfo::default(), None)
             }
         };
         if let Some(frame) = &self.frame {
-            match frame.swap_estate(estate) {
+            match frame.swap_estate(estate, base) {
                 Ok(pending) => {
                     if let Err(error) = pending.wait().await {
                         tracing::warn!(
@@ -801,34 +845,46 @@ impl EstateHandler {
         }
     }
 
-    /// The two home methods' teleport leg: the frame's target list (the
-    /// presence gate for one prey, the root walk for all), then per target the
-    /// pin's two calls in the pin's order — `SendTeleportStart(16)`
-    /// (`EstateRequestHandler.cs` 162, 196; the flags are `ViaLocation`,
-    /// `Constants.cs` 109–149) and `TeleportClientHome` (163, 197), whose
-    /// result the handler ignores. Both ride the agent's seat queue in that
-    /// order, so the viewer's packets are the pin's: the pre-start, then
-    /// whatever the home resolution answers through the Q482c door.
-    async fn teleport_home(&self, prey: Option<Uuid>) {
+    /// The two home methods' target list: the frame's presence gate for one
+    /// prey — `[prey]` when it is a root presence of this region, else empty —
+    /// or the root walk for all (`SceneGraph.ForEachScenePresence`,
+    /// `Scene.cs` 5778–5782). A stopped frame or a refused read answers the
+    /// pin's empty list: no target, so no packet and no connector post.
+    async fn home_targets(&self, prey: Option<Uuid>) -> Vec<Uuid> {
         let Some(frame) = &self.frame else {
-            return;
+            return Vec::new();
         };
-        let targets = match frame.estate_home_targets(prey) {
+        match frame.estate_home_targets(prey) {
             Ok(pending) => match pending.wait().await {
                 Ok(targets) => targets,
                 Err(error) => {
                     tracing::warn!(
                         "ferroan-region: the estate teleport targets were not read: {error}"
                     );
-                    return;
+                    Vec::new()
                 }
             },
             Err(error) => {
                 tracing::warn!(
                     "ferroan-region: the estate teleport targets were not read: {error}"
                 );
-                return;
+                Vec::new()
             }
+        }
+    }
+
+    /// The home leg both the inbound `/estate` route and Q726's viewer raises
+    /// ride: per target the pin's two calls in the pin's order —
+    /// `SendTeleportStart(16)` (`EstateRequestHandler.cs` 162, 196;
+    /// `EstateModule.cs` 265, 300; the flags are `ViaLocation`,
+    /// `Constants.cs` 109–149) and `TeleportClientHome`
+    /// (`EstateRequestHandler.cs` 163, 197; `EstateModule.cs` 266, 301), whose
+    /// result the pin ignores. Both ride the agent's seat queue in that order,
+    /// so the viewer's packets are the pin's: the pre-start, then whatever the
+    /// home resolution answers through the Q482c door.
+    async fn deliver_home(&self, targets: Vec<Uuid>) {
+        let Some(frame) = &self.frame else {
+            return;
         };
         for agent in targets {
             // The seat answers `false` when it is absent or full; the full
@@ -844,6 +900,97 @@ impl EstateHandler {
         }
     }
 
+    /// The inbound `/estate` route's home action (Q663, Q725): the target list,
+    /// then the home leg. Q726's viewer raises ([`raise_home_one`],
+    /// [`raise_home_all`]) share both halves and add the kick and the connector
+    /// post around them.
+    async fn teleport_home(&self, prey: Option<Uuid>) {
+        let targets = self.home_targets(prey).await;
+        self.deliver_home(targets).await;
+    }
+
+    /// Q726's viewer `teleporthomeuser` (`kick: false`) and `kickestate`
+    /// (`kick: true`) raise — `EstateModule.OnEstateTeleportOneUserHomeRequest`
+    /// (`EstateModule.cs` 239–279). The pin's gate (`CanIssueEstateCommand`,
+    /// 248) is asked by the dispatch arm before this runs, so a refusal never
+    /// reaches it; the `prey.IsZero()` guard (241) is here, ahead of the
+    /// connector post.
+    ///
+    /// The prey that is a root presence of this region (258) is handled here and
+    /// the method returns (274): kicked with the pin's own text (260–261), or
+    /// sent home by the shared leg (265–266). The pin's failure kick and close
+    /// (267–271) are not reproduced — `TeleportClientHome`'s false is the home
+    /// resolution's own answer, and ferroan ignores it as the inbound leg does
+    /// (docs/found/Q726.md). A prey no local scene took falls through to the
+    /// connector's one-user post (278); a tokenless region holds no connector
+    /// and posts nothing, as the pin's null connector does.
+    pub async fn raise_home_one(&self, simulation: &SimulationState, prey: Uuid, kick: bool) {
+        // 241: a nil prey is the pin's silent return, made ahead of the gate,
+        // the scene read and the connector post alike.
+        if prey.is_nil() {
+            return;
+        }
+        let targets = self.home_targets(Some(prey)).await;
+        if !targets.is_empty() {
+            if kick {
+                // 260–261: `Kick("You have been kicked out")` then
+                // `CloseAgent`. The kick sends this session's own KickUser
+                // packet and ends the circuit, and the logout that drops the
+                // presence runs as it does for any single-agent close.
+                simulation.kick_agent(prey, "You have been kicked out");
+            } else {
+                // 265–266: the home leg, the result ignored as the pin's is.
+                self.deliver_home(targets).await;
+            }
+            // 274: the local branch returns, so the connector post below does
+            // not run for a prey this region took.
+            return;
+        }
+        // 278: no local scene took the prey, so the estate's other regions are
+        // asked. A refusal — the queue full, the worker gone — is logged and
+        // carried on from, as the estate message's post is (docs/found/Q725.md).
+        let Some(connector) = &self.connector else {
+            return;
+        };
+        let Some(estate_id) = connector.live_estate_id().await else {
+            return;
+        };
+        if let Err(error) = connector.send_teleport_home_one_user(estate_id, prey) {
+            tracing::warn!(
+                "ferroan-region: the one-user teleport home was not posted to the estate: {error}"
+            );
+        }
+    }
+
+    /// Q726's viewer `teleporthomeallusers` raise —
+    /// `EstateModule.OnEstateTeleportAllUsersHomeRequest`
+    /// (`EstateModule.cs` 281–312). The pin's gate (287) is asked by the
+    /// dispatch arm; this form reads no parameter, so it has no `IsZero` guard.
+    ///
+    /// Every root presence of this region is sent home by the shared leg
+    /// (298–301), the result ignored. The pin calls `TeleportClientHome` a
+    /// second time at 302 and kicks and closes on its false — a double-call bug
+    /// recorded under docs/tranquillity-bugs/ and not reproduced: one call per
+    /// avatar, as the receive side makes. The connector's all-users post (311)
+    /// runs after the loop unconditionally, no local scene answering for it, so
+    /// this region's roots go home and the estate's other regions are asked too.
+    pub async fn raise_home_all(&self) {
+        let targets = self.home_targets(None).await;
+        self.deliver_home(targets).await;
+        // 311: the post runs after the loop whatever the local delivery found.
+        let Some(connector) = &self.connector else {
+            return;
+        };
+        let Some(estate_id) = connector.live_estate_id().await else {
+            return;
+        };
+        if let Err(error) = connector.send_teleport_home_all_users(estate_id) {
+            tracing::warn!(
+                "ferroan-region: the all-users teleport home was not posted to the estate: {error}"
+            );
+        }
+    }
+
     /// `EstateModule.OnEstateMessage` (`EstateModule.cs` 216–237 at Pin10
     /// `7dbaf74dd6`), the local half (Q663): the estate message event's
     /// delivery to every scene of that estate in this process. The producer
@@ -853,8 +1000,10 @@ impl EstateHandler {
     /// `instantmessage`, and a region whose `[Estates]` section names another
     /// handler holds no subscriber — `RegionLoaded` (117–127) never ran the
     /// subscription — so its raise is the pin's silence. The connector's post
-    /// to the estate's other regions (235–236) is P5.17c's, with the dead
-    /// `m_InInfoUpdate` guard around it recorded in the found doc.
+    /// to the estate's other regions (235–236) landed with Q725
+    /// (`crate::estate_connector`): it runs after the local delivery and
+    /// before this answer, and the dead `m_InInfoUpdate` guard around it is
+    /// recorded in the found doc.
     ///
     /// The answer says whether the notification ran, the pin's method being
     /// void: `false` is `FindScene`'s null leg (218–220) — the event's region
@@ -866,15 +1015,15 @@ impl EstateHandler {
     /// against itself — always matches. The found doc records the
     /// degeneration rather than a test that pretends there are several scenes.
     ///
-    /// The two from-fields are carried for the signature the producer and the
-    /// P5.17c connector need and never read here: the pin's
-    /// `SendNotificationToUsersInRegion` drops both (`DialogModule.cs`
-    /// 189–195), and the alert is the message alone.
+    /// The two from-fields are the sender's id and name. The pin's local leg
+    /// drops both (`SendNotificationToUsersInRegion`, `DialogModule.cs`
+    /// 189–195 — the alert is the message alone) and its post carries them
+    /// (235–236), so Q725 reads them here and passes them to the connector.
     pub async fn on_estate_message(
         &self,
         event_region: Uuid,
-        _from_id: Uuid,
-        _from_name: &str,
+        from_id: Uuid,
+        from_name: &str,
         message: &str,
     ) -> bool {
         // FindScene(RegionID) (218–220): no scene holds the event's region,
@@ -894,6 +1043,18 @@ impl EstateHandler {
             Err(error) => {
                 tracing::warn!("ferroan-region: the estate message was not delivered: {error}")
             }
+        }
+        // The connector's post (235–236), after the local delivery as the
+        // pin's runs. A refusal — the queue full, the worker gone — is logged
+        // and carried on from: the notification ran, and the answer says so.
+        if let Some(connector) = &self.connector
+            && let Err(error) = connector
+                .on_estate_message(from_id, from_name, message)
+                .await
+        {
+            tracing::warn!(
+                "ferroan-region: the estate message was not sent to the estate: {error}"
+            );
         }
         true
     }
@@ -928,6 +1089,7 @@ fn closed(status: StatusCode) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::estate_connector::{SendJob, connector_with};
     use ferroan_scene::AvatarLook;
     use ferroan_scene::AvatarPacket;
     use ferroan_scene::DeleteRights;
@@ -936,6 +1098,7 @@ mod tests {
     use ferroan_scene::ViewerLink;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
+    use tokio::sync::mpsc;
 
     /// The configured token these tests post with.
     const TOKEN: &str = "secret";
@@ -1403,12 +1566,26 @@ mod tests {
     /// route plus the estate router, and the base URL to post to. The
     /// handler `attach` answers beside the router (Q664) is the route's own
     /// state here; the raise's use of it is `estate_messages`' and the
-    /// dispatch harness's.
+    /// dispatch harness's. The connector is `None` — these rows are the
+    /// route's answers, which the connector's two receive-side legs (the
+    /// known-covenant record and the message post) do not change; the legs
+    /// themselves are [`serving_with`]'s rows, over a built connector.
     async fn serving(config: &RegionConfig, frame: Option<Arc<TerrainFrame>>) -> (String, Server) {
+        serving_with(config, frame, None).await
+    }
+
+    /// [`serving`] with a connector the handler holds (Q725). The caller keeps
+    /// the inbox, so a queued job is observable and the route's answer stays
+    /// the route's: neither leg changes what the pin's handler answers.
+    async fn serving_with(
+        config: &RegionConfig,
+        frame: Option<Arc<TerrainFrame>>,
+        connector: Option<Arc<EstateConnector>>,
+    ) -> (String, Server) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let hub = ServerTeleportHub::new();
-        let (app, _raise) = attach(Router::new(), config, frame.as_ref(), &hub);
+        let (app, _raise) = attach(Router::new(), config, frame.as_ref(), &hub, connector);
         let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         (base, Server(handle))
     }
@@ -1463,7 +1640,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(agent, link).unwrap().wait().await.unwrap();
         frame
@@ -2038,6 +2215,132 @@ mod tests {
         assert_eq!(live.settings.covenant, id(0xc1));
     }
 
+    /// The receive side's known-covenant record (Q725), end to end over the
+    /// real route: `update_covenant`'s write runs the frame's
+    /// `SetLocalCovenant`, whose bool answer is what tells the handler the
+    /// estate matched, and the handler then records the covenant as known
+    /// (`EstateModule.cs` 200-201, the `m_knownCovenants` write the pin's
+    /// `SetLocalCovenant` makes). The witness is the dedup that follows: a
+    /// trigger of the covenant just received queues nothing, because the
+    /// record says the estate already knows it, while a trigger of a different
+    /// one queues the post. Nothing posts on the receive itself — the pin's
+    /// handler calls the dialog module directly and fires no event.
+    #[tokio::test]
+    async fn the_received_covenant_is_recorded_known_and_dedups_the_next_trigger() {
+        let frame = frame_with_estate(120, Uuid::nil()).await;
+        let config = enabled_config();
+        let (connector, mut inbox) = connector_with(Arc::clone(&frame), config.id);
+        let (base, _server) = serving_with(
+            &config,
+            Some(Arc::clone(&frame)),
+            Some(Arc::clone(&connector)),
+        )
+        .await;
+        let client = reqwest::Client::new();
+        let response = client
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(format!(
+                "METHOD=update_covenant&TOKEN={TOKEN}&CovenantID={}&EstateID=120",
+                id(0xc1)
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.bytes().await.unwrap().as_ref(), SUCCESS_XML);
+        let (live, _) = frame.region_info_state().unwrap().wait().await.unwrap();
+        assert_eq!(live.settings.covenant, id(0xc1));
+        assert!(
+            inbox.try_recv().is_err(),
+            "the receive side posts nothing, as the pin's handler does not"
+        );
+
+        // The record is what the trigger dedups against: the covenant the
+        // route just wrote is known, so raising it again queues nothing.
+        connector.on_region_info_change().await.unwrap();
+        assert!(
+            inbox.try_recv().is_err(),
+            "the received covenant is already known to the estate"
+        );
+
+        // A covenant the model does not carry as known is not deduped, and the
+        // job names the live estate and the new covenant (177, 183).
+        let mut model = frame.region_info_state().unwrap().wait().await.unwrap().0;
+        model.settings.covenant = id(0xc2);
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        connector.on_region_info_change().await.unwrap();
+        assert_eq!(
+            inbox.try_recv().expect("a changed covenant posts"),
+            SendJob::UpdateCovenant {
+                estate_id: 120,
+                covenant: id(0xc2)
+            }
+        );
+    }
+
+    /// The refused write records nothing (Q725), the gate the row above only
+    /// implies. A stranger's estate id makes the frame's filter answer false
+    /// (`EstateModule.cs` 192–203, the bool the handler reads), and the
+    /// known-covenant record hangs on that bool, so the covenant the request
+    /// carried is not noted as known. The witness is the trigger that follows:
+    /// it still queues the model's own covenant under the live estate
+    /// (`EstateModule.cs` 176–184, the dedup at 176–179), which a record made
+    /// on the false arm would have inserted and deduped away. The request
+    /// carries the covenant the model already holds, and that is the whole
+    /// point of the row: with any other covenant the trigger queues either way
+    /// and the record is unobservable, so the two outcomes differ by exactly
+    /// the one insert.
+    #[tokio::test]
+    async fn a_refused_covenant_write_records_nothing_and_the_trigger_still_sends() {
+        let frame = frame_with_estate(120, id(0xc1)).await;
+        let config = enabled_config();
+        let (connector, mut inbox) = connector_with(Arc::clone(&frame), config.id);
+        let (base, _server) = serving_with(
+            &config,
+            Some(Arc::clone(&frame)),
+            Some(Arc::clone(&connector)),
+        )
+        .await;
+        let client = reqwest::Client::new();
+        let response = client
+            .post(format!("{base}{ESTATE_PATH}"))
+            .body(format!(
+                "METHOD=update_covenant&TOKEN={TOKEN}&CovenantID={}&EstateID=121",
+                id(0xc1)
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.bytes().await.unwrap().as_ref(), SUCCESS_XML);
+        let (live, _) = frame.region_info_state().unwrap().wait().await.unwrap();
+        assert_eq!(
+            (live.estate.estate_id, live.settings.covenant),
+            (120, id(0xc1)),
+            "the stranger's write landed on neither the estate nor the covenant"
+        );
+        assert!(
+            inbox.try_recv().is_err(),
+            "the receive side posts nothing, as the pin's handler does not"
+        );
+
+        // Nothing was recorded, so the model's own covenant is still not known
+        // to the estate and the trigger sends it (177, 183).
+        connector.on_region_info_change().await.unwrap();
+        assert_eq!(
+            inbox
+                .try_recv()
+                .expect("a refused write recorded no covenant to dedup against"),
+            SendJob::UpdateCovenant {
+                estate_id: 120,
+                covenant: id(0xc1)
+            }
+        );
+    }
+
     /// `OnEstateMessage`'s local half: `FindScene`'s null leg answers false
     /// for another region's event and for a process holding no scene; a
     /// matching event notifies the one scene's roots and answers true. The
@@ -2057,6 +2360,7 @@ mod tests {
             estate_store: None,
             estate_kind: None,
             region_id: region,
+            connector: None,
         };
         assert!(
             !handler
@@ -2075,6 +2379,7 @@ mod tests {
             estate_store: None,
             estate_kind: None,
             region_id: region,
+            connector: None,
         };
         assert!(
             !handler
@@ -2089,5 +2394,244 @@ mod tests {
                 .await
         );
         assert_eq!(alerts(&feed), vec!["the meeting starts".to_owned()]);
+    }
+
+    /// The estate message's post (Q725), over the handler the route and the
+    /// raise share: the local half runs first and the connector queues the
+    /// post after it (`EstateModule.cs` 235–236), carrying the sender's id and
+    /// the two text fields as the packet gave them. Another region's event
+    /// finds no scene and posts nothing, the `FindScene` leg above.
+    #[tokio::test]
+    async fn the_estate_message_posts_after_the_local_delivery() {
+        let frame = frame_with_estate(120, Uuid::nil()).await;
+        let config = enabled_config();
+        let (connector, mut inbox) = connector_with(Arc::clone(&frame), config.id);
+        let handler = handler(
+            &config,
+            Some(&frame),
+            &ServerTeleportHub::new(),
+            Some(connector),
+        )
+        .expect("the module is on and the token is set");
+        let from = id(0xb1);
+        assert!(
+            handler
+                .on_estate_message(config.id, from, "Bob", "the meeting starts")
+                .await
+        );
+        assert_eq!(
+            inbox.try_recv().expect("the handler posted"),
+            SendJob::EstateMessage {
+                estate_id: 120,
+                from_id: from,
+                from_name: "Bob".to_owned(),
+                message: "the meeting starts".to_owned(),
+            },
+            "the post carries the live estate and the sender the packet gave"
+        );
+        assert!(inbox.try_recv().is_err(), "one message, one post");
+
+        assert!(
+            !handler
+                .on_estate_message(id(0x999), from, "Bob", "hi")
+                .await,
+            "another region's event finds no scene here"
+        );
+        assert!(inbox.try_recv().is_err(), "and posts nothing");
+    }
+
+    // ---------- Q726's viewer raises ----------
+
+    /// [`EstateHandler::raise_home_all`] and [`EstateHandler::raise_home_one`]'s
+    /// wiring: the enabled handler over a frame holding one live estate, a
+    /// connector whose queue the row holds, a recording sink on the frame's
+    /// teleport door, and the simulation state the kick leg takes. The
+    /// connector has no worker over it, so a queued job stays queued and the
+    /// inbox is the post's only readout — the shape
+    /// [`crate::estate_connector::connector_with`] documents.
+    struct Raiser {
+        handler: Arc<EstateHandler>,
+        simulation: SimulationState,
+        frame: Arc<TerrainFrame>,
+        recorded: Arc<Mutex<Vec<(Uuid, ServerTeleport)>>>,
+        inbox: mpsc::Receiver<SendJob>,
+    }
+
+    async fn raiser(estate_id: u32) -> Raiser {
+        let config = enabled_config();
+        let frame = frame_with_estate(estate_id, Uuid::nil()).await;
+        let (connector, inbox) = connector_with(Arc::clone(&frame), config.id);
+        let recorded = recording_sink(&frame).await;
+        let handler = handler(
+            &config,
+            Some(&frame),
+            &ServerTeleportHub::new(),
+            Some(connector),
+        )
+        .expect("the enabled config builds a handler");
+        // Nothing admits an agent in these rows, so the receiving end is not
+        // held: `SimulationState::new` only stores the sender, and the kick leg's
+        // own wire effect — the `KickUser` the circuit forwards — is the harness
+        // row's, which seats a real session.
+        let (agents, _accepted) = mpsc::channel(4);
+        let simulation = SimulationState::new(
+            &config,
+            ferroan_client::CapsRegistry::new("http://127.0.0.1:9").unwrap(),
+            agents,
+        );
+        Raiser {
+            handler,
+            simulation,
+            frame,
+            recorded,
+            inbox,
+        }
+    }
+
+    /// `teleporthomeallusers` (`EstateModule.cs` 281–312): every root presence of
+    /// this region goes home through the shared leg (298–301), then the estate's
+    /// other regions are asked with the live estate id (311). The pin's second
+    /// `TeleportClientHome` at 302 is the double-call bug recorded under
+    /// `docs/tranquillity-bugs/` and is not reproduced, so one home leg per
+    /// avatar is the expectation, in the viewer order the walk answers.
+    #[tokio::test]
+    async fn the_all_users_raise_walks_every_root_then_posts_the_estate() {
+        let mut raiser = raiser(120).await;
+        let prey = id(0x6641);
+        let other = id(0x6642);
+        seat(&raiser.frame, prey).await;
+        seat(&raiser.frame, other).await;
+
+        raiser.handler.raise_home_all().await;
+
+        assert_eq!(
+            raiser.recorded.lock().unwrap().as_slice(),
+            [(prey, ServerTeleport::Home), (other, ServerTeleport::Home)].as_slice(),
+            "the root walk in viewer order, one home leg each"
+        );
+        assert!(
+            matches!(
+                raiser.inbox.try_recv(),
+                Ok(SendJob::TeleportHomeAllUsers { estate_id: 120 })
+            ),
+            "the post carries the live estate id, as 311's call does"
+        );
+        assert!(raiser.inbox.try_recv().is_err(), "one raise, one post");
+    }
+
+    /// The all-users post runs whatever the local walk found (311, which sits
+    /// after the loop and outside it): a region holding no root presence still
+    /// asks the estate's other regions, so a raise that answered early on an
+    /// empty walk would leave them out.
+    #[tokio::test]
+    async fn the_all_users_raise_posts_the_estate_with_no_root_here() {
+        let mut raiser = raiser(120).await;
+
+        raiser.handler.raise_home_all().await;
+
+        assert!(
+            raiser.recorded.lock().unwrap().is_empty(),
+            "no root presence, so the loop at 298 sends nothing"
+        );
+        assert!(
+            matches!(
+                raiser.inbox.try_recv(),
+                Ok(SendJob::TeleportHomeAllUsers { estate_id: 120 })
+            ),
+            "the post at 311 runs unconditionally"
+        );
+    }
+
+    /// `teleporthomeuser` for a prey no local scene took (`EstateModule.cs`
+    /// 239–279): the home leg belongs to the local branch (258–274) and does not
+    /// run, and the estate's other regions are asked with the prey's id (278).
+    #[tokio::test]
+    async fn the_one_user_raise_asks_the_estate_for_a_prey_no_root_holds() {
+        let mut raiser = raiser(120).await;
+        let prey = id(0x6643);
+
+        raiser
+            .handler
+            .raise_home_one(&raiser.simulation, prey, false)
+            .await;
+
+        assert!(
+            raiser.recorded.lock().unwrap().is_empty(),
+            "the prey is not a root presence here, so no home leg runs"
+        );
+        match raiser.inbox.try_recv() {
+            Ok(SendJob::TeleportHomeOneUser {
+                estate_id,
+                prey: asked,
+            }) => {
+                assert_eq!(estate_id, 120, "the live estate id");
+                assert_eq!(asked, prey, "the prey the raise was given");
+            }
+            other => panic!("the one-user home post, got {other:?}"),
+        }
+        assert!(raiser.inbox.try_recv().is_err(), "one raise, one post");
+    }
+
+    /// The same raise for a prey this region holds (258): the home leg runs and
+    /// the method returns (274), so the estate is not asked. With the override's
+    /// `kick` set — `kickestate`, whose kick and close are 260–261 — the prey is
+    /// kicked instead and still takes no home leg; the `KickUser` that leg puts
+    /// on the wire is the harness's row, which seats a real session for it.
+    #[tokio::test]
+    async fn the_one_user_raise_takes_a_local_prey_home_or_kicks_it_out() {
+        let mut raiser = raiser(120).await;
+        let prey = id(0x6644);
+        seat(&raiser.frame, prey).await;
+
+        // `kickestate`: the kick branch, which sends no home leg.
+        raiser
+            .handler
+            .raise_home_one(&raiser.simulation, prey, true)
+            .await;
+        assert!(
+            raiser.recorded.lock().unwrap().is_empty(),
+            "the kick branch returns without the home leg at 265–266"
+        );
+        assert!(
+            raiser.inbox.try_recv().is_err(),
+            "the local branch returns at 274, so the estate is not asked"
+        );
+
+        // `teleporthomeuser`: the home leg, and the same return.
+        raiser
+            .handler
+            .raise_home_one(&raiser.simulation, prey, false)
+            .await;
+        assert_eq!(
+            raiser.recorded.lock().unwrap().as_slice(),
+            [(prey, ServerTeleport::Home)].as_slice(),
+            "the seated prey's Home through the door"
+        );
+        assert!(
+            raiser.inbox.try_recv().is_err(),
+            "and the estate is still not asked"
+        );
+    }
+
+    /// The `prey.IsZero()` guard (241), made ahead of the gate, the scene read
+    /// and the post alike: a nil prey is the pin's silent return, so nothing
+    /// goes home and the estate is not asked for a prey no one named.
+    #[tokio::test]
+    async fn a_nil_prey_raise_is_the_pins_silence() {
+        let mut raiser = raiser(120).await;
+
+        raiser
+            .handler
+            .raise_home_one(&raiser.simulation, Uuid::nil(), false)
+            .await;
+
+        assert!(
+            raiser.recorded.lock().unwrap().is_empty(),
+            "no home leg for an unnamed prey"
+        );
+        assert!(
+            raiser.inbox.try_recv().is_err(),
+            "the guard at 241 is ahead of the post at 278"
+        );
     }
 }

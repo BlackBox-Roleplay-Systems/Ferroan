@@ -123,6 +123,14 @@ whose controllers the pin's own constructor built over a counting mirror
 body, and writes `fixtures/jolt-file/vehicle-status`: the console text and
 the prim, controller and water state the handler read. The handler makes no
 backend call and touches no body, and the capture fails if either happens.
+It calls the pinned `SitStatus` through `HandleJoltConsole` over presences
+added to a scripted `SceneGraph.m_scenePresenceMap` (SceneGraph.cs 70) and
+real `JoltCharacter`s the pin's own constructor built, and writes
+`fixtures/jolt-file/sit-status`: the console text and the two tables the
+handler read, in the order the pin enumerated each. The handler makes no
+backend call, so the scene's recording backend carries no recording flag and
+any call throws. A name carrying a control character is refused rather than
+recorded, because the capturing console folds CR and CRLF to LF.
 A later row can add its own fixture in this producer. The producer compiles the Jolt
 project, so the Pin8 files that project contains are the files those rows name.
 
@@ -202,7 +210,31 @@ unscaled. Flight ignores always-run, for both signs of Z. The latch clears
 when vertical velocity is above 0.5 or the avatar is not supported.
 `KeepInRegion` records an allow-outside return, an invalid character and a
 256 by 128 region. The descriptor's user data is the value the query marker
-would copy; the body is not created. Heartbeat and native code are not
+would copy; the body is not created. The same command drives the
+`PIDHoverHeight` setter, whose rows alone carry the
+heights outside its limit, and `PIDHoverType`'s four
+`HoverHeightAt` arms at a height above the ground and one below it, both
+inside that limit, and records the stored and the held values, so a port
+answering ground, water and zero alike does not match. It also reflects the
+pin's own `JoltPhysicsBackend.AdvanceForceCarry` (4463-4469) and
+`CapLength` (4474-4478), both private static and pure, and reads
+`PhysicsBackendSettings.JoltMaxLinearSpeed` (`IPhysicsBackend.cs` 1113), the
+constant `ForceSpeedCap` (4472) falls back to. The record channels never
+reach a fade, `avatar-force-across` falling and `avatar-force-weight`
+hanging, and the harness holds no scenario that flies or stands under a
+force, so those laws are pinned off the methods themselves. Their two
+`source` lines are written beside those rows and not in the header, which
+two documents cite by row number. `native/avatar.rs` replays them bit for
+bit at the port's two fades and at the no-fade branch. It also reflects
+the backend's two `internal const` hover bounds, `MinHoverTau` (4383) and
+`MaxHoverSpeed` (4386), which no recording fires: the harness acts tau 0.5
+(`AvatarForceScenarios.cs` 38) against a floor of two physics frames, and
+the hover recordings' 418 state rows peak at 5.54 m/s against a cap of 50.
+Those rows are the constants themselves; the spring that acts them is an
+instance method and cannot be invoked that way. `ForceSpeedCap`'s
+configured-cap branch and `FinishForceCarry`'s settled-zero cut (4501) take
+a backend instance and the record, so no reflection reaches them and both
+stay unwitnessed. Heartbeat and native code are not
 involved. A ray that would see the query marker, and the body-cap miss, wait
 for the bind. The matched-native trace waits for the upgrade. The gravity
 scale inside `StepCharacter` is not invoked; that multiply is P3.13b.
@@ -226,7 +258,11 @@ Prim actors are uninitialized. `IsBodyAwake` is the only backend call those
 frames make. A merged substep scores 1 and keeps the first speed. An
 unmerged pair scores 2 and keeps the faster speed on the first point. Held
 terrain is sent again. A sleeping pair stays. Overflow sends a partial set
-and ends nobody. Current nonempty callbacks are recorded before ends.
+and ends nobody. Current nonempty callbacks are recorded before ends. A
+send's colliders are written in `m_objCollisionList`'s enumeration order,
+which is the order the frame's reports first named them and the order both
+of the pin's doors store, so `avatar-descending` reports 72 then 31 and
+records `[72, 31]`; sorting them by id hid that difference (Q842b2).
 The same object pair is held inside 0.13 s and sent at
 `0.13 - 1e-9`. A sound plays for `abs(speed) > 0.2` and `abs(speed) >= 0.2f`.
 Bits `3E4CCCCD` play and `3E4CCCCC` do not. A second touch does not play.
@@ -525,6 +561,8 @@ the sphere — the one-heartbeat window the avatar channel proposes (the plan,
 is a recorder-only file; the no-native config project removes it, as it does
 the other harness recorders. The evidence is
 [docs/found/Q199c.md](../../docs/found/Q199c.md).
+
+The same command writes `prim-contacts.txt` (`PrimContactsOracle.cs`), Q842a's recording and the only channel in the set that carries the solver path's four user-data words. `ContactsOracle.cs` writes `scene-contacts.txt` with eight fields per report and none of the four, and `AvatarContactsOracle.cs` writes `avatar-contacts.txt` with all eleven for the three character reports, so between them neither witnessed what `BuildContact` (`JoltPhysicsBackend.cs` 1688-1706, Pin9) fills on a body-vs-body report. Four cases run over the pinned backend directly, each over 40 heartbeats with the named body woken and lifted at 12 m/s on beat 24 so the impact is the solver's and not a resting one: prim against prim with the lower body static and watching events, the same pair with neither watching, a welded compound of two boxes struck by a solo box that falls on its upper child, and a solo box dropped onto the cooked 257-sample heightfield at 25 m. Unlike `scene-contacts.txt` this keeps the `End` phase and records all eleven `ContactReport` fields, so `ua`, `ub`, `ca` and `cb` show in the bits on a body report: a single-shape body names itself on all four, because `ResolveStruckPart` (1599-1603) falls back to the record's own `UserData` where `ResolveChildUserData` (2273-2284) answers 0; a compound names the child the manifold's `SubShapeID` decodes on the struck side and the striking body's own id on the other; and the terrain's record carries `UserData = 0u` and `WantsContactEvents = false` (4590-4591), so a prim against the land answers 0 on both of the terrain's words beside the prim's own local id on both of its own. The watched and the quiet pair carry the same geometry and the same words on every report and differ only in the `Persist` forwards between them — 111 against none — which is the `listening` gate at 1633-1639 measured rather than argued, and that gate's skip of the impulse estimator is why the quiet pair's reports carry no estimate at all while the watched pair's do. `PrimContactsOracle.cs` is a recorder-only file; the no-native config project removes it, as it does the other harness recorders. `PrimContactsText()` captures twice and compares ordinal before writing, as the other channels do. The evidence is [docs/found/Q842.md](../../docs/found/Q842.md).
 
 Build output goes under `.scratch/jolt-record-oracle/`. The project sets
 `UseSharedCompilation` to false. The live workflow runs `record-verify`.

@@ -1,0 +1,2373 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "scope_id": "00000000-0000-4000-8000-000000000d02",
+  "region_id": "00000698-0000-4000-8000-000000000001",
+  "region_name": "Acl Fixture",
+  "fire_and_forget": "RegressionTest",
+  "cases": [
+    {
+      "label": "clear empties a seeded list and stores it",
+      "method": "admin_acl_clear",
+      "body": "XmlRpcAccessListClear",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_clear\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Clear Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Clear Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01",
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "clear of an empty list still stores",
+      "method": "admin_acl_clear",
+      "body": "XmlRpcAccessListClear",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_clear\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000698-0000-4000-8000-000000000001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Clear Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Clear Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "clear of a region whose estate is not persistent empties and stores nothing",
+      "method": "admin_acl_clear",
+      "body": "XmlRpcAccessListClear",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_clear\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Clear Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Clear Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": false
+    },
+    {
+      "label": "clear with no region parameter",
+      "method": "admin_acl_clear",
+      "body": "XmlRpcAccessListClear",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_clear\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6e6f20726567696f6e5f6e616d65206f7220726567696f6e5f696420676976656e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eno region_name or region_id given\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "no region_name or region_id given"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Clear Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_acl_clear failed.  Exception no region_name or region_id given"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "clear with a region id the manager does not hold",
+      "method": "admin_acl_clear",
+      "body": "XmlRpcAccessListClear",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_clear\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000698-0000-4000-8000-0000000000ff\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e526567696f6e2049442030303030303639382d303030302d343030302d383030302d303030303030303030306666206e6f7420666f756e643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERegion ID 00000698-0000-4000-8000-0000000000ff not found\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Region ID 00000698-0000-4000-8000-0000000000ff not found"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Clear Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_acl_clear failed.  Exception Region ID 00000698-0000-4000-8000-0000000000ff not found"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "clear with a region name the manager does not hold",
+      "method": "admin_acl_clear",
+      "body": "XmlRpcAccessListClear",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_clear\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ENo Such Region\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e526567696f6e204e6f205375636820526567696f6e206e6f7420666f756e643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERegion No Such Region not found\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Region No Such Region not found"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Clear Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_acl_clear failed.  Exception Region No Such Region not found"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "add one name the account service holds",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha Avatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61646465643c2f6e616d653e3c76616c75653e3c69343e313c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eadded\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "added",
+          "type": "Int32",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Add Request complete"
+        }
+      ],
+      "adding": [
+        "[RADMIN]: adding \u0022Alpha Avatar\u0022 to ACL for \u0022Acl Fixture\u0022"
+      ],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E found principal 00000000-0000-4000-8000-000000000a01"
+      ],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "add two names and the service holds one",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha Avatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003E1\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EBeta Body\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61646465643c2f6e616d653e3c76616c75653e3c69343e313c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eadded\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "added",
+          "type": "Int32",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Add Request complete"
+        }
+      ],
+      "adding": [
+        "[RADMIN]: adding \u0022Alpha Avatar\u0022 to ACL for \u0022Acl Fixture\u0022"
+      ],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E found principal 00000000-0000-4000-8000-000000000a01",
+        "GetUserAccount name=Beta Body scope=00000000-0000-4000-8000-000000000d02 -\u003E missing"
+      ],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "add a user who is on the list already",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha Avatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61646465643c2f6e616d653e3c76616c75653e3c69343e303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eadded\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "added",
+          "type": "Int32",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Add Request complete"
+        }
+      ],
+      "adding": [
+        "[RADMIN]: adding \u0022Alpha Avatar\u0022 to ACL for \u0022Acl Fixture\u0022"
+      ],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E found principal 00000000-0000-4000-8000-000000000a01"
+      ],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "add with no users member",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61646465643c2f6e616d653e3c76616c75653e3c69343e303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eadded\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "added",
+          "type": "Int32",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Add Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "add an empty users struct",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61646465643c2f6e616d653e3c76616c75653e3c69343e303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eadded\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "added",
+          "type": "Int32",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Add Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "add a name that is one word",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ECherub\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e496e64657820776173206f7574736964652074686520626f756e6473206f66207468652061727261792e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EIndex was outside the bounds of the array.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Index was outside the bounds of the array."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_acl_add failed.  Exception Index was outside the bounds of the array."
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "add a name with two spaces between its halves",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EDee  Deep\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61646465643c2f6e616d653e3c76616c75653e3c69343e303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eadded\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "added",
+          "type": "Int32",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Add Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount name=Dee  scope=00000000-0000-4000-8000-000000000d02 -\u003E missing"
+      ],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "add a name whose halves are separated by a tab",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EEve\tEvette\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61646465643c2f6e616d653e3c76616c75653e3c69343e313c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eadded\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "added",
+          "type": "Int32",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Add Request complete"
+        }
+      ],
+      "adding": [
+        "[RADMIN]: adding \u0022Eve\tEvette\u0022 to ACL for \u0022Acl Fixture\u0022"
+      ],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount name=Eve Evette scope=00000000-0000-4000-8000-000000000d02 -\u003E found principal 00000000-0000-4000-8000-000000000a03"
+      ],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [
+            "00000000-0000-4000-8000-000000000a03"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "add a name with an empty first half",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E Frank\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61646465643c2f6e616d653e3c76616c75653e3c69343e303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eadded\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "added",
+          "type": "Int32",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Add Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount name= Frank scope=00000000-0000-4000-8000-000000000d02 -\u003E missing"
+      ],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "add where the account service does not answer",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EGamma Ghost\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61646465643c2f6e616d653e3c76616c75653e3c69343e303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eadded\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "added",
+          "type": "Int32",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Add Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "UserAccountServicesConnector with an empty server URI",
+      "service_calls": [],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "add where the estate service throws on the store, after the list changed",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha Avatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e74686520657374617465207365727669636520697320756e726561636861626c653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ethe estate service is unreachable\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "the estate service is unreachable"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_acl_add failed.  Exception the estate service is unreachable"
+        }
+      ],
+      "adding": [
+        "[RADMIN]: adding \u0022Alpha Avatar\u0022 to ACL for \u0022Acl Fixture\u0022"
+      ],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E found principal 00000000-0000-4000-8000-000000000a01"
+      ],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True -\u003E threw"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a02",
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "add on a scene that carries no account service",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha Avatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e4f626a656374207265666572656e6365206e6f742073657420746f20616e20696e7374616e6365206f6620616e206f626a6563742e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EObject reference not set to an instance of an object.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Object reference not set to an instance of an object."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_acl_add failed.  Exception Object reference not set to an instance of an object."
+        }
+      ],
+      "adding": [],
+      "account_service": "none",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "add with the region\u0027s estate not persistent",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha Avatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61646465643c2f6e616d653e3c76616c75653e3c69343e313c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eadded\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "added",
+          "type": "Int32",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Add Request complete"
+        }
+      ],
+      "adding": [
+        "[RADMIN]: adding \u0022Alpha Avatar\u0022 to ACL for \u0022Acl Fixture\u0022"
+      ],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E found principal 00000000-0000-4000-8000-000000000a01"
+      ],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": false
+    },
+    {
+      "label": "add with no region parameter",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6e6f20726567696f6e5f6e616d65206f7220726567696f6e5f696420676976656e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eno region_name or region_id given\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "no region_name or region_id given"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_acl_add failed.  Exception no region_name or region_id given"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "add with a region name the manager does not hold",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ENo Such Region\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e526567696f6e204e6f205375636820526567696f6e206e6f7420666f756e643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERegion No Such Region not found\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Region No Such Region not found"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_acl_add failed.  Exception Region No Such Region not found"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "remove one name that is on the list",
+      "method": "admin_acl_remove",
+      "body": "XmlRpcAccessListRemove",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_remove\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha Avatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e72656d6f7665643c2f6e616d653e3c76616c75653e3c69343e313c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eremoved\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "removed",
+          "type": "Int32",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Remove Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Remove Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E found principal 00000000-0000-4000-8000-000000000a01"
+      ],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01",
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "remove a name that is not on the list",
+      "method": "admin_acl_remove",
+      "body": "XmlRpcAccessListRemove",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_remove\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EBeta Body\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e72656d6f7665643c2f6e616d653e3c76616c75653e3c69343e303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eremoved\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "removed",
+          "type": "Int32",
+          "value": 0
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Remove Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Remove Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount name=Beta Body scope=00000000-0000-4000-8000-000000000d02 -\u003E found principal 00000000-0000-4000-8000-000000000a02"
+      ],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "remove the same name twice",
+      "method": "admin_acl_remove",
+      "body": "XmlRpcAccessListRemove",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_remove\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha Avatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003E1\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha Avatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e72656d6f7665643c2f6e616d653e3c76616c75653e3c69343e313c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eremoved\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "removed",
+          "type": "Int32",
+          "value": 1
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Remove Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Remove Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E found principal 00000000-0000-4000-8000-000000000a01",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E found principal 00000000-0000-4000-8000-000000000a01"
+      ],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01",
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "remove with no users member",
+      "method": "admin_acl_remove",
+      "body": "XmlRpcAccessListRemove",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_remove\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e72656d6f7665643c2f6e616d653e3c76616c75653e3c69343e303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eremoved\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "removed",
+          "type": "Int32",
+          "value": 0
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Remove Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Remove Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "remove where the account service does not answer",
+      "method": "admin_acl_remove",
+      "body": "XmlRpcAccessListRemove",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_remove\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EGamma Ghost\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e72656d6f7665643c2f6e616d653e3c76616c75653e3c69343e303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eremoved\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E0\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "removed",
+          "type": "Int32",
+          "value": 0
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Remove Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Remove Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "UserAccountServicesConnector with an empty server URI",
+      "service_calls": [],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01",
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01",
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "remove where the estate service throws on the store, after the list changed",
+      "method": "admin_acl_remove",
+      "body": "XmlRpcAccessListRemove",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_remove\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha Avatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e74686520657374617465207365727669636520697320756e726561636861626c653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ethe estate service is unreachable\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "the estate service is unreachable"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Remove Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_acl_remove failed.  Exception the estate service is unreachable"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d02 -\u003E found principal 00000000-0000-4000-8000-000000000a01"
+      ],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True -\u003E threw"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01",
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "remove with no region parameter",
+      "method": "admin_acl_remove",
+      "body": "XmlRpcAccessListRemove",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_remove\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6e6f20726567696f6e5f6e616d65206f7220726567696f6e5f696420676976656e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eno region_name or region_id given\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "no region_name or region_id given"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Remove Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_acl_remove failed.  Exception no region_name or region_id given"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "list a seeded list whose rows the service holds",
+      "method": "admin_acl_list",
+      "body": "XmlRpcAccessListList",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_list\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e75736572733c2f6e616d653e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e30303030303030302d303030302d343030302d383030302d3030303030303030306130313c2f6e616d653e3c76616c75653e3c737472696e673e416c706861204176617461723c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e30303030303030302d303030302d343030302d383030302d3030303030303030306130323c2f6e616d653e3c76616c75653e3c737472696e673e4265746120426f64793c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E00000000-0000-4000-8000-000000000a01\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha Avatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003E00000000-0000-4000-8000-000000000a02\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EBeta Body\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "users",
+          "type": "OrderedTable",
+          "value": [
+            {
+              "name": "00000000-0000-4000-8000-000000000a01",
+              "type": "String",
+              "value": "Alpha Avatar"
+            },
+            {
+              "name": "00000000-0000-4000-8000-000000000a02",
+              "type": "String",
+              "value": "Beta Body"
+            }
+          ]
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List List Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List List Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount id=00000000-0000-4000-8000-000000000a01 scope=00000000-0000-4000-8000-000000000d02 -\u003E found",
+        "GetUserAccount id=00000000-0000-4000-8000-000000000a02 scope=00000000-0000-4000-8000-000000000d02 -\u003E found"
+      ],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01",
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01",
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "list a seeded list whose ids the service holds no row for",
+      "method": "admin_acl_list",
+      "body": "XmlRpcAccessListList",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_list\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e75736572733c2f6e616d653e3c76616c75653e3c737472756374202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct /\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "users",
+          "type": "OrderedTable",
+          "value": []
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List List Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List List Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount id=00000000-0000-4000-8000-000000000a03 scope=00000000-0000-4000-8000-000000000d02 -\u003E missing"
+      ],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a03"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a03"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "list an empty list",
+      "method": "admin_acl_list",
+      "body": "XmlRpcAccessListList",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_list\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e75736572733c2f6e616d653e3c76616c75653e3c737472756374202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct /\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        },
+        {
+          "name": "users",
+          "type": "OrderedTable",
+          "value": []
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List List Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List List Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "list on a scene that carries no account service",
+      "method": "admin_acl_list",
+      "body": "XmlRpcAccessListList",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_list\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e4f626a656374207265666572656e6365206e6f742073657420746f20616e20696e7374616e6365206f6620616e206f626a6563742e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EObject reference not set to an instance of an object.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Object reference not set to an instance of an object."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List List Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_acl_list failed.  Exception Object reference not set to an instance of an object."
+        }
+      ],
+      "adding": [],
+      "account_service": "none",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "list with no region parameter",
+      "method": "admin_acl_list",
+      "body": "XmlRpcAccessListList",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_list\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6e6f20726567696f6e5f6e616d65206f7220726567696f6e5f696420676976656e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eno region_name or region_id given\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "no region_name or region_id given"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List List Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_acl_list failed.  Exception no region_name or region_id given"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "reload replaces every scene\u0027s estate from the service",
+      "method": "admin_estate_reload",
+      "body": "XmlRpcEstateReload",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_estate_reload\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Estate Reload Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Estate Reload Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [
+        "LoadEstateSettings region=00000698-0000-4000-8000-000000000001 create=False -\u003E id=431 name=Reloaded",
+        "LoadEstateSettings region=00000698-0000-4000-8000-000000000002 create=False -\u003E id=432 name=Second"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 431,
+          "estate_name": "Reloaded",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "swapped": true
+        },
+        {
+          "label": "Acl Fixture Two",
+          "estate_id": 432,
+          "estate_name": "Second",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a03"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a03"
+          ],
+          "swapped": true
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "reload of a region the service holds no row for installs a fresh estate",
+      "method": "admin_estate_reload",
+      "body": "XmlRpcEstateReload",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_estate_reload\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Estate Reload Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Estate Reload Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [
+        "LoadEstateSettings region=00000698-0000-4000-8000-000000000001 create=False -\u003E id=0 name=My Estate",
+        "LoadEstateSettings region=00000698-0000-4000-8000-000000000002 create=False -\u003E id=0 name=My Estate"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "access": [],
+          "swapped": true
+        },
+        {
+          "label": "Acl Fixture Two",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": true
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "reload with no estate service on the application",
+      "method": "admin_estate_reload",
+      "body": "XmlRpcEstateReload",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_estate_reload\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e4f626a656374207265666572656e6365206e6f742073657420746f20616e20696e7374616e6365206f6620616e206f626a6563742e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EObject reference not set to an instance of an object.\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Object reference not set to an instance of an object."
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Estate Reload Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_estate_reload failed.  Exception Object reference not set to an instance of an object."
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "reload never reads the request, so an unknown region still reloads",
+      "method": "admin_estate_reload",
+      "body": "XmlRpcEstateReload",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_estate_reload\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000698-0000-4000-8000-0000000000ff\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Estate Reload Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Estate Reload Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [
+        "LoadEstateSettings region=00000698-0000-4000-8000-000000000001 create=False -\u003E id=431 name=Reloaded"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 431,
+          "estate_name": "Reloaded",
+          "seeded": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "access": [
+            "00000000-0000-4000-8000-000000000a02"
+          ],
+          "swapped": true
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "refresh search on a scene that holds no module",
+      "method": "admin_refresh_search",
+      "body": "XmlRpcRefreshSearch",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_refresh_search\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Refresh Search Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Refresh Search Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "refresh search on a scene that holds a module",
+      "method": "admin_refresh_search",
+      "body": "XmlRpcRefreshSearch",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_refresh_search\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000698-0000-4000-8000-000000000001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Refresh Search Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Refresh Search Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 1,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "refresh search with no region parameter",
+      "method": "admin_refresh_search",
+      "body": "XmlRpcRefreshSearch",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_refresh_search\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6e6f20726567696f6e5f6e616d65206f7220726567696f6e5f696420676976656e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eno region_name or region_id given\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "no region_name or region_id given"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Refresh Search Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_refresh_search failed.  Exception no region_name or region_id given"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "refresh search with a region id the manager does not hold",
+      "method": "admin_refresh_search",
+      "body": "XmlRpcRefreshSearch",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_refresh_search\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000698-0000-4000-8000-0000000000ff\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e526567696f6e2049442030303030303639382d303030302d343030302d383030302d303030303030303030306666206e6f7420666f756e643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERegion ID 00000698-0000-4000-8000-0000000000ff not found\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Region ID 00000698-0000-4000-8000-0000000000ff not found"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Refresh Search Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_refresh_search failed.  Exception Region ID 00000698-0000-4000-8000-0000000000ff not found"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "refresh map on a scene that holds no module",
+      "method": "admin_refresh_map",
+      "body": "XmlRpcRefreshMap",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_refresh_map\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Refresh Map Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Refresh Map Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "refresh map on a scene that holds a module",
+      "method": "admin_refresh_map",
+      "body": "XmlRpcRefreshMap",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_refresh_map\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_id\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000698-0000-4000-8000-000000000001\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Refresh Map Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Refresh Map Request complete"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [
+        "UploadMapTile Acl Fixture 00000698-0000-4000-8000-000000000001"
+      ],
+      "persistent": true
+    },
+    {
+      "label": "refresh map with no region parameter",
+      "method": "admin_refresh_map",
+      "body": "XmlRpcRefreshMap",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_refresh_map\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61636365707465643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e6e6f20726567696f6e5f6e616d65206f7220726567696f6e5f696420676976656e3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eaccepted\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Eno region_name or region_id given\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "accepted",
+          "type": "Boolean",
+          "value": 0
+        },
+        {
+          "name": "error",
+          "type": "String",
+          "value": "no region_name or region_id given"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Refresh Map Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_refresh_map failed.  Exception no region_name or region_id given"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "refresh map with a region name the manager does not hold",
+      "method": "admin_refresh_map",
+      "body": "XmlRpcRefreshMap",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_refresh_map\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ENo Such Region\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6572726f723c2f6e616d653e3c76616c75653e3c737472696e673e526567696f6e204e6f205375636820526567696f6e206e6f7420666f756e643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eerror\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003ERegion No Such Region not found\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E0\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "error",
+          "type": "String",
+          "value": "Region No Such Region not found"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 0
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Refresh Map Request"
+        },
+        {
+          "level": "Error",
+          "text": "[RADMIN]: Method admin_refresh_map failed.  Exception Region No Such Region not found"
+        }
+      ],
+      "adding": [],
+      "account_service": "AclAccountService",
+      "service_calls": [],
+      "estate_service_calls": [],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    },
+    {
+      "label": "add a name whose halves are separated by a non-breaking space",
+      "method": "admin_acl_add",
+      "body": "XmlRpcAccessListAdd",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_acl_add\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eregion_name\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAcl Fixture\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Eusers\u003C/name\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003E0\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EHank\u0026#160;Handset\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstring\u003Eignored\u003C/string\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e61646465643c2f6e616d653e3c76616c75653e3c69343e313c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eadded\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E1\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "added",
+          "type": "Int32",
+          "value": 1
+        }
+      ],
+      "logs": [
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Received Access List Add Request"
+        },
+        {
+          "level": "Information",
+          "text": "[RADMIN]: Access List Add Request complete"
+        }
+      ],
+      "adding": [
+        "[RADMIN]: adding \u0022Hank\u00A0Handset\u0022 to ACL for \u0022Acl Fixture\u0022"
+      ],
+      "account_service": "AclAccountService",
+      "service_calls": [
+        "GetUserAccount name=Hank Handset scope=00000000-0000-4000-8000-000000000d02 -\u003E found principal 00000000-0000-4000-8000-000000000a01"
+      ],
+      "estate_service_calls": [
+        "StoreEstateSettings id=0 name=My Estate owner=00000000-0000-0000-0000-000000000000 public=True"
+      ],
+      "scenes": [
+        {
+          "label": "Acl Fixture",
+          "estate_id": 0,
+          "estate_name": "My Estate",
+          "seeded": [],
+          "access": [
+            "00000000-0000-4000-8000-000000000a01"
+          ],
+          "swapped": false
+        }
+      ],
+      "search_refreshes": 0,
+      "map_calls": [],
+      "persistent": true
+    }
+  ]
+}

@@ -72,7 +72,7 @@
 //! [`sound`] holds the arithmetic `SoundModule` decides with and [`frame`] decides
 //! who hears it.
 //! [`oar::load_oar_assets`] uploads `assets/` members from that walk.
-//! Estate edits, the terrain upload's application, physics and wind `LayerData` are later rows; the upload machine itself is [`xfer_upload`], which no production path calls yet.
+//! Estate edits, physics and wind `LayerData` are later rows; the terrain upload's application is [`frame`]'s, and it drives [`xfer_upload`], the machine Q736 built and replayed and Q738's the first production caller.
 //! `ferroan-region` keeps this load at startup. Stored prims have full update blocks ([`prim_update`]).
 //! Initial data queues them in link order. Q65c3 drains them onto the wire.
 //! An OAR load's creator, owner and group rewrite is [`oar_owners`].
@@ -94,6 +94,7 @@ pub mod bot;
 pub mod bot_persistence;
 pub mod buy;
 mod cast_ray;
+mod changed;
 pub mod chat;
 pub mod client_flags;
 pub mod coarse;
@@ -107,10 +108,13 @@ pub mod crossing;
 mod culling;
 pub mod descendents;
 pub mod dialog;
+mod dialog_seats;
+mod dialog_wire;
 mod dotnet_sort;
 pub mod dynamic_texture;
 pub mod entity_queue;
 mod environment;
+pub mod environment_caps;
 pub mod environment_door;
 mod environment_module;
 mod error;
@@ -119,12 +123,13 @@ pub mod estate_console;
 pub mod estate_flag_write;
 pub mod estate_floater;
 mod estate_store;
+pub mod estate_write;
 pub mod features;
 pub mod fixed6;
 mod frame;
 pub mod frame_health;
 mod gltf;
-pub mod grid_info;
+pub mod god_mode;
 pub mod health;
 mod height;
 pub mod http_request;
@@ -132,18 +137,22 @@ pub mod iar;
 mod initial;
 pub mod instant_message;
 pub mod inventory_edits;
+pub mod inventory_ops;
 mod inventory_order;
 pub mod inventory_rez;
 pub mod inventory_transfer;
 pub mod item_delete;
 mod keyframe;
+pub mod land_console;
 pub mod land_id;
+pub mod landmark_asset;
 pub mod light_share;
 mod link;
 pub mod linkset_store;
 mod llraw;
 mod look_at;
 pub mod map_refresh;
+pub mod map_tile_snapshot;
 pub mod media_write;
 mod merge;
 pub mod money;
@@ -155,9 +164,14 @@ pub mod oar;
 pub mod oar_owners;
 mod obb;
 mod object_change;
+// Q757's own module: the `ObjectOwner` packet's gate, its two plans and the
+// wire-CRC step counts, beside `object_permissions`' action gate and
+// `parcels::ownership`' deed gate as the same rule asks.
+mod object_owner;
 pub mod object_permissions;
 pub mod object_properties;
 mod objects;
+pub mod owner_names;
 pub mod parcel_media;
 pub mod parcels;
 mod particles;
@@ -168,6 +182,8 @@ mod persist_pgsql;
 mod prim_appearance;
 mod prim_flags;
 mod prim_params;
+mod prim_params_faces;
+mod prim_shape;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
@@ -178,10 +194,14 @@ pub mod remote_load;
 mod rez;
 mod row_cell;
 mod script_clock;
+pub mod script_compile_target;
 pub mod script_rez;
+pub mod script_store;
 pub mod server_teleport;
 pub mod set_appearance;
+pub mod set_home;
 mod settings;
+pub mod shape_floats;
 mod sim_stats;
 pub mod simulator_data;
 pub mod sit;
@@ -190,6 +210,7 @@ pub mod sound;
 mod store;
 mod stored_scene;
 mod targets;
+pub mod telehub;
 mod terrain_brush;
 pub mod terrain_formats;
 pub mod terrain_handshake;
@@ -198,6 +219,7 @@ pub mod terrain_terragen;
 mod vehicle;
 mod viewer_cache;
 mod viewer_environment;
+pub mod viewer_time;
 pub use stored_scene::{
     MEDIA_MIN_FACE_BYTES, MEDIA_REPLY_CAP, MediaFacts, PhysicsScaleLimits, PrimScaleLimits,
 };
@@ -252,16 +274,25 @@ pub use environment_module::{
 pub use error::{ObjectError, TerrainError};
 pub use estate::{
     ESTATE_ACCESS_LIMIT, ESTATE_BAN_LIMIT, ESTATE_CODE_ALLOW, ESTATE_CODE_BANS, ESTATE_CODE_GROUPS,
-    ESTATE_CODE_MANAGERS, ESTATE_GROUP_LIMIT, EstateAccess, EstateAccessListDelta, EstateBansDelta,
-    EstateDeltaSend, EstateError, EstateGroupsDelta, EstateManagersReply, MAX_ESTATE_MANAGERS,
-    estate_list_packets, estate_region_flags, open_create_pool, open_estate, open_estate_on,
-    open_stored_estate_on,
+    ESTATE_CODE_MANAGERS, ESTATE_EXPERIENCE_LIMIT, ESTATE_GROUP_LIMIT,
+    EXPERIENCE_ALLOWED_FULL_ALERT, EXPERIENCE_BLOCKED_FULL_ALERT, EstateAccess, EstateAccessEdit,
+    EstateAccessListDelta, EstateBansDelta, EstateDeltaSend, EstateDeltaVerdict, EstateError,
+    EstateExperienceCircuit, EstateExperienceDeltaSend, EstateExperienceDoor,
+    EstateExperienceListDelta, EstateExperienceVerdict, EstateFanOut, EstateGroupsDelta,
+    EstateManagersReply, MAX_ESTATE_MANAGERS, estate_experience_packets, estate_list_packets,
+    estate_region_flags, open_create_pool, open_estate, open_estate_on, open_stored_estate_on,
 };
 pub use estate_console::{ALL_CORNERS, ConsoleMoved, ConsoleRegion, ConsoleWrite};
 pub use estate_store::{
-    EstateBan, StoredEstate, create_new_estate, default_stored, estates_by_name, link_region,
-    load_estate, load_estate_by_id, write_estate,
+    EstateBan, StoredEstate, create_new_estate, default_stored, estates_by_name, estates_by_owner,
+    link_region, load_estate, load_estate_by_id, write_estate,
 };
+// The grid identity, re-exported where it now lives: `GridInfo` and its
+// `OSHHTPHost` parse moved down into `ferroan-config` with Q37a2a, because the
+// grid service's hypergrid linker has to reach it and `ferroan-services` sits
+// below `ferroan-scene`. Every caller here and the frame's recorded replay keep
+// the path they already read (`crate::grid_info::GridInfo`).
+pub use ferroan_config::grid_info;
 pub use ferroan_physics::CameraReply;
 pub use region_info::{
     EstateInfo, RegionDebugState, RegionInfoModel, RegionInfoSettings, RegionInfoWrite,
@@ -294,12 +325,15 @@ pub use ferroan_scripting::{
 };
 pub use frame::{
     BanLines, CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate,
-    DeleteRights, HopReturn, Leaving, LocalTeleport, MovedAway, OAR_OBJECTS_CLEARED_PER_TICK,
+    CrossAttachment, DeleteRights, GrabSurface, HeightmapInstall, HeightmapInstallRefusal,
+    HopReturn, Leaving, LocalTeleport, MovedAway, OAR_OBJECTS_CLEARED_PER_TICK,
     OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox, OarObjectState, OarObjectsRefusal,
-    ParcelSender, Pending, Presence, PresenceRow, Seat, StatsSnapshot, TELEPORT_IS_FLYING,
-    TeleportStored, TerrainFrame, TerrainSaveJob, ViewerLink, landed_z, object_chat_packet,
+    ParcelSender, Pending, Presence, PresenceRow, SceneXmlFormat, SceneXmlLoadRefusal, Seat,
+    StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainDecodeJob, TerrainFrame,
+    TerrainSaveJob, ViewerAlert, ViewerLink, landed_z, object_chat_packet,
 };
 pub use frame_health::{FrameHealth, HealthReadout, HealthStamps};
+pub use god_mode::GodController;
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
 pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};
@@ -348,6 +382,7 @@ pub use region_start::{INV_TYPE_LSL, RegionScriptItem, RegionScriptOutcome};
 pub use rez::RezRequest;
 pub use script_clock::region_clock;
 pub use server_teleport::{ServerTeleport, ServerTeleportRefusal, ServerTeleportSender};
+pub use set_home::{SetHomeInbox, SetHomeJob, SetHomeLand};
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
     store_region_settings_on,
@@ -360,6 +395,7 @@ pub use store::{
 pub use take::{
     ASSET_TYPE_OBJECT, DerezAction, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT,
     FOLDER_TYPE_TRASH, FolderSpec, INV_TYPE_OBJECT, TakeBundle, TakeInbox, TakeJob, plan_bundles,
+    plan_bundles_named,
 };
 pub use terrain_brush::BrushInput;
 pub use viewer_environment::ViewerEnvironment;

@@ -127,3 +127,21 @@ key llUpdateKeyValue( string key, string value, string check )
 string llCreateKeyValueSL( string key, string value )
 string llReadKeyValueSL( string key )
 string llUpdateKeyValueSL( string key, string value, string check )
+//
+// Q478 (P4.G9.4): the two-argument integer form of `llGetAttachedListFiltered`,
+// which the pin's Phlox compiler declares and the pinned engine's
+// `builtins.txt` does not — the engine carries only the list form (its
+// `builtins.txt` 100, `list llGetAttachedListFiltered( key avatar, list
+// options )`). The pin's table declares both (Source/InWorldz.Phlox/Types/
+// Defaults.cs 3896-3902 TableIndex 552, the integer form, and 6909-6915
+// TableIndex 972, the list form under the `__2` key), the interface carries
+// both (Source/InWorldz.Phlox/Glue/ISystemAPI.cs 805 and 954) and the two
+// shims read the second argument differently (SyscallShim.cs 6432-6438
+// `ConvToInt`, 7464-7470 `ConvToLSLList`). The two forms' signatures differ,
+// so D167's overload rule keeps them apart, and the one lane closure the
+// executor registers for the name tells them apart at run time by the second
+// argument's own LSL type (crates/ferroan-scripting/src/bindings/
+// get_attached_list_filtered.cpp), as the pin's two shims call the two
+// bodies. Without this line a script calling the integer form does not
+// compile here while the pin compiles it.
+list llGetAttachedListFiltered( key avatar, integer attachmentPoint )

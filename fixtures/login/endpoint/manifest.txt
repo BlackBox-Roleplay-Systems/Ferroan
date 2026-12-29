@@ -1,0 +1,43 @@
+revision 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+mode endpoint
+service OpenSim.Framework.Util
+
+Util.getEndPoint(string, int) (Util.cs 1835-1883) is the login reply's
+sim_ip and sim_port source: IGridRegion.ExternalEndPoint
+(IGridService.cs 473-476) hands the row's host to it and
+LLLoginResponse.FillOutRegionData (397-413) writes the answer, a null
+leaving both region address fields at their defaults while the reply
+still succeeds. The flow mode beside this one reaches the function, but
+only over a registered literal address, recorded as external_endpoint
+beside the region rows that resolve one; no recorded row registers a host
+name, so the resolver arm and the any-address nulls are recorded nowhere
+else, and the wire mode's rows are replies.
+
+One row is not reproducible on every host, and one is not
+recorded at all.
+
+scope-named records fe80::1%nosuchif0 rather than the D206 representative
+fe80::1%eth0, because .NET's IPAddress.Parse resolves a named scope
+against the machine's interfaces: a host without eth0 drops the scope and
+a host with it records the interface index, which reddened a byte-compared
+fixture in Q689. The interface name no host has answers the same face
+everywhere - the scope dropped, fe80::1 - and the representative itself is
+asserted by the Rust tests, where Rust's refusal of the text does not
+depend on the host.
+
+name-resolved is asked of the pin and logged, and written into
+endpoint.json on no host. Its answer is this machine's resolver output for
+localhost: the list Dns.GetHostEntry (1857) returns, and the endpoint the
+pin's loop at 1870-1876 picks from it - 127.0.0.1 wherever that list carries
+an IPv4, [::1] where it carries none. A byte-compared fixture answers the
+same everywhere and this row does not: a host whose localhost answers one
+family alone records a different endpoint, one that answers both in the other
+order records a different list, and either reddens verify on every host but
+the one that recorded it. The run log names this host's list and the pin's
+answer for it, and the IPv4 preference is asserted by the Rust tests over a
+list they fix themselves, so the rule is witnessed where every host can.
+
+The pin's dnscache is a static shared by every row and no row repeats a
+host, so no row reads another's entry. The runtime version is host-local
+metadata and is named in the run log, not written here, as in the login
+mode beside it.

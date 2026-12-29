@@ -143,6 +143,7 @@ impl Scene {
                     west,
                     south: PROBE_BRUSH_NORTH,
                     east: west,
+                    parcel_local_id: -1,
                 },
             );
         }
@@ -228,6 +229,11 @@ impl Scene {
                 west,
                 south: north,
                 east: west,
+                // The handler's last argument, `-1` (554): a script brush is
+                // always the point's own parcel, and the flood arm (1433-1533)
+                // is unreachable from here because both corners are the host's
+                // own X and Y.
+                parcel_local_id: -1,
             },
         );
         gone

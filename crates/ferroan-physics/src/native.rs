@@ -67,6 +67,14 @@
 //   (28-166: BeginFrame, the velocity snapshot every write updates, the mass,
 //    inertia, gravity, force, torque, keep-awake and deactivate guards, the
 //    terrain, water, wind and bounds reads, and CastRayNearest 146-163)
+// Q465b adds to the JoltPrim.cs list above, read at Pin10
+// OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// where the list's own ranges are Pin9's and the two revisions put that file's
+// lines apart: the `_acceleration` field 58, ApplyStepState 678-735 with its
+// `_acceleration` write 727, StepAcceleration and its ubODE rule comment
+// 1222-1234, the zero the IsPhysical setter writes 1387 and the Acceleration
+// getter with its discarded setter 1989-1991. Every one of those is cited in
+// the body with its own "Pin10", and none of the numbers above it moved.
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // This port remains available under MPL-2.0 and forms part of Ferroan's
 // MIT-licensed work.
@@ -201,6 +209,8 @@ use crate::body_flags::pose_edit;
 use crate::jolt_config::BasicForces;
 use crate::materials::PrimSet;
 use crate::ray_budget::{RayCastBudget, RayCastStatus, RayClock};
+// Q466a (P4.G8.3a): the commands the region scene's target drives take.
+use crate::target_body::TargetCommand;
 // Q161 (P3.20b): the vehicle controller and the region's vehicle settings,
 // which the scene's vehicles are driven with.
 use crate::vehicle_body::VehicleBody as _;
@@ -678,6 +688,13 @@ pub(crate) struct SceneSettings {
     /// settings (`JoltPhysicsBackend.cs` 2102–2103) — a field Jolt 5.6 does
     /// not enforce while stepping, so the cut is the only enforcement.
     pub(crate) body_max_angular_speed: f32,
+    /// `[Jolt] BodyMaxLinearSpeed` (`JoltConfig.cs` 97): the speed cap a
+    /// constant force (an attachment's `llSetForce` on its wearer) is limited
+    /// to, as a prim under `llSetForce` meets the engine's body cap
+    /// (`JoltPhysicsBackend.cs` 4472, `ForceSpeedCap`). The shipped value is
+    /// [`MAX_LINEAR_SPEED`], the same 500 m/s `JoltMaxLinearSpeed` carries and
+    /// the config defaults to; a non-positive or NaN cap falls back to it.
+    pub(crate) body_max_linear_speed: f32,
     /// `[Jolt] KeyframedMotionCarriesRiders` (`JoltConfig.cs` 141, default
     /// true): the hint arm of `KinematicWanted`
     /// (`JoltPrim.Kinematic.cs` 137–139) — a prim keyframed motion moves has a
@@ -702,6 +719,7 @@ impl SceneSettings {
         avatar_object_push_per_momentum: 100.0,
         avatar_object_push_max_force: 2000.0,
         body_max_angular_speed: max_angular_speed(),
+        body_max_linear_speed: MAX_LINEAR_SPEED,
         keyframed_motion_carries_riders: true,
     };
 
@@ -728,6 +746,7 @@ impl SceneSettings {
             avatar_object_push_per_momentum: 100.0,
             avatar_object_push_max_force: 2000.0,
             body_max_angular_speed: max_angular_speed(),
+            body_max_linear_speed: MAX_LINEAR_SPEED,
             keyframed_motion_carries_riders: true,
         })
     }
@@ -783,6 +802,15 @@ impl SceneSettings {
     pub(crate) fn with_body_max_angular_speed(self, body_max_angular_speed: f32) -> Self {
         Self {
             body_max_angular_speed,
+            ..self
+        }
+    }
+
+    /// The same settings with `[Jolt] BodyMaxLinearSpeed` as given
+    /// (`JoltConfig.cs` 97), the speed cap a constant force is limited to.
+    pub(crate) fn with_body_max_linear_speed(self, body_max_linear_speed: f32) -> Self {
+        Self {
+            body_max_linear_speed,
             ..self
         }
     }
@@ -895,6 +923,17 @@ struct HeldPrim {
     /// spin setter writes it whatever the part's kind; the toggle to
     /// non-physical writes it from the body it removes.
     motion: RetainedMotion,
+    /// Q465b: the actor's `_acceleration`, and the `_velocity` the last drain
+    /// compared against to work it out. [`Self::drain_accelerations`] is the
+    /// per-step half of `ApplyStepState` (`JoltPrim.cs` 727, Pin10) that this
+    /// scene does not otherwise keep: `prim_state` reads a body's pose and
+    /// motion live, so nothing here writes them between two reads, and an
+    /// acceleration is a difference between two steps and has to be stored to
+    /// be answered. A static or kinematic part is never drained and answers the
+    /// zero this starts at, as `ApplyStepState`'s own guards leave
+    /// `_acceleration` there (682-683 and 706-707, Pin10) and the `IsPhysical`
+    /// setter zeroes it on the way out (1387, Pin10).
+    drain: DrainedMotion,
     /// The group root this part links to (`ScenePrim::link_root`).
     link_root: u32,
     /// The descriptor the part was placed with. `RecreateBody` re-cooks from
@@ -990,6 +1029,122 @@ impl Default for RetainedMotion {
             velocity: [0.0; 3],
             angular: [0.0; 3],
         }
+    }
+}
+
+/// Q465b: the actor's `_acceleration` (`JoltPrim.cs` 58, Pin10, "last drained
+/// change of velocity per second") and the `_velocity` the last drain compared
+/// against. [`RetainedMotion`] is the same two fields the pin keeps, but this
+/// scene reads a body's pose and motion live in [`RegionScene::prim_state`]
+/// rather than from a cache the drain fills, so nothing else writes a
+/// previous velocity and the difference an acceleration is has to be stored
+/// here to be answered at all.
+#[derive(Clone, Copy, Debug)]
+struct DrainedMotion {
+    /// `_velocity` as the last drain left it: the `oldVel` of the next one.
+    prev_linear: [f32; 3],
+    /// `_acceleration`: `Acceleration`'s getter answers this while the part is
+    /// physical and `Vector3.Zero` when it is not (`JoltPrim.cs` 1989-1991,
+    /// Pin10).
+    acceleration: [f32; 3],
+    /// Whether the body was active at the last drain. The pin reads the same
+    /// fact off `BodyStateFlags.JustDeactivated` (727, Pin10), which only a
+    /// body the step buffer holds can carry; this scene walks every dynamic
+    /// part, so it keeps the flag itself to tell a body that slept **this**
+    /// step — which the pin zeroes — from one that was already asleep and out
+    /// of the buffer, whose `_acceleration` the pin leaves alone.
+    active: bool,
+}
+
+impl Default for DrainedMotion {
+    fn default() -> Self {
+        Self {
+            prev_linear: [0.0; 3],
+            acceleration: [0.0; 3],
+            active: false,
+        }
+    }
+}
+
+/// `Vector3.ApproxZero` (`OpenMetaverse`), per axis and inclusive: the reading
+/// this repository already carries at `xtask/src/grid.rs` 3849, which cites
+/// `ScenePresence.POSITION_SMALLTOLERANCE` and notes "`Vector3.ApproxZero`
+/// uses `<=`". OpenMetaverse is not vendored in the reference checkout, so the
+/// definition is taken from that recorded reading rather than re-derived here,
+/// and no case in this row reaches its boundary: the pin's own
+/// `PrimAccelerationTests` asserts ranges on a falling body and an exact zero
+/// on a resting one, and neither is within `0.005` or `0.01` of a threshold.
+fn approx_zero(vector: [f32; 3], epsilon: f32) -> bool {
+    vector.iter().all(|component| component.abs() <= epsilon)
+}
+
+/// `StepAcceleration` (`JoltPrim.cs` 1222-1234, Pin10: the ubODE rule comment
+/// 1222-1225 over the method 1226-1234), the arithmetic `ApplyStepState` runs
+/// at 727 to fill `_acceleration`: the change of velocity over the last step,
+/// "as ubODE works it out" in the file's own words at 1989.
+///
+/// The three guards are the pin's and in its order. A new velocity within
+/// `0.005` of zero is snapped to the zero first, so a body that has come to
+/// rest divides by a step that changed nothing; a body that went to sleep this
+/// step, or a step of no positive length — `!(stepSeconds > 0f)` also takes a
+/// NaN, as C#'s `>` does — answers the zero without dividing; and a result
+/// within `0.01` of zero is snapped to it, which is what makes a resting body
+/// answer exactly `Vector3.Zero` rather than a float residue of the contact
+/// solver. The multiply is OpenMetaverse's: `(newVel - oldVel) * (1f /
+/// stepSeconds)`, which [`crate::vehicle_math::div_scalar`] already spells.
+///
+/// The `stepSeconds` handed in is the time the drained velocity change spans,
+/// which in this crate is the step and not the solver slice inside it:
+/// [`RegionScene::drain_accelerations`] carries the pin's two paths and why.
+///
+/// Neither arm of that guard has a test, and the two reasons differ. `no_span`
+/// is unreachable by construction: this function's only caller is
+/// [`RegionScene::drain_accelerations`], and its one call site sits behind
+/// `thread.rs` 3745's `dt.is_finite() && dt > 0.0` gate on `advance`, so the
+/// `step_seconds` handed down is finite and positive at every call and this
+/// half is a contract rather than a case. `went_to_sleep` is reachable in
+/// production — the engine's deactivation listener `on_body_deactivated`
+/// queues a delta when Jolt puts a body to sleep inside a step, and the
+/// vehicle rest rule calls `deactivate` once `held_time` passes
+/// `HELD_BEFORE_SLEEP` — but no door from the scene crate drives either on
+/// demand: `deactivate_body` is `pub(crate)`, `set_kept_still` zeroes the
+/// velocity before it deactivates and so lands inside the `0.005` snap above,
+/// and the rest rule deactivates a vehicle `holds_at_rest`
+/// (`vehicle_step.rs` 1687) admits, which is one moving slower than
+/// `rest_speed` and not one stopped — a candidate witness and not a measured
+/// one. Dropping the arm reddens nothing: all four of
+/// `frame/tests/acceleration_worker.rs` stay green, because a body that has
+/// landed is already inside both snaps. The body that would redden it is one
+/// put to sleep while still moving, and no public door in this crate produces
+/// one.
+fn step_acceleration(
+    old_vel: [f32; 3],
+    new_vel: [f32; 3],
+    step_seconds: f32,
+    went_to_sleep: bool,
+) -> [f32; 3] {
+    let new_vel = if approx_zero(new_vel, 0.005) {
+        [0.0; 3]
+    } else {
+        new_vel
+    };
+    // The pin reads this guard `!(stepSeconds > 0f)`, and it is not the same as
+    // `stepSeconds <= 0.0`: a NaN step time takes the zeroing branch under the
+    // first and falls through to a NaN acceleration under the second. Spelled
+    // the way `jolt_config.rs`'s `below` spells the same reading, which clippy's
+    // `neg_cmp_op_on_partial_ord` asks for. The production call site cannot
+    // deliver a NaN — `thread.rs` gates `advance` on a finite positive `dt` — so
+    // this is the contract and not a case anything reaches.
+    let no_span = step_seconds.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater);
+    if went_to_sleep || no_span {
+        return [0.0; 3];
+    }
+    let answer =
+        crate::vehicle_math::div_scalar(crate::vehicle_math::sub(new_vel, old_vel), step_seconds);
+    if approx_zero(answer, 0.01) {
+        [0.0; 3]
+    } else {
+        answer
     }
 }
 
@@ -1483,6 +1638,25 @@ pub struct ScenePrim {
     /// scene masks the byte with 0x0E when it stores it
     /// (`JoltPrim.cs` 2153).
     pub rotation_axis_locks: u8,
+    /// `BodyDesc.WantsContactEvents` (`JoltPrim.cs` 576, Pin9), which the pin
+    /// fills from `_subscribedMs > 0` and re-applies after a body recreate
+    /// (880): the flag the Persist gate reads, so a pair that keeps touching is
+    /// reported while either body wants events and is not otherwise.
+    ///
+    /// `SceneObjectPart.UpdatePhysicsSubscribedEvents` (`SceneObjectPart.cs`
+    /// 5415–5449, Pin9) subscribes a part when `hassound || CombinedEvents != 0`
+    /// and unsubscribes it otherwise, `hassound` being
+    /// `!VolumeDetectActive && CollisionSoundType >= 0 && (m_flags &
+    /// PrimFlags.Physics) != 0`. Ferroan carries the `hassound` half and none of
+    /// the `CombinedEvents` half: it has no per-group aggregated event mask this
+    /// turn, so the scene cannot ask whether a script holds a collision handler,
+    /// and the flag a placed part carries is the sound's alone. Q842b (P4.20d2)
+    /// owns the mask, because that is the row whose delivery a script reads.
+    ///
+    /// The flag is the part's own, and a welded linkset's child carries its own:
+    /// the pin subscribes per part (`SceneObjectPart` of the child) and the
+    /// dispatch tells the struck part.
+    pub wants_contact_events: bool,
 }
 
 impl ScenePrim {
@@ -1520,7 +1694,11 @@ pub struct PrimDynamics {
     pub density: f32,
     /// `SceneObjectPart.GravityModifier`.
     pub gravity_modifier: f32,
-    /// `SceneObjectPart.Buoyancy`, after the actor's setter. The body feels
+    /// `SceneObjectPart.Buoyancy`, the part's own stored value, which the
+    /// frame leaves raw as `m_buoyancy` is (`SceneObjectPart.cs` 1730–1758,
+    /// the getter's delegate at 1734–1737, the setter's actor hand-off at
+    /// 1753–1754, its one write to the field declared at 403 and made at
+    /// 1756). The actor's setter folds what arrives. The body feels
     /// `(1 - buoyancy)` of the region's gravity.
     pub buoyancy: f32,
 }
@@ -1633,8 +1811,9 @@ pub(crate) struct PrimCook {
 
 /// One part of the region scene as its `JoltPrim` reads it (`JoltPrim.cs`
 /// 1046–1075, 1228–1237, 1453–1502 and 1569–1605): the pose, velocity and
-/// spin the engine's cache holds, the part's own mass and the mass its body's
-/// record holds, and the centre of mass a script reads.
+/// spin the engine's cache holds, the drained acceleration Q465b stores, the
+/// part's own mass and the mass its body's record holds, and the centre of
+/// mass a script reads.
 ///
 /// A welded child has no body of its own. Its pose is the one its root carries
 /// it to (`SyncFromLink`, 1521–1537), its centre of mass is that pose turned
@@ -1656,6 +1835,20 @@ pub struct ScenePrimState {
     /// which no drain updates; see the type's note.
     pub velocity: [f32; 3],
     pub angular: [f32; 3],
+    /// Q465b: `_acceleration` (`JoltPrim.cs` 58, Pin10), the change of velocity
+    /// over the last step as `StepAcceleration` (1222-1234, Pin10) works it
+    /// out, and what `llGetAccel` answers through
+    /// `SceneObjectPart.Acceleration` (`SceneObjectPart.cs` 1123-1149, Pin10)
+    /// and the actor's getter at 1989-1991 (Pin10). Unlike the six fields above
+    /// this is not a body read: Jolt keeps no acceleration on a body, so the
+    /// value is the one [`RegionScene::drain_accelerations`] stored at the last
+    /// step and the actor keeps between steps. A part that is not physical
+    /// answers the zero the `IsPhysical` setter writes on the way out (1387,
+    /// Pin10) and the zero a body that never drained is born with; a welded
+    /// child has no actor of its own and answers the same zero, which is also
+    /// what `llGetAccel`'s own `group.RootPart != m_host` gate answers for it
+    /// (`LSLSystemAPI.cs` 2128-2133, Pin10).
+    pub acceleration: [f32; 3],
     /// `Mass`: the mass the body's record holds for a lone dynamic part, the
     /// part's own (`OwnMass`, 1250–1285) for every other part.
     pub mass: f32,
@@ -1957,9 +2150,11 @@ impl ContactLaw {
     /// body: every create path carries it and every destroy that retires a
     /// body id clears it, as `RemoveBody` removes the record (2241). C#
     /// fills the value from the prim's collision-subscription count
-    /// (`JoltPrim.cs` 576, 880 and 2289–2294); that mechanism is a later
-    /// row, so the production create paths carry `false`, as an
-    /// unsubscribed prim's record carries false in C#.
+    /// (`JoltPrim.cs` 576, 880 and 2289–2294). Q842a (P4.20d1) carries the
+    /// part's own [`ScenePrim::wants_contact_events`] through
+    /// [`RegionScene::carry_wants`], so a physical part's record watches from
+    /// the create and a continuing pair is forwarded; the terrain and the
+    /// test-held boxes carry `false`, as their records do in C#.
     fn set_wants(&self, body: u32, wants: bool) {
         self.wants
             .write()
@@ -2101,6 +2296,24 @@ impl ContactLaw {
     /// is not one, as the C# null-conditional read answers false.
     fn is_marker(&self, id: u32) -> bool {
         self.stamps_read().get(&id).is_some_and(|rec| rec.marker)
+    }
+
+    /// `JoltPrim.BodyAwake`'s engine read for a batch of bodies, in one read of
+    /// the record (`JoltPrim.cs` 2274–2277, Pin9): `root._body.IsValid &&
+    /// _backend.IsBodyAwake(root._body)`. The pin asks the engine live; this
+    /// reads the record's flag, which is the same set at every point between
+    /// steps: the activation listener fires synchronously from
+    /// `ActivateBodies` and `DeactivateBodies`, [`Self::drain_activations`]
+    /// consumes what it queued at the end of each update, and nothing changes
+    /// an activation between that drain and the next frame's dispatch. An
+    /// absent body answers false, as `_body.IsValid` does for a body the scene
+    /// does not hold.
+    fn awake_all(&self, bodies: &[u32]) -> Vec<bool> {
+        let guard = self.stamps_read();
+        bodies
+            .iter()
+            .map(|id| guard.get(id).is_some_and(|rec| rec.awake))
+            .collect()
     }
 
     /// `BodyHadContact` (2975–2984, Pin9): the contact the step that ran
@@ -2476,17 +2689,15 @@ pub enum SceneContactPhase {
 /// (P3.14c2) fills them on the three character reports, whose side A is the
 /// avatar and carries no body.
 ///
-/// **They read zero on a body-vs-body report.** The pin's `BuildContact`
-/// (1688–1705) fills all four on every report, from `_joltToRecord` and
-/// `ResolveStruckPart` (1599–1603); this port's ring resolves a body's scene
-/// handle at the drain and carries no body-to-user-data map, so the body path
-/// stores nothing here and `a`/`b` alone name its sides. Filling them needs the
-/// manifold's two sub-shape ids and a struck-part resolution the body callback
-/// does not make today; P3.15e (Q153e), which wires the dispatch layer to this
-/// ring, reads them and records what the zero costs: a body-vs-body report names
-/// no struck part, so [`SceneContactReport::dispatch_form`] carries child id 0
-/// for one and the dispatch's prim branch tells nobody. The zero and side B's
-/// drain window: [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md).
+/// **A solver report carries all four, resolved at the push.** The pin's
+/// `BuildContact` (1688–1705) fills them on every report, from `_joltToRecord`
+/// and `ResolveStruckPart` (1599–1603); Q842a (P4.20d1) lands that here, with
+/// [`struck_words`] as the resolution and the manifold's two sub-shape ids as
+/// its input, so a body-vs-body report names the struck part on each side and
+/// the land as 0. What is still resolved at the drain is one side of one report
+/// kind: a character's side B, whose callback is handed a body id and not a
+/// live body. That window and the one it closed:
+/// [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SceneContactReport {
     /// The scene handle of `body1`, or 0.
@@ -2504,22 +2715,27 @@ pub struct SceneContactReport {
     /// The summed per-point normal impulses, at least zero.
     pub impulse: f32,
     /// `UserDataA`: side A's local id. On a character report that is the
-    /// avatar's own (`ch.UserData`, 3206); on a body-vs-body report it is zero,
-    /// as the doc above records.
+    /// avatar's own (`ch.UserData`, 3206); on a solver report it is the body's
+    /// own, read back from Jolt, and 0 for the terrain, whose record carries
+    /// `UserData = 0u` (`JoltPhysicsBackend.cs` 4590, Pin9).
     pub user_a: u32,
     /// `ChildUserDataA`: the struck part on side A. A character has no
     /// sub-shapes, so the pin gives it the avatar's own id (3208) and this
-    /// port does the same; zero on a body-vs-body report.
+    /// port does the same. On a solver report it is `ResolveStruckPart`
+    /// (1677): the compound child the manifold's `SubShapeID1` names, or the
+    /// body's own id where it has none.
     pub child_user_a: u32,
-    /// `UserDataB`: side B's local id. Resolved at the drain for a body side B
-    /// (zero when the scene no longer holds it, as `BodyId.Invalid` is), read
-    /// from the other controller on an avatar-vs-avatar report (3730), and zero
-    /// on a body-vs-body report.
+    /// `UserDataB`: side B's local id. Resolved at the drain for a character
+    /// report's body side B (zero when the scene no longer holds it, as
+    /// `BodyId.Invalid` is), read from the other controller on an
+    /// avatar-vs-avatar report (3730), and read back from Jolt on a solver
+    /// report, where the terrain answers 0.
     pub user_b: u32,
     /// `ChildUserDataB`: the struck part on side B — `ResolveStruckPart`
-    /// (3209), the linkset child the avatar touched, or the body's own id when
-    /// it has no child there. Resolved at the drain for a body side B and read
-    /// from the other controller on an avatar-vs-avatar report (3732).
+    /// (3209 and 1678), the linkset child the avatar or the manifold touched,
+    /// or the body's own id when it has no child there. Resolved at the drain
+    /// for a character report's body side B and read from the other controller
+    /// on an avatar-vs-avatar report (3732).
     pub child_user_b: u32,
 }
 
@@ -2556,11 +2772,13 @@ impl SceneContactReport {
     /// the impulse this port stores is the estimator's sum and reaches no
     /// reader here.
     ///
-    /// A body-vs-body report carries no user word (see the type's doc), so this
-    /// gives child id 0 on both sides and the dispatch resolves neither to a
-    /// prim. That is the [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md)
-    /// divergence read at the dispatch, and it costs the prim branch of
-    /// `DispatchContacts` only: an avatar's own report names both of its sides.
+    /// A solver report carries its four words (see the type's doc), so this
+    /// gives the dispatch the struck part on each side and the dispatch's prim
+    /// branch resolves both: a prim is named by its own local id, a linkset
+    /// child by the child's, and the land by 0. Before Q842a (P4.20d1) this gave
+    /// child id 0 on both sides of a body-vs-body report and the prim branch
+    /// told nobody, which is the [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md)
+    /// divergence read at the dispatch.
     #[must_use]
     pub(crate) fn dispatch_form(&self) -> crate::ContactReport {
         crate::ContactReport {
@@ -2596,10 +2814,19 @@ pub(crate) const CONTACT_RING_CAP: usize = REGION_MAX_CONTACT_CONSTRAINTS as usi
 /// resolves the scene handles and, for a character report whose side B is a
 /// body, that body's user data and struck part.
 ///
-/// `sub_shape` is side B's sub-shape id, kept because `ResolveStruckPart`
-/// (1599–1603) reads it and the callback that raises an `End`
-/// (`OnContactRemoved`, 3152–3153) is handed one. The body path stores zero:
-/// it resolves no struck part, as [`SceneContactReport`] records.
+/// The four user words are the struck part and the body's own id on each side,
+/// and a solver report carries all four resolved at the push: `PushContact`
+/// (`JoltPhysicsBackend.cs` 1675–1679, Pin9) reads the manifold's two sub-shape
+/// ids and resolves each side with `ResolveStruckPart` (1599–1603) before it
+/// pushes, and [`struck_words`] is that resolution. A character report cannot:
+/// its callback is handed a body id and not a live body, and only the scene
+/// knows whether the handle table still holds it, so that side stays for the
+/// drain.
+///
+/// `sub_shape` is side B's sub-shape id, kept for that character report
+/// because `ResolveStruckPart` reads it and the callback that raises an `End`
+/// (`OnContactRemoved`, 3152–3153) is handed one. A solver report stores zero
+/// here: it has already resolved both sides.
 struct StoredReport {
     a: u32,
     b: u32,
@@ -2788,6 +3015,21 @@ pub(crate) struct RegionScene {
     /// The scene's `_terrainFieldM` (`JoltScene.cs` 194): the retained field's
     /// edge in samples.
     terrain_field_m: usize,
+    /// The hover's ground span over `terrain_field`, and the field and edge it
+    /// was built over. [`GroundSpan::from_field`] walks every padded sample for
+    /// finiteness — `(N+1)²` of them, 66049 at the region's 256 m — and
+    /// [`Self::step_target`] runs once per hosted prim per Update, so rebuilding
+    /// the span inside the walk multiplied the cost of a value that changes only
+    /// when `SetTerrain` replaces the field by the hosted-prim count. The cache
+    /// keys on the field's identity: `terrain_span_field` holds that `Arc`
+    /// strongly, which is what makes the pointer comparison sound, because a
+    /// replaced field cannot have its address reused by a different one while
+    /// this still points at it. Identity is the whole of the change — the field
+    /// is replaced whole and never changed in place (Q161), the invariant
+    /// `terrain_field`'s own comment records.
+    terrain_span: crate::terrain::GroundSpan,
+    terrain_span_field: std::sync::Arc<Vec<f32>>,
+    terrain_span_m: usize,
     /// The backend's `_waterHeight`: the region water plane in metres, stored by
     /// `SetWaterHeight` for buoyancy and queries. Zero until a row is stored.
     water_height: f32,
@@ -2901,6 +3143,13 @@ pub(crate) struct RegionScene {
     /// `JoltScene.cs` 2506), in registration order. Empty until a prim's
     /// vehicle type is set.
     vehicles: Vec<VehicleHost>,
+    /// The targets the region hosts (Q466a, P4.G8.3a): one per prim whose
+    /// script move, hover or spin still stands, keyed by the local id of the
+    /// part that holds the body. The pin's `_targeted` set
+    /// (`JoltScene.cs` 2604-2636, Pin10) holds the prim objects; this holds
+    /// the host beside the drive, and the `StepTargets` walk (2753-2766)
+    /// drops an entry when the drive's prepare lets go of every request.
+    targets: std::collections::BTreeMap<u32, TargetHost>,
     /// The region's `[Jolt]` vehicle settings (`JoltScene.VehicleSettings`,
     /// 97), which every controller the scene makes is built with.
     vehicle_settings: VehicleSettings,
@@ -3035,6 +3284,9 @@ impl RegionScene {
             terrain_body: INVALID_BODY,
             terrain_field: std::sync::Arc::new(Vec::new()),
             terrain_field_m: 0,
+            terrain_span: crate::terrain::GroundSpan::flat(),
+            terrain_span_field: std::sync::Arc::new(Vec::new()),
+            terrain_span_m: 0,
             water_height: 0.0,
             wind_module: None,
             rejected_non_finite: 0,
@@ -3059,6 +3311,7 @@ impl RegionScene {
             step_hub: None,
             next_attachment: 0,
             vehicles: Vec::new(),
+            targets: std::collections::BTreeMap::new(),
             vehicle_settings: VehicleSettings::default(),
             vehicle_ground_gravity: 1.0,
             vehicle_ticks: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
@@ -3228,7 +3481,10 @@ impl RegionScene {
         // the pin's cook throws out of `SetTerrain` before the lift.
         self.re_ground_on_terrain_change();
         swapped?;
-        self.carry_wants(self.terrain_body);
+        // `SetTerrain`'s record carries false (`JoltPhysicsBackend.cs` 4591,
+        // Pin9): the heightmap is never a subscribed prim, and a character
+        // standing on it opens the Persist gate through its own disjunct.
+        self.carry_wants(self.terrain_body, false);
         let turn = quarter_turn_x();
         self.note(format!(
             "SetTerrain n={n} friction={:08X} restitution={:08X} body={:08X} \
@@ -3408,6 +3664,13 @@ impl RegionScene {
         // of the lock, as `StepVehicles` is: the scene's own reads take it one
         // at a time, and it is not reentrant.
         self.step_vehicles(delta_time);
+        // Q466a (P4.G8.3a): `StepTargets`' walk runs right after it — the
+        // pin calls the two in this order (`JoltScene.Simulate` 2960-2962,
+        // Pin10), every hosted prim's drive deciding and arming before the
+        // solve below. Ahead of the lock for the reason `StepVehicles` is:
+        // the prim reads take the lock one at a time, and it is not
+        // reentrant.
+        self.step_targets();
         let _guard = system_lock();
         // Q162 (P3.20c): the step's counter advance, as `Step` makes it
         // (`JoltPhysicsBackend.cs` 5127, Pin9) — under the lock, before the
@@ -3468,6 +3731,19 @@ impl RegionScene {
         if let Some(law) = self.sink.law() {
             law.drain_activations();
         }
+        // Q465b: the drain's `_acceleration` write, after the solve and after
+        // the activation drain, as the pin's order puts it: `StepLocked` solves
+        // (`JoltPhysicsBackend.cs` 5180-5182, Pin10), folds the activation
+        // deltas (5191-5216) and fills the state buffer (5221 onward) before it
+        // returns, and only then does `JoltScene.ReportStep`'s loop (3192-3201,
+        // Pin10) hand each entry to `ApplyStepState` (3199).
+        //
+        // The argument is this call's `delta_time` and not the `step_seconds`
+        // slice computed above it: `Update2` covers the whole `delta_time` in
+        // `collision_steps` sub-steps, so the velocity the drain reads has moved
+        // by all of it. [`Self::drain_accelerations`] carries the pin's two
+        // paths and the arithmetic.
+        self.drain_accelerations(delta_time);
         self.note(format!(
             "Update2 dt={:08X} collision_steps={collision_steps} error={error}",
             delta_time.to_bits()
@@ -3476,6 +3752,100 @@ impl RegionScene {
             Ok(())
         } else {
             Err(NativeError::System)
+        }
+    }
+
+    /// Q465b: the per-step half of `ApplyStepState` this scene does not
+    /// otherwise keep — the `_acceleration` write at `JoltPrim.cs` 727, Pin10,
+    /// worked out by `StepAcceleration` (1222-1234, Pin10) from the velocity the
+    /// body held at the last drain and the one it holds now. `Run`'s own order
+    /// puts it after the solve and after the activation drain: `StepLocked`
+    /// solves, folds the deltas and fills the state buffer
+    /// (`JoltPhysicsBackend.cs` 5180-5182, 5191-5216 and 5221 onward, Pin10),
+    /// and `JoltScene.ReportStep`'s loop over what came back is what calls the
+    /// pin's drain (3192-3201, Pin10). [`Self::update`] is where this one runs.
+    ///
+    /// The denominator is the time this pass's solve covers — [`Self::update`]'s
+    /// `delta_time` — and not the solver slice it divides that into. `Update2`
+    /// runs `collision_steps` sub-steps of `delta_time / collision_steps` inside
+    /// one call, so the velocity read here has moved by the whole `delta_time`,
+    /// and dividing by a slice overstates the answer by `collision_steps`:
+    /// twice the acceleration in a region at the shipped 45 Hz step rate, which
+    /// runs two (`jolt_config.rs` 209 through [`collision_steps_at`]). The pin
+    /// hands the two to the solver as separate arguments —
+    /// `_system.Update(deltaTime, collisionSteps, pool.System)`
+    /// (`JoltPhysicsBackend.cs` 5180-5181, Pin10) — and that is the whole of the
+    /// rule: the time and its divisor are two figures, not one.
+    ///
+    /// The pin's two paths agree on it even though they differ in how often they
+    /// drain. `StepOnce` hands `backend.Step` and `ReportStep` the same
+    /// `timeStep` (`JoltScene.cs` 3030 and 3034, Pin10, inside 3023-3034), so
+    /// there the divisor is exactly what its velocity spans. `SimulateSubsteps`
+    /// takes `n` steps of `dt` (3258-3259 and the loop at 3281-3291) and then
+    /// drains once, handing `ReportStep` the whole `timeStep` at 3300 while
+    /// naming `DrainCoversSeconds = n * dt` one line above at 3299: on that path
+    /// the divisor is the heartbeat and the steps cover slightly less, the
+    /// accumulator's remainder carrying into the next. Ferroan drains once per
+    /// `update` rather than once per heartbeat, so it has no remainder to allow
+    /// for and the figure that spans it is `delta_time`.
+    ///
+    /// The pin reads its bodies off the step result's buffer, one entry per body
+    /// Jolt reported, and maps each to its prim through `bs.UserData`. This
+    /// scene walks its own `prims` and filters on the dynamic-ness
+    /// [`HeldRef::dynamic`] states — `weld.is_some()`, the descriptor the part
+    /// was placed and toggled with — so a static or kinematic part costs one
+    /// field read and no call, and the bodies it skips are the ones
+    /// `ApplyStepState`'s own guards return on (682-683 and 706-707, Pin10).
+    /// What the walk costs
+    /// over the pin's buffer is every dynamic part in the region rather than
+    /// every part Jolt reported this step, so a region whose dynamic parts are
+    /// mostly asleep pays two reads per body per step where the pin pays none.
+    ///
+    /// Walking the whole map rather than [`Self::active_rigid_ids`] is what
+    /// lets sleep be told from stillness. The pin's zeroing case is
+    /// `BodyStateFlags.JustDeactivated` (727, Pin10): a body that deactivated
+    /// **during** this step is in the buffer and answers `Vector3.Zero`, while
+    /// one that was already asleep is not in it at all and keeps the
+    /// `_acceleration` it already holds. A post-step active list has dropped the
+    /// first before this pass can see it, so [`DrainedMotion::active`] keeps the
+    /// fact: drained while active, zeroed on the step that goes inactive, and
+    /// left alone afterwards — which is the pin's two cases in one flag.
+    fn drain_accelerations(&mut self, delta_time: f32) {
+        for held in self.prims.values_mut() {
+            if held.weld.is_none() {
+                continue;
+            }
+            // SAFETY:
+            // Ownership: both calls take no ownership of the body. `bodies` is
+            // the interface `new` stored and lives until `Drop`, and `held.id`
+            // is the id this entry's own body was created with, so the borrow
+            // of `held` ends before the interface is used and no entry is
+            // removed or replaced under the loop.
+            // Lifetime: the velocity is a stack local Jolt fills before the
+            // call returns and is copied out of it; neither call retains the
+            // pointer or outlives the call.
+            // Threading: `update` holds `system_lock` across this pass, so no
+            // create, destroy, weld or second update runs alongside, and the
+            // job workers inside `Update2` have finished.
+            // Bounds: `held.id` is one this system issued and still holds a
+            // body for — an entry whose body was destroyed leaves `prims` at
+            // the same site — and the two out values are finite solver state.
+            let (active, velocity) = unsafe {
+                let mut linear = zero_vec();
+                JPH_BodyInterface_GetLinearVelocity(self.bodies, held.id, &mut linear);
+                (
+                    JPH_BodyInterface_IsActive(self.bodies, held.id),
+                    [linear.x, linear.y, linear.z],
+                )
+            };
+            let went_to_sleep = held.drain.active && !active;
+            held.drain.acceleration =
+                step_acceleration(held.drain.prev_linear, velocity, delta_time, went_to_sleep);
+            // `_velocity = newVel` (728, Pin10) runs after the acceleration on
+            // every body the buffer holds, asleep or not, so the previous
+            // velocity is written back whether or not this step drained one.
+            held.drain.prev_linear = velocity;
+            held.drain.active = active;
         }
     }
 
@@ -3840,6 +4210,12 @@ impl RegionScene {
                     };
                     let mut velocity = zero_vec();
                     JPH_BodyInterface_GetLinearVelocity(self.bodies, id, &mut velocity);
+                    // The four user words (3565–3566, Pin9): the pin resolves a
+                    // struck part on each side of the sweep's own begin too, so
+                    // a detector a welded linkset's child crossed names the
+                    // child and not the root.
+                    let (user_a, child_user_a) = struck_words(law, id, hit.sub1);
+                    let (user_b, child_user_b) = struck_words(law, sensor, hit.sub2);
                     law.push_report(StoredReport {
                         a: id,
                         b: sensor,
@@ -3851,12 +4227,10 @@ impl RegionScene {
                             native_vec([-normal[0], -normal[1], -normal[2]]),
                         ),
                         impulse: 0.0,
-                        // The body path stores no user data: `SceneContactReport`
-                        // records why, and Q814's scope is the avatar side.
-                        user_a: 0,
-                        child_user_a: 0,
-                        user_b: 0,
-                        child_user_b: 0,
+                        user_a,
+                        child_user_a,
+                        user_b,
+                        child_user_b,
                         sub_shape: 0,
                     });
                 }
@@ -4617,7 +4991,16 @@ impl RegionScene {
             return;
         };
         self.register_handle(id);
-        self.carry_wants(id);
+        // A welded linkset is one body owned by its root, so the record
+        // carries the root's flag, as the pin's `CreateBodyInternal` reads the
+        // root prim's `_subscribedMs` (`JoltPrim.cs` 576, Pin9). The weld part
+        // is a descriptor, not the placed prim, so the flag is read off the
+        // entry the rebuild is about to replace.
+        let root_wants = self
+            .prims
+            .get(&root)
+            .is_some_and(|held| held.prim.wants_contact_events);
+        self.carry_wants(id, root_wants);
         self.note_sensor_created(root_part.layer);
         if !compound.is_null()
             && let Some(law) = self.sink.law()
@@ -4824,6 +5207,29 @@ impl RegionScene {
         // and refuse a non-finite one, leaving the start (`JoltPrim.cs`
         // 1297, 1441). A density the create never stored reads as `0`, the
         // getter's "use `BodyDesc.Default.Density`" (`JoltPrim.cs` 1294).
+        // The three folds in `actor` below are those refusals, so they report
+        // before they fold rather than after: the pin logs a non-finite
+        // Density, GravModifier and Buoyancy through `NonFiniteGuard.Rejected`
+        // at the three setters, the numbers `docs/limits/physics.prim-finite.md`
+        // records for them, and a fold that says nothing leaves that log line
+        // missing on the one create path a script can reach. Q466a opened the
+        // path: the scene's overlay hands every member's actor the root's
+        // `llSetBuoyancy` value at this create, where the constant 0 stood
+        // before it, and the handler stores whatever the call carries because
+        // the pin's setter does. The fold stays a fold and not a refusal
+        // because the pin's actor keeps its start after its refusal, so the
+        // report is what tells the two apart and changes no outcome.
+        if let Some(dynamics) = prim.dynamics {
+            let floats = [
+                dynamics.density,
+                dynamics.gravity_modifier,
+                dynamics.buoyancy,
+            ];
+            let failed = unusable_floats(&floats, false);
+            if failed > 0 {
+                report_prim_finite(floats.len() as u64, failed as u64, ROUTE_SCENE);
+            }
+        }
         let actor = ActorFields {
             friction,
             restitution,
@@ -4841,7 +5247,9 @@ impl RegionScene {
                 _ => 1.0,
             },
             buoyancy: match prim.dynamics {
-                Some(dynamics) if dynamics.buoyancy.is_finite() => dynamics.buoyancy,
+                Some(dynamics) if dynamics.buoyancy.is_finite() => {
+                    self.basic_buoyancy(dynamics.buoyancy)
+                }
                 _ => 0.0,
             },
         };
@@ -4915,8 +5323,17 @@ impl RegionScene {
             let mut body_mass = 0.0;
             let added = match prim.dynamics {
                 Some(dynamics) => {
-                    let density = dynamics.physical_density();
-                    let gravity_factor = dynamics.gravity_factor(gravity_z);
+                    // The weld reads the buoyancy the actor above stored, not
+                    // the part's raw one: the pin's body descriptor takes
+                    // `desc.GravityFactor = ScriptGravityFactor`
+                    // (`JoltPrim.cs` 592), which reads the folded `_buoyancy`
+                    // rather than the field the part was created with.
+                    let folded = PrimDynamics {
+                        buoyancy: self.basic_buoyancy(dynamics.buoyancy),
+                        ..dynamics
+                    };
+                    let density = folded.physical_density();
+                    let gravity_factor = folded.gravity_factor(gravity_z);
                     weld = Some(WeldPart {
                         position: prim.position,
                         prim_rotation: prim.rotation,
@@ -4978,6 +5395,11 @@ impl RegionScene {
                             // A placed part's body is born at rest, and the
                             // actor's cache starts at the same zero.
                             motion: RetainedMotion::default(),
+                            // Q465b: a placed part has drained nothing yet, so
+                            // it answers the zero `_acceleration` is born with
+                            // (`JoltPrim.cs` 58) and its first drain compares
+                            // against the same zero the body is born at.
+                            drain: DrainedMotion::default(),
                             link_root: prim.link_root,
                             prim: *prim,
                             cook: CookFacts {
@@ -5018,7 +5440,7 @@ impl RegionScene {
             }
         };
         self.register_handle(id);
-        self.carry_wants(id);
+        self.carry_wants(id, prim.wants_contact_events);
         self.note_sensor_created(layer);
         self.note(format!(
             "CreateBody prim user={:X} pos={} layer={layer} kinematic={} dynamic={}",
@@ -5858,6 +6280,239 @@ impl RegionScene {
         PrimSet::Applied
     }
 
+    /// InWorldz's legacy boundary, where the pin's setter applies it: a
+    /// value from 0.977 inclusive to 1 exclusive becomes 1 under
+    /// `_module.BasicForcesBehaviour == JoltConfig.BasicForces.InWorldz`
+    /// (`JoltPrim.cs` 2007–2009, `HalcyonBasicForces.LegacyBuoyancy` at
+    /// `HalcyonBasicForces.cs` 103–104), and is left alone in the other mode.
+    ///
+    /// Every route that hands a part's buoyancy to an actor goes through
+    /// here, as the pin's does. `_buoyancy` is written only inside `Buoyancy`'s
+    /// setter (`JoltPrim.cs` 2011, the one write in the property), and
+    /// `AddToPhysics` assigns `pa.Buoyancy` through that setter
+    /// (`SceneObjectPart.cs` 5076), so the pin folds on creation and on a
+    /// script set alike. The frame's overlay stays the part's raw `m_buoyancy`:
+    /// the fold is the actor's, not the store's.
+    fn basic_buoyancy(&self, value: f32) -> f32 {
+        if self.settings.basic_forces == BasicForces::InWorldz {
+            crate::gravity::legacy_buoyancy(value)
+        } else {
+            value
+        }
+    }
+
+    /// `JoltPrim.Buoyancy` (`JoltPrim.cs` 2000–2014 at Pin10) for one placed
+    /// part, the Q466a scene route's write: the guard, InWorldz's 0.977-to-1
+    /// boundary, the unchanged skip, the stored `_buoyancy` and the gravity
+    /// factor the body rewrites with a wake (`ApplyScriptGravity`,
+    /// 2018–2024). A refusal is the guard's own `physics.prim-finite` report
+    /// and note, as the modifier's is.
+    pub(crate) fn set_prim_buoyancy(&mut self, local: u32, value: f32) -> PrimSet {
+        let Some(stored) = self.stored_actor(local) else {
+            return PrimSet::Missing;
+        };
+        if !value.is_finite() {
+            self.note(format!(
+                "Buoyancy refused user={local:X} value={:08X}",
+                value.to_bits()
+            ));
+            // `JoltPrim.Buoyancy`'s guard (2005): the refusal's log line is
+            // Ferroan's report, as the setters' are.
+            report_prim_finite(1, 1, ROUTE_SCRIPT);
+            return PrimSet::Rejected;
+        }
+        // InWorldz: a buoyancy from 0.977 up to 1 is taken as 1 (2007–2009),
+        // through the one authority every route shares.
+        let clamped = self.basic_buoyancy(value);
+        if stored.buoyancy == clamped {
+            return PrimSet::Unchanged;
+        }
+        // `_buoyancy` on the part's actor, and the derived factor the weld
+        // and a rebuild read (`ScriptGravityFactor`, 2029–2036).
+        let scale = crate::gravity::GravityScale {
+            max_linear: MAX_LINEAR_SPEED,
+            step_rate: MAX_PHYSICS_STEP_RATE,
+            gravity_length: self.settings.gravity_z.abs(),
+        };
+        let factor = crate::gravity::script_gravity_factor(clamped, stored.gravity_modifier, scale);
+        let linked = match self.prims.get_mut(&local) {
+            Some(held) => {
+                held.actor.buoyancy = clamped;
+                if let Some(part) = held.weld.as_mut() {
+                    part.gravity_factor = factor;
+                }
+                false
+            }
+            None => {
+                let Some(root) = self.linked_to.get(&local).copied() else {
+                    return PrimSet::Missing;
+                };
+                let Some(held) = self.prims.get_mut(&root) else {
+                    return PrimSet::Missing;
+                };
+                let Some(child) = held.children.iter_mut().find(|c| c.local == local) else {
+                    return PrimSet::Missing;
+                };
+                child.actor.buoyancy = clamped;
+                child.part.gravity_factor = crate::gravity::script_gravity_factor(
+                    child.actor.buoyancy,
+                    child.actor.gravity_modifier,
+                    scale,
+                );
+                true
+            }
+        };
+        self.note(format!(
+            "Buoyancy user={local:X} stored={:08X} factor={:08X}",
+            clamped.to_bits(),
+            factor.to_bits()
+        ));
+        if linked {
+            // The root's applies to the linkset; the child's set writes
+            // nothing (`JoltPrim.cs` 2006 routes, the modifier's
+            // note beside).
+            return PrimSet::Applied;
+        }
+        // `ApplyScriptGravity` (2018–2024): a non-physical part writes
+        // nothing.
+        let Some(held) = self.prims.get(&local) else {
+            return PrimSet::Applied;
+        };
+        if held.weld.is_none() {
+            return PrimSet::Applied;
+        }
+        let id = held.id;
+        let pending = held.pending;
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the calls neither take nor free the body.
+        // Lifetime: `id` is a body an entry of `prims` holds; `bodies` lives
+        // until `Drop`.
+        // Threading: the physics thread holds `system_lock`, outside `Update2`.
+        // Bounds: the id is one this system issued, not an index, and the
+        // factor is finite and clamped.
+        unsafe {
+            JPH_BodyInterface_SetGravityFactor(self.bodies, id, factor);
+            // `WakeBody` (1370–1374): a changed gravity wakes the body, as
+            // ubODE's changeBuoyancy does — the pin's comment on
+            // `ApplyScriptGravity` says the same (2019–2020).
+            if !pending {
+                JPH_BodyInterface_ActivateBody(self.bodies, id);
+            }
+        }
+        PrimSet::Applied
+    }
+
+    /// The move-to-target writes (`JoltPrim.Targets.cs` 89–118's `PIDTarget`,
+    /// `PIDTau` and `PIDActive`) for one placed part, the Q466a scene route's
+    /// write: an active request stores the target and the tau on the drive
+    /// and registers the host the Update-rate walk steps; a stop clears
+    /// `PIDActive` and leaves the remembered target and tau, as the pin's
+    /// setter does. The finiteness guard is the drive's own — `apply` refuses
+    /// what the pin's setters refuse, keeping the previous request, and
+    /// reports `physics.prim-finite` with the request's floats, as the
+    /// placed-body host's reports count them — so this seam reports nothing
+    /// itself. What the request then does — the stored `_pidTarget`/
+    /// `_pidTau`/`_pidActive` `StepTargets` steps (`JoltPrim.Targets.cs`
+    /// 182–207) — runs on the region scene's own bodies through
+    /// [`Self::step_targets`], the Q128 laws in [`crate::target_body`].
+    pub(crate) fn set_prim_move(
+        &mut self,
+        local: u32,
+        target: [f32; 3],
+        tau: f32,
+        active: bool,
+    ) -> PrimSet {
+        if self.stored_actor(local).is_none() {
+            return PrimSet::Missing;
+        }
+        let root = self.target_root(local);
+        if active {
+            self.ensure_target_host(root);
+        }
+        let command = if active {
+            TargetCommand::Move { target, tau }
+        } else {
+            TargetCommand::CancelMove
+        };
+        match with_target_drive(self.step_hub, &mut self.targets, root, |drive| {
+            drive.apply(command)
+        }) {
+            // A stop on a prim that never asked finds no host: the pin's
+            // `PIDActive = false` on an actor that was never active stores
+            // nothing and steps nothing.
+            None => PrimSet::Applied,
+            Some(true) => PrimSet::Applied,
+            Some(false) => PrimSet::Rejected,
+        }
+    }
+
+    /// The hover writes (`JoltPrim.Targets.cs` 120–172's `PIDHoverHeight`,
+    /// `PIDHoverType`, `PIDHoverTau`, `PIDHoverRepel` and `PIDHoverActive`)
+    /// for one placed part, on the same standing as [`Self::set_prim_move`]'s:
+    /// an active request stores the height, the surface the water flag picked,
+    /// the tau and the repel flag and registers the host; the zero height's
+    /// and the stop's write clears `PIDHoverActive` and leaves the remembered
+    /// fields — the pin's D7 reading. The height clamps to ±4096 as the pin's
+    /// setter does (62, 128), and the finiteness guard is the drive's own, as
+    /// in [`Self::set_prim_move`].
+    pub(crate) fn set_prim_hover(
+        &mut self,
+        local: u32,
+        height: f32,
+        hover_type: u8,
+        tau: f32,
+        repel: bool,
+        active: bool,
+    ) -> PrimSet {
+        if self.stored_actor(local).is_none() {
+            return PrimSet::Missing;
+        }
+        let root = self.target_root(local);
+        if !active {
+            // The zero height's clear and `llStopHover`'s stop: the request
+            // leaves, the remembered height, type, tau and repel stay, and a
+            // prim that never hovered holds no host for the write to run on.
+            let _ = with_target_drive(self.step_hub, &mut self.targets, root, |drive| {
+                drive.apply(TargetCommand::CancelHover)
+            });
+            return PrimSet::Applied;
+        }
+        self.ensure_target_host(root);
+        // `Math.Clamp(value, -MaxHoverHeight, MaxHoverHeight)` (128). A
+        // non-finite height passes the clamp — the pin's finiteness guard
+        // runs before it — and the drive's guard refuses it.
+        let height = if height.is_finite() {
+            height.clamp(-MAX_HOVER_HEIGHT, MAX_HOVER_HEIGHT)
+        } else {
+            height
+        };
+        // The water flag picked the surface: nonzero measures the ground and
+        // the water, whichever is higher; zero measures the ground. The water
+        // level itself rides the environment refresh, as the pin reads it
+        // live.
+        let measure = if hover_type != 0 {
+            crate::targets::HoverMeasure::GroundAndWater
+        } else {
+            crate::targets::HoverMeasure::Ground
+        };
+        let applied = with_target_drive(self.step_hub, &mut self.targets, root, |drive| {
+            drive.set_hover_measure(measure);
+            drive.apply(TargetCommand::Hover {
+                height,
+                tau,
+                repel,
+                water: None,
+            })
+        });
+        match applied {
+            // `None` is the unreachable: the host was just made, or already
+            // held the box.
+            Some(true) | None => PrimSet::Applied,
+            Some(false) => PrimSet::Rejected,
+        }
+    }
+
     /// `SetContactMaterial` (`JoltPrim.cs` 1412–1432) for a placed part: the
     /// stored pair changes, the struck part's entry on its root's body takes
     /// it (`SetBodyPartMaterial`, `JoltPhysicsBackend.cs` 2661–2690; a lone
@@ -6401,10 +7056,10 @@ impl RegionScene {
         // Where the frame supplies one, the actor stores it under the
         // setters' own rules — a finite density clamps to 1..=22587 and a
         // finite modifier to −1..=28, a non-finite one is refused and leaves
-        // the stored field (`JoltPrim.cs` 1297, 1441) — so the write-back
-        // below and a later setter's equality guard both compare against the
-        // value the new body holds, and the build reads those same stored
-        // fields.
+        // the stored field (`JoltPrim.cs` 1297, 1441), and a finite buoyancy
+        // takes InWorldz's fold (2007–2009) — so the write-back below and a
+        // later setter's equality guard both compare against the value the new
+        // body holds, and the build reads those same stored fields.
         if let Some(supplied) = dynamics {
             if let Some(clamped) = crate::materials::density_set(supplied.density) {
                 actor.sim_density = clamped;
@@ -6412,8 +7067,12 @@ impl RegionScene {
             if let Some(clamped) = crate::materials::modifier_set(supplied.gravity_modifier) {
                 actor.gravity_modifier = clamped;
             }
+            // A rebuild hands the part's stored buoyancy to the new body the
+            // way creation does: the pin's `AddToPhysics` assigns `pa.Buoyancy`
+            // through the setter, so a body built from a stored 0.98 holds 1
+            // wherever the mode folds it (`SceneObjectPart.cs` 5076).
             if supplied.buoyancy.is_finite() {
-                actor.buoyancy = supplied.buoyancy;
+                actor.buoyancy = self.basic_buoyancy(supplied.buoyancy);
             }
         }
         // The build reads the actor alone, as `CreateBodyInternal` reads the
@@ -6640,7 +7299,7 @@ impl RegionScene {
                         JPH_Shape_Destroy(old_shape);
                     }
                     self.register_handle(id);
-                    self.carry_wants(id);
+                    self.carry_wants(id, stored_prim.wants_contact_events);
                     // The count the new body joins, in the same place
                     // `rebuild`'s create puts it: a volume detector that
                     // toggles keeps the sweep's gate open, and a part that is
@@ -6697,6 +7356,17 @@ impl RegionScene {
                         held.motion = RetainedMotion {
                             velocity: carried.velocity,
                             angular: carried.angular,
+                        };
+                        // Q465b: the drain's own previous velocity follows the
+                        // actor's, because the new body is born with it and the
+                        // next drain compares against it; the drained
+                        // acceleration restarts at the zero the `IsPhysical`
+                        // setter writes on the way out of physical
+                        // (`JoltPrim.cs` 1387, Pin10), which is also what a
+                        // body that never drained answers.
+                        held.drain = DrainedMotion {
+                            prev_linear: carried.velocity,
+                            ..DrainedMotion::default()
                         };
                         // The actor and the descriptor hold one material, as
                         // the pin's actor is the body's only store: the
@@ -7096,7 +7766,7 @@ impl RegionScene {
         turned: [f32; 4],
         kinematic: bool,
     ) -> Option<()> {
-        let (old_id, shape, sensor, axis, friction, restitution) = {
+        let (old_id, shape, sensor, axis, friction, restitution, wants) = {
             let held = self.prims.get(&local)?;
             let (friction, restitution) = held.prim.material();
             (
@@ -7106,6 +7776,7 @@ impl RegionScene {
                 held.axis,
                 friction,
                 restitution,
+                held.prim.wants_contact_events,
             )
         };
         // `BodyOrientationOf(_orientation)` (`CreateBodyInternal` 572): the
@@ -7152,7 +7823,7 @@ impl RegionScene {
             match add_posed_static(self.bodies, shape, &pose) {
                 Ok(id) => {
                     self.register_handle(id);
-                    self.carry_wants(id);
+                    self.carry_wants(id, wants);
                     self.note_sensor_created(layer);
                     if let Some(held) = self.prims.get_mut(&local) {
                         held.id = id;
@@ -7403,6 +8074,22 @@ impl RegionScene {
         // body it belonged to is gone with the rest of this function's work.
         if fate == VehicleFate::Drop {
             self.vehicles.retain(|host| host.local != local);
+            // The target host leaves with the prim too (Q466a), on the pin's
+            // own departure route: `DestroyLocked` retires the target
+            // (`JoltPrim.cs` 1188-1195, `_module.SetTargeted(this, false)` at
+            // 1194) and `Destroy` is what `JoltScene.RemovePrim` calls
+            // (1179-1186), so `SetTargeted`'s off branch (`JoltScene.cs`
+            // 2744-2750) is the one removal the departure path makes. The call
+            // above handed the provider back, so this drops the drive with its
+            // request still standing on it, and the walk stops visiting a part
+            // that is gone: [`Self::step_target`]'s first guard keeps a prim
+            // with no live body, so a host left here would be scanned every
+            // Update for as long as the region lives. [`VehicleFate::Carry`]
+            // keeps it for the reason the vehicle host is kept — the pin's
+            // `RecreateBody` (1412) never touches `_targeted`, and the walk's
+            // guard is written for exactly the body-less state a re-place
+            // leaves (`JoltPrim.Targets.cs` 241-244).
+            self.targets.remove(&local);
         }
         // SAFETY:
         // Ownership: the entry was just taken out of `prims`, so this is the
@@ -7709,6 +8396,11 @@ impl RegionScene {
                 // part's answer is its body's, never the cache; the first
                 // toggle to non-physical writes the removed body's into it.
                 motion: RetainedMotion::default(),
+                // Q465b: a welded child had no actor of its own and was never
+                // drained (`JoltPrim.cs` 2010-2011 over `SyncFromLink`
+                // 1521-1537), so the part this makes dynamic starts where its
+                // retained motion does — at the zero the new body is born with.
+                drain: DrainedMotion::default(),
                 link_root: local,
                 prim,
                 cook,
@@ -7743,7 +8435,7 @@ impl RegionScene {
         // counter and `BodyHadContact` (2975-2984) reads false forever on a
         // part the pin reads true for. docs/found/Q162.md carries the gap, the
         // measurement and the witness.
-        self.carry_wants(id);
+        self.carry_wants(id, placed.wants_contact_events);
         self.mark_dirty(root, Vec::new());
         self.note(format!(
             "Delink child={local:X} root={root:X} vel={} ang={}",
@@ -8126,7 +8818,9 @@ impl RegionScene {
             result?
         };
         self.register_handle(id);
-        self.carry_wants(id);
+        // A test-held box is not a placed part, so its record carries no
+        // subscription, as an unsubscribed prim's does.
+        self.carry_wants(id, false);
         self.more_bodies.push(HeldBody {
             id,
             dynamic,
@@ -8566,20 +9260,20 @@ impl RegionScene {
     /// and the two fields reach no decision here because `hold_asleep` and the
     /// score publication both skip an avatar (3370–3382, 3409–3415, Pin9).
     ///
-    /// **The list carries no prim, and that is the whole of the ring's
-    /// capability and not a shortcut.** The pin's `_framePrims` resolves a
-    /// struck part by its local id, which only `BuildContact`'s four user words
-    /// carry (`JoltPhysicsBackend.cs` 1688–1706, Pin9), and this port's ring stores
-    /// none of them on a body-vs-body report — see [`SceneContactReport`]. So a
-    /// prim's contact arrives naming child id 0 on both sides, `IsSubscribedPrim`
-    /// resolves nothing for it, and the dispatch's prim branch tells nobody
-    /// however long the list is. The three things a prim actor would still
-    /// change are all inert for the same reason or are discarded: `hold_asleep`
-    /// skips an id `is_subscribed_prim` refuses, the score publication skips an
-    /// avatar and reaches no reader until P3.18a wires the delivery, and
-    /// `IsVolumeDetectPrim` suppression of the *other* side is the one real
-    /// gap — a character touching a volume detector is told where the pin would
-    /// not tell it. docs/found/Q153e.md records that.
+    /// **The list carries characters only.** The pin's frame actor map is
+    /// `_framePrims ∪ _frameAvatars` (`JoltScene.cs` 3277–3293, Pin9), this is
+    /// the avatar half of it and [`Self::frame_prims`] the prim half, which
+    /// Q842a (P4.20d1) adds beside this one. What this list leaves out is every
+    /// prim, and a prim's contact reaches the dispatch's prim branch only
+    /// through the other list. docs/found/Q153e.md records the door before
+    /// Q842a: the ring stored no user words on a body-vs-body report, so a
+    /// prim's contact arrived naming child id 0 on both sides, `IsSubscribedPrim`
+    /// resolved nothing for it, and three things were inert for it — the asleep
+    /// hold, the score publication, and `IsVolumeDetectPrim`'s suppression of
+    /// the *other* side, which told a character standing in a volume detector
+    /// where the pin would not. The four words and this pair of lists close all
+    /// three; whether anything a prim is now told reaches a script is Q842b
+    /// (P4.20d2), and nothing does yet.
     #[must_use]
     pub(crate) fn frame_avatars(&self) -> Vec<crate::Actor> {
         self.characters
@@ -8591,6 +9285,106 @@ impl RegionScene {
                 awake: true,
                 volume_detect: false,
                 avatar: true,
+            })
+            .collect()
+    }
+
+    /// `JoltScene._framePrims` (`JoltScene.cs` 3277–3283, Pin9) for the ids
+    /// [`crate::ActorSets::frame_ids`] collected: one [`crate::Actor`] per id
+    /// this scene resolves to a placed part. A report names a struck part by
+    /// its local id and the dispatch resolves that id through this map, so an
+    /// id that is not here is an id the frame tells nobody about.
+    ///
+    /// An id the scene does not hold resolves to nothing, as
+    /// `_prims.TryGetValue` answers false, and that includes 0: the terrain's
+    /// record carries `UserData = 0u` (`JoltPhysicsBackend.cs` 4590, Pin9), so
+    /// land is named as a collider and never as an actor.
+    ///
+    /// The three fields the pin reads through `_linkRoot ?? this` —
+    /// `IsVolumeDetectPart` (2271), `BodyAwake` (2274–2277) and
+    /// `PhysicalAndAsleep`'s `_isPhysical` (2278–2281) — are the **root's**,
+    /// because a welded child has no body of its own. `subscribed` is the
+    /// struck part's own: `IsSubscribedPrim` (3428–3429) asks
+    /// `p.SubscribedEvents()`, which reads that part's `_subscribedMs`
+    /// (`JoltPrim.cs` 2296), and it is the same value
+    /// [`ScenePrim::wants_contact_events`] carries into the body record. A part
+    /// with no subscription is in the list and answers `subscribed: false`, so
+    /// `IsSubscribedPrim` refuses it and the asleep hold skips it, exactly as
+    /// the pin's does.
+    ///
+    /// **The list is the frame's and not the region's.** Only the ids
+    /// [`crate::ActorSets::frame_ids`] names are resolved, so a region with some
+    /// hundreds of resting objects costs the parts that frame actually touched
+    /// and not the parts it holds — the bound the pin's `_framePrims` takes
+    /// too, since it resolves `_frameIds` and nothing else. What neither side
+    /// bounds is that set itself: it is the frame's contacts plus the tracker's
+    /// own carry-over, which is what the ring's cap and `_contactBufMax` bound.
+    #[must_use]
+    pub(crate) fn frame_prims(&self, ids: &[u32]) -> Vec<crate::Actor> {
+        /// One struck id, resolved to what the pin reads off it.
+        struct Struck {
+            id: u32,
+            /// The body the awake flag is read from: the part's own when it has
+            /// one, its linkset root's when it does not.
+            body: u32,
+            /// The struck part's own subscription.
+            subscribed: bool,
+            /// The root's `_isVolumeDetect` and `_isPhysical`.
+            volume_detect: bool,
+            physical: bool,
+        }
+        let mut struck: Vec<Struck> = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(held) = self.prims.get(id) {
+                // A solo part, or a linkset root: its own body, its own
+                // descriptor.
+                struck.push(Struck {
+                    id: *id,
+                    body: held.id,
+                    subscribed: held.prim.wants_contact_events,
+                    volume_detect: held.prim.sensor,
+                    physical: held.prim.physical,
+                });
+                continue;
+            }
+            // A welded child left `prims` when it was welded, and `linked_to`
+            // names it by the root that now holds it.
+            let Some(root) = self.linked_to.get(id).and_then(|root| self.prims.get(root)) else {
+                continue;
+            };
+            struck.push(Struck {
+                id: *id,
+                body: root.id,
+                // The child's own descriptor: the pin subscribes per part
+                // (`SceneObjectPart` of the child) and tells the struck part.
+                subscribed: root
+                    .children
+                    .iter()
+                    .any(|child| child.local == *id && child.prim.wants_contact_events),
+                volume_detect: root.prim.sensor,
+                physical: root.prim.physical,
+            });
+        }
+        // One read of the record for the whole list, where the pin's loop
+        // makes one `IsBodyAwake` call per actor: the stamp guard is the same
+        // lock either way and a welded linkset's children share one body.
+        let awake = match self.sink.law() {
+            Some(law) => {
+                let bodies: Vec<u32> = struck.iter().map(|part| part.body).collect();
+                law.awake_all(&bodies)
+            }
+            None => Vec::new(),
+        };
+        struck
+            .into_iter()
+            .zip(awake)
+            .map(|(part, awake)| crate::Actor {
+                id: part.id,
+                subscribed: part.subscribed,
+                physical: part.physical,
+                awake,
+                volume_detect: part.volume_detect,
+                avatar: false,
             })
             .collect()
     }
@@ -8896,6 +9690,10 @@ impl RegionScene {
                     rotation,
                     velocity: child.part.linear,
                     angular: child.part.angular,
+                    // Q465b: a welded child was never drained, so it answers
+                    // the zero its `_acceleration` is born with — which is also
+                    // what `llGetAccel`'s child gate answers for it.
+                    acceleration: [0.0; 3],
                     mass: own_mass(child.shape, &child.part),
                     body_mass: 0.0,
                     center_of_mass: own_center(child.shape, position, child.part.axis, rotation),
@@ -9013,6 +9811,12 @@ impl RegionScene {
                 rotation,
                 velocity: linear,
                 angular,
+                // Q465b: the one field here that is not read off the body. Jolt
+                // keeps no acceleration, so this is what the last drain stored
+                // and the actor keeps between steps — zero for a part that has
+                // never been drained, as `ApplyStepState`'s guards leave
+                // `_acceleration` there (681-682).
+                acceleration: held.drain.acceleration,
                 mass: if lone { held.body_mass } else { own },
                 body_mass: held.body_mass,
                 center_of_mass,
@@ -9866,9 +10670,10 @@ impl RegionScene {
     /// (1660); the vectors survive a body recreate (1606-1610). Returns whether
     /// the part took it: false for a vector that is not a number (the actor's
     /// guard rejects and keeps the last, 1659) or a local the scene does not
-    /// hold. The LSL side that calls this in production is Phase 4 (Q464); the
-    /// recording and this row's tests are the callers until then.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// hold. Q464 (P4.G8.1) is the LSL caller this row named, through
+    /// [`crate::Physics::set_scene_prim_script_force`] in `thread.rs`; the
+    /// recording and this row's tests were the callers until then, so the
+    /// `cfg_attr(not(test), allow(dead_code))` it carried is gone with them.
     pub(crate) fn set_script_force(
         &mut self,
         local: u32,
@@ -9930,8 +10735,8 @@ impl RegionScene {
     /// `JoltPrim.SetScriptTorque` (`JoltPrim.cs` 1640-1655, Pin9), as
     /// [`Self::set_script_force`] is for the force: the region-axes torque, the
     /// prim-frame copy for a local one, the root forward and the set membership
-    /// on the pair.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// on the pair. Q464 (P4.G8.1) reaches it through
+    /// [`crate::Physics::set_scene_prim_script_torque`], as it does the force.
     pub(crate) fn set_script_torque(
         &mut self,
         local: u32,
@@ -10363,11 +11168,12 @@ impl RegionScene {
         // Threading: the scene is confined to the physics thread and this
         // runs between updates — `Update2` is not in flight, so no OnStep
         // reads the list while it changes. Bounds: one hub.
-        let (taken, removed, empty) = unsafe {
+        let (taken_vehicles, taken_targets, removed, empty) = unsafe {
             let hub = &mut *p.as_ptr();
             let before = hub.providers.len();
             let entries = std::mem::take(&mut hub.providers);
-            let mut taken = Vec::new();
+            let mut taken_vehicles = Vec::new();
+            let mut taken_targets = Vec::new();
             let mut kept = Vec::with_capacity(before);
             for entry in entries {
                 if entry.id != body {
@@ -10378,20 +11184,45 @@ impl RegionScene {
                 // floor: C# keeps `_vehicleStepProvider` on the prim and makes
                 // the attachment again for a recreated body
                 // (`JoltPrim.cs` 2681-2716), so a body's destruction ends the
-                // attachment and not the controller.
+                // attachment and not the controller. A target's goes back the
+                // same way (Q466a): the pin's actor keeps its `PID*` fields
+                // and its `BasicForcesStepProvider` across a recreate, and
+                // `_targeted` keeps the prim while the request stands
+                // (`JoltPrim.Targets.cs` 182-207).
                 match entry.provider {
-                    ProviderSlot::Vehicle(provider) => taken.push((entry.attachment, provider)),
+                    ProviderSlot::Vehicle(provider) => {
+                        taken_vehicles.push((entry.attachment, provider))
+                    }
+                    ProviderSlot::Target(provider) => {
+                        taken_targets.push((entry.attachment, provider))
+                    }
                     ProviderSlot::Opaque(_) => {}
                 }
             }
             let (kept_len, kept_empty) = (kept.len(), kept.is_empty());
             hub.providers = kept;
-            (taken, kept_len != before, kept_empty)
+            (
+                taken_vehicles,
+                taken_targets,
+                kept_len != before,
+                kept_empty,
+            )
         };
-        for (attachment, provider) in taken {
+        for (attachment, provider) in taken_vehicles {
             if let Some(host) = self
                 .vehicles
                 .iter_mut()
+                .find(|host| host.attachment == Some(attachment))
+            {
+                host.detached = Some(provider);
+                host.attachment = None;
+                host.attached_body = INVALID_BODY;
+            }
+        }
+        for (attachment, provider) in taken_targets {
+            if let Some(host) = self
+                .targets
+                .values_mut()
                 .find(|host| host.attachment == Some(attachment))
             {
                 host.detached = Some(provider);
@@ -10466,15 +11297,18 @@ impl RegionScene {
     /// The create-time carry of the body's contact record: C#'s `AddBody`
     /// writes the descriptor's `WantsContactEvents` into the record
     /// (`JoltPhysicsBackend.cs` 2157, 2168, Pin9), and `SetTerrain` creates
-    /// the terrain's record the same way with false (4591). The value comes
-    /// from the module's collision-subscription count (`JoltPrim.cs` 576),
-    /// a later row; every create here carries false, as an unsubscribed
-    /// prim's record carries false in C#. Q162 (P3.20c) carries the rest of
-    /// the record beside it: the stamp `BodyHadContact` (2975–2984) reads
-    /// starts at no touch, no sleep and asleep until the first drain.
-    fn carry_wants(&self, body: u32) {
+    /// the terrain's record the same way with false (4591). The value is the
+    /// descriptor's, which `JoltPrim.cs` 576 fills from `_subscribedMs > 0`
+    /// and re-applies after a recreate (880): Q842a (P4.20d1) carries the
+    /// part's own [`ScenePrim::wants_contact_events`] here, so a physical
+    /// part's record watches from the create and the Persist gate forwards a
+    /// continuing pair. The terrain and the test-held boxes carry false, as
+    /// their records do in C#. Q162 (P3.20c) carries the rest of the record
+    /// beside it: the stamp `BodyHadContact` (2975–2984) reads starts at no
+    /// touch, no sleep and asleep until the first drain.
+    fn carry_wants(&self, body: u32, wants: bool) {
         if let Some(law) = self.sink.law() {
-            law.set_wants(body, false);
+            law.set_wants(body, wants);
             law.carry_stamp(body);
         }
     }
@@ -13462,12 +14296,16 @@ unsafe fn linear_damping_of(body: *const JPH_Body, dynamic: bool) -> f32 {
 
 /// One hit the sweep's path cast kept (`_sensorCastHits`,
 /// `JoltPhysicsBackend.cs` 3477, Pin9): the struck body's id, the contact
-/// point on it, and the penetration axis. The struck-part children the C#
-/// report carries belong to the linkset rows, as in [`push_scene_report`].
+/// point on it, the penetration axis, and the cast's two sub-shape ids. Q842a
+/// (P4.20d1) keeps the two ids because the pin's sweep report resolves a struck
+/// part on each side from them (3565–3566): `SubShapeID1` names the part of the
+/// swept body the path crossed and `SubShapeID2` the part of the detector.
 struct SweepCastHit {
     body: u32,
     point: [f32; 3],
     axis: [f32; 3],
+    sub1: u32,
+    sub2: u32,
 }
 
 /// The path cast's collector: the hits it keeps, and how many past
@@ -13516,6 +14354,8 @@ unsafe extern "C" fn on_sweep_cast_hit(context: *mut c_void, result: *const JPH_
                 (*result).penetrationAxis.y,
                 (*result).penetrationAxis.z,
             ],
+            sub1: (*result).subShapeID1,
+            sub2: (*result).subShapeID2,
         });
     }
 }
@@ -13551,13 +14391,17 @@ unsafe extern "C" fn on_sweep_end(context: *mut c_void, result: *const JPH_Colli
 
 /// `PushContact`'s report path for the region scene (`JoltPhysicsBackend.cs`
 /// 1607–1683, Pin9): the sensor-pair mark while the sweep is active, the
-/// Persist gate, the point on body 1 at manifold index 0, the manifold normal,
-/// the relative speed and the impulse estimate, then the ring.
+/// `BodyHadContact` stamps, the Persist gate, the point on body 1 at manifold
+/// index 0, the manifold normal, the relative speed, the impulse estimate and
+/// the four user words, then the ring.
 ///
-/// The `BodyHadContact` stamps (1618–1626) are backend scene state a later row
-/// ports, and the struck-part children (1678–1682) belong to the linkset rows.
 /// The gate and the estimator switch read the same wants flags
-/// `SetBodyWantsContactEvents` and the create-time descriptor write.
+/// `SetBodyWantsContactEvents` and the create-time descriptor write. Q842a
+/// (P4.20d1) lands the four user words the pin's `BuildContact` (1688–1705)
+/// fills on every report, which is what lets the dispatch name a prim and the
+/// land; before it the body path stored zero on all four and
+/// [D-Q814](../../../docs/decisions/D-Q814-the-contact-ring-s-two-user-data-divergences.md)
+/// recorded that as the ring's first divergence.
 ///
 /// # Safety
 /// The arguments are joltc's for one added or persisted call, all non-null
@@ -13644,6 +14488,15 @@ unsafe fn push_scene_report(
     } else {
         0.0
     };
+    // The four user words (1675–1679, Pin9): each side's struck part, which is
+    // the compound child the manifold's sub-shape id names, or the body's own
+    // local id where it has none. The terrain's body carries local id 0, so a
+    // prim resting on the land names the ground as 0 here and the dispatch
+    // reads it as land.
+    let (user_a, child_user_a) =
+        struck_words(law, id1, JPH_ContactManifold_GetSubShapeID1(manifold));
+    let (user_b, child_user_b) =
+        struck_words(law, id2, JPH_ContactManifold_GetSubShapeID2(manifold));
     law.push_report(StoredReport {
         a: id1,
         b: id2,
@@ -13652,14 +14505,51 @@ unsafe fn push_scene_report(
         normal: [normal.x, normal.y, normal.z],
         relative_speed,
         impulse,
-        // The body path stores no user data: `SceneContactReport` records why,
-        // and Q814's scope is the avatar side.
-        user_a: 0,
-        child_user_a: 0,
-        user_b: 0,
-        child_user_b: 0,
+        user_a,
+        child_user_a,
+        user_b,
+        child_user_b,
         sub_shape: 0,
     });
+}
+
+/// `ResolveStruckPart` (`JoltPhysicsBackend.cs` 1599–1603, Pin9) for one side
+/// of a solver contact: the struck child's local id where the body has one, and
+/// the body's own local id otherwise.
+///
+/// The body's own id is the one its create wrote
+/// (`JPH_BodyCreationSettings_SetUserData`) and Jolt echoes back on the body
+/// this callback was handed. It is read through the no-lock interface pointer
+/// for the reason [`bounce_restitution`] reads the motion type and the gravity
+/// factor from the same one: `Update2` holds the step locks, both bodies are
+/// pinned for this callback, and no body can be removed or replaced underneath
+/// the read. The pin reads its own record's cached `UserData` field and answers
+/// 0 for a body the reverse map has lost (1696–1697); a body Jolt hands a
+/// contact callback is live by construction, so there is no record for it to be
+/// missing from and no arm here answers 0 for one.
+///
+/// A body that is not welded has no entry in the parts table, which answers 0
+/// for the child (`ResolveChildUserData`, 2273–2284), and so names itself. The
+/// terrain is one: its body carries user data 0 and no children, so both of its
+/// words read 0 and the pair it raises names the land.
+fn struck_words(law: &ContactLaw, id: u32, sub_shape: u32) -> (u32, u32) {
+    // SAFETY:
+    // Ownership: the call copies one value out of the body interface and takes
+    // no ownership of it or of the body.
+    // Lifetime: the interface belongs to the physics system, which outlives
+    // this law's sink; the sink is destroyed with the scene that owns it.
+    // Threading: the physics thread writes the parts table outside `Update2`
+    // and the job workers read it inside, as [`ContactLaw::child_user_data`]
+    // records. The interface pointer is published once at create and never
+    // replaced while a scene lives, so a worker's read is of the live system.
+    // Bounds: one body id of this one system, and one sub-shape index the parts
+    // table looks up, answering 0 for a body it does not hold.
+    let own = u32::try_from(unsafe {
+        JPH_BodyInterface_GetUserData(law.bodies_no_lock.load(Ordering::Relaxed), id)
+    })
+    .unwrap_or(0);
+    let child = law.child_user_data(id, sub_shape);
+    (own, if child != 0 { child } else { own })
 }
 
 /// `JoltPhysicsSharp.Jolt.EstimateCollisionResponse` plus the sum and the
@@ -15034,6 +15924,14 @@ enum ProviderSlot {
     /// is destroyed, so the controller outlives a recreate
     /// (`JoltPrim.cs` 2681-2716).
     Vehicle(Box<VehicleStepForceProvider>),
+    /// A script target's provider ([`TargetStepForceProvider`], Q466a). Its
+    /// host names it by attachment, the Update-rate walk arms its drive once
+    /// per Update, and it takes it back when the body is destroyed, so the
+    /// drive outlives a recreate as a vehicle's does. The pin's counterpart
+    /// is the `_targeted` actors' `BasicForcesStepProvider`
+    /// (`JoltPrim.Targets.cs` 211-234): the engine's step calls it once per
+    /// collision slice, and the Update-rate walk decides what it runs.
+    Target(Box<TargetStepForceProvider>),
 }
 
 /// The force listener's state: one per scene, created at the first attach and
@@ -15331,6 +16229,7 @@ unsafe fn run_step_providers(hub: *mut StepHub, context: *const JPH_PhysicsStepL
             match &mut entry.provider {
                 ProviderSlot::Opaque(provider) => provider.on_step(body, step),
                 ProviderSlot::Vehicle(provider) => provider.on_step(body, step),
+                ProviderSlot::Target(provider) => provider.on_step(body, step),
             }
         }
     }
@@ -17212,7 +18111,7 @@ fn with_vehicle_provider<R>(
             }
             return match &mut entry.provider {
                 ProviderSlot::Vehicle(provider) => Some(call(provider)),
-                ProviderSlot::Opaque(_) => None,
+                ProviderSlot::Opaque(_) | ProviderSlot::Target(_) => None,
             };
         }
     }
@@ -17259,6 +18158,594 @@ fn mark_vehicle_skipped(hosts: &mut [VehicleHost], index: usize) {
     hosts[index].drive.idle = false;
 }
 
+// ---------------------------------------------------------------------
+// Q466a (P4.G8.3a): the targets a region hosts
+// ---------------------------------------------------------------------
+
+/// The height the pin's hover setter clamps to, either sign
+/// (`JoltPrim.Targets.cs` 62's `MaxHoverHeight`, applied at 128).
+const MAX_HOVER_HEIGHT: f32 = 4096.0;
+
+/// A script target's step force provider as the engine's step listener runs
+/// it (Q466a): the drive [`crate::target_body::TargetDrive`]'s collision-slice
+/// half. The pin's counterpart is `BasicForcesStepProvider`
+/// (`JoltPrim.Targets.cs` 211-234): the scene's `_targeted` set holds the
+/// prim, the Update-rate walk decides what the frame's slices run, and the
+/// engine calls the provider once per collision step.
+///
+/// What the provider runs is the Q128 port of the pin's laws
+/// ([`crate::targets`]): the drive arms itself at the prepare, and each slice
+/// reads the body, runs the spring and writes the velocities and the gravity
+/// factor back. A slice the walk did not arm for runs nothing, as the pin's
+/// armed guard does.
+struct TargetStepForceProvider {
+    /// The controller: the stored requests, the plan the last prepare made,
+    /// and the environment the laws read.
+    drive: crate::target_body::TargetDrive,
+}
+
+impl StepForceProvider for TargetStepForceProvider {
+    fn on_step(&mut self, body: StepBody<'_>, step: StepInfo) {
+        // The pose is the body as the slice finds it. The dispatch calls
+        // providers only for bodies the `IsActive` gate passes
+        // (`RunStepProviders`, 207), so every slice's body is awake; the
+        // Update-rate prepare wakes what it takes hold of or has just
+        // released, and a slice never wakes.
+        let pose = crate::target_body::TargetPose {
+            position: body.position(),
+            velocity: body.linear_velocity(),
+            angular: body.angular_velocity(),
+            rotation: body.rotation(),
+            awake: true,
+        };
+        let write = self.drive.on_slice(pose, step.delta_time);
+        // The writes, in the order the frame's own target write applies them
+        // (`StepOwner::apply_target_write`): the gravity factor, then the two
+        // velocities. The engine reads the factor after the listeners, so a
+        // change made here is this collision step's gravity.
+        if let Some(factor) = write.gravity {
+            body.set_gravity_factor(factor);
+        }
+        if let Some(velocity) = write.velocity {
+            body.set_linear_velocity(velocity);
+        }
+        if let Some(angular) = write.angular {
+            body.set_angular_velocity(angular);
+        }
+    }
+}
+
+/// One target the region hosts: the scene's `_targeted` entry
+/// (`JoltScene.cs` 2604-2636, Pin10 — a prim whose script move, hover or
+/// spin still stands) beside the drive and the state the prim's actor keeps
+/// for it. As a vehicle's host, the drive and its provider are one box the
+/// host holds between Updates and the hub's entry holds while the body is
+/// stepped, and a destroyed body hands it back
+/// ([`RegionScene::drop_providers_of_body`]), so the request outlives a
+/// recreate as the pin's `_pid*` fields on the actor do.
+struct TargetHost {
+    /// The attachment the provider holds while it is attached to the body, as
+    /// a vehicle's does (`JoltPrim.cs` 2684). `None` while the provider is
+    /// with the host.
+    attachment: Option<u64>,
+    /// The body the attachment names, [`INVALID_BODY`] while none is.
+    attached_body: u32,
+    /// The provider while it is not attached. Attached, it lives in the hub's
+    /// entry; exactly one of the two holds the box at any time.
+    detached: Option<Box<TargetStepForceProvider>>,
+}
+
+impl TargetHost {
+    /// A host for a prim whose script just asked: the provider starts with
+    /// the host, and the walk attaches it for the body it is to run for. The
+    /// host's key in the scene's map is the part's local id.
+    fn new(provider: Box<TargetStepForceProvider>) -> Self {
+        Self {
+            attachment: None,
+            attached_body: INVALID_BODY,
+            detached: Some(provider),
+        }
+    }
+}
+
+impl RegionScene {
+    /// `StepTargets`' walk (`JoltScene.cs` 2753-2766, Pin10): once per
+    /// Update, ahead of the engine step, every hosted prim's drive decides
+    /// what this Update's collision slices run and arms the provider that
+    /// runs it. A prim whose drive has nothing left — the pin's `StepTargets`
+    /// answering false for both requests — leaves the scene's list, as the
+    /// pin drops the prim from `_targeted` (2604-2636).
+    fn step_targets(&mut self) {
+        if self.targets.is_empty() {
+            return;
+        }
+        let mut hosts = std::mem::take(&mut self.targets);
+        let keys: Vec<u32> = hosts.keys().copied().collect();
+        for key in keys {
+            if self.step_target(&mut hosts, key) {
+                hosts.remove(&key);
+            }
+        }
+        self.targets = hosts;
+    }
+
+    /// The hover's ground span over the retained field, built once per field
+    /// rather than once per walk. [`Self::step_targets`] calls
+    /// [`Self::step_target`] once per hosted prim per Update and the pin's
+    /// laws read the terrain live inside the step, so the environment is
+    /// refreshed per walk; the span's *finiteness validation* is not part of
+    /// that refresh, because the field is replaced whole and never changed in
+    /// place (Q161). Rebuilding it per walk cost one pass over every padded
+    /// sample — 66049 of them at the region's 256 m — plus one allocation, per
+    /// hosted prim per Update, for a value that changes only when `SetTerrain`
+    /// stores a new field.
+    ///
+    /// The key is the field's own `Arc` identity, held strongly in
+    /// `terrain_span_field` so a replaced field's address cannot be reused by a
+    /// different one while the cache still points at it, and the edge, which
+    /// moves with the field. A miss builds the span exactly as the walk did and
+    /// keeps a clone — one `Arc` bump over the shared samples, no second copy of
+    /// them — so the hit path costs a clone and two comparisons.
+    fn ground_span(&mut self) -> crate::terrain::GroundSpan {
+        if self.terrain_span_m == self.terrain_field_m
+            && std::sync::Arc::ptr_eq(&self.terrain_span_field, &self.terrain_field)
+        {
+            return self.terrain_span.clone();
+        }
+        let span = if self.terrain_field.is_empty() {
+            crate::terrain::GroundSpan::flat()
+        } else {
+            match crate::terrain::GroundSpan::from_field(
+                self.terrain_field_m,
+                std::sync::Arc::clone(&self.terrain_field),
+            ) {
+                Ok(span) => span,
+                // The fallback stays: flat ground keeps every component of the
+                // body finite, which the pin's own bilinear read over a
+                // non-finite sample does not. What changes is that it no longer
+                // says nothing — the refusal reports as `physics.hover-ground`
+                // first, so a hover that stops aiming at the region's terrain
+                // leaves a readout instead of a silent constant. The report is
+                // one per field replacement rather than one per prim per
+                // Update, because the cache below keys on the field's identity
+                // and a refused field is cached like an accepted one.
+                Err(error) => {
+                    self.report_ground_refusal(error);
+                    crate::terrain::GroundSpan::flat()
+                }
+            }
+        };
+        self.terrain_span = span.clone();
+        self.terrain_span_field = std::sync::Arc::clone(&self.terrain_field);
+        self.terrain_span_m = self.terrain_field_m;
+        span
+    }
+
+    /// The readout [`Self::ground_span`] leaves when the retained field cannot
+    /// supply hover heights, as `physics.hover-ground`. It is a rule rather
+    /// than a capacity, so the configured value is what the field has to carry
+    /// and the observed is what it carries or what broke: a stride whose square
+    /// is not the sample count reports the square the stride implies against
+    /// the count the field holds, the shape `physics.scene-heights` reads for a
+    /// short map, and a sample that is not finite reports every sample measured
+    /// against the number that is not, the reading `physics.prim-finite` and
+    /// `add_box`'s descriptor count give. The count runs on the refusal path
+    /// only, over the samples the field already holds, so the accepted path
+    /// pays nothing for it and the walk stays as cheap as the cache above
+    /// exists to make it.
+    fn report_ground_refusal(&self, error: crate::terrain::GroundMapError) {
+        let as_u64 = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
+        let (configured, observed) = match error {
+            crate::terrain::GroundMapError::InvalidField => (
+                as_u64(self.terrain_field_m.saturating_mul(self.terrain_field_m)),
+                as_u64(self.terrain_field.len()),
+            ),
+            crate::terrain::GroundMapError::NonFiniteHeight => (
+                as_u64(self.terrain_field.len()),
+                as_u64(
+                    self.terrain_field
+                        .iter()
+                        .filter(|sample| !sample.is_finite())
+                        .count(),
+                ),
+            ),
+        };
+        ferroan_diag::refuse(
+            ferroan_diag::PHYSICS_HOVER_GROUND,
+            ferroan_diag::Kind::Hard,
+            configured,
+            observed,
+            "physics.hover-ground",
+        );
+    }
+
+    /// One prim's share of [`Self::step_targets`]: the guards
+    /// `PrepareLinearTargets` keeps (224-245), the environment refresh, the
+    /// prepare and the write it returns, the attachment for the body the
+    /// drive runs for, and whether the drive still stands. The answer is
+    /// true when the host leaves the map.
+    fn step_target(
+        &mut self,
+        hosts: &mut std::collections::BTreeMap<u32, TargetHost>,
+        local: u32,
+    ) -> bool {
+        // 224-245's guards, in the pin's order of effect: a prim with no
+        // live body, or a part that is not physical, keeps its request and is
+        // left alone — the host stays registered, and the `LetGo` the pin
+        // makes there restores the gravity the last write left, which for a
+        // body that is not dynamic has nothing to write. A toggle back to
+        // physical finds the request standing, as the pin's kept request
+        // does.
+        let Some(body) = self.prim_body_id(local) else {
+            return false;
+        };
+        if !self
+            .prims
+            .get(&local)
+            .is_some_and(|held| held.prim.physical)
+        {
+            return false;
+        }
+        let pending = self.prims.get(&local).is_some_and(|held| held.pending);
+        let Some(state) = self.prim_body_state(local) else {
+            return false;
+        };
+        let pose = crate::target_body::TargetPose {
+            position: state.position,
+            velocity: state.velocity,
+            angular: state.angular,
+            rotation: state.rotation,
+            awake: state.active,
+        };
+        // The environment the laws read, refreshed every Update. The pin
+        // reads terrain, water and the prim's own gravity live inside the
+        // step (`JoltScene.TerrainHeightAt`, `WaterLevel`, the actor's
+        // fields); a native step takes no lock and calls back into nothing,
+        // so the host refreshes them between Updates, as the vehicle facts
+        // snapshot them at Arm. The refresh is the water height and the
+        // gravity factor, both of which a script can change between Updates;
+        // the span is the retained field, which only `SetTerrain` replaces, so
+        // [`Self::ground_span`] builds it once per field and the walk clones
+        // it. A retained field is already padded, so the span takes it as it
+        // is; a non-finite sample — a heightmap a script wrote — reads flat
+        // ground rather than carrying the NaN into the spring. The prim's own
+        // share of gravity follows its stored actor fields, so a
+        // `llSetBuoyancy` between Updates acts on the next walk's prepare, as
+        // the pin's per-slice `SetGravity` does not dedup against an external
+        // write.
+        let span = self.ground_span();
+        let water = self.water_height;
+        // The mode copy (`JoltPrim.Targets.cs` 187): `StepTargets` copies
+        // `BasicForcesBehaviour` into the plan before either prepare, every
+        // walk of every hosted prim, so the law a drive runs follows the
+        // scene's configured mode. The mode is configuration, not a request:
+        // it does not ride the drive's changed flag, which the pin's
+        // `_targetsChanged` sets only from a script setter.
+        let inworldz = self.settings.basic_forces == BasicForces::InWorldz;
+        let Some(stored) = self.stored_actor(local) else {
+            return false;
+        };
+        let scale = crate::gravity::GravityScale {
+            max_linear: MAX_LINEAR_SPEED,
+            step_rate: MAX_PHYSICS_STEP_RATE,
+            gravity_length: self.settings.gravity_z.abs(),
+        };
+        let script_gravity =
+            crate::gravity::script_gravity_factor(stored.buoyancy, stored.gravity_modifier, scale);
+        // The prepare runs on whichever copy of the drive the host holds:
+        // the hub's entry while the provider is attached, the host's box
+        // while it is not. The closure takes only what it copies — every
+        // scene read above is done.
+        let (write, targeted) = match hosts.get(&local).and_then(|host| host.attachment) {
+            Some(attachment) => {
+                let hub = self.step_hub;
+                // An attachment that names nothing in the list leaves the
+                // host out of step with the hub: the default write runs
+                // nothing and `false` takes the drive back with the
+                // deregistration below.
+                with_target_provider(hub, attachment, |provider| {
+                    provider.drive.set_inworldz(inworldz);
+                    provider.drive.set_environment(span, water, script_gravity);
+                    let write = provider.drive.prepare(pose);
+                    (write, provider.drive.targeted())
+                })
+                .unwrap_or((crate::target_body::TargetWrite::default(), false))
+            }
+            None => {
+                let Some(provider) = hosts
+                    .get_mut(&local)
+                    .and_then(|host| host.detached.as_mut())
+                else {
+                    return false;
+                };
+                provider.drive.set_inworldz(inworldz);
+                provider.drive.set_environment(span, water, script_gravity);
+                let write = provider.drive.prepare(pose);
+                (write, provider.drive.targeted())
+            }
+        };
+        // The prepare's write, applied to the body before the step: the
+        // gravity factor, the two velocities, and the wake for a body the
+        // controller is taking hold of or has just released. A body the
+        // scene is rebuilding wakes when the rebuild lands, as the gravity
+        // setter's wake does.
+        if write.gravity.is_some()
+            || write.velocity.is_some()
+            || write.angular.is_some()
+            || write.wake
+        {
+            let _guard = system_lock();
+            // SAFETY:
+            // Ownership: the calls neither take nor free the body.
+            // Lifetime: `body` is a body an entry of `prims` holds;
+            // `bodies` lives until `Drop`.
+            // Threading: the physics thread holds `system_lock`, outside
+            // `Update2`; the walk runs ahead of the lock as `step_vehicles`
+            // does, and every Jolt entry point in this repo takes the lock
+            // one at a time.
+            // Bounds: the id is one this system issued, not an index, and
+            // every value is finite — the laws clamp what they write.
+            unsafe {
+                if let Some(gravity) = write.gravity {
+                    JPH_BodyInterface_SetGravityFactor(self.bodies, body, gravity);
+                }
+                if let Some(velocity) = write.velocity {
+                    JPH_BodyInterface_SetLinearVelocity(self.bodies, body, &vec3_of(velocity));
+                }
+                if let Some(angular) = write.angular {
+                    JPH_BodyInterface_SetAngularVelocity(self.bodies, body, &mut vec3_of(angular));
+                }
+                if write.wake && !pending {
+                    JPH_BodyInterface_ActivateBody(self.bodies, body);
+                }
+            }
+        }
+        // `EnsureVehicleStepProvider`'s counterpart (`JoltPrim.cs`
+        // 2689-2716): the attachment is made for the body the drive runs
+        // for, and a recreated body takes its providers with it.
+        let body_changed = hosts
+            .get(&local)
+            .is_none_or(|host| host.attached_body != body);
+        if body_changed {
+            self.ensure_target_attachment(hosts, local, body);
+        }
+        if targeted {
+            return false;
+        }
+        // The drive has nothing left: `StepTargets`' remove. The attachment
+        // leaves the hub's list — the last one takes the listener off — and
+        // the drive goes with the host, as the pin drops the prim from
+        // `_targeted` and the actor's fields stand for the next request.
+        if let Some(attachment) = hosts.get(&local).and_then(|host| host.attachment) {
+            self.detach_step_force_provider(attachment);
+        }
+        self.note(format!("StepTargets end local={local:X}"));
+        true
+    }
+
+    /// The local id the host keys on: the part that holds the body. The pin
+    /// routes a child's actor writes to the root (`SceneObjectPart.Buoyancy`'s
+    /// child-to-root delegate, 1730-1758, and the `PID*` setters'
+    /// child-to-root branches, `JoltPrim.Targets.cs` 89-172), and the
+    /// scene's route resolves the group's root before it forwards, so this
+    /// is the part for every request the frame sends; the delegate is for a
+    /// seam a caller reaches directly.
+    fn target_root(&self, local: u32) -> u32 {
+        if self.prims.contains_key(&local) {
+            local
+        } else {
+            self.linked_to.get(&local).copied().unwrap_or(local)
+        }
+    }
+
+    /// The host for a prim whose script just asked, made when the first
+    /// request lands: the drive on the scene's settings, the provider around
+    /// it, and the host holding the box until the walk attaches it for the
+    /// body. A prim the scene does not hold gets no host; the request has
+    /// nothing to run for.
+    fn ensure_target_host(&mut self, root: u32) {
+        if self.targets.contains_key(&root) {
+            return;
+        }
+        if !self.prims.contains_key(&root) {
+            return;
+        }
+        let provider = Box::new(TargetStepForceProvider {
+            drive: crate::target_body::TargetDrive::new(self.target_settings(root)),
+        });
+        self.targets.insert(root, TargetHost::new(provider));
+    }
+
+    /// The part of a host's settings the scene fixes: the body's own flags
+    /// and the constants the laws read. The environment — the span, the
+    /// water plane and this prim's script gravity — is refreshed every
+    /// Update by [`Self::step_target`], and the hover's measure is set by
+    /// the request that picked the surface.
+    fn target_settings(&self, local: u32) -> crate::target_body::TargetSettings {
+        let volume_detect = self.prims.get(&local).is_some_and(|held| held.prim.sensor);
+        crate::target_body::TargetSettings {
+            ground: 0.0,
+            span: crate::terrain::GroundSpan::flat(),
+            water: self.water_height,
+            script_gravity: 1.0,
+            max_linear_speed: MAX_LINEAR_SPEED,
+            linear_damping: LINEAR_DAMPING,
+            angular_damping: ANGULAR_DAMPING,
+            max_angular_speed: self.settings.body_max_angular_speed,
+            measure: crate::targets::HoverMeasure::Ground,
+            volume_detect,
+        }
+    }
+
+    /// `EnsureVehicleStepProvider`'s counterpart (`JoltPrim.cs` 2689-2716):
+    /// the attachment is made for the body the provider is to run for. A
+    /// provider the host holds back — one a destroyed body handed it — goes
+    /// back into the hub's list; one the host does not hold leaves the
+    /// attachment cleared, and the next walk's prepare runs on the host's
+    /// copy.
+    fn ensure_target_attachment(
+        &mut self,
+        hosts: &mut std::collections::BTreeMap<u32, TargetHost>,
+        local: u32,
+        body: u32,
+    ) {
+        let Some(host) = hosts.get_mut(&local) else {
+            return;
+        };
+        let Some(provider) = host.detached.take() else {
+            host.attachment = None;
+            host.attached_body = INVALID_BODY;
+            return;
+        };
+        // The refusal `AttachStepForceProvider` can still make here: the
+        // list at its cap. The provider stays with the host, which attaches
+        // it again on the next walk, as C#'s `_vehicleStepProvider` outlives
+        // the attachment (`JoltPrim.cs` 2683, 2711-2713).
+        if !self.target_provider_room() {
+            host.detached = Some(provider);
+            host.attachment = None;
+            host.attached_body = INVALID_BODY;
+            self.note(format!(
+                "target attach refused local={local:X}: at the provider cap"
+            ));
+            return;
+        }
+        match self.push_target_provider(body, provider) {
+            Some(attachment) => {
+                host.attachment = Some(attachment);
+                host.attached_body = body;
+            }
+            None => {
+                host.attachment = None;
+                host.attached_body = INVALID_BODY;
+            }
+        }
+    }
+
+    /// The provider list's room left, reporting the cap it hit
+    /// (`physics.step-providers`) when it has none, as
+    /// [`Self::vehicle_provider_room`] does for the same list.
+    fn target_provider_room(&self) -> bool {
+        let cap = self.settings.box_slots();
+        // SAFETY:
+        // Ownership: the read takes nothing; the length is the hub's own.
+        // Lifetime: the hub is this scene's raw allocation, alive until `Drop`
+        // frees it after the listener is off.
+        // Threading: the list is written only between updates on this thread
+        // under `system_lock`; this read is on the physics thread, ahead of the
+        // attach's own lock, as `attach_step_force_provider`'s count check is.
+        // Bounds: one hub, one `Vec` length.
+        let attached = u32::try_from(
+            self.step_hub
+                .map_or(0, |p| unsafe { (*p.as_ptr()).providers.len() }),
+        )
+        .unwrap_or(u32::MAX);
+        if attached < cap {
+            return true;
+        }
+        ferroan_diag::refuse(
+            ferroan_diag::PHYSICS_STEP_PROVIDERS,
+            ferroan_diag::Kind::Hard,
+            u64::from(cap),
+            u64::from(attached) + 1,
+            "physics.step-providers",
+        );
+        false
+    }
+
+    /// The push behind [`Self::attach_step_force_provider`], on the target
+    /// slot: the caller has checked the body and the cap, and the listener is
+    /// made here as the first attach makes it.
+    ///
+    /// # Safety note
+    /// The caller is the physics thread holding no other lock; this takes
+    /// `system_lock` itself, between updates.
+    fn push_target_provider(
+        &mut self,
+        body: u32,
+        provider: Box<TargetStepForceProvider>,
+    ) -> Option<u64> {
+        // The listener is made here when this is the first attach. Its failure
+        // is a system failure — no body interface, no listener — and the scene
+        // is unusable after it, so the provider goes with it.
+        // SAFETY: as [`Self::push_vehicle_provider`]: the hub is this scene's
+        // raw allocation, the listener's user data points at the hub's own
+        // `user`, the physics thread holds `system_lock` between updates, and
+        // the push below is under the cap the caller checked.
+        let hub = unsafe { self.ensure_step_listener().ok() }?;
+        self.next_attachment = self.next_attachment.wrapping_add(1);
+        let attachment = self.next_attachment;
+        let _guard = system_lock();
+        // SAFETY: as [`Self::push_vehicle_provider`].
+        unsafe {
+            let hub = &mut *hub.as_ptr();
+            hub.providers.push(ProviderEntry {
+                attachment,
+                id: body,
+                provider: ProviderSlot::Target(provider),
+            });
+        }
+        self.note(format!(
+            "AttachStepForceProvider body={body:08X} attachment={attachment} target"
+        ));
+        Some(attachment)
+    }
+}
+
+/// One hub access between updates: the target provider the attachment names,
+/// and nothing else, as [`with_vehicle_provider`] is for a vehicle's. The
+/// caller is the physics thread with `Update2` not in flight, so no OnStep
+/// reads the list while the call runs; no Jolt call is made, so no
+/// `system_lock` is taken, as [`with_vehicle_provider`] takes none.
+fn with_target_provider<R>(
+    hub: Option<NonNull<StepHub>>,
+    attachment: u64,
+    call: impl FnOnce(&mut TargetStepForceProvider) -> R,
+) -> Option<R> {
+    let hub = hub?;
+    // SAFETY:
+    // Ownership: the reborrow takes nothing; the hub is this scene's raw
+    // allocation, alive until `Drop` frees it after the listener is off.
+    // Lifetime: the reborrow ends at this block's close; the pointers Jolt
+    // holds are derived from the allocation pointer, never from a reborrow.
+    // Threading: the physics thread, with `Update2` not in flight, so no OnStep
+    // reads the list. The provider is the scene's and takes no lock.
+    // Bounds: one hub, one attachment id.
+    unsafe {
+        let hub = &mut *hub.as_ptr();
+        for entry in &mut hub.providers {
+            if entry.attachment != attachment {
+                continue;
+            }
+            return match &mut entry.provider {
+                ProviderSlot::Target(provider) => Some(call(provider)),
+                ProviderSlot::Opaque(_) | ProviderSlot::Vehicle(_) => None,
+            };
+        }
+    }
+    None
+}
+
+/// One target's drive, wherever it is held: in the hub's entry while its
+/// provider is attached to the body, in the host while a destroyed body handed
+/// the provider back (`drop_providers_of_body`). As [`with_controller`] is
+/// for a vehicle's: the caller is the physics thread, and the closure gets
+/// the drive and nothing of the scene, because the host's box borrows the map
+/// the caller reads.
+fn with_target_drive<R>(
+    hub: Option<NonNull<StepHub>>,
+    hosts: &mut std::collections::BTreeMap<u32, TargetHost>,
+    local: u32,
+    call: impl FnOnce(&mut crate::target_body::TargetDrive) -> R,
+) -> Option<R> {
+    let host = hosts.get_mut(&local)?;
+    if let Some(attachment) = host.attachment {
+        return with_target_provider(hub, attachment, |provider| call(&mut provider.drive));
+    }
+    let provider = host.detached.as_mut()?;
+    Some(call(&mut provider.drive))
+}
+
 /// `TerrainHeightAt`'s bilinear sample (`JoltScene.cs` 195-210, Pin9) over a
 /// retained padded field: the same samples the collision heightfield was
 /// cooked from, 1 m apart with the origin at the region corner. Clamps outside
@@ -17276,19 +18763,18 @@ fn field_height_at(field: &[f32], m: usize, x: f32, y: f32) -> f32 {
         return 0.0;
     }
     // C# clamps to `m - 1.001f`, so the truncated coordinate keeps both
-    // neighbour samples of the bilinear inside the edge.
-    let limit = m as f32 - 1.001;
-    let x = x.clamp(0.0, limit);
-    let y = y.clamp(0.0, limit);
-    let x0 = x as usize;
-    let y0 = y as usize;
-    let fx = x - x0 as f32;
-    let fy = y - y0 as f32;
+    // neighbour samples of the bilinear inside the edge. The guard above is
+    // Ferroan's and not the pin's: C# would carry a NaN coordinate through the
+    // clamp and the cast and blend a NaN, which this read answers with 0
+    // instead, because a hover step has no `ArrivalCentreZ` behind it to refuse
+    // one.
+    let (x0, fx) = crate::terrain::clamp_and_split(x, m);
+    let (y0, fy) = crate::terrain::clamp_and_split(y, m);
     let h00 = field[y0 * m + x0];
     let h10 = field[y0 * m + x0 + 1];
     let h01 = field[(y0 + 1) * m + x0];
     let h11 = field[(y0 + 1) * m + x0 + 1];
-    h00 * (1.0 - fx) * (1.0 - fy) + h10 * fx * (1.0 - fy) + h01 * (1.0 - fx) * fy + h11 * fx * fy
+    crate::terrain::blend(h00, h10, h01, h11, fx, fy)
 }
 impl Drop for FlagWorld {
     fn drop(&mut self) {
@@ -18787,6 +20273,7 @@ mod tests {
             friction: hex_f32(fixture_word(recording, "friction")),
             restitution: hex_f32(fixture_word(recording, "restitution")),
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -19527,6 +21014,7 @@ mod tests {
                     friction,
                     restitution,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 }],
             );
             assert_eq!(placed, 1);
@@ -20305,19 +21793,24 @@ mod tests {
         Place([f32; 3]),
     }
 
-    /// One report the `avatar-contacts` recording holds: all eleven
-    /// `ContactReport` fields, where [`RecordedReport`] carries the eight a
-    /// body-vs-body report has. The four user-data words are what
+    /// One report the `avatar-contacts` and `prim-contacts` recordings hold:
+    /// all eleven `ContactReport` fields, where [`RecordedReport`] carries the
+    /// eight a body-vs-body report has. The four user-data words are what
     /// `JoltScene.cs` 3351-3362 reads to tell an avatar from a body and one
-    /// avatar from another, and this is the only recording that carries them.
+    /// avatar from another. `avatar-contacts.txt` was the only recording that
+    /// carried them until Q842a (P4.20d1) added `prim-contacts.txt`, whose body
+    /// cases carry the same eleven on the solver path.
     ///
-    /// Gated with the bit compare that is its only reader (D150 pins the
-    /// compare to linux-x64), as `PushBeat` is: on every other host the
-    /// reports would carry fields nothing reads, and the Windows lib-test
-    /// check fails on exactly that. The parser's own structural asserts
-    /// (beat order, beat count, field presence) run before the scene on the
-    /// host that compares the bits; the other hosts check the scene's output.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    /// **Not gated, and the reason it was.** Q814 gated this with the bit
+    /// compare that was then its only reader (D150 pins the compare to
+    /// linux-x64): on every other host the reports carried fields nothing
+    /// reads, and the Windows lib-test check fails on exactly that.
+    /// `the_recorded_body_words_resolve_to_the_parts_they_name` reads all
+    /// eleven on every host, so the gate has nothing left to keep and comes
+    /// off; the compare itself stays gated, as `PushBeat` is. The parser's own
+    /// structural asserts (beat order, beat count, field presence) run before
+    /// the scene on the host that compares the bits; the other hosts check the
+    /// scene's output.
     #[derive(Debug)]
     struct RecordedAvatarReport {
         phase: SceneContactPhase,
@@ -20333,9 +21826,12 @@ mod tests {
         impulse: u32,
     }
 
-    /// Gated with the struct it returns and the compare that reads it, for
-    /// the reason the struct's own comment gives.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    /// Reads one report line of either recording that carries the user words,
+    /// `avatar-contacts` or `prim-contacts`: the eleven fields are the same
+    /// `ContactReport` on both, and only the scene behind them differs. Not
+    /// gated, for the reason [`RecordedAvatarReport`]'s comment gives — it has
+    /// a reader on every host now, where the bit compare that was its only one
+    /// stays gated.
     fn parse_avatar_report(case: &str, line: &str) -> RecordedAvatarReport {
         let mut phase: Option<SceneContactPhase> = None;
         let mut a: Option<u32> = None;
@@ -20802,6 +22298,360 @@ mod tests {
         compare_avatar_reports("pair", &pair_want, &pair_got);
         #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
         compare_avatar_reports("pair", &pair_got);
+    }
+
+    /// One recorded row in the form the dispatch reads. The recorder keeps all
+    /// eleven `ContactReport` fields and the port keeps the same eleven, so the
+    /// conversion is field for field. `impulse` is carried and not read: the
+    /// pin's `CollisionScore` never reads it and neither does the dispatch, so
+    /// this test asserts on the recording's own value rather than on the
+    /// converted report's.
+    fn recorded_scene_report(report: &RecordedAvatarReport) -> SceneContactReport {
+        SceneContactReport {
+            a: report.a,
+            b: report.b,
+            phase: report.phase,
+            point: std::array::from_fn(|axis| f32::from_bits(report.point[axis])),
+            normal: std::array::from_fn(|axis| f32::from_bits(report.normal[axis])),
+            relative_speed: f32::from_bits(report.speed),
+            impulse: f32::from_bits(report.impulse),
+            user_a: report.user_a,
+            child_user_a: report.child_user_a,
+            user_b: report.user_b,
+            child_user_b: report.child_user_b,
+        }
+    }
+
+    /// The local ids the frame resolves from a set of reports, through the
+    /// production call that resolves them: [`SceneContactReport::dispatch_form`]
+    /// and then [`crate::ActorSets::frame_ids`], on a fresh set, so nothing but
+    /// the reports contributes an id.
+    fn recorded_frame_ids(reports: &[SceneContactReport]) -> Vec<u32> {
+        let contacts: Vec<crate::ContactReport> = reports
+            .iter()
+            .map(SceneContactReport::dispatch_form)
+            .collect();
+        let sets = crate::ActorSets::new();
+        sets.frame_ids(&contacts)
+    }
+
+    /// Q842a (P4.20d1): the four user words `prim-contacts.txt` records, read
+    /// through the two production calls that consume them.
+    ///
+    /// `the_frame_names_the_parts_a_contact_reports` drives a four-box scene and
+    /// asks what Ferroan's own `struck_words` fills. This is the other half:
+    /// every recorded row becomes the `SceneContactReport` it describes and is
+    /// put through the dispatch's own conversion and resolution, and the ids the
+    /// frame must answer with are read off the fixture's keys rather than
+    /// written here. What it witnesses is therefore the **consuming** half —
+    /// `dispatch_form`'s field mapping, and `frame_ids` reading the struck child
+    /// (`ChildUserDataA/B`) and not the body's own (`UserDataA/B`), which is
+    /// `JoltScene.cs` 3266-3267 at Pin9 — against the pin's recorded words. A
+    /// port that resolved the wrong column answers with the root's id where the
+    /// pin answers with the child's, and this test reddens on the linkset case.
+    /// The **producing** half is the scene test's; what binds the two is that
+    /// both name the same four local ids.
+    ///
+    /// What each case shows, and the line each cites:
+    ///
+    /// - `pair` against `pair_quiet` is the Persist gate
+    ///   (`JoltPhysicsBackend.cs` 1633-1635, Pin9). The two cases are the same
+    ///   geometry with the same words and differ only in `wants`, and the
+    ///   difference the recording shows is the forwards, counted here rather
+    ///   than written: a watched pair forwards on every beat it touches, a quiet
+    ///   one forwards none, and both carry the same `Begin` and `End` rows,
+    ///   because the gate never touches an edge.
+    /// - `linkset` is `ResolveStruckPart` (1599-1603) on a welded compound: the
+    ///   root answers its own local id on `UserDataA` and the struck child's on
+    ///   `ChildUserDataA`, and the two differ. That is the only place in the
+    ///   record set where one body's two words are not the same id, and it is
+    ///   what `ResolveChildUserData` (2273-2284) exists for. The striker, which
+    ///   has no child there, answers its own id on both, the fallback's shape.
+    /// - `land` is the terrain record (4590-4591): the land answers 0 on both of
+    ///   its words beside a prim that answers its own on both. `frame_ids` keeps
+    ///   the 0, because the pin adds it to `_frameIds` like any other id, and no
+    ///   prim resolves it — which is why the land branch is a collider set and
+    ///   not an actor.
+    /// - the last assert is the mutation the row's evidence asks for, run inside
+    ///   the test rather than by hand: zero all four words on every row and the
+    ///   frame resolves no prim at all. That is the shape the body path had
+    ///   before this item filled it.
+    ///
+    /// **It reads the recording; it does not replay it.** Nothing steps Jolt
+    /// here, so no geometry is reproduced and no report bit is compared beyond
+    /// the words, and the test needs no hold on the physics library. The pin's
+    /// side of the comparison is `cargo xtask jolt record-verify`, which
+    /// regenerates this file at the pin and compares the whole tree byte for
+    /// byte.
+    #[test]
+    fn the_recorded_body_words_resolve_to_the_parts_they_name() {
+        let recording = include_str!("../../../fixtures/jolt-record/prim-contacts.txt");
+        let (_heartbeat, collision_steps) = assert_contact_recording_header(recording);
+        // The gate is observable only across beats, and the slice count is what
+        // makes one heartbeat's forwards several reports wide.
+        assert!(collision_steps > 1, "the fixture steps one slice");
+        let beats: usize = fixture_word(recording, "beats").parse().expect("beats");
+
+        let pair = case_block(recording, "pair");
+        let quiet = case_block(recording, "pair_quiet");
+        let linkset = case_block(recording, "linkset");
+        let land = case_block(recording, "land");
+        assert_eq!(
+            fixture_word(pair, "wants"),
+            "1",
+            "the watched case is not watched"
+        );
+        assert_eq!(
+            fixture_word(quiet, "wants"),
+            "0",
+            "the quiet case is watched, so it cannot show the gate"
+        );
+        // The two pair cases are one scene, so nothing but the gate can differ
+        // between them: every key the recorder writes for their geometry and
+        // their words has to agree.
+        for key in [
+            "high_pos",
+            "high_lin",
+            "high_user_data",
+            "low_pos",
+            "low_motion",
+            "low_user_data",
+        ] {
+            assert_eq!(
+                fixture_word(pair, key),
+                fixture_word(quiet, key),
+                "{key} differs between the two pair cases"
+            );
+        }
+
+        let pair_rows = parse_beats(pair, "pair", beats, parse_avatar_report);
+        let quiet_rows = parse_beats(quiet, "pair_quiet", beats, parse_avatar_report);
+        let linkset_rows = parse_beats(linkset, "linkset", beats, parse_avatar_report);
+        let land_rows = parse_beats(land, "land", beats, parse_avatar_report);
+
+        // The gate, counted off the recording.
+        let forwards = |rows: &[(usize, Vec<RecordedAvatarReport>)]| {
+            rows.iter()
+                .flat_map(|(_, reports)| reports.iter())
+                .filter(|report| report.phase == SceneContactPhase::Persist)
+                .count()
+        };
+        let watched = forwards(&pair_rows);
+        assert!(
+            watched > beats / 2,
+            "the watched pair forwarded {watched} Persist reports over {beats} beats"
+        );
+        assert_eq!(
+            forwards(&quiet_rows),
+            0,
+            "the quiet pair forwarded Persist reports, which the gate at \
+             1633-1635 does not"
+        );
+        // The edges are never gated, so both cases carry them, and they carry
+        // the same ones: same pair, same four words.
+        let edges = |rows: &[(usize, Vec<RecordedAvatarReport>)]| {
+            rows.iter()
+                .flat_map(|(_, reports)| reports.iter())
+                .filter(|report| report.phase != SceneContactPhase::Persist)
+                .map(|report| {
+                    (
+                        report.phase,
+                        report.a,
+                        report.b,
+                        report.user_a,
+                        report.child_user_a,
+                        report.user_b,
+                        report.child_user_b,
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let pair_edges = edges(&pair_rows);
+        assert!(
+            !pair_edges.is_empty(),
+            "neither pair case carries an edge, so there is nothing to compare"
+        );
+        assert_eq!(
+            edges(&quiet_rows),
+            pair_edges,
+            "the two pair cases do not carry the same Begin and End rows"
+        );
+
+        // Every field of every row, and the four words on every side.
+        let all_rows = pair_rows
+            .iter()
+            .chain(quiet_rows.iter())
+            .chain(linkset_rows.iter())
+            .chain(land_rows.iter())
+            .flat_map(|(_, reports)| reports.iter());
+        let mut edges_seen = 0usize;
+        let mut impulse_seen = false;
+        for report in all_rows {
+            // `OnContactRemoved` (`JoltPhysicsBackend.cs` 1583-1595, Pin9) builds
+            // its report from a `default`, so an End carries no manifold: a zero
+            // point, a zero normal, a zero relative speed and a zero impulse. A
+            // port that filled those from the last contact would be wrong here.
+            if report.phase == SceneContactPhase::End {
+                edges_seen += 1;
+                assert_eq!(
+                    report.point, [0; 3],
+                    "an End row carries a point, which 1583-1595's default does not"
+                );
+                assert_eq!(
+                    report.normal, [0; 3],
+                    "an End row carries a normal, which 1583-1595's default does not"
+                );
+                assert_eq!(report.speed, 0, "an End row carries a relative speed");
+                assert_eq!(report.impulse, 0, "an End row carries an impulse");
+            } else if report.impulse != 0 {
+                impulse_seen = true;
+            }
+            assert_ne!(report.a, 0, "a solver report has no body on side A");
+            assert_ne!(report.b, 0, "a solver report has no body on side B");
+        }
+        assert!(edges_seen > 0, "no case carries an End row");
+        assert!(
+            impulse_seen,
+            "no report in the recording carries an impulse, so the estimator \
+             never ran and the gate's other half is unobserved"
+        );
+
+        // `pair` and `pair_quiet`: neither side is a compound, so each names
+        // itself on both of its words.
+        let pair_reports: Vec<SceneContactReport> = pair_rows
+            .iter()
+            .flat_map(|(_, reports)| reports.iter())
+            .map(recorded_scene_report)
+            .collect();
+        for report in &pair_reports {
+            assert_eq!(
+                (report.user_a, report.child_user_a),
+                (report.user_a, report.user_a),
+                "a pair side does not name itself on both of its words"
+            );
+            assert_eq!(
+                (report.user_b, report.child_user_b),
+                (report.user_b, report.user_b),
+                "a pair side does not name itself on both of its words"
+            );
+            assert_ne!(report.user_a, 0, "a prim answers 0 on its own word");
+            assert_ne!(report.user_b, 0, "a prim answers 0 on its own word");
+        }
+        let upper: u32 = fixture_word(pair, "high_user_data")
+            .parse()
+            .expect("upper id");
+        let lower: u32 = fixture_word(pair, "low_user_data")
+            .parse()
+            .expect("lower id");
+        let mut want = vec![upper, lower];
+        want.sort_unstable();
+        assert_eq!(
+            recorded_frame_ids(&pair_reports),
+            want,
+            "the frame resolved the wrong ids from a watched prim pair"
+        );
+
+        // `linkset`: the root's two words differ, and the frame resolves the
+        // child and not the root.
+        let linkset_reports: Vec<SceneContactReport> = linkset_rows
+            .iter()
+            .flat_map(|(_, reports)| reports.iter())
+            .map(recorded_scene_report)
+            .collect();
+        for report in &linkset_reports {
+            assert_ne!(
+                report.user_a, report.child_user_a,
+                "the welded body answers the same id on both words, so no child \
+                 was struck and `ResolveStruckPart` had nothing to resolve"
+            );
+            assert_eq!(
+                (report.user_b, report.child_user_b),
+                (report.user_b, report.user_b),
+                "the striker has no child where it was struck, so it answers its \
+                 own id on both words, which is `ResolveStruckPart`'s fallback"
+            );
+        }
+        let root: u32 = fixture_word(linkset, "root_user_data")
+            .parse()
+            .expect("root id");
+        let child: u32 = fixture_word(linkset, "child_1_user_data")
+            .parse()
+            .expect("child id");
+        let striker: u32 = fixture_word(linkset, "striker_user_data")
+            .parse()
+            .expect("striker id");
+        assert_ne!(root, child, "the two children carry the same id");
+        let mut want = vec![striker, child];
+        want.sort_unstable();
+        let got = recorded_frame_ids(&linkset_reports);
+        assert_eq!(
+            got, want,
+            "the frame resolved the welded linkset to {:?}, and the pin adds \
+             `ChildUserDataA` and `ChildUserDataB` of every non-End report \
+             (`JoltScene.cs` 3266-3267, Pin9)",
+            got
+        );
+        assert!(
+            !got.contains(&root),
+            "the frame resolved the welded root by its `UserDataA`, which \
+             `_frameIds` does not read: the struck part is what a delivery names"
+        );
+
+        // `land`: one side is the land on both words and the other is the prim
+        // on both, and the frame keeps the land's 0 because the pin adds it.
+        let land_reports: Vec<SceneContactReport> = land_rows
+            .iter()
+            .flat_map(|(_, reports)| reports.iter())
+            .map(recorded_scene_report)
+            .collect();
+        let box_id: u32 = fixture_word(land, "box_user_data").parse().expect("box id");
+        for report in &land_reports {
+            let side_a = (report.user_a, report.child_user_a);
+            let side_b = (report.user_b, report.child_user_b);
+            assert_ne!(side_a, side_b, "both sides of a land report are the same");
+            assert!(
+                side_a == (0, 0) || side_b == (0, 0),
+                "neither side of a land report answers 0, so the land is not \
+                 named the way 4590-4591 names it"
+            );
+            let prim = if side_a == (0, 0) { side_b } else { side_a };
+            assert_eq!(
+                prim,
+                (box_id, box_id),
+                "the prim beside the land does not name itself on both words"
+            );
+        }
+        let mut want = vec![0, box_id];
+        want.sort_unstable();
+        assert_eq!(
+            recorded_frame_ids(&land_reports),
+            want,
+            "the frame did not keep the land's 0 among the ids it resolves, \
+             which the pin adds like any other (`JoltScene.cs` 3266-3267)"
+        );
+
+        // The mutation the row's evidence asks for, run here: zero all four
+        // words and the frame resolves no prim at all. This is the shape the
+        // body path had before Q842a filled it, and
+        // `the_frame_names_the_parts_a_contact_reports` is the test that reddens
+        // when it comes back.
+        let zeroed: Vec<SceneContactReport> = linkset_reports
+            .iter()
+            .map(|report| SceneContactReport {
+                user_a: 0,
+                child_user_a: 0,
+                user_b: 0,
+                child_user_b: 0,
+                ..*report
+            })
+            .collect();
+        let zeroed_ids = recorded_frame_ids(&zeroed);
+        assert!(
+            zeroed_ids.iter().all(|id| *id == 0),
+            "zeroed words still resolved {:?}, so a report can name a part \
+             without carrying a word",
+            zeroed_ids
+        );
     }
 
     /// The provider parameters and the two providers of the listener
@@ -21347,7 +23197,22 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
+    }
+
+    /// [`force_test_box`] with the one field the Q842a frame tests vary: a part
+    /// that wants contact events, which is what a physical, non-volume-detect
+    /// part carries in production (`SceneObjectPart.UpdatePhysicsSubscribedEvents`'
+    /// `hassound`, `SceneObjectPart.cs` 5423, Pin9) and what
+    /// [`ScenePrim::wants_contact_events`] carries into the body record. The
+    /// restitution goes to zero beside it, because a stack that bounces does not
+    /// rest and the pair the test wants reported is a resting one.
+    fn contact_box(local: u32, position: [f32; 3], wants: bool) -> crate::ScenePrim {
+        let mut prim = force_test_box(local, local, position, true);
+        prim.restitution = 0.0;
+        prim.wants_contact_events = wants;
+        prim
     }
 
     /// The harness push-scale recording, walked section by section
@@ -21682,6 +23547,7 @@ mod tests {
                     friction: 0.6,
                     restitution: 0.5,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 })
                 .collect();
             assert_eq!(
@@ -22389,6 +24255,7 @@ mod tests {
                     // The locks arrive through the control after the place,
                     // the way the harness's Setup writes them.
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 })
                 .collect();
             assert_eq!(
@@ -24027,6 +25894,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let calls = Arc::new(AtomicU64::new(0));
             // The remove path: a placed root's body carries a provider;
@@ -24153,10 +26021,10 @@ mod tests {
             .find(|entry| entry.attachment == attachment)
             .map_or(0, |entry| match &entry.provider {
                 // The script-force walk attaches through `attach_step_force_provider`,
-                // which stores the provider as `Opaque`; the vehicle slot is
-                // never this prim's script provider.
+                // which stores the provider as `Opaque`; the vehicle and target
+                // slots are never this prim's script provider.
                 ProviderSlot::Opaque(provider) => i32::from(provider.armed()),
-                ProviderSlot::Vehicle(_) => 0,
+                ProviderSlot::Vehicle(_) | ProviderSlot::Target(_) => 0,
             })
     }
 
@@ -24194,6 +26062,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let calls = Arc::new(AtomicU64::new(0));
             assert_eq!(scene.sync_prims(&[], &[prim(7304)]), 1);
@@ -24440,6 +26309,7 @@ mod tests {
             friction: hex_f32(fixture_word(recording, "friction")),
             restitution: hex_f32(fixture_word(recording, "restitution")),
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -24729,6 +26599,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.0,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
             let hit = || crate::terrain::test_refusals(ferroan_diag::PHYSICS_PRIM_FINITE);
@@ -24777,6 +26648,135 @@ mod tests {
         });
     }
 
+    /// The create's fold of the three dynamics floats, which Q466a's overlay
+    /// turned into a script route: `llSetBuoyancy`'s handler stores whatever
+    /// the call carries, as the pin's setter does, and every member's actor
+    /// takes the root's value at this create, where the constant 0 stood
+    /// before. A non-finite buoyancy arrives here, the pin refuses it at the
+    /// actor's `Buoyancy` setter and logs it (`JoltPrim.cs` 1789 at Pin9 over
+    /// `NonFiniteGuard.cs` 44), and the fold keeps the actor's start exactly
+    /// as the pin's refusal leaves it. What the fold owes for not being
+    /// silent is the report, and the counter is the only part of it a test can
+    /// read — `configured` and `observed` go to a log ring with no reader — so
+    /// each refusal is a delta under the crate-wide lock every test counting a
+    /// shared id takes. The placement that still succeeds, with the actor at
+    /// its start, is the control that the fold stayed a fold: a create turned
+    /// into a refusal would drop the part from the place count and leave no
+    /// entry to read back.
+    #[test]
+    fn a_non_finite_dynamics_float_reports_and_still_places_the_actor() {
+        let _hold = hold_jolt();
+        let _guard = crate::terrain::test_refusal_lock();
+        run_scene(|scene| {
+            let hit = || crate::terrain::test_refusals(ferroan_diag::PHYSICS_PRIM_FINITE);
+            let place = |scene: &mut RegionScene, local: u32, dynamics: PrimDynamics| {
+                scene.sync_prims(
+                    &[],
+                    std::slice::from_ref(&ScenePrim {
+                        local,
+                        shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                            half: [0.25; 3],
+                        }),
+                        position: [128.0, 128.0, 45.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        sensor: false,
+                        phantom: false,
+                        physical: true,
+                        convex: false,
+                        shape_none: false,
+                        dynamics: Some(dynamics),
+                        link_root: local,
+                        friction: 0.6,
+                        restitution: 0.0,
+                        rotation_axis_locks: 0,
+                        wants_contact_events: false,
+                    }),
+                )
+            };
+            // The admissible create first: without it a fold that reported
+            // every create would pass the two deltas below.
+            let before = hit();
+            assert_eq!(
+                place(
+                    scene,
+                    5160,
+                    PrimDynamics {
+                        density: 1000.0,
+                        gravity_modifier: 1.0,
+                        buoyancy: 0.42,
+                    },
+                ),
+                1
+            );
+            assert_eq!(hit(), before, "an admissible create drew a report");
+            let stored = scene
+                .stored_actor(5160)
+                .expect("the admissible create stored no actor");
+            assert_eq!(stored.buoyancy, 0.42, "an admissible buoyancy was not kept");
+            // One non-finite float: the report moves by one and the part is
+            // placed with the actor's start, which is what the pin's refusal
+            // leaves behind.
+            let before = hit();
+            assert_eq!(
+                place(
+                    scene,
+                    5161,
+                    PrimDynamics {
+                        density: 1000.0,
+                        gravity_modifier: 1.0,
+                        buoyancy: f32::NAN,
+                    },
+                ),
+                1,
+                "a non-finite buoyancy refused the create"
+            );
+            assert_eq!(
+                hit(),
+                before + 1,
+                "the folded buoyancy drew no report from physics.prim-finite"
+            );
+            let stored = scene
+                .stored_actor(5161)
+                .expect("the folded create stored no actor");
+            assert_eq!(
+                stored.buoyancy, 0.0,
+                "the fold did not keep the actor's start"
+            );
+            // The other two floats take the same route, and one create carrying
+            // two of them reports once with the two as the observed.
+            let before = hit();
+            assert_eq!(
+                place(
+                    scene,
+                    5162,
+                    PrimDynamics {
+                        density: f32::INFINITY,
+                        gravity_modifier: f32::NAN,
+                        buoyancy: 0.0,
+                    },
+                ),
+                1
+            );
+            assert_eq!(
+                hit(),
+                before + 1,
+                "the two folded floats drew no report from physics.prim-finite"
+            );
+            let stored = scene
+                .stored_actor(5162)
+                .expect("the folded create stored no actor");
+            assert_eq!(
+                stored.sim_density, 0.0,
+                "the folded density did not keep the create's start"
+            );
+            assert_eq!(
+                stored.gravity_modifier, 1.0,
+                "the folded modifier did not keep the create's start"
+            );
+            Ok(())
+        });
+    }
+
     /// The welded-child forward both setters carry (`JoltPrim.cs` 1660 and
     /// 1643: a child's call hands to its root). The recording's six cases
     /// place a single root and the retire test welds after the root holds the
@@ -24816,6 +26816,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.0,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim(5150, 5150)]), 1);
             assert_eq!(scene.sync_prims(&[], &[prim(5151, 5150)]), 1);
@@ -24892,6 +26893,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.0,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim(5150, 5150)]), 1);
             // A local script force; the walk attaches the provider on the step.
@@ -24969,6 +26971,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.0,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
             // Let the body fall, land and fall asleep: the rest recording's
@@ -25082,6 +27085,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.0,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
             // A large local force: the walk's attach is refused (the list is
@@ -25281,6 +27285,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(
                 scene.sync_prims(
@@ -25837,6 +27842,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let identity = [0.0, 0.0, 0.0, 1.0];
             // 5584 carries the prim a quarter turn about Z: its `toBody` is
@@ -26907,6 +28913,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         let box_shape = |half: [f32; 3]| crate::AnalyticShape::Box { half };
         // The recording's detector scene: the wall 2 m beyond the first thin
@@ -27364,6 +29371,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             scene.sync_prims(&[], std::slice::from_ref(&prim)),
@@ -27504,6 +29512,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(
                 scene.sync_prims(&[], &[slab(9)]),
@@ -27573,6 +29582,7 @@ mod tests {
                     friction: 0.6,
                     restitution: 0.5,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 };
             assert_eq!(
                 scene.sync_prims(&[], &[floating(20, 20, true, [0.5; 3], 128.0)]),
@@ -27667,6 +29677,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(
                 scene.sensor_body_count(),
@@ -27772,6 +29783,7 @@ mod tests {
                         friction: 0.6,
                         restitution: 0.5,
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     }]
                 ),
                 1
@@ -28396,6 +30408,35 @@ mod tests {
         }
     }
 
+    /// Q842b1 (P4.20d2a): the dispatch now runs on every heartbeat, and in a
+    /// region with nothing that wants events that costs nothing. Terrain alone is
+    /// that region — no prim and no presence — so the ring stays empty, the
+    /// tracker resolves no id, the dispatch accumulates no set and posts nothing:
+    /// [`Physics::collision_deliveries`] drains zero deliveries over twelve
+    /// heartbeats. The cost the pin's `ReportStep` placement
+    /// (`JoltScene.cs` 3076 at Pin9) brings with it is therefore not paid by a
+    /// region that holds no body to tell, and the frame's drain returns before
+    /// its loop.
+    #[test]
+    fn a_region_with_nothing_to_tell_posts_no_delivery() {
+        let _hold = hold_jolt();
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse("[Jolt]\nPhysicsStepRate = 0").unwrap();
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.set_scene_terrain(&level_map(25.0)).unwrap();
+        let mut deliveries = Vec::new();
+        for _ in 0..12 {
+            physics.heartbeat(f64::from(dt)).unwrap();
+            assert_eq!(
+                physics.collision_deliveries(&mut deliveries),
+                0,
+                "a region of terrain alone delivered {}",
+                deliveries.len()
+            );
+        }
+        assert!(deliveries.is_empty());
+    }
+
     /// The frame path delivers reports: the worker's heartbeat steps the
     /// region scene and `scene_contacts` drains what the callbacks built. A
     /// wood box over the level map, created without a watcher: every report
@@ -28451,6 +30492,167 @@ mod tests {
         assert!(
             first.relative_speed < 0.0,
             "the first contact did not close"
+        );
+    }
+
+    /// Q842b1, the review of `99f3f6325e`: a heartbeat that took no physics step
+    /// dispatches nothing, so the part it was telling keeps what it was told.
+    ///
+    /// The sequence is the reviewer's — a physical part over level terrain at the
+    /// 16 Hz step rate, one 1/16 s heartbeat that steps and tells the part the
+    /// ground under it, then a 1 ms heartbeat inside the same beat, which the
+    /// accumulator hands no step. The pin advances `SimTime` at `JoltScene.cs`
+    /// 2793 at Pin9 and then returns from `SimulateSubsteps` at 3117 on zero
+    /// substeps, before `ReportStep` (3154) and so before `DispatchContacts`
+    /// (3076), with its own reason on that line: "nothing stepped: no reports,
+    /// and no collision_end for contacts that were not re-checked". An empty
+    /// collider set is what ends a live contact at the part door
+    /// (`SceneObjectPart.cs` 3128), and a contact that was not re-checked has not
+    /// ended, so this heartbeat posts nothing at all rather than an empty set.
+    ///
+    /// The middle assertion is the one that reddens a worker which dispatches
+    /// anyway: the part was colliding on the heartbeat before, so a dispatch over
+    /// an empty ring ends it and posts the empty update. The last one reads the
+    /// tracker's own answer — the frame it last built is still there, so the next
+    /// heartbeat that steps tells the part the same ground. The step counts are
+    /// asserted on every beat, so neither beat can pass for a step it did not
+    /// take and the zero-step case cannot be vacuous.
+    #[test]
+    fn a_heartbeat_that_took_no_step_posts_no_delivery_and_keeps_the_land_contact() {
+        let _hold = hold_jolt();
+        let config = ferroan_config::Config::parse("[Jolt]\nPhysicsStepRate = 16").unwrap();
+        let physics = crate::Physics::start(&config, (1.0 / HEARTBEAT_HZ) as f32).expect("physics");
+        physics.set_scene_terrain(&level_map(25.0)).unwrap();
+        physics
+            .sync_scene_prims(Vec::new(), vec![contact_box(1, [128.0, 128.0, 30.5], true)])
+            .expect("the part is placed");
+        let beat = 1.0 / 16.0f64;
+        let mut deliveries = Vec::new();
+        // Every 1/16 s beat takes the one step the rate allows and the part falls
+        // until it rests on the terrain; the first beat that tells it is the land
+        // contact the short heartbeat must not undo.
+        let mut landed: Option<(usize, Vec<u32>)> = None;
+        for index in 0..40 {
+            let step = physics.heartbeat(beat).expect("the beat");
+            assert_eq!(step.count, 1, "beat {index} took {} steps", step.count);
+            deliveries.clear();
+            physics.collision_deliveries(&mut deliveries);
+            if let Some(send) = deliveries.iter().find(|send| send.prim == 1) {
+                landed = Some((index, send.colliders.iter().map(|(id, _)| *id).collect()));
+                break;
+            }
+        }
+        let (index, keys) = landed.expect("the falling part never told the ground under it");
+        // Land is collider 0, the terrain's, and a set naming nothing else is the
+        // one the part's land flag reads.
+        assert!(
+            keys == vec![0],
+            "beat {index} told the part {keys:?} instead of the ground under it"
+        );
+        // The 1 ms heartbeat inside the same 62.5 ms beat takes no step. The
+        // clock still advances — the pin advanced `SimTime` at 2793 before the
+        // branch — and nothing is dispatched, so the post stays empty instead of
+        // carrying the empty set that would end the contact.
+        let short = physics.heartbeat(0.001).expect("the short beat");
+        assert_eq!(short.count, 0, "the short beat took {} steps", short.count);
+        deliveries.clear();
+        let posted = physics.collision_deliveries(&mut deliveries);
+        let named: Vec<u32> = deliveries.iter().map(|send| send.prim).collect();
+        assert!(
+            named.is_empty(),
+            "the heartbeat that took no step posted {posted} deliveries: {named:?}"
+        );
+        assert_eq!(
+            posted,
+            named.len(),
+            "the drain disagrees with its own count"
+        );
+        // The tracker's last frame is intact, so the next heartbeat that steps
+        // still tells the part the ground: what the part's land flag reads on
+        // every heartbeat the region rests.
+        deliveries.clear();
+        let stepped = physics.heartbeat(beat).expect("the next beat");
+        assert_eq!(
+            stepped.count, 1,
+            "the next beat took {} steps",
+            stepped.count
+        );
+        let _ = physics.collision_deliveries(&mut deliveries);
+        let told_again: Option<Vec<u32>> = deliveries
+            .iter()
+            .find(|send| send.prim == 1)
+            .map(|send| send.colliders.iter().map(|(id, _)| *id).collect());
+        assert_eq!(
+            told_again,
+            Some(vec![0]),
+            "the part was not told the ground after the short beat"
+        );
+    }
+
+    /// The reviewer's drop, run twice: one unwatched 1 m box from a centre height
+    /// of 30.5 m onto 25 m terrain, thirty heartbeats at 11 per second and no
+    /// avatar — the scene `the_worker_path_delivers_contact_reports` places.
+    /// `read_every_beat` is the read schedule, thirty drains one per heartbeat or
+    /// one after the thirtieth, and the answer is every report the door gave back
+    /// in the order it gave them. The read after the loop is empty in both
+    /// schedules, which is the other half of "since this door was last read": a
+    /// read empties the hold rather than copying it.
+    fn drop_reports(read_every_beat: bool) -> Vec<SceneContactReport> {
+        let _hold = hold_jolt();
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse("[Jolt]\nPhysicsStepRate = 0").unwrap();
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.set_scene_terrain(&level_map(25.0)).unwrap();
+        physics
+            .add_scene_box([0.5; 3], [128.0, 128.0, 30.5], true, 1.0)
+            .unwrap();
+        let mut reports = Vec::new();
+        for _ in 0..30 {
+            physics.heartbeat(f64::from(dt)).unwrap();
+            if read_every_beat {
+                reports.extend(physics.scene_contacts().unwrap());
+            }
+        }
+        reports.extend(physics.scene_contacts().unwrap());
+        assert!(
+            physics.scene_contacts().unwrap().is_empty(),
+            "the drain after thirty heartbeats returned reports again"
+        );
+        reports
+    }
+
+    /// Q842b1, the review of `99f3f6325e`: the raw-contact door answers from what
+    /// the dispatch has drained and no reader has taken yet, and it answers the
+    /// same whatever the read schedule is.
+    ///
+    /// The reviewer dropped the same unwatched box twice: reading on each of the
+    /// thirty heartbeats yielded three `Begin` reports, and reading once after the
+    /// thirtieth yielded none, because every dispatch replaced the previous
+    /// heartbeat's reports and the reader took only that replacement. The two
+    /// schedules below are those two runs. They must agree report for report —
+    /// the same phases, the same pairs, the same order — and neither may report a
+    /// phase this scene never raises, which is the claim
+    /// `the_worker_path_delivers_contact_reports` makes beat by beat.
+    #[test]
+    fn the_raw_contact_door_keeps_what_no_reader_has_taken() {
+        let every_beat = drop_reports(true);
+        let once_at_the_end = drop_reports(false);
+        assert!(
+            !every_beat.is_empty(),
+            "the drop reported no contact on either schedule"
+        );
+        assert_eq!(
+            every_beat,
+            once_at_the_end,
+            "the two read schedules disagreed: {} reports read every beat, {} read once",
+            every_beat.len(),
+            once_at_the_end.len()
+        );
+        assert!(
+            every_beat
+                .iter()
+                .all(|report| report.phase == SceneContactPhase::Begin),
+            "a read schedule reported a phase the drop did not raise"
         );
     }
 
@@ -29123,7 +31325,7 @@ mod tests {
             // The production caller's own three steps, one heartbeat at a time:
             // drain the ring, map every report through `dispatch_form`, and hand
             // the scene's avatars and those reports to one `ActorSets`.
-            // `thread.rs`'s `dispatch_avatar_planes` is the same three steps on
+            // `thread.rs`'s `dispatch_collisions` is the same three steps on
             // the worker's `Engine`; this runs them over a `RegionScene` directly
             // so the welded compound is the only support in the frame.
             let mut sets = crate::ActorSets::new();
@@ -29380,6 +31582,268 @@ mod tests {
         );
     }
 
+    /// A push state as its bits, so a test compares it exactly. `add_character_force`
+    /// divides and `add_character_impulse` scales to unit length and spends the
+    /// allowance, so every figure the four tests below assert is an exact float
+    /// and a difference of one ulp is the failure — which is why this file
+    /// compares bits rather than floats throughout.
+    fn push_bits(state: ([f32; 3], f32)) -> ([u32; 3], u32) {
+        (state.0.map(f32::to_bits), state.1.to_bits())
+    }
+
+    /// Q468's `add_character_force` — the seam `llPushObject` delivers through,
+    /// and the port of `JoltCharacter.AddForce` (477-482, Pin10) — on each of
+    /// the four arms its own doc names: the division at 481, the non-finite
+    /// count at 479, the `_character.IsValid` arm at 480 and the `_mass > 0f`
+    /// form of that same line. The scene's replay drives only the first, over an
+    /// avatar the frame holds, and the counter the second moves is the one
+    /// `docs/found/Q468.md` names as where a non-finite push leaves its mark.
+    ///
+    /// The first arm: 160 N over the shipping 80 kg avatar banks 2 m/s, and the
+    /// same 160 N over a 40 kg one banks 4. Two masses and two answers is the
+    /// division proved — a seam that forwarded the force undisdivided would
+    /// answer 160 twice, and one that divided by a constant would answer the
+    /// same value twice.
+    #[test]
+    fn the_force_is_divided_by_the_mass_the_record_carries() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let heavy = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let mut light_desc = contact_avatar([70.0, 64.0, 26.05], 8, false);
+            light_desc.mass = 40.0;
+            let light = scene
+                .add_character(&light_desc)
+                .expect("the lighter character");
+
+            let rejected = scene.rejected_non_finite();
+            let allowance = scene
+                .read_character_push_state(heavy)
+                .expect("the heavy avatar")
+                .1;
+
+            scene
+                .add_character_force(heavy, [160.0, 0.0, 0.0])
+                .expect("the push over 80 kg");
+            scene
+                .add_character_force(light, [160.0, 0.0, 0.0])
+                .expect("the push over 40 kg");
+
+            let (heavy_push, heavy_left) = scene
+                .read_character_push_state(heavy)
+                .expect("the heavy avatar");
+            let (light_push, light_left) = scene
+                .read_character_push_state(light)
+                .expect("the lighter avatar");
+            // An axis-aligned ask scales to unit length and spends its whole
+            // size, so both bankings are exact.
+            assert_eq!(
+                heavy_push.map(f32::to_bits),
+                [2.0f32, 0.0, 0.0].map(f32::to_bits),
+                "the 80 kg avatar did not bank 160/80 = 2 m/s"
+            );
+            assert_eq!(
+                light_push.map(f32::to_bits),
+                [4.0f32, 0.0, 0.0].map(f32::to_bits),
+                "the 40 kg avatar did not bank 160/40 = 4 m/s"
+            );
+            assert_eq!(
+                heavy_left.to_bits(),
+                (allowance - 2.0).to_bits(),
+                "the heavy avatar's allowance did not spend the 2 it banked"
+            );
+            assert_eq!(
+                light_left.to_bits(),
+                (allowance - 4.0).to_bits(),
+                "the lighter avatar's allowance did not spend the 4 it banked"
+            );
+            assert_eq!(
+                scene.rejected_non_finite(),
+                rejected,
+                "a finite push moved the non-finite counter"
+            );
+            Ok(())
+        });
+    }
+
+    /// The second arm: a non-finite force is counted and refused before the
+    /// handle lookup, as the pin's `NonFiniteGuard` (479) precedes its
+    /// `IsValid` arm (480). Each ask is refused with the bound the pin's guard
+    /// raises, each counts exactly once, and the record keeps its state — a
+    /// refusal that banked a push would leave the allowance spent. The four
+    /// asks put the non-finite component in each of the three slots and in a
+    /// mixed vector, so `iter().all()` is proved and not just the first
+    /// component's test.
+    #[test]
+    fn a_non_finite_force_is_refused_and_counted_once() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let rejected = scene.rejected_non_finite();
+            let before = scene.read_character_push_state(handle).expect("the avatar");
+            let asks = [
+                [f32::NAN, 0.0, 0.0],
+                [0.0, f32::INFINITY, 0.0],
+                [0.0, 0.0, f32::NEG_INFINITY],
+                [1.0, f32::NAN, 2.0],
+            ];
+            for ask in asks {
+                let err = scene
+                    .add_character_force(handle, ask)
+                    .expect_err("a non-finite push was accepted");
+                assert!(
+                    matches!(err, NativeError::Bounds),
+                    "the refusal of {ask:?} was {err:?}, not the bound the pin's guard raises"
+                );
+            }
+            assert_eq!(
+                scene.rejected_non_finite(),
+                rejected + asks.len() as u64,
+                "the refusals did not count one each"
+            );
+            let after = scene.read_character_push_state(handle).expect("the avatar");
+            assert_eq!(
+                push_bits(after),
+                push_bits(before),
+                "a refused push left a mark on the record"
+            );
+            Ok(())
+        });
+    }
+
+    /// The third and fourth arms, both of which push nothing and move no
+    /// counter: a handle the scene does not hold, as the pin's `_character.IsValid`
+    /// arm leaves it, and a record whose mass is not positive, as `!(mass > 0f)`
+    /// leaves a zero and a negative alike. Each answers `Ok`, as the pin's `void`
+    /// does. The control at the end is what makes the three answers worth
+    /// reading: without it a seam that never pushes at all would pass here too.
+    #[test]
+    fn a_push_with_nothing_to_push_is_a_no_op() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let handle = scene
+                .add_character(&contact_avatar([64.0, 64.0, 26.05], 7, false))
+                .expect("character");
+            let mut zero_desc = contact_avatar([70.0, 64.0, 26.05], 8, false);
+            zero_desc.mass = 0.0;
+            let zero_mass = scene
+                .add_character(&zero_desc)
+                .expect("the zero-mass character");
+            let mut negative_desc = contact_avatar([76.0, 64.0, 26.05], 9, false);
+            negative_desc.mass = -1.0;
+            let negative_mass = scene
+                .add_character(&negative_desc)
+                .expect("the negative-mass character");
+
+            let rejected = scene.rejected_non_finite();
+            let held = [
+                ("the 80 kg avatar", handle),
+                ("the zero-mass character", zero_mass),
+                ("the negative-mass character", negative_mass),
+            ];
+            let before = held.map(|(name, handle)| {
+                (
+                    name,
+                    handle,
+                    scene
+                        .read_character_push_state(handle)
+                        .expect("a held avatar"),
+                )
+            });
+
+            // The unknown handle, and the two records whose descriptor mass is
+            // not positive. The 80 kg avatar is not asked: it is the record the
+            // no-ops must leave alone, and the control at the end is the one
+            // that pushes it. The handles here are 0x1000000 apart, so 9999 is
+            // a handle no scene holds.
+            for ask in [9999u32, zero_mass, negative_mass] {
+                scene
+                    .add_character_force(ask, [160.0, 0.0, 0.0])
+                    .expect("a no-op push answered an error");
+            }
+            assert_eq!(
+                scene.rejected_non_finite(),
+                rejected,
+                "a no-op push counted a refusal"
+            );
+            for (name, handle, was) in before {
+                let now = scene
+                    .read_character_push_state(handle)
+                    .expect("a held avatar");
+                assert_eq!(
+                    push_bits(now),
+                    push_bits(was),
+                    "{name} at handle {handle} moved on a no-op push"
+                );
+            }
+            // The control: the same 160 N over the 80 kg avatar does bank, so
+            // the three answers above are the guard's and not a seam that is
+            // inert.
+            scene
+                .add_character_force(handle, [160.0, 0.0, 0.0])
+                .expect("the control push");
+            assert_eq!(
+                scene
+                    .read_character_push_state(handle)
+                    .expect("the avatar")
+                    .0
+                    .map(f32::to_bits),
+                [2.0f32, 0.0, 0.0].map(f32::to_bits),
+                "the control push did not bank"
+            );
+            Ok(())
+        });
+    }
+
+    /// The division's own overflow: a force finite in itself whose quotient over
+    /// the mass is beyond a float. `add_character_force`'s guard passes it — the
+    /// force is finite — divides at 481, and hands the infinity to
+    /// `add_character_impulse`, whose guard (3975) counts it. So the counter
+    /// moves by exactly one and moves it in the callee, which is the split the
+    /// doc on `add_character_force` names and no test carried: `f32::MAX` over
+    /// 0.5 is past the largest finite float, and the mass is an ordinary one, so
+    /// nothing here asks Jolt for a character it would refuse.
+    #[test]
+    fn a_quotient_beyond_a_float_is_counted_by_the_impulse_guard() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            scene.set_height_map(&level_map(25.0))?;
+            let mut desc = contact_avatar([64.0, 64.0, 26.05], 7, false);
+            desc.mass = 0.5;
+            let handle = scene
+                .add_character(&desc)
+                .expect("the half-kilogram character");
+            let rejected = scene.rejected_non_finite();
+            let before = scene.read_character_push_state(handle).expect("the avatar");
+
+            let err = scene
+                .add_character_force(handle, [f32::MAX, 0.0, 0.0])
+                .expect_err("the divided push was accepted");
+            assert!(
+                matches!(err, NativeError::Bounds),
+                "the refusal was {err:?}, not the bound the impulse guard raises"
+            );
+            assert_eq!(
+                scene.rejected_non_finite(),
+                rejected + 1,
+                "the quotient's infinity was not counted where the pin counts it"
+            );
+            let after = scene.read_character_push_state(handle).expect("the avatar");
+            assert_eq!(
+                push_bits(after),
+                push_bits(before),
+                "the refused push left a mark on the record"
+            );
+            Ok(())
+        });
+    }
+
     /// The wants record's lifecycle on both ends C# keeps: `AddBody`
     /// creates the record with the descriptor's flag and `RemoveBody`
     /// removes it (`JoltPhysicsBackend.cs` 2157, 2168 and 2241, Pin9), so
@@ -29426,6 +31890,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             // The terrain and the box creator carry their records too.
             scene.set_height_map(&level_map(25.0))?;
@@ -29526,6 +31991,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim]), 1);
             let body = scene.prims[&9401].id;
@@ -29890,6 +32356,7 @@ mod tests {
                         friction: 0.6,
                         restitution: 0.5,
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     }]
                 )
                 .expect("sync"),
@@ -30314,6 +32781,7 @@ mod tests {
                         friction: 0.6,
                         restitution: 0.5,
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     }],
                 );
                 assert_eq!(placed, 1);
@@ -30477,6 +32945,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             }
         }
 
@@ -30719,6 +33188,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let mut seen = Vec::new();
             for (remove, place) in [(vec![], 7301), (vec![7301], 7302), (vec![], 7302)] {
@@ -30777,6 +33247,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let placed = scene.sync_prims(
                 &[],
@@ -30958,6 +33429,7 @@ mod tests {
                             friction: 0.6,
                             restitution: f32::from_bits(hex(line[field(line, "restitution")])),
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         },
                     });
                 }
@@ -31562,6 +34034,7 @@ mod tests {
                             friction: 0.6,
                             restitution: f32::from_bits(hex(line[field(line, "restitution")])),
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         },
                     });
                 }
@@ -31814,6 +34287,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -31950,6 +34424,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -32054,6 +34529,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -32818,6 +35294,7 @@ mod tests {
                     friction: 0.6,
                     restitution: 0.5,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 }
             })
             .collect()
@@ -33320,6 +35797,7 @@ mod tests {
                         friction: 0.6,
                         restitution: 0.5,
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     })
                     .collect();
                 let placed = scene.sync_prims(&[], &batch);
@@ -33851,6 +36329,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         // The recording's two densities: a one-metre cube at 1000 is 10 kg and
         // one at 500 is 5 kg, two metres apart in the recording's arrangement.
@@ -33936,6 +36415,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -34035,6 +36515,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -34160,6 +36641,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -34356,6 +36838,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         // The recording's two densities: a one-metre cube at 1000 is 10 kg and
         // one at 500 is 5 kg.
@@ -34454,6 +36937,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         let read = |local: u32| {
             physics
@@ -34586,6 +37070,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -35217,6 +37702,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -35248,6 +37734,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             })
             .collect()
     }
@@ -35304,7 +37791,7 @@ mod tests {
         /// beat, in ScenePresence's request units. `None` keeps the channel's
         /// own intent for the whole run.
         /// Q149 (P3.14c): the push the scenario's Input applies, as
-        /// `JoltCharacter.AddForce` receives it (`JoltCharacter.cs` 466-472) —
+        /// `JoltCharacter.AddForce` receives it (`JoltCharacter.cs` 477-482) —
         /// the driver divides it by the descriptor's own mass, which is what
         /// the backend does (`AddCharacterImpulse`, 3968-3987). `from` is the
         /// scenario's `ReleaseAt` in seconds and `until` the last second it
@@ -35315,6 +37802,12 @@ mod tests {
         push: Option<AvatarPush>,
 
         walk_target: Option<[f32; 3]>,
+        /// Q174 (P3.26): the constant force the attachment sets once, after the
+        /// create and before any step, or `None` for a scenario that sets none.
+        force: Option<AvatarForce>,
+        /// Q174 (P3.26): the hover the attachment arms, walks under and cancels,
+        /// or `None` for a scenario with no hover.
+        hover: Option<AvatarHover>,
     }
 
     /// One avatar push channel's request (Q149).
@@ -35333,7 +37826,7 @@ mod tests {
     }
 
     /// What one push channel hands `JoltCharacter.AddForce`
-    /// (`JoltCharacter.cs` 466-472), which divides it by the avatar's mass and
+    /// (`JoltCharacter.cs` 477-482), which divides it by the avatar's mass and
     /// gives the backend `AddCharacterImpulse`
     /// (`JoltPhysicsBackend.cs` 3968-3987).
     #[derive(Clone, Copy)]
@@ -35341,7 +37834,7 @@ mod tests {
         /// The speed the harness multiplies its actor's mass by before it asks
         /// (`PushAvatarSpeed * r.Actor.Mass`, `Harness.cs` 786 and 1275), so the
         /// driver hands the backend that product and `JoltCharacter.AddForce`
-        /// (470) divides by the actor's own mass. The two steps are not the
+        /// (481) divides by the actor's own mass. The two steps are not the
         /// same float as the speed: at this descriptor's 1.9549219608306885 kg
         /// `6.0 * mass / mass` is 6.000000476837158, one bit above 6.0, and the
         /// launch step's asked velocity carries that bit.
@@ -35349,6 +37842,53 @@ mod tests {
         /// The force in newtons, which the backend divides by the avatar's
         /// mass (`Harness.cs` 1292).
         Newtons([f32; 3]),
+    }
+
+    /// Q174 (P3.26): the constant force a worn attachment's `llSetForce` leaves
+    /// on its wearer. The scenario hands `SetConstantForce` the avatar's own mass
+    /// times an acceleration in the region axes (`local: false`,
+    /// `AvatarForceScenarios.cs` 127), and `PushConstantForce`
+    /// (`JoltCharacter.cs` 491-497) divides that force by the actor's mass before
+    /// the backend stores the quotient (`JoltPhysicsBackend.cs` 4453-4459). The
+    /// pin forms that quotient as one reciprocal multiplied into every lane, not
+    /// lane by lane, so — as the push's asked speed is not the speed — the driver
+    /// forms the product and hands the seam the force, and the division is
+    /// `ConstantForce::set`'s own, through `vehicle_math::div_scalar`, the port
+    /// of that operator, and not through Rust's `/`. Q464 (P4.G8.1) gave the seam
+    /// the force and the flag, so the round trip the driver used to form moved
+    /// into the port and the bits the recording compares are the same bits.
+    #[derive(Clone, Copy)]
+    struct AvatarForce {
+        /// The newtons per kilogram the attachment asks for, in the region axes:
+        /// east `ForceAcross` (2 m/s²) for `avatar-force-across`, up the avatar's
+        /// own weight (`9.80665` m/s²) for `avatar-force-weight`.
+        per_mass: [f32; 3],
+    }
+
+    /// Q174 (P3.26): the hover an attachment arms, walks under and cancels
+    /// (`AvatarForceScenarios.cs` 76-105). Each transition fires once, on the
+    /// harness's `r.Now = k * r.Dt` clock the push hook reads, before the
+    /// heartbeat the recording stepped (Harness.cs 1908-1916). The scenario sets
+    /// the four hover properties in order at `HoverAt`; only the last push, with
+    /// `PIDHoverActive` true, forwards a height, so the driver makes that one
+    /// call and the earlier off-pushes leave the state they found.
+    #[derive(Clone, Copy)]
+    struct AvatarHover {
+        /// The height above the base the attachment sets (`HoverHeight`, 3 m).
+        height: f32,
+        /// The spring's timescale (`HoverTau`, 0.5 s).
+        tau: f32,
+        /// The base the height reads (`PIDHoverType.Ground`).
+        kind: crate::HoverKind,
+        /// The arm time in seconds (`HoverAt`, 0.5).
+        arm: f64,
+        /// The walk time in seconds (`HoverWalkAt`, 4).
+        walk_at: f64,
+        /// The stop time in seconds (`HoverStopAt`, 16).
+        stop_at: f64,
+        /// The target velocity the walk asks for in ScenePresence's request
+        /// units: east `WalkRequest` (4.096) on level ground, north up the ramp.
+        walk_target: [f32; 3],
     }
 
     /// What the replay measured on the Rust side.
@@ -35561,6 +38101,41 @@ mod tests {
         physics
             .set_scene_character_buoyancy(handle, spec.buoyancy)
             .expect("buoyancy");
+        // Q174 (P3.26), in the shape Q464 (P4.G8.1) gave the seam: the
+        // attachment's constant force, set once after the create and before any
+        // step, as the scenario's Setup does (`AvatarForceScenarios.cs` 126-127).
+        // The scenario hands `SetConstantForce` the avatar's mass times an
+        // acceleration in the region axes (`local: false`, 127), and
+        // `PushConstantForce` (`JoltCharacter.cs` 491-497) divides that force by
+        // the actor's own mass before the backend stores the quotient
+        // (`JoltPhysicsBackend.cs` 4453-4459). Every citation in this driver is
+        // at Pin9: its witness is `avatar-force-across.txt` and
+        // `avatar-force-weight.txt`, Jolt recordings this row keeps on Pin9
+        // ([D157](../../../../docs/decisions/D157-pin10-a-split-tranquillity.md)).
+        // The driver forms the product and hands the seam the force, and the
+        // division is the port's own now — inside `ConstantForce::set`, through
+        // `vehicle_math::div_scalar`, the port of OpenMetaverse's
+        // `Vector3 / float` and the operator the pin's own quotient is formed
+        // with — and not through Rust's `/`, a different operator that happens
+        // to answer the same bits here. At this descriptor's mass both give the
+        // asked acceleration back exactly, for each of the two, so the channel
+        // closes either way and the shared path is what keeps it closing if the
+        // mass or a constant moves. The recording holds no quotient of its own,
+        // so nothing compares the two.
+        if let Some(force) = spec.force {
+            let mass = desc.mass;
+            physics
+                .set_scene_character_constant_force(
+                    handle,
+                    [
+                        mass * force.per_mass[0],
+                        mass * force.per_mass[1],
+                        mass * force.per_mass[2],
+                    ],
+                    false,
+                )
+                .expect("constant force");
+        }
         let factors = crate::SpeedFactors {
             walk: jolt.avatar_walk_speed_factor,
             run: jolt.avatar_run_speed_factor,
@@ -35593,6 +38168,19 @@ mod tests {
         let walk_desired = spec.walk_target.map(|target| {
             crate::desired_velocity(crate::Intent {
                 target,
+                flying: false,
+                always_run: false,
+                factors,
+            })
+        });
+        // Q174 (P3.26): the target the hover's walk asks for, scaled the way the
+        // fly-off's is. The hover scenario sets `TargetVelocity` to `WalkRequest`
+        // directly with no speed modifier (`AvatarForceScenarios.cs` 97), so the
+        // request is the scenario's own and the factor scales it as ScenePresence
+        // would.
+        let hover_walk_desired = spec.hover.map(|hover| {
+            crate::desired_velocity(crate::Intent {
+                target: hover.walk_target,
                 flying: false,
                 always_run: false,
                 factors,
@@ -35662,6 +38250,10 @@ mod tests {
         let mut velocities = Vec::with_capacity(rec.frames);
         // The scenario's own `Released` flag: a push it makes once is made once.
         let mut pushed = false;
+        // Q174 (P3.26): the hover scenario's stage. It steps 0 -> 1 -> 2 -> 3 as
+        // the arm, walk and stop transitions fire (`AvatarForceScenarios.cs`
+        // 87-105), each on the first heartbeat at or after its time and only once.
+        let mut hover_stage = 0;
 
         let mut times = Vec::with_capacity(rec.frames);
         for beat in 0..rec.frames {
@@ -35687,7 +38279,7 @@ mod tests {
                 // The harness's Input asks on `r.Now = k * r.Dt` before each
                 // heartbeat (Harness.cs 1908-1916), and `AddForce` reaches the
                 // actor as an impulse the backend divides by the avatar's mass
-                // (`JoltCharacter.cs` 466-472, `JoltPhysicsBackend.cs`
+                // (`JoltCharacter.cs` 477-482, `JoltPhysicsBackend.cs`
                 // 3968-3987). The descriptor carries that mass.
                 let now = (beat as f64) * (1.0 / HEARTBEAT_HZ);
                 let asking = now >= push.from && push.until.is_none_or(|until| now < until);
@@ -35715,6 +38307,56 @@ mod tests {
                         .add_scene_character_impulse(handle, impulse)
                         .expect("push");
                     pushed = true;
+                }
+            }
+            if let Some(hover) = spec.hover {
+                // Q174 (P3.26): the harness's Input fires the scenario's stages
+                // before each heartbeat on `r.Now = k * r.Dt` (Harness.cs
+                // 1908-1916), and the scenario reads `r.Now >= <time> - 1e-9`
+                // (`AvatarForceScenarios.cs` 87, 95, 100): arm the hover, walk
+                // under it, then stop the hover and the walk with it. The clock
+                // is the push's and the epsilon is the scenario's own, so the
+                // beats land where the pin's do. The four hover properties are
+                // set in order at the arm; only the last push, with
+                // `PIDHoverActive` true, forwards a height
+                // (`JoltCharacter.cs` 522-562), so the driver makes that one call.
+                let now = (beat as f64) * (1.0 / HEARTBEAT_HZ);
+                if hover_stage == 0 && now >= hover.arm - 1e-9 {
+                    physics
+                        .set_scene_character_hover(
+                            handle,
+                            Some(crate::HoverRequest {
+                                height: crate::clamp_hover_height(hover.height),
+                                kind: hover.kind,
+                            }),
+                            hover.tau,
+                        )
+                        .expect("hover arm");
+                    hover_stage = 1;
+                }
+                if hover_stage == 1 && now >= hover.walk_at - 1e-9 {
+                    physics
+                        .set_scene_character_movement(
+                            handle,
+                            hover_walk_desired.expect("the hover walk has its request"),
+                            false,
+                            false,
+                        )
+                        .expect("hover walk");
+                    hover_stage = 2;
+                }
+                if hover_stage == 2 && now >= hover.stop_at - 1e-9 {
+                    // `llStopHover` ends the hover and the walk with it
+                    // (`AvatarForceScenarios.cs` 102-104): the height delegate
+                    // goes null at the stored tau and the target back to the
+                    // stand's zero, and the avatar falls from where it was held.
+                    physics
+                        .set_scene_character_hover(handle, None, hover.tau)
+                        .expect("hover stop");
+                    physics
+                        .set_scene_character_movement(handle, desired, false, false)
+                        .expect("hover stop movement");
+                    hover_stage = 3;
                 }
             }
 
@@ -35867,6 +38509,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -35888,6 +38532,8 @@ mod tests {
             steady_path: true,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -35909,6 +38555,8 @@ mod tests {
             steady_path: true,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -35976,6 +38624,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -36006,6 +38656,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -36138,6 +38790,560 @@ mod tests {
             travel > 1.0,
             "the flood moved the avatar {travel} m, which is nothing"
         );
+    }
+
+    /// Q174 (P3.26): the constant-force scenarios' own numbers
+    /// (`AvatarForceScenarios.cs` 111-141). Both put the avatar over level
+    /// ground at (60, 60), not flying; `ForceAcross` is the east acceleration in
+    /// m/s² and the weight force is the avatar's mass times standard gravity up,
+    /// so it reads the actor's own mass (`9.80665`).
+    const FORCE_X: f32 = 60.0;
+    const FORCE_Y: f32 = 60.0;
+    const FORCE_ACROSS_HEIGHT: f32 = 100.0;
+    const FORCE_WEIGHT_HEIGHT: f32 = 20.0;
+    const FORCE_ACROSS: f32 = 2.0;
+    const FORCE_WEIGHT: f32 = 9.80665;
+
+    /// Q174 (P3.26): the hover scenario's numbers (`AvatarForceScenarios.cs`
+    /// 38, 76-105) — a 3 m ground hover with tau 0.5 s, armed at 0.5 s, walked
+    /// from 4 s and stopped at 16 s.
+    const HOVER_HEIGHT: f32 = 3.0;
+    const HOVER_TAU: f32 = 0.5;
+    const HOVER_ARM: f64 = 0.5;
+    const HOVER_WALK_AT: f64 = 4.0;
+    const HOVER_STOP_AT: f64 = 16.0;
+
+    /// Q174 (P3.26): the harness's `avatar-force-across`
+    /// (`AvatarForceScenarios.cs` 137-139) — an avatar put 100 m over level
+    /// ground at (60, 60), not flying, whose attachment's `llSetForce` pushes it
+    /// east with its own mass times [`FORCE_ACROSS`] in the region axes
+    /// (`local: false`, 127), and which falls for 4 s.
+    fn force_across_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-force-across",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-force-across.txt"),
+            spawn: Some(FORCE_ACROSS_HEIGHT + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE)),
+            x: FORCE_X,
+            y: FORCE_Y,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            push: None,
+            ledge: false,
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+            force: Some(AvatarForce {
+                per_mass: [FORCE_ACROSS, 0.0, 0.0],
+            }),
+            hover: None,
+        }
+    }
+
+    /// Q174 (P3.26): the harness's `avatar-force-weight` (132-136) — the same
+    /// avatar put 20 m up, its attachment pushing it up with its own weight
+    /// (`mass x 9.80665 N`, region axes) for 12 s, so the run hangs.
+    fn force_weight_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-force-weight",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-force-weight.txt"),
+            spawn: Some(FORCE_WEIGHT_HEIGHT + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE)),
+            x: FORCE_X,
+            y: FORCE_Y,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            push: None,
+            ledge: false,
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+            force: Some(AvatarForce {
+                per_mass: [0.0, 0.0, FORCE_WEIGHT],
+            }),
+            hover: None,
+        }
+    }
+
+    /// Q174 (P3.26): the harness's `avatar-hover` on level ground
+    /// (`AvatarForceScenarios.cs` 76-105). The scenario declares two slopes; the
+    /// bare name takes the first, level, where the avatar stands at (60, 60) and
+    /// walks east.
+    fn hover_spec() -> AvatarSpec<'static> {
+        hover_fixture_spec(
+            "avatar-hover",
+            include_str!("../../../fixtures/jolt-record/avatar-hover.txt"),
+            60.0,
+            60.0,
+            [WALK_REQUEST, 0.0, 0.0],
+        )
+    }
+
+    /// Q174 (P3.26): the same hover on the 15 degree slope, the scenario's
+    /// second slope, where the avatar stands at (128, 24) and walks north up the
+    /// ramp.
+    fn hover_slope_spec() -> AvatarSpec<'static> {
+        hover_fixture_spec(
+            "avatar-hover",
+            include_str!("../../../fixtures/jolt-record/avatar-hover-15.txt"),
+            128.0,
+            24.0,
+            [0.0, WALK_REQUEST, 0.0],
+        )
+    }
+
+    /// The hover scenario at one of its two slopes: the avatar on the ground by
+    /// the harness's own rule, the attachment arming a [`HOVER_HEIGHT`] m ground
+    /// hover at [`HOVER_ARM`] s, walking the given target from [`HOVER_WALK_AT`]
+    /// s and stopping the hover and the walk at [`HOVER_STOP_AT`] s.
+    fn hover_fixture_spec(
+        name: &'static str,
+        fixture: &'static str,
+        x: f32,
+        y: f32,
+        walk_target: [f32; 3],
+    ) -> AvatarSpec<'static> {
+        AvatarSpec {
+            name,
+            fixture,
+            spawn: None,
+            x,
+            y,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            push: None,
+            ledge: false,
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+            force: None,
+            hover: Some(AvatarHover {
+                height: HOVER_HEIGHT,
+                tau: HOVER_TAU,
+                kind: crate::HoverKind::Ground,
+                arm: HOVER_ARM,
+                walk_at: HOVER_WALK_AT,
+                stop_at: HOVER_STOP_AT,
+                walk_target,
+            }),
+        }
+    }
+
+    /// Q174 (P3.26): the across force. Every state line and every sample of the
+    /// harness's `avatar-force-across` run — the east push, the fall under
+    /// gravity and the projectile the two together make — closes bit for bit,
+    /// which is what proves the force reached the record, `PushConstantForce`
+    /// divided it by the actor's mass, `StepCharacter` added its part to gravity
+    /// and the carry folded it into the step. As on the push channel the compare
+    /// is the detector: an implementation that dropped the force, passed the
+    /// acceleration without forming the mass product, or applied it in the wrong
+    /// axes would still match a recording of a run with no force. So the
+    /// replay's own eastward travel and its fall are asserted as a backstop — a
+    /// statement of what the run is, not the thing that reddens on a wrong port.
+    #[test]
+    fn avatar_force_across_matches_the_recording() {
+        let replay = run_avatar_channel(force_across_spec());
+        let last = replay.positions.len() - 1;
+        let east = replay.positions[last][0] - replay.positions[0][0];
+        assert!(
+            east > 1.0,
+            "the across force moved the avatar {east} m east, which is nothing"
+        );
+        let fell = replay.positions[0][2] - replay.positions[last][2];
+        assert!(
+            fell > 1.0,
+            "gravity still fell the avatar {fell} m under the east push"
+        );
+    }
+
+    /// Q174 (P3.26): the weight force. The attachment pushes up with the
+    /// avatar's own weight, so the run hangs: every state and sample closes bit
+    /// for bit against a recording of an avatar that never leaves its seat. The
+    /// compare is the detector, and the backstop says the hang is the avatar's
+    /// own — an implementation that dropped the upward force would fall and one
+    /// that doubled it would rise, and neither matches a recording of a hang.
+    #[test]
+    fn avatar_force_weight_matches_the_recording() {
+        let replay = run_avatar_channel(force_weight_spec());
+        let seat = replay.positions[0][2];
+        let highest = replay
+            .positions
+            .iter()
+            .map(|position| position[2])
+            .fold(f32::MIN, f32::max);
+        let lowest = replay
+            .positions
+            .iter()
+            .map(|position| position[2])
+            .fold(f32::MAX, f32::min);
+        assert!(
+            (highest - seat).abs() < 0.01 && (seat - lowest).abs() < 0.01,
+            "the weight force was meant to hang the avatar, which moved {} m up and {} m down",
+            highest - seat,
+            seat - lowest
+        );
+    }
+
+    /// Q174 (P3.26): the hover on level ground. Every state and sample of the
+    /// harness's `avatar-hover` run — the lift to three metres over the terrain,
+    /// the hold, the east walk under it and the fall `llStopHover` ends it with
+    /// — closes bit for bit, which is what proves the height delegate resolved
+    /// against the terrain each step and the spring reached the held height over
+    /// `tau`. The compare is the detector; the lift, the walk and the fall-back
+    /// are a backstop, for an implementation that never armed the hover, armed it
+    /// at the wrong height or never stopped it would still match a recording of
+    /// a run with no hover only if it also never moved, which these three rules
+    /// out.
+    #[test]
+    fn avatar_hover_matches_the_recording() {
+        let replay = run_avatar_channel(hover_spec());
+        let seat = replay.positions[0][2];
+        let peak = replay
+            .positions
+            .iter()
+            .map(|position| position[2])
+            .fold(f32::MIN, f32::max);
+        assert!(
+            peak > seat + 1.0,
+            "the hover lifted the avatar {peak} against its {seat} seat"
+        );
+        let east = replay
+            .positions
+            .iter()
+            .map(|position| position[0])
+            .fold(f32::MIN, f32::max)
+            - replay.positions[0][0];
+        assert!(
+            east > 1.0,
+            "the hover walk moved the avatar {east} m east, which is nothing"
+        );
+        let last = replay.positions.len() - 1;
+        assert!(
+            replay.positions[last][2] < peak - 1.0,
+            "the avatar fell back after the hover stopped: {} against its {peak} hold",
+            replay.positions[last][2]
+        );
+    }
+
+    /// Q174 (P3.26): the hover on the 15 degree slope, where the height
+    /// delegate reads the rising terrain and the walk goes north up the ramp.
+    /// The same three backstops as the level hover, on the axis this slope
+    /// walks.
+    #[test]
+    fn avatar_hover_slope_matches_the_recording() {
+        let replay = run_avatar_channel(hover_slope_spec());
+        let seat = replay.positions[0][2];
+        let peak = replay
+            .positions
+            .iter()
+            .map(|position| position[2])
+            .fold(f32::MIN, f32::max);
+        assert!(
+            peak > seat + 1.0,
+            "the hover lifted the avatar {peak} against its {seat} seat on the ramp"
+        );
+        let north = replay
+            .positions
+            .iter()
+            .map(|position| position[1])
+            .fold(f32::MIN, f32::max)
+            - replay.positions[0][1];
+        assert!(
+            north > 1.0,
+            "the hover walk moved the avatar {north} m north up the ramp"
+        );
+        let last = replay.positions.len() - 1;
+        assert!(
+            replay.positions[last][2] < peak - 1.0,
+            "the avatar fell back down the ramp after the hover stopped: {} against its {peak} hold",
+            replay.positions[last][2]
+        );
+    }
+
+    /// Q174 (P3.26): the two attachment-force refusals the backend counts,
+    /// driven where no recording can reach them. `SetCharacterConstantForce`
+    /// checks the acceleration finite and counts a refused one
+    /// (`JoltPhysicsBackend.cs` 4453-4459, `CountRejectedNonFinite` at 4455)
+    /// and `SetCharacterHover` checks the tau the same way (4436-4451, 4438);
+    /// this port answers both with `Bounds`, leaves the entry's record and
+    /// moves the counter as the pin's backend does. The pin's actor layer
+    /// refuses a non-finite force and tau earlier still (`JoltCharacter.cs`
+    /// 485 and 526), so the pin's own harness never forwards one: the record
+    /// channels above carry finite forces and a half-second tau, and the
+    /// config oracle's NaN force case is refused at the actor before the
+    /// backend is called, which is what leaves the stored force at the
+    /// cancelled zero that case's own line records. Two mutations turn this
+    /// red: the guard storing the value instead of refusing it, and the
+    /// counter not moving.
+    ///
+    /// Q464 (P4.G8.1) gave the force seam the force and the local flag rather
+    /// than an acceleration, so the record this test sets up is the quotient the
+    /// actor's own push derives from it (`JoltCharacter.cs` 491-497) and not the
+    /// vector the call carried. The descriptor's mass is 64 kg so that quotient
+    /// is exact in binary, and the expectation is a number this test states
+    /// rather than one taken back out of the reciprocal multiply it is checking.
+    #[test]
+    fn a_refused_attachment_force_leaves_the_record_and_counts() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let desc = crate::MarkerDesc {
+                position: [64.0, 64.0, 30.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                half_height: 0.825,
+                radius: 0.225,
+                // 64 kg, not the 80 kg this test used before Q464: the seam
+                // takes the force now and derives the acceleration, and a power
+                // of two divides exactly, so the expectation below is a number
+                // and not a reciprocal's output.
+                mass: 64.0,
+                friction: 0.5,
+                max_slope_angle: 0.9,
+                step_height: 0.45,
+                push_strength: 1.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 4246,
+            };
+            let handle = scene.add_character(&desc).expect("character");
+            // A finite force and a live hover first, so each refusal has a
+            // record it must leave alone rather than a default it happens to
+            // match. Region axes, so the local flag is false and the facing the
+            // entry caches never turns it.
+            scene
+                .set_character_constant_force(handle, [2.0, -3.5, 0.25], false)
+                .expect("constant force");
+            scene
+                .set_character_hover(
+                    handle,
+                    Some(crate::HoverRequest {
+                        height: 3.0,
+                        kind: crate::HoverKind::Ground,
+                    }),
+                    0.5,
+                )
+                .expect("hover");
+            let record = |scene: &RegionScene| {
+                let entry = scene
+                    .characters
+                    .iter()
+                    .find(|entry| entry.handle == handle)
+                    .expect("the character");
+                (
+                    entry.force_acceleration,
+                    entry.hover,
+                    entry.hover_tau,
+                    entry.hover_carry,
+                    entry.hover_rise,
+                )
+            };
+            let before = record(scene);
+            assert_eq!(
+                before.0,
+                [0.03125, -0.0546875, 0.00390625],
+                "the finite force was not stored as the acceleration the actor's \
+                 own push derives from it: [2.0, -3.5, 0.25] N over 64 kg"
+            );
+            assert_eq!(
+                before.1.as_ref().map(|r| r.height),
+                Some(3.0),
+                "the hover request was not stored"
+            );
+            assert_eq!(before.2, 0.5, "the finite tau was not stored");
+
+            // A non-finite force in each lane is refused, counted once and
+            // leaves the stored acceleration alone.
+            let mut counted = scene.rejected_non_finite();
+            for bad in [
+                [f32::NAN, 0.0, 0.0],
+                [0.0, f32::INFINITY, 0.0],
+                [0.0, 0.0, f32::NEG_INFINITY],
+            ] {
+                assert_eq!(
+                    scene.set_character_constant_force(handle, bad, false),
+                    Err(crate::NativeError::Bounds),
+                    "a non-finite force {bad:?} was accepted"
+                );
+                assert_eq!(
+                    scene.rejected_non_finite(),
+                    counted + 1,
+                    "the refused force {bad:?} did not count where the pin counts"
+                );
+                counted = scene.rejected_non_finite();
+                assert_eq!(
+                    record(scene).0,
+                    before.0,
+                    "a refused force {bad:?} moved the stored acceleration"
+                );
+            }
+
+            // The same for the hover's tau, and the refusal must not clear the
+            // hover either: a null request is what ends a hover, and a refused
+            // tau is not one.
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    scene.set_character_hover(handle, None, bad),
+                    Err(crate::NativeError::Bounds),
+                    "a non-finite tau {bad} was accepted"
+                );
+                assert_eq!(
+                    scene.rejected_non_finite(),
+                    counted + 1,
+                    "the refused tau {bad} did not count where the pin counts"
+                );
+                counted = scene.rejected_non_finite();
+                assert_eq!(
+                    record(scene),
+                    before,
+                    "a refused tau {bad} moved the hover record"
+                );
+            }
+            Ok(())
+        });
+    }
+
+    /// Q464 (P4.G8.1): the pair `JoltCharacter` keeps is the actor's state and
+    /// not the acceleration derived from it, and the three consequences its own
+    /// lines draw follow from that. `SetConstantForce` (`JoltCharacter.cs`
+    /// 494-500 at Pin10, 483-489 at Pin9) assigns the force and the flag and
+    /// then pushes, so a new call replaces the stored force rather than adding to
+    /// it and a zero force is stored as a zero and pushed as one, which is what
+    /// the doc at 490-493 at Pin10, 479-482 at Pin9, means by "zero ends it".
+    /// The `Orientation` setter (328-338, the same at both pins) caches the
+    /// facing and re-pushes a local force with it (335-336), so a turn carries a
+    /// local force and leaves a region one alone.
+    ///
+    /// Every expectation is a number over a 64 kg mass, so each is exact in
+    /// binary and none is taken back out of the reciprocal multiply
+    /// (`vehicle_math::div_scalar`) it is checking. The turn is a half turn about
+    /// Z, `[0, 0, 1, 0]`, which negates both horizontal lanes exactly and needs
+    /// no tolerance: `mul_quat` on it gives `(-x, -y, z)`. Two mutations turn
+    /// this red: accumulating a new force onto the stored one instead of
+    /// replacing it, and the transform not re-pushing a local force.
+    #[test]
+    fn a_new_call_replaces_it_and_a_zero_ends_it() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let desc = crate::MarkerDesc {
+                position: [64.0, 64.0, 30.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                mass: 64.0,
+                half_height: 0.825,
+                radius: 0.225,
+                friction: 0.5,
+                max_slope_angle: 0.9,
+                step_height: 0.45,
+                push_strength: 1.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 4640,
+            };
+            let handle = scene.add_character(&desc).expect("character");
+            let record = |scene: &RegionScene| {
+                let entry = scene
+                    .characters
+                    .iter()
+                    .find(|entry| entry.handle == handle)
+                    .expect("the character");
+                (
+                    entry.force_acceleration,
+                    entry.constant_force.force,
+                    entry.constant_force.local,
+                )
+            };
+
+            // A region-axis force, stored as the script gave it and pushed as
+            // `force / mass`.
+            scene
+                .set_character_constant_force(handle, [8.0, 0.0, 0.0], false)
+                .expect("constant force");
+            assert_eq!(
+                record(scene),
+                ([0.125, 0.0, 0.0], [8.0, 0.0, 0.0], false),
+                "the first call did not store the pair and derive 8 N over 64 kg"
+            );
+
+            // A new call replaces it. The pin assigns `_constantForce` at 497
+            // rather than adding, so the second force is the whole answer.
+            scene
+                .set_character_constant_force(handle, [0.0, 0.0, -32.0], false)
+                .expect("constant force");
+            assert_eq!(
+                record(scene),
+                ([0.0, 0.0, -0.5], [0.0, 0.0, -32.0], false),
+                "a new call accumulated onto the stored force: -32 N over 64 kg \
+                 with the first 8 N still in it would push [0.125, 0.0, -0.5]"
+            );
+
+            // A local force is stored as the script gave it and turned on the way
+            // to the backend (506 at Pin10, 495 at Pin9), so against the
+            // descriptor's identity facing the pushed quotient is the unturned
+            // one and the stored pair is the script's.
+            scene
+                .set_character_constant_force(handle, [1.0, 2.0, 0.0], true)
+                .expect("constant force");
+            assert_eq!(
+                record(scene),
+                ([0.015625, 0.03125, 0.0], [1.0, 2.0, 0.0], true),
+                "a local force was turned by the identity facing, or stored turned"
+            );
+
+            // The cached facing turns with a transform and the local force turns
+            // with it (335-336): a half turn about Z negates both horizontal
+            // lanes and leaves the stored pair alone.
+            scene
+                .set_character_transform(handle, [64.0, 64.0, 30.0], [0.0, 0.0, 1.0, 0.0])
+                .expect("transform");
+            assert_eq!(
+                record(scene),
+                ([-0.015625, -0.03125, 0.0], [1.0, 2.0, 0.0], true),
+                "the half turn did not carry the local force: the pair is the \
+                 script's and the pushed acceleration is turned"
+            );
+            scene
+                .set_character_transform(handle, [64.0, 64.0, 30.0], [0.0, 0.0, 0.0, 1.0])
+                .expect("transform");
+            assert_eq!(
+                record(scene),
+                ([0.015625, 0.03125, 0.0], [1.0, 2.0, 0.0], true),
+                "the turn back did not carry the local force"
+            );
+
+            // Zero ends it, and the call that ends it replaces the flag too:
+            // 497-498 assign both and 507 pushes `0 / mass`.
+            scene
+                .set_character_constant_force(handle, [0.0, 0.0, 0.0], false)
+                .expect("constant force");
+            assert_eq!(
+                record(scene),
+                ([0.0; 3], [0.0; 3], false),
+                "a zero force did not end the constant force, or kept the local flag"
+            );
+
+            // A cancelled force stays cancelled across a facing change, which is
+            // what "zero ends it" means over a turn. The pin skips the push
+            // there (335-336 test `_constantForce != Vector3.Zero`); pushing a
+            // zero would land the same record, so this witnesses the cancelled
+            // force and not that guard.
+            scene
+                .set_character_transform(handle, [64.0, 64.0, 30.0], [0.0, 0.0, 1.0, 0.0])
+                .expect("transform");
+            assert_eq!(
+                record(scene),
+                ([0.0; 3], [0.0; 3], false),
+                "a facing change revived a force the script had cancelled"
+            );
+            Ok(())
+        });
     }
 
     /// Q149 (P3.14c): the run channel at the modifier-4 point D188 left to this
@@ -36717,6 +39923,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -36871,6 +40079,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -37519,6 +40729,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -37616,6 +40828,8 @@ mod tests {
             steady_path: true,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         };
         // The pin's two runs differ in the recorded buoyancy and nowhere else.
         let with: Vec<&str> = WITH.lines().collect();
@@ -37702,6 +40916,8 @@ mod tests {
             steady_path: true,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -37727,6 +40943,8 @@ mod tests {
             steady_path: false,
             vertical: true,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -37752,6 +40970,8 @@ mod tests {
             steady_path: false,
             vertical: true,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -37777,6 +40997,8 @@ mod tests {
             steady_path: true,
             vertical: false,
             walk_target: Some([WALK_REQUEST, 0.0, 0.0]),
+            force: None,
+            hover: None,
         }
     }
 
@@ -39707,6 +42929,7 @@ mod tests {
                         friction: 0.6,
                         restitution: 0.5,
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     }]
                 )
                 .expect("sync"),
@@ -39757,6 +42980,7 @@ mod tests {
                             friction: 0.6,
                             restitution: 0.5,
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         }]
                     )
                     .expect("sync"),
@@ -39877,6 +43101,7 @@ mod tests {
                         friction: 0.6,
                         restitution: 0.5,
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     }],
                 )
                 .expect("sync");
@@ -39914,6 +43139,7 @@ mod tests {
                             friction: 0.6,
                             restitution: 0.5,
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         }],
                     )
                     .expect("sync");
@@ -39956,6 +43182,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -40010,6 +43238,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -40080,6 +43310,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -40200,6 +43432,8 @@ mod tests {
             steady_path: false,
             vertical: false,
             walk_target: None,
+            force: None,
+            hover: None,
         }
     }
 
@@ -40608,6 +43842,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -41150,6 +44385,7 @@ mod tests {
             friction: ground_friction,
             restitution: ground_restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         let start_backend_case = |index: usize, obstacle: bool| -> (crate::Physics, u32) {
             let (name, case) = &cases[index];
@@ -41173,6 +44409,7 @@ mod tests {
                     friction: obstacle_friction,
                     restitution: obstacle_restitution,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 });
             }
             assert_eq!(
@@ -42507,6 +45744,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -42686,6 +45924,7 @@ mod tests {
                     friction: real("friction"),
                     restitution: real("restitution"),
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 });
             } else if let Some(rest) = line.strip_prefix("ray ") {
                 let tokens: Vec<&str> = rest.split_whitespace().collect();
@@ -43053,6 +46292,7 @@ mod tests {
                             friction: real("friction"),
                             restitution: real("restitution"),
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         },
                     ));
                 }
@@ -43709,6 +46949,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[part([1.0; 3])]), 1);
             // A legal size and then the non-finite axis the guard refuses.
@@ -43779,6 +47020,7 @@ mod tests {
                     friction: 0.6,
                     restitution: 0.5,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 };
                 // A half-metre dynamic box, its bottom exactly on the terrain
                 // as the resize recording places its parts, 1.5 m east of the
@@ -43805,6 +47047,7 @@ mod tests {
                     friction: 0.6,
                     restitution: 0.5,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 };
                 assert_eq!(scene.sync_prims(&[], &[platform([1.0; 3]), witness]), 2);
                 // The box settles and falls asleep, as a body at rest does;
@@ -43923,6 +47166,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let dynamics = || crate::PrimDynamics {
                 density: 1000.0,
@@ -44020,6 +47264,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let dynamics = || crate::PrimDynamics {
                 density: 1000.0,
@@ -44148,6 +47393,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -44293,6 +47539,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -44438,6 +47685,12 @@ mod tests {
             2
         );
         physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        // This heartbeat's reports are read and dropped, because the door answers
+        // "since this door was last read" and the question below is only about
+        // the body the rebuild left: the compound that was resting on the
+        // terrain reported it, and that report names the body the rebuild
+        // takes away.
+        physics.scene_contacts().expect("contacts");
         let resting_body =
             compare_resize_rays(&physics, &fixture, "link", "resting", filter, false);
         compare_resize_pose(&fixture, "link", "root");
@@ -45103,6 +48356,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -45236,6 +48490,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -45263,6 +48518,7 @@ mod tests {
                             friction: 0.6,
                             restitution: 0.5,
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         },
                         cut_box([2.0; 3]),
                     ],
@@ -45544,6 +48800,7 @@ mod tests {
                             friction: f32::from_bits(hex(line[field(line, "friction")])),
                             restitution: f32::from_bits(hex(line[field(line, "restitution")])),
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         },
                     });
                 }
@@ -46190,6 +49447,7 @@ mod tests {
                         friction: real("friction"),
                         restitution: real("restitution"),
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     },
                     name: tokens[at("kind")].to_owned(),
                     build_success: false,
@@ -46641,6 +49899,7 @@ mod tests {
                     friction: real("friction"),
                     restitution: real("restitution"),
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 });
                 // The material each part's dynamic body reads, as the
                 // recording read it back from the actor (`JoltPrim.cs` 1292,
@@ -47135,6 +50394,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -47549,6 +50809,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -47640,6 +50901,7 @@ mod tests {
                 friction: BOX_FRICTION,
                 restitution: BOX_RESTITUTION,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[part(7511, 7511)]), 1);
             assert_eq!(
@@ -47756,6 +51018,7 @@ mod tests {
                 friction: BOX_FRICTION,
                 restitution: BOX_RESTITUTION,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[part]), 1);
             let before = scene.prim_read(7601).expect("the part reads");
@@ -47834,6 +51097,1110 @@ mod tests {
         });
     }
 
+    /// A one-metre dynamic box at the region's middle, the placement the
+    /// target rows take: physical with the descriptor a toggle rebuilds
+    /// from — dynamic at the default density, gravity modifier 1 and no
+    /// buoyancy. The host tests' shared part.
+    fn target_box(scene: &mut RegionScene, local: u32) {
+        let prim = ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position: [128.0, 128.0, 40.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            shape_none: false,
+            dynamics: Some(PrimDynamics {
+                density: BODY_DEFAULT_DENSITY,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: local,
+            friction: BOX_FRICTION,
+            restitution: BOX_RESTITUTION,
+            rotation_axis_locks: 0,
+            wants_contact_events: false,
+        };
+        assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
+    }
+
+    /// The walk's mode copy (`JoltPrim.Targets.cs` 187): every Update,
+    /// before either prepare, the drive takes the law the scene's
+    /// `BasicForcesBehaviour` configures. A drive is born on the InWorldz
+    /// laws; a SecondLife scene's walk runs the SecondLife ones on the
+    /// same request, and the shipped default stays InWorldz.
+    #[test]
+    fn the_walk_copies_the_configured_basic_forces_mode() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            scene.update(heartbeat, 6).expect("step");
+            let standing = with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| {
+                (drive.flags().inworldz, drive.flags().move_on)
+            });
+            assert_eq!(
+                standing,
+                Some((true, true)),
+                "the shipped default runs the InWorldz laws, and the plan acts the move"
+            );
+            Ok(())
+        });
+        run_scene_with(
+            SceneSettings::SHIPPED.with_basic_forces(BasicForces::SecondLife),
+            move |scene| {
+                target_box(scene, 7701);
+                assert_eq!(
+                    scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                    PrimSet::Applied
+                );
+                scene.update(heartbeat, 6).expect("step");
+                let standing =
+                    with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| {
+                        (drive.flags().inworldz, drive.flags().move_on)
+                    });
+                assert_eq!(
+                    standing,
+                    Some((false, true)),
+                    "the configured mode reached the drive, and the plan acts the move"
+                );
+                Ok(())
+            },
+        );
+    }
+
+    // The host-level rows for the three Q466a seams — `set_prim_move`,
+    // `set_prim_hover` and `set_prim_buoyancy` — and the Update-rate walk
+    // that steps them: what each stores and answers, what the drive keeps
+    // across a stop, a refusal, a toggle and the provider cap, and what
+    // the weld's child route writes. The pin followed is Pin10 7dbaf74dd6.
+
+    /// The arm and the first walk: `set_prim_move` stores the request on
+    /// the drive and registers the host, and the provider starts with the
+    /// host — the walk is what puts it on the body. One Update prepares
+    /// the move, writes it to the body and attaches the provider for that
+    /// body (`JoltPrim.Targets.cs` 182-207's `StepTargets`, the pin's
+    /// comment that a move "works on physical objects only, yet the
+    /// request is kept").
+    #[test]
+    fn a_move_request_stores_on_the_drive_and_the_walk_arms_its_provider() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            let host = scene.targets.get(&7701).expect("the host registered");
+            assert_eq!(host.attachment, None, "the provider starts with the host");
+            assert!(host.detached.is_some());
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| {
+                    (drive.stored_move(), drive.targeted())
+                }),
+                Some((([130.0, 128.0, 40.0], 1.5), true)),
+                "the request stored on the drive and joined the target set"
+            );
+            scene.update(heartbeat, 6).expect("step");
+            let host = scene.targets.get(&7701).expect("the host stands");
+            let body = scene.prim_body_id(7701).expect("the body");
+            assert!(host.attachment.is_some(), "the walk attached the provider");
+            assert_eq!(host.attached_body, body, "attached for the prim's body");
+            assert!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .flags()
+                    .move_on)
+                .expect("the drive"),
+                "the plan acts the move"
+            );
+            Ok(())
+        });
+    }
+
+    /// The stop and the deregistration: the pin's `PIDActive = false`
+    /// leaves the remembered target and tau (`JoltPrim.Targets.cs` 89-118),
+    /// and the next walk — the drive has nothing left — detaches the
+    /// provider, notes the end and deregisters the host, as `StepTargets`'
+    /// remove does (`JoltScene.cs` 2753-2766).
+    #[test]
+    fn a_stop_keeps_the_remember_and_the_walk_deregisters_the_host() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert_eq!(
+                scene.set_prim_move(7701, [0.0; 3], 0.0, false),
+                PrimSet::Applied,
+                "a stop on a hosted prim"
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .stored_move()),
+                Some(([130.0, 128.0, 40.0], 1.5)),
+                "the stop left the remembered target and tau"
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert!(
+                !scene.targets.contains_key(&7701),
+                "the walk deregistered the drive with nothing left"
+            );
+            assert!(
+                scene
+                    .calls
+                    .iter()
+                    .any(|call| call == "StepTargets end local=1E15"),
+                "the deregistration's note: {:?}",
+                scene.calls
+            );
+            Ok(())
+        });
+    }
+
+    /// The drive's own finiteness guard through the seams: a refused
+    /// request stores nothing, leaves the previous request standing and
+    /// reports `physics.prim-finite` once per call, counted by delta under
+    /// the crate-wide lock. The admissible write after the refusals is the
+    /// control: without it a setter that reported every call would pass.
+    #[test]
+    fn a_refused_request_keeps_the_previous_one_and_reports() {
+        let _hold = hold_jolt();
+        let _guard = crate::terrain::test_refusal_lock();
+        run_scene(|scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            let hit = || crate::terrain::test_refusals(ferroan_diag::PHYSICS_PRIM_FINITE);
+            let before = hit();
+            assert_eq!(
+                scene.set_prim_move(7701, [f32::NAN, 128.0, 40.0], 1.5, true),
+                PrimSet::Rejected,
+                "a NaN component in the target"
+            );
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], f32::NAN, true),
+                PrimSet::Rejected,
+                "a non-finite tau"
+            );
+            assert_eq!(
+                scene.set_prim_hover(7701, f32::NAN, 0, 1.5, false, true),
+                PrimSet::Rejected,
+                "a non-finite hover height"
+            );
+            assert_eq!(
+                hit() - before,
+                3,
+                "each refusal drew one report from physics.prim-finite"
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| {
+                    (drive.stored_move(), drive.stored_hover())
+                }),
+                Some((
+                    ([130.0, 128.0, 40.0], 1.5),
+                    (0.0, 0.0, false, crate::targets::HoverMeasure::Ground)
+                )),
+                "the refusals stored nothing and left the previous request"
+            );
+            let before = hit();
+            assert_eq!(
+                scene.set_prim_hover(7701, 5.0, 0, 1.5, false, true),
+                PrimSet::Applied
+            );
+            assert_eq!(hit(), before, "the admissible hover drew a report");
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .stored_hover()),
+                Some((5.0, 1.5, false, crate::targets::HoverMeasure::Ground))
+            );
+            Ok(())
+        });
+    }
+
+    /// The unplaced route: a request for a part the scene does not hold is
+    /// Missing, registers no host and runs nothing — the pin's setters on
+    /// an actor that was never placed store nothing either.
+    #[test]
+    fn a_request_for_an_unplaced_part_is_missing() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_move(9999, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Missing
+            );
+            assert_eq!(
+                scene.set_prim_hover(9999, 5.0, 0, 1.5, false, true),
+                PrimSet::Missing
+            );
+            assert!(
+                scene.targets.is_empty(),
+                "an unplaced request registered no host"
+            );
+            Ok(())
+        });
+    }
+
+    /// The toggle off and the guard that keeps the request: destroying the
+    /// dynamic body hands the target provider back to its host
+    /// (`drop_providers_of_body`), and the walk's not-physical guard — a
+    /// static body runs nothing — leaves the host registered and the
+    /// request standing, as the pin keeps the request across the toggle
+    /// (`JoltPrim.Targets.cs` 224-245).
+    #[test]
+    fn a_toggle_off_keeps_the_request_and_hands_the_provider_back() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert!(
+                scene.targets[&7701].attachment.is_some(),
+                "the walk attached the provider for the body"
+            );
+            assert!(
+                scene
+                    .set_prim_physical(7701, false, None)
+                    .expect("toggle off")
+                    .applied,
+                "the toggle off applied"
+            );
+            let host = &scene.targets[&7701];
+            assert_eq!(host.attachment, None, "the destroy took the attachment");
+            assert!(
+                host.detached.is_some(),
+                "the provider came back to its host"
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert!(
+                scene.targets.contains_key(&7701),
+                "the not-physical guard left the host registered"
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| {
+                    (drive.stored_move(), drive.targeted())
+                }),
+                Some((([130.0, 128.0, 40.0], 1.5), true)),
+                "the request and the drive's standing survived the toggle"
+            );
+            Ok(())
+        });
+    }
+
+    /// The recreate and the re-attach: toggling back to physical builds a
+    /// dynamic body at the actor's stored material, and the next walk —
+    /// the attached body changed — attaches the provider for the new body.
+    /// The request rode through both recreates, as the pin's kept request
+    /// does.
+    #[test]
+    fn the_request_survives_the_recreates_and_steps_again() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert!(
+                scene
+                    .set_prim_physical(7701, false, None)
+                    .expect("toggle off")
+                    .applied
+            );
+            assert!(
+                scene
+                    .set_prim_physical(7701, true, None)
+                    .expect("toggle on")
+                    .applied
+            );
+            scene.update(heartbeat, 6).expect("step");
+            let host = &scene.targets[&7701];
+            let body = scene.prim_body_id(7701).expect("the recreated body");
+            assert!(host.attachment.is_some(), "the walk attached again");
+            assert_eq!(host.attached_body, body, "for the recreated body");
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| {
+                    (drive.stored_move(), drive.targeted(), drive.flags().move_on)
+                }),
+                Some((([130.0, 128.0, 40.0], 1.5), true, true)),
+                "the request rode through the recreates and the plan runs it"
+            );
+            Ok(())
+        });
+    }
+
+    /// The departure and the re-place, told apart by the host's fate: a part
+    /// that leaves takes its target host with it, as the pin retires the
+    /// target in `DestroyLocked` (`JoltPrim.cs` 1188-1195, `SetTargeted(this,
+    /// false)` at 1194), while a re-place keeps the host detached for the body
+    /// the caller puts in its seat, as [`VehicleFate::Carry`] keeps a vehicle's.
+    /// A host left standing on a departure is not merely a leak: the walk's
+    /// body-less guard keeps it, so every Update would scan a part that is gone
+    /// for as long as the region lives.
+    #[test]
+    fn a_departure_retires_the_target_host_and_a_re_place_keeps_it() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            target_box(scene, 7701);
+            target_box(scene, 7702);
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            assert_eq!(
+                scene.set_prim_move(7702, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert!(
+                scene.targets[&7701].attachment.is_some(),
+                "the walk attached both providers"
+            );
+            let mut dirty = Vec::new();
+            assert!(scene.remove_prim(7701, &mut dirty, VehicleFate::Drop));
+            assert!(
+                !scene.targets.contains_key(&7701),
+                "a part that left kept its target host"
+            );
+            assert!(
+                scene.targets.contains_key(&7702),
+                "the departure took a neighbour's host with it"
+            );
+            // The re-place route: the part leaves the scene and a new body is on
+            // its way in, so the host stays — detached, with the request still
+            // standing on the drive, as the pin's `RecreateBody` (1412) leaves
+            // `_targeted` alone.
+            assert!(scene.remove_prim(7702, &mut dirty, VehicleFate::Carry));
+            let host = &scene.targets[&7702];
+            assert_eq!(host.attachment, None, "the destroy took the attachment");
+            assert!(
+                host.detached.is_some(),
+                "the provider came back to a host the re-place keeps"
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7702, |drive| {
+                    drive.stored_move()
+                }),
+                Some(([130.0, 128.0, 40.0], 1.5)),
+                "the re-place left the request standing on the drive"
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert!(
+                scene.targets.contains_key(&7702),
+                "the walk left the re-placed prim's host registered"
+            );
+            assert!(
+                !scene.targets.contains_key(&7701),
+                "the walk brought a retired host back"
+            );
+            Ok(())
+        });
+    }
+
+    /// The retained field's finiteness, witnessed where the walk reads it, and
+    /// the readout its refusal leaves: [`Self::set_height_map`] pads and retains
+    /// whatever it is given and checks only the length (3142-3145), so the walk's
+    /// span is the last place a non-finite sample is refused, and it falls back
+    /// to flat ground rather than carrying the NaN into the spring. The hill
+    /// under the middle of the region is 60 m up (`tests_maps::hill`), so a
+    /// hover that reads it aims far above one that reads flat ground, and the
+    /// two are far enough apart for a walk over either to separate them.
+    ///
+    /// The fallback is not the whole of the witness. `physics.hover-ground` is
+    /// what makes it observable, so each arm is asserted as a counter delta
+    /// under the crate-wide lock every test counting a shared id takes: the
+    /// refused field moves it by one, the accepted field and the sixty-step walk
+    /// over it move it by no more than that one, and the shape arm — a stride
+    /// that does not square to the sample count, a state the scene cannot
+    /// produce because `set_height_map` checks the two together — moves it by
+    /// one as well. The retained field is written directly so the witness is
+    /// the span's own fallback and not the engine's reaction to cooking a NaN
+    /// heightfield; the field it writes is the one [`Self::set_height_map`]
+    /// would have retained, padded by the same call.
+    #[test]
+    fn a_non_finite_retained_field_reads_flat_ground_and_keeps_the_body_finite() {
+        let _hold = hold_jolt();
+        let _guard = crate::terrain::test_refusal_lock();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            let hill = crate::terrain::tests_maps::hill();
+            let padded = crate::pad_heightfield(REGION_METRES as i32, REGION_METRES as i32, &hill)
+                .expect("pad");
+            let edge = REGION_METRES + 1;
+            assert_eq!(padded.len(), edge * edge, "the padded square");
+            let hits = || crate::terrain::test_refusals(ferroan_diag::PHYSICS_HOVER_GROUND);
+            let retain = |scene: &mut RegionScene, field: Vec<f32>, stride: usize| {
+                scene.terrain_field = std::sync::Arc::new(field);
+                scene.terrain_field_m = stride;
+            };
+
+            // The shape arm first, at the span the walk builds rather than at a
+            // full walk: a stride whose square is not the sample count.
+            let before = hits();
+            retain(scene, padded.clone(), edge + 1);
+            let _ = scene.ground_span();
+            assert_eq!(
+                hits(),
+                before + 1,
+                "an ill-shaped retained field drew no report from physics.hover-ground"
+            );
+            // Restored before anything reads the field through the stride, and
+            // the accepted field then draws nothing: the control on the arm.
+            retain(scene, padded.clone(), edge);
+            let _ = scene.ground_span();
+            assert_eq!(
+                hits(),
+                before + 1,
+                "an accepted retained field reported physics.hover-ground"
+            );
+
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_hover(7701, 5.0, 0, 1.5, false, true),
+                PrimSet::Applied
+            );
+            for _ in 0..60 {
+                scene.activate_more();
+                scene.update(heartbeat, 6).expect("step");
+            }
+            let over_hill = scene.prim_body_state(7701).expect("the prim over the hill");
+            assert!(
+                over_hill.position[2] > 20.0,
+                "the hover did not rise toward the hill's ground: {:?}",
+                over_hill.position
+            );
+            // The poison: one non-finite sample among the hill's, the way a
+            // heightmap a script wrote arrives.
+            let mut poisoned = padded;
+            poisoned[128 * edge + 128] = f32::NAN;
+            let before = hits();
+            retain(scene, poisoned, edge);
+            for _ in 0..60 {
+                scene.activate_more();
+                scene.update(heartbeat, 6).expect("step");
+            }
+            // One report for the replacement, not one per hosted prim per step:
+            // the span caches the refusal over the field's identity like an
+            // accepted span, which is what bounds the readout.
+            assert_eq!(
+                hits(),
+                before + 1,
+                "the refused field did not report physics.hover-ground exactly once \
+                 over sixty steps"
+            );
+            let flat = scene
+                .prim_body_state(7701)
+                .expect("the prim over flat ground");
+            assert!(
+                flat.position
+                    .iter()
+                    .chain(flat.velocity.iter())
+                    .all(|value| value.is_finite()),
+                "the non-finite sample reached the body: {:?}",
+                flat
+            );
+            assert!(
+                flat.position[2] < over_hill.position[2],
+                "the refused field still read the hill: {} then {}",
+                flat.position[2],
+                over_hill.position[2]
+            );
+            Ok(())
+        });
+    }
+
+    /// The hover span's cache, witnessed at the value the cache exists to avoid
+    /// rebuilding: the span the walk reads must be the one over the field the
+    /// scene holds *now*. [`Self::ground_span`] keys on the field's own `Arc`
+    /// identity and the edge, and a retained field is replaced whole and never
+    /// changed in place (Q161), so the two ways a key could go stale are a
+    /// replaced field and a field replaced back to the first one's contents in a
+    /// fresh `Arc`. The maps are the recorder's own (`tests_maps::slope`,
+    /// `tests_maps::hill`) and disagree by 37.2 m at the region's middle — 22.8
+    /// against 60.0 at (128, 128) — so a span built over the wrong one reads the
+    /// wrong ground by far more than the hover's own offset.
+    #[test]
+    fn the_hover_span_reads_the_field_the_scene_holds_now() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let edge = REGION_METRES + 1;
+            let retain = |scene: &mut RegionScene, map: &[f32]| {
+                let padded =
+                    crate::pad_heightfield(REGION_METRES as i32, REGION_METRES as i32, map)
+                        .expect("pad");
+                assert_eq!(padded.len(), edge * edge, "the padded square");
+                scene.terrain_field = std::sync::Arc::new(padded);
+                scene.terrain_field_m = edge;
+            };
+            // The middle of the map is the middle of the padded field:
+            // `pad_heightfield` replicates the last row and column rather than
+            // offsetting, so padded cell (128, 128) is map cell (128, 128), and
+            // `height_at` with both fractional parts zero reads that cell
+            // exactly rather than interpolating between four of them.
+            let ground = |scene: &mut RegionScene| {
+                scene
+                    .ground_span()
+                    .height_at(128.0, 128.0, f32::NEG_INFINITY)
+            };
+            let near = |read: f32, expected: f32, what: &str| {
+                assert!(
+                    (read - expected).abs() < 0.01,
+                    "{what}: read {read}, expected {expected}"
+                );
+            };
+
+            // No field retained: the span is flat and the probe returns the
+            // caller's constant rather than a sample.
+            assert_eq!(ground(scene), f32::NEG_INFINITY, "a field was retained");
+
+            let slope = crate::terrain::tests_maps::slope();
+            retain(scene, &slope);
+            let slope_z = ground(scene);
+            near(slope_z, 22.8, "the slope map at (128, 128)");
+            // The hit path: a second walk over the same field reads the same
+            // ground, which is the value the walk would otherwise rebuild 66049
+            // samples to recompute.
+            near(ground(scene), slope_z, "the hit path");
+
+            retain(scene, &crate::terrain::tests_maps::hill());
+            let hill_z = ground(scene);
+            near(hill_z, 60.0, "the replaced field");
+            assert!(hill_z > slope_z, "the two maps did not separate");
+
+            // Back to the slope's contents in a fresh `Arc`: the address is new,
+            // so the key must miss and rebuild rather than serve the hill.
+            retain(scene, &slope);
+            near(ground(scene), slope_z, "the field replaced back");
+            Ok(())
+        });
+    }
+
+    /// The target walk's provider cap: the shared list stops at the box
+    /// slots, and a target attach past it reports `physics.step-providers`
+    /// and leaves the provider with its host — which attaches it on the
+    /// next walk, as C#'s `_vehicleStepProvider` outlives the attachment
+    /// (`JoltPrim.cs` 2683, 2711-2713). The terrain holds a slot, so the
+    /// placed prims alone can never reach the cap: the test fills one
+    /// slot with an opaque provider and leaves the two target moves the
+    /// rest, three bodies leaving two slots.
+    #[test]
+    fn the_target_attach_at_the_cap_reports_and_retries() {
+        let _hold = hold_jolt();
+        let settings = SceneSettings::new(GRAVITY_Z, 3).expect("the small settings");
+        assert_eq!(settings.box_slots(), 2, "three bodies leave two box slots");
+        let _refusals = crate::terrain::test_refusal_lock();
+        let before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_STEP_PROVIDERS);
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene_with(settings, move |scene| {
+            target_box(scene, 7701);
+            target_box(scene, 7702);
+            let body = scene.prim_body_id(7701).expect("the body");
+            let calls = Arc::new(AtomicU64::new(0));
+            let filler = scene
+                .attach_step_force_provider(
+                    body,
+                    Box::new(BoostProvider {
+                        calls: calls.clone(),
+                        delta: 0.0,
+                    }),
+                )
+                .expect("the filler attaches");
+            assert_eq!(
+                scene.set_prim_move(7701, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            assert_eq!(
+                scene.set_prim_move(7702, [130.0, 128.0, 40.0], 1.5, true),
+                PrimSet::Applied
+            );
+            scene.update(heartbeat, 6).expect("step");
+            // The first target's attach filled the list to the cap; the
+            // second was refused and its provider stayed with its host.
+            assert!(
+                scene.targets[&7701].attachment.is_some(),
+                "the first attach filled the list"
+            );
+            assert_eq!(
+                scene.targets[&7702].attachment, None,
+                "the refused attach left the host"
+            );
+            assert!(
+                scene.targets[&7702].detached.is_some(),
+                "the box stayed with the host"
+            );
+            assert!(
+                scene.calls.iter().any(|call| {
+                    call == "target attach refused local=1E16: at the provider cap"
+                }),
+                "the refusal's note: {:?}",
+                scene.calls
+            );
+            // The filler leaves; the next walk attaches the refused
+            // provider, and the retry draws no further report.
+            assert!(
+                scene.detach_step_force_provider(filler),
+                "the filler detached"
+            );
+            scene.update(heartbeat, 6).expect("step");
+            assert!(
+                scene.targets[&7702].attachment.is_some(),
+                "the next walk attached the refused provider"
+            );
+            Ok(())
+        });
+        let after = crate::terrain::test_refusals(ferroan_diag::PHYSICS_STEP_PROVIDERS);
+        assert_eq!(
+            after - before,
+            1,
+            "the refused attach reported physics.step-providers once"
+        );
+    }
+
+    /// The water flag and the stop's remember: the hover's measure follows
+    /// `hover_type` — zero measures the ground, non-zero the ground and
+    /// the water (`JoltPrim.Targets.cs` 120-172) — and the zero height's
+    /// clear leaves the remembered height, tau, repel and measure, as the
+    /// pin's `PIDHoverActive = false` does.
+    #[test]
+    fn the_water_flag_picks_the_surface_and_the_stop_keeps_the_remember() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_hover(7701, 5.0, 0, 1.5, false, true),
+                PrimSet::Applied
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .stored_hover()),
+                Some((5.0, 1.5, false, crate::targets::HoverMeasure::Ground)),
+                "the dry hover measures the ground"
+            );
+            assert_eq!(
+                scene.set_prim_hover(7701, 6.0, 1, 2.0, true, true),
+                PrimSet::Applied
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .stored_hover()),
+                Some((6.0, 2.0, true, crate::targets::HoverMeasure::GroundAndWater)),
+                "the water flag's hover measures the ground and the water"
+            );
+            assert_eq!(
+                scene.set_prim_hover(7701, 0.0, 0, 0.0, false, false),
+                PrimSet::Applied,
+                "the zero height's stop"
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .stored_hover()),
+                Some((6.0, 2.0, true, crate::targets::HoverMeasure::GroundAndWater)),
+                "the stop left the remembered fields"
+            );
+            Ok(())
+        });
+    }
+
+    /// The height clamp: ±`MaxHoverHeight` as the pin's setter clamps
+    /// (`JoltPrim.Targets.cs` 62, 128). A non-finite height passes the
+    /// clamp — the drive's guard refuses it, as the refusal row above
+    /// pins — and this carries the finite clamp only.
+    #[test]
+    fn the_hover_height_clamps_to_the_pins_range() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            target_box(scene, 7701);
+            assert_eq!(
+                scene.set_prim_hover(7701, 10_000.0, 0, 1.0, false, true),
+                PrimSet::Applied
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .stored_hover()
+                    .0),
+                Some(MAX_HOVER_HEIGHT),
+                "the height clamps to the pin's maximum"
+            );
+            assert_eq!(
+                scene.set_prim_hover(7701, -10_000.0, 0, 1.0, false, true),
+                PrimSet::Applied
+            );
+            assert_eq!(
+                with_target_drive(scene.step_hub, &mut scene.targets, 7701, |drive| drive
+                    .stored_hover()
+                    .0),
+                Some(-MAX_HOVER_HEIGHT),
+                "and to the pin's minimum"
+            );
+            Ok(())
+        });
+    }
+
+    /// The buoyancy seam through both laws: the shipped default (InWorldz)
+    /// folds the legacy 0.977-to-1 range to 1 and skips an unchanged
+    /// write; a SecondLife scene takes the value as it came. The weld's
+    /// gravity factor follows the stored pair
+    /// (`JoltPrim.Buoyancy` 2003-2036).
+    #[test]
+    fn buoyancy_folds_the_legacy_range_and_the_second_life_law_takes_it_as_it_came() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            target_box(scene, 7701);
+            assert_eq!(scene.set_prim_buoyancy(7701, 0.98), PrimSet::Applied);
+            assert_eq!(
+                scene.prims[&7701].actor.buoyancy, 1.0,
+                "the InWorldz fold takes the legacy range as 1"
+            );
+            assert_eq!(
+                scene.set_prim_buoyancy(7701, 1.0),
+                PrimSet::Unchanged,
+                "the stored value equalled the write"
+            );
+            assert_eq!(scene.set_prim_buoyancy(7701, 0.5), PrimSet::Applied);
+            assert_eq!(
+                scene.prims[&7701].actor.buoyancy, 0.5,
+                "below the fold's range the value stands as it came"
+            );
+            let scale = crate::gravity::GravityScale {
+                max_linear: MAX_LINEAR_SPEED,
+                step_rate: MAX_PHYSICS_STEP_RATE,
+                gravity_length: scene.settings.gravity_z.abs(),
+            };
+            let factor = crate::gravity::script_gravity_factor(
+                0.5,
+                scene.prims[&7701].actor.gravity_modifier,
+                scale,
+            );
+            assert_eq!(
+                scene.prims[&7701].weld.expect("the weld").gravity_factor,
+                factor,
+                "the weld's gravity factor follows the stored buoyancy"
+            );
+            Ok(())
+        });
+        run_scene_with(
+            SceneSettings::SHIPPED.with_basic_forces(BasicForces::SecondLife),
+            |scene| {
+                target_box(scene, 7701);
+                assert_eq!(scene.set_prim_buoyancy(7701, 0.98), PrimSet::Applied);
+                assert_eq!(
+                    scene.prims[&7701].actor.buoyancy, 0.98,
+                    "SecondLife takes the value as it came"
+                );
+                Ok(())
+            },
+        );
+    }
+
+    /// The create folds as the script route does, which is what the pin's
+    /// `AddToPhysics` gives: it assigns `pa.Buoyancy` through
+    /// `JoltPrim.Buoyancy`'s setter (`SceneObjectPart.cs` 5076), the property's
+    /// one write to `_buoyancy` (`JoltPrim.cs` 2011) and the place its fold sits
+    /// (2007–2009). So a part created from a stored 0.98 arms its actor at 1
+    /// under the shipped InWorldz mode, and a physical toggle rebuilds the body
+    /// from the same stored value and folds there too. The two routes agree on
+    /// the one stored value, and the agreement is observable as the pin's
+    /// equality guard sees it (2010): the set below answers `Unchanged` because
+    /// the create already stored the fold, where an unfolded create would have
+    /// answered `Applied` and moved the actor. The edges are `LegacyBuoyancy`'s
+    /// own (`HalcyonBasicForces.cs` 103–104) — 0.977 inclusive folds, 0.9769 is
+    /// under it, and 1.0 is outside the exclusive upper bound and stands as it
+    /// came. The weld's factor is the folded one's, as the pin's body descriptor
+    /// reads `ScriptGravityFactor` off the folded `_buoyancy` (`JoltPrim.cs`
+    /// 592), with the raw 0.98's different factor as the control that the weld
+    /// is not reading the stored value by luck. The stored overlay stays raw in
+    /// every arm, as the pin's `m_buoyancy` is.
+    #[test]
+    fn the_create_folds_the_legacy_range_and_the_toggle_and_set_agree() {
+        // One physical part placed from a stored buoyancy: `target_box`'s
+        // descriptor at a buoyancy this test chooses, and the frame's own
+        // route, `sync_prims`.
+        fn place(scene: &mut RegionScene, local: u32, buoyancy: f32) -> usize {
+            scene.sync_prims(
+                &[],
+                std::slice::from_ref(&ScenePrim {
+                    local,
+                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                        half: [0.5; 3],
+                    }),
+                    position: [128.0, 128.0, 40.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical: true,
+                    convex: false,
+                    shape_none: false,
+                    dynamics: Some(PrimDynamics {
+                        density: BODY_DEFAULT_DENSITY,
+                        gravity_modifier: 1.0,
+                        buoyancy,
+                    }),
+                    link_root: local,
+                    friction: BOX_FRICTION,
+                    restitution: BOX_RESTITUTION,
+                    rotation_axis_locks: 0,
+                    wants_contact_events: false,
+                }),
+            )
+        }
+        // The fold's edges, each a create of its own under the shipped mode.
+        run_scene(|scene| {
+            for (local, supplied, expected) in [
+                (7801u32, 0.977f32, 1.0f32),
+                (7802, 0.9769, 0.9769),
+                (7803, 1.0, 1.0),
+                (7804, 0.5, 0.5),
+            ] {
+                assert_eq!(place(scene, local, supplied), 1);
+                assert_eq!(
+                    scene
+                        .stored_actor(local)
+                        .expect("the create stored no actor")
+                        .buoyancy,
+                    expected,
+                    "the create took a stored {supplied} to {expected} under InWorldz"
+                );
+                assert_eq!(
+                    scene.prims[&local]
+                        .prim
+                        .dynamics
+                        .expect("the overlay")
+                        .buoyancy,
+                    supplied,
+                    "the stored overlay stays raw as the pin's m_buoyancy is"
+                );
+            }
+            Ok(())
+        });
+        // The three routes on one stored value, and the weld's factor.
+        run_scene(|scene| {
+            assert_eq!(place(scene, 7810, 0.98), 1);
+            let dynamics = scene.prims[&7810].prim.dynamics;
+            let stored = scene
+                .stored_actor(7810)
+                .expect("the create stored no actor");
+            assert_eq!(
+                stored.buoyancy, 1.0,
+                "the create folded the legacy range to 1"
+            );
+            let scale = crate::gravity::GravityScale {
+                max_linear: MAX_LINEAR_SPEED,
+                step_rate: MAX_PHYSICS_STEP_RATE,
+                gravity_length: scene.settings.gravity_z.abs(),
+            };
+            let weld = scene.prims[&7810].weld.expect("the weld").gravity_factor;
+            assert_eq!(
+                weld,
+                crate::gravity::script_gravity_factor(1.0, stored.gravity_modifier, scale),
+                "the weld's factor is the folded buoyancy's"
+            );
+            assert_ne!(
+                weld,
+                crate::gravity::script_gravity_factor(0.98, stored.gravity_modifier, scale),
+                "the control: the stored 0.98 would have given another factor"
+            );
+            assert_eq!(
+                scene.set_prim_buoyancy(7810, 0.98),
+                PrimSet::Unchanged,
+                "the script route arrives at what the create already stored"
+            );
+            // The toggle route: a physical rebuild hands the frame's read of
+            // the part to the new body, and folds it there as the create does.
+            assert!(
+                scene
+                    .set_prim_physical(7810, false, dynamics)
+                    .expect("the toggle to non-physical")
+                    .applied
+            );
+            assert!(
+                scene
+                    .set_prim_physical(7810, true, dynamics)
+                    .expect("the toggle to physical")
+                    .applied
+            );
+            assert_eq!(
+                scene
+                    .stored_actor(7810)
+                    .expect("the toggle stored no actor")
+                    .buoyancy,
+                1.0,
+                "the rebuild folded the stored value as the create does"
+            );
+            Ok(())
+        });
+        // SecondLife takes it as it came on both routes, the mode's own law.
+        run_scene_with(
+            SceneSettings::SHIPPED.with_basic_forces(BasicForces::SecondLife),
+            |scene| {
+                assert_eq!(place(scene, 7811, 0.98), 1);
+                assert_eq!(
+                    scene
+                        .stored_actor(7811)
+                        .expect("the create stored no actor")
+                        .buoyancy,
+                    0.98,
+                    "SecondLife's create takes the value as it came"
+                );
+                let dynamics = scene.prims[&7811].prim.dynamics;
+                assert!(
+                    scene
+                        .set_prim_physical(7811, false, dynamics)
+                        .expect("the toggle to non-physical")
+                        .applied
+                );
+                assert!(
+                    scene
+                        .set_prim_physical(7811, true, dynamics)
+                        .expect("the toggle to physical")
+                        .applied
+                );
+                assert_eq!(
+                    scene
+                        .stored_actor(7811)
+                        .expect("the toggle stored no actor")
+                        .buoyancy,
+                    0.98,
+                    "and so does its rebuild"
+                );
+                Ok(())
+            },
+        );
+    }
+
+    /// The buoyancy guard: a non-finite value reports `physics.prim-finite`
+    /// on the script route and leaves the stored one
+    /// (`JoltPrim.Buoyancy` 2005), and an unplaced part is Missing — the
+    /// guard runs after the actor lookup, so the unplaced call reports
+    /// nothing. The admissible write after the refusals is the control.
+    #[test]
+    fn a_refused_buoyancy_reports_and_leaves_the_stored_one() {
+        let _hold = hold_jolt();
+        let _guard = crate::terrain::test_refusal_lock();
+        run_scene(|scene| {
+            assert_eq!(
+                scene.set_prim_buoyancy(9999, 0.5),
+                PrimSet::Missing,
+                "an unplaced part"
+            );
+            target_box(scene, 7701);
+            assert_eq!(scene.set_prim_buoyancy(7701, 0.5), PrimSet::Applied);
+            let hit = || crate::terrain::test_refusals(ferroan_diag::PHYSICS_PRIM_FINITE);
+            let before = hit();
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(
+                    scene.set_prim_buoyancy(7701, bad),
+                    PrimSet::Rejected,
+                    "{bad} is not a number"
+                );
+            }
+            assert_eq!(
+                hit() - before,
+                3,
+                "each refusal drew one report from physics.prim-finite"
+            );
+            assert_eq!(
+                scene.prims[&7701].actor.buoyancy, 0.5,
+                "the refused values left the stored one"
+            );
+            assert!(
+                scene
+                    .calls
+                    .iter()
+                    .any(|call| call.starts_with("Buoyancy refused user=1E15")),
+                "the guard's note: {:?}",
+                scene.calls
+            );
+            let before = hit();
+            assert_eq!(scene.set_prim_buoyancy(7701, 0.25), PrimSet::Applied);
+            assert_eq!(hit(), before, "the admissible write drew a report");
+            Ok(())
+        });
+    }
+
+    /// The child route: a welded child's buoyancy writes the child's entry
+    /// under the root and answers Applied — the root's applies to the
+    /// linkset, and the child's own set writes nothing to its body
+    /// (`JoltPrim.cs` 2006, the note beside the modifier's).
+    #[test]
+    fn a_welded_childs_buoyancy_writes_the_child_under_its_root() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            target_box(scene, 7711);
+            let child = ScenePrim {
+                local: 7712,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.25; 3],
+                }),
+                position: [129.0, 128.0, 40.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(PrimDynamics {
+                    density: BODY_DEFAULT_DENSITY,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 7711,
+                friction: BOX_FRICTION,
+                restitution: BOX_RESTITUTION,
+                rotation_axis_locks: 0,
+                wants_contact_events: false,
+            };
+            assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&child)), 1);
+            scene.drain_dirty_links();
+            assert!(
+                !scene.prims.contains_key(&7712),
+                "the welded child kept an entry of its own"
+            );
+            assert_eq!(scene.set_prim_buoyancy(7712, 0.5), PrimSet::Applied);
+            let root = &scene.prims[&7711];
+            let welded = root
+                .children
+                .iter()
+                .find(|held| held.local == 7712)
+                .expect("the child under its root");
+            assert_eq!(welded.actor.buoyancy, 0.5, "the child's entry stores");
+            assert_eq!(
+                welded.part.gravity_factor,
+                crate::gravity::script_gravity_factor(
+                    0.5,
+                    welded.actor.gravity_modifier,
+                    crate::gravity::GravityScale {
+                        max_linear: MAX_LINEAR_SPEED,
+                        step_rate: MAX_PHYSICS_STEP_RATE,
+                        gravity_length: scene.settings.gravity_z.abs(),
+                    }
+                ),
+                "the child's derived factor follows the stored pair"
+            );
+            assert_eq!(root.actor.buoyancy, 0.0, "the root's own value stands");
+            Ok(())
+        });
+    }
+
     /// The review's second half: a toggle the frame supplies material to
     /// stores it on the actor under the setters' own rules, so a later
     /// setter's equality guard compares against the value the body holds and
@@ -47884,6 +52251,7 @@ mod tests {
                 friction: BOX_FRICTION,
                 restitution: BOX_RESTITUTION,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[part]), 1);
             assert_eq!(
@@ -48082,6 +52450,7 @@ mod tests {
                     friction: BOX_FRICTION,
                     restitution: 0.0,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 };
             assert_eq!(
                 scene.sync_prims(
@@ -48244,6 +52613,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[part]), 1, "the cylinder places");
             let close = |a: [f32; 4], b: [f32; 4], what: &str| {
@@ -48365,6 +52735,7 @@ mod tests {
                 friction: BOX_FRICTION,
                 restitution: BOX_RESTITUTION,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[part]), 1, "the box places dynamic");
             // A script's spin on the dynamic body: pushed through, as the
@@ -48458,6 +52829,7 @@ mod tests {
                 friction: BOX_FRICTION,
                 restitution: BOX_RESTITUTION,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[still]), 1, "the static box places");
             assert!(
@@ -48543,6 +52915,7 @@ mod tests {
                 friction: BOX_FRICTION,
                 restitution: BOX_RESTITUTION,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[part]), 1, "the box places dynamic");
             // The flag is not the body: the placed body is dynamic and steps.
@@ -48870,6 +53243,7 @@ mod tests {
                             friction: f32::from_bits(hex(line[field(line, "friction")])),
                             restitution: f32::from_bits(hex(line[field(line, "restitution")])),
                             rotation_axis_locks: 0,
+                            wants_contact_events: false,
                         },
                     });
                 }
@@ -49552,6 +53926,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -50557,6 +54932,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             // A non-physical part is placed on the static layer, as the frame
             // places it (`place_prim`'s `JoltPrim.BodyLayer`), and a script's
@@ -50671,6 +55047,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(
                 scene.sync_prims(&[], &[prim([64.5, 64.5, 40.0])]),
@@ -51717,6 +56094,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             let mut placed = Vec::with_capacity(8);
             placed.push(part(700, [128.0, 128.0, 20.0]));
@@ -51838,6 +56216,7 @@ mod tests {
                         friction: run.friction,
                         restitution: run.restitution,
                         rotation_axis_locks: 0,
+                        wants_contact_events: false,
                     })
                 ),
                 1,
@@ -52131,6 +56510,7 @@ mod tests {
             // The harness's box carries no axis lock, so the stored byte is
             // zero (Q125's `axisSelect`, `JoltPrim.cs` 2153).
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -53855,6 +58235,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -55259,6 +59640,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -56568,6 +60950,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -58001,6 +62384,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -60096,6 +64480,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -61684,6 +66069,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -63000,6 +67386,7 @@ mod tests {
             friction: run.friction,
             restitution: run.restitution,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }
     }
 
@@ -64405,6 +68792,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim]), 1);
             let before = scene.prim_read(9201).expect("the read").gravity_factor;
@@ -64518,6 +68906,7 @@ mod tests {
                     friction: 0.6,
                     restitution: 0.5,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 };
                 assert_eq!(scene.sync_prims(&[], &[prim]), 1);
                 let placed = scene.body_allow_sleeping(9201).expect("the allowance");
@@ -64593,6 +68982,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim]), 1);
             // The balloon type registers (code 5, `VEHICLE_TYPE_BALLOON`) and
@@ -64690,6 +69080,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim]), 1);
             let static_prim = ScenePrim {
@@ -64709,6 +69100,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[static_prim]), 1);
             let car_prim = ScenePrim {
@@ -64732,6 +69124,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[car_prim]), 1);
             let before_factor = scene.prim_read(9203).expect("the read").gravity_factor;
@@ -64875,6 +69268,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim]), 1);
             let placed_allowance = scene.body_allow_sleeping(9206).expect("the allowance");
@@ -64980,6 +69374,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(
                 scene.sync_prims(
@@ -65071,6 +69466,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.0,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
             // Let the body fall, land and fall asleep: the script-force test's
@@ -65168,6 +69564,7 @@ mod tests {
                     friction: 0.6,
                     restitution: 0.5,
                     rotation_axis_locks: 0,
+                    wants_contact_events: false,
                 };
                 assert_eq!(scene.sync_prims(&[], &[prim]), 1);
                 let read = |scene: &mut RegionScene| scene.body_friction(9202).expect("the read");
@@ -65307,6 +69704,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             // The ordinary part the second car touches: a dynamic box just
             // inside it at the same centre, so the pair is a contact and not
@@ -65459,6 +69857,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             assert_eq!(scene.sync_prims(&[], &[prim]), 1);
             let placed = scene.prims[&9401].id;
@@ -65551,6 +69950,433 @@ mod tests {
         );
     }
 
+    /// Q842a (P4.20d1): the frame's actor list resolves a prim, and the four
+    /// user words on a body report are the only thing that resolves it.
+    ///
+    /// This makes the two calls `thread.rs`'s `dispatch_collisions` makes, in
+    /// its order, and reads what the second returns:
+    /// [`crate::thread::contact_reports`], which is the drain and the
+    /// conversion into the dispatch's own form, and
+    /// [`crate::thread::dispatch_frame`], which is [`crate::ActorSets::frame_ids`]
+    /// (`JoltScene.cs` 3260–3276, Pin9), [`RegionScene::frame_prims`] beside
+    /// [`RegionScene::frame_avatars`] (3277–3293) and
+    /// [`crate::ActorSets::dispatch`]. They are the worker's own functions and
+    /// not a copy of the order they run in, so a mutation in either half reddens
+    /// this test and a worker that stopped calling one of them leaves it unused.
+    /// The worker keeps the planes and drops the sends, because a prim's
+    /// delivery reaches no script until Q842b (P4.20d2); the sends are the only
+    /// place this ring can be read, so this reads them.
+    ///
+    /// Four boxes on the level map, in two objects: a solo box with a second
+    /// dropped onto it, and a pair welded into one linkset. So one frame's
+    /// reports name a prim against land, a prim against a prim and a welded
+    /// child by its own local id, and the dispatch tells each of them. All four
+    /// want contact events, which is what makes the continuing pair forwarded
+    /// at all: the Persist gate (`JoltPhysicsBackend.cs` 1633–1635, Pin9) drops
+    /// a report neither body listens for.
+    ///
+    /// **The land witness is the solo box, not the linkset.** Jolt names one
+    /// sub-shape of a compound in a contact against the terrain, and in a run of
+    /// this scene that sub-shape is the child, so the compound's root is never
+    /// named against land and a land assert on the root would fail whenever the
+    /// child stopped resolving. `solo_land` therefore reads 9601's own delivery,
+    /// which no change to the `linked_to` branch can reach.
+    ///
+    /// **Zeroing the words reddens every assert but `persists`.** A report whose
+    /// `ChildUserDataA/B` are 0 on both sides puts 0 in `frame_ids`, no prim
+    /// resolves 0, `IsSubscribedPrim` (3428–3429) tells nobody and `sends` stays
+    /// empty however long the scene runs; the word asserts fail on their own,
+    /// because a zeroed side is 0 on both of its words and the land assert asks
+    /// for a side that is 0 while the other is not.
+    ///
+    /// `persists` is the third piece's witness and answers to a different
+    /// mutation: the Persist gate forwards a continuing pair only while one body
+    /// listens, and what makes it listen is [`ScenePrim::wants_contact_events`]
+    /// reaching the body record. Passing `false` for `wants` at the `set_wants`
+    /// call inside `RegionScene::carry_wants` reddens that assert alone and
+    /// leaves the other six green, which is the difference between a body the
+    /// ring watches and one it does not: a `Begin` is never gated, so only the
+    /// continuing half goes.
+    ///
+    /// The `place_prim` carry on its own does not redden it, and that is worth
+    /// recording rather than fixing: the weld rebuild re-reads the flag off the
+    /// held part, so a linkset's compound listens even when the create that
+    /// placed it recorded nothing. `carry_wants` is the one funnel every create
+    /// path goes through, so it is where the mutation belongs.
+    #[test]
+    fn the_frame_names_the_parts_a_contact_reports() {
+        let _hold = hold_jolt();
+        let (prim_word, child_word, land_word, solo_land, pair, persists, told) =
+            run_scene(|scene| {
+                scene.set_height_map(&level_map(25.0)).expect("terrain");
+                let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+                // The warm-up step the harness runs before Setup.
+                scene.advance(1, heartbeat, 6).expect("the warm-up");
+                assert_eq!(
+                    scene.sync_prims(
+                        &[],
+                        &[
+                            contact_box(9601, [126.0, 128.0, 25.55], true),
+                            contact_box(9611, [132.0, 128.0, 25.55], true),
+                            contact_box(9613, [134.0, 128.0, 25.55], true),
+                        ],
+                    ),
+                    3
+                );
+                // 9613 is welded into 9611's compound, so it leaves `prims` and
+                // is named by `linked_to` — the branch `RegionScene::frame_prims`
+                // reads for a linkset child, and the one
+                // `ResolveStruckPart`'s sub-shape lookup feeds.
+                assert!(scene.link_prim(9613, 9611), "the link was refused");
+                scene.drain_dirty_links();
+                assert_eq!(
+                    scene.sync_prims(&[], &[contact_box(9602, [126.0, 128.0, 27.5], true)]),
+                    1
+                );
+                let mut sets = crate::ActorSets::new();
+                let mut prim_word = false;
+                let mut child_word = false;
+                let mut land_word = false;
+                let mut solo_land = false;
+                let mut pair = false;
+                let mut persists = 0usize;
+                let mut told = std::collections::BTreeSet::new();
+                // `should_deliver_to_part`'s repeat window reads `Now`, so the
+                // frames carry the time the worker's own clock would.
+                let mut time = 0.0f64;
+                for _ in 0..120 {
+                    scene.advance(1, heartbeat, 6).expect("step");
+                    let contacts = crate::thread::contact_reports(scene);
+                    persists += contacts
+                        .iter()
+                        .filter(|contact| contact.phase == crate::ContactPhase::Persist)
+                        .count();
+                    for report in &contacts {
+                        // Both struck parts of a solver report are a local id
+                        // (`ResolveStruckPart`, `JoltPhysicsBackend.cs`
+                        // 1599–1603, Pin9), and the terrain's record carries
+                        // `UserData = 0u` (4590). The dispatch's own form keeps
+                        // them as `child_a`/`user_a` and `child_b`/`user_b`.
+                        if report.child_a != 0 && report.child_b != 0 {
+                            prim_word = true;
+                        }
+                        if report.child_a == 9613 || report.child_b == 9613 {
+                            child_word = true;
+                        }
+                        let zero_a = report.user_a == 0 && report.child_a == 0;
+                        let zero_b = report.user_b == 0 && report.child_b == 0;
+                        if (zero_a && report.child_b != 0) || (zero_b && report.child_a != 0) {
+                            land_word = true;
+                        }
+                    }
+                    time += f64::from(heartbeat);
+                    let out = crate::thread::dispatch_frame(scene, &mut sets, contacts, time);
+                    for send in out.sends {
+                        told.insert(send.prim);
+                        let colliders: Vec<u32> =
+                            send.colliders.iter().map(|(id, _)| *id).collect();
+                        // The land branch, on the box that is alone: a set
+                        // naming collider 0 goes every heartbeat, however
+                        // unchanged (`NamesAnObject`,
+                        // `CollisionFrameTracker.cs` 70–76, Pin9).
+                        if send.prim == 9601 && colliders.contains(&0) {
+                            solo_land = true;
+                        }
+                        if (send.prim == 9601 && colliders.contains(&9602))
+                            || (send.prim == 9602 && colliders.contains(&9601))
+                        {
+                            pair = true;
+                        }
+                    }
+                }
+                Ok((
+                    prim_word, child_word, land_word, solo_land, pair, persists, told,
+                ))
+            });
+        assert!(
+            prim_word,
+            "no body report named a struck part on both sides, which \
+             `BuildContact`'s four user words do (1688–1706, Pin9)"
+        );
+        assert!(
+            child_word,
+            "no report named the welded child by its own local id, which \
+             `ResolveStruckPart`'s sub-shape lookup does (1599–1603, Pin9)"
+        );
+        assert!(
+            land_word,
+            "no report named the terrain as 0 beside a part that is not, \
+             which a prim resting on the land does (4590, Pin9)"
+        );
+        assert!(
+            solo_land,
+            "the box resting alone on the terrain was never told collider 0, so \
+             the land branch of a prim's set never fired"
+        );
+        assert!(
+            pair,
+            "no prim was told the other prim, so `_framePrims` resolved \
+             nothing and the prim branch told nobody (3277–3283, Pin9)"
+        );
+        assert!(
+            told.contains(&9601) && told.contains(&9602) && told.contains(&9613),
+            "the dispatch told {:?}, and all four boxes want contact events; \
+             the welded child is missing when `_framePrims` does not resolve \
+             it through `linked_to` (3277–3283, Pin9)",
+            told
+        );
+        assert!(
+            persists > 0,
+            "the gate forwarded no continuing pair, so neither body's record \
+             watched: `WantsContactEvents` is `_subscribedMs > 0` at create \
+             (`JoltPrim.cs` 576, Pin9) and the gate reads it (1633–1635)"
+        );
+    }
+
+    /// Q842a (P4.20d1): the sensor sweep is the second production fill of a
+    /// report's four user words, and the pin resolves a struck part on each side
+    /// of its own begin too (`JoltPhysicsBackend.cs` 3565–3566, Pin9
+    /// `41f18f983bb2bfc82e033fed410d361ba57d5aa4`):
+    ///
+    /// ```csharp
+    /// _contactListener.Push(BuildContact(rec, sensorRec, hit.ContactPointOn2, normal, 0f, ContactPhase.Begin,
+    ///     ResolveStruckPart(rec, hit.SubShapeID1.Value), ResolveStruckPart(sensorRec, hit.SubShapeID2.Value),
+    ///     Vector3.Dot(v, -normal)));
+    /// ```
+    ///
+    /// A volume-detect detector welded to a child is tunnelled by a placed box,
+    /// so the begin's side B is the detector: its root's local id on `user_b` and
+    /// the welded child's on `child_user_b`, while side A names the swept part's
+    /// own local id on both words. Without the fill all four read 0.
+    ///
+    /// **What this does not witness, and why.** Jolt hands a query shape cast an
+    /// empty sub-shape id on both sides — `SubShapeID::cEmpty`, `0xFFFF_FFFF`
+    /// (`SubShapeID.h`, vendored with `oxijolt-sys`) — so
+    /// `ContactLaw::child_user_data` masks an all-ones value, and swapping the
+    /// two `struck_words` calls' sub-shape ids leaves this report exactly where
+    /// it was. The pin reads the same two fields off the same `ShapeCastResult`
+    /// and masks them the same way (`ResolveChildUserData`, 2273–2284), so the
+    /// two implementations agree on the input and no test can tell the
+    /// assignment apart. What this test does catch is the fill itself and the
+    /// two bodies: zeroing the four words, or handing `sensor` to the first call
+    /// and `id` to the second, both redden it.
+    #[test]
+    fn the_sensor_sweep_names_the_detector_and_the_part_it_struck() {
+        let _hold = hold_jolt();
+        let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+        run_scene(move |scene| {
+            // The detector, the child welded into it and the part that crosses
+            // them. Every part hangs at a zero gravity modifier, so the shot's
+            // path is the straight line `set_prim_linear` gave it and the
+            // detector does not fall out of the way between substeps.
+            let part =
+                |local: u32, position: [f32; 3], shape: crate::AnalyticShape, sensor: bool| {
+                    let mut prim = force_test_box(local, local, position, true);
+                    prim.shape = crate::ScenePrimShape::Analytic(shape);
+                    prim.sensor = sensor;
+                    if let Some(dynamics) = prim.dynamics.as_mut() {
+                        dynamics.gravity_modifier = 0.0;
+                    }
+                    prim.restitution = 0.0;
+                    // A volume-detect part does not subscribe, `hassound` being
+                    // `!VolumeDetectActive && ...` (`SceneObjectPart.cs` 5423,
+                    // Pin10), so this is the detector the pin's own rule leaves
+                    // unsubscribed and the sweep raises its begin for anyway.
+                    prim.wants_contact_events = false;
+                    prim
+                };
+            // The detector is a leaf thin in x and the shot a small sphere, so
+            // one substep carries the shot clean through it: the engine's own
+            // narrow phase never sees the two overlap, reports nothing, and the
+            // sweep is the only thing that raises the begin. With either shape
+            // grown to a metre the substep overlap is the engine's to report and
+            // this test would be reading the other path.
+            let leaf = crate::AnalyticShape::Box {
+                half: [0.05, 0.5, 0.5],
+            };
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    &[
+                        part(9701, [128.0, 130.0, 28.0], leaf, true),
+                        part(9703, [128.0, 128.0, 28.0], leaf, false),
+                        part(
+                            9705,
+                            [126.0, 128.0, 28.0],
+                            crate::AnalyticShape::Sphere { radius: 0.1 },
+                            false
+                        ),
+                    ]
+                ),
+                3
+            );
+            assert!(scene.link_prim(9703, 9701), "the link was refused");
+            scene.drain_dirty_links();
+            // A part placed since the last step is pending activation and the
+            // note gate reads Jolt's active list, so the shot is woken the way
+            // `DrainPendingActivation` wakes it (`JoltScene.cs` 2752–2760,
+            // Pin9) before its speed is set.
+            scene.activate_more();
+            assert!(scene.set_prim_linear(9705, [50.0, 0.0, 0.0]));
+            scene.update(heartbeat, 6)?;
+            assert_eq!(
+                scene.sensor_crossings(),
+                1,
+                "the sweep raised no begin the engine did not"
+            );
+            let reports = scene.drain_contacts();
+            assert_eq!(reports.len(), 1, "the shot raised one report and no other");
+            let report = reports[0];
+            assert_eq!(report.phase, SceneContactPhase::Begin);
+            assert_eq!(
+                (report.user_a, report.child_user_a),
+                (9705, 9705),
+                "the swept part names itself on both words"
+            );
+            assert_eq!(
+                (report.user_b, report.child_user_b),
+                (9701, 9703),
+                "the detector names its root and the child the path crossed"
+            );
+            assert!(
+                report.relative_speed.abs() > 40.0,
+                "the sweep's speed is `Dot(v, -normal)` over the shot's 50 m/s, \
+                 and got {}",
+                report.relative_speed
+            );
+            Ok(())
+        });
+    }
+
+    /// Q842a cost: a region of resting objects, timed per phase.
+    ///
+    /// **Ignored on purpose, and it asserts nothing but that the run finished.**
+    /// A wall-time assertion fails on a loaded host, and the numbers belong in
+    /// the row this measures for, not behind a gate. Run it with
+    /// `cargo test -p ferroan-physics --lib the_cost_of_a_region -- --ignored
+    /// --nocapture`.
+    ///
+    /// Three hundred wood boxes on the level map, each a metre, dropped 5 cm
+    /// above flat terrain on a 3 m grid so that all of them settle inside the
+    /// window and rest there. Every one wants contact events, which is the case
+    /// the row is about: a resting body that wants events reports its contact in
+    /// every collision slice, so the ring fills with continuing reports and the
+    /// frame's id set grows with the region rather than staying at the avatars.
+    ///
+    /// The four phases are the sequence `thread.rs`'s `dispatch_collisions`
+    /// runs, cut where this row separates it: the step, then
+    /// [`crate::thread::contact_reports`], which is that function's own drain,
+    /// then the two halves of [`crate::thread::dispatch_frame`] timed apart,
+    /// because the row's numbers have to say which half costs what, and the
+    /// dispatch itself. The wiring is witnessed by
+    /// `the_frame_names_the_parts_a_contact_reports` and not here: this test is
+    /// ignored, it measures, and it asserts nothing but that the run finished.
+    /// The counters say what each phase had to hold: the reports the ring handed
+    /// over and the largest single beat's share of them against
+    /// [`super::CONTACT_RING_CAP`], the ids the tracker resolved and the actors
+    /// that came of them, and the deliveries the dispatch made.
+    #[test]
+    #[ignore]
+    fn the_cost_of_a_region_of_resting_objects() {
+        const PARTS: usize = 300;
+        const BEATS: usize = 240;
+        let _hold = hold_jolt();
+        let (step, drain, resolve, dispatch, peak, reports, sends, ids, actors) =
+            run_scene(|scene| {
+                scene.set_height_map(&level_map(25.0)).expect("terrain");
+                let heartbeat = (1.0 / HEARTBEAT_HZ) as f32;
+                scene.advance(1, heartbeat, 6).expect("the warm-up");
+                let mut place = Vec::with_capacity(PARTS);
+                for index in 0..PARTS {
+                    let column = u16::try_from(index % 20).expect("a column fits");
+                    let row = u16::try_from(index / 20).expect("a row fits");
+                    let x = 100.0 + f32::from(column) * 3.0;
+                    let y = 100.0 + f32::from(row) * 3.0;
+                    let local = u32::try_from(index + 1).expect("a local id fits");
+                    place.push(contact_box(local, [x, y, 25.55], true));
+                }
+                assert_eq!(scene.sync_prims(&[], &place), PARTS);
+                let mut sets = crate::ActorSets::new();
+                // `should_deliver_to_part`'s repeat window reads `Now`, so the
+                // frames carry the time the worker's own clock would.
+                let mut time = 0.0f64;
+                let mut step = std::time::Duration::ZERO;
+                let mut drain = std::time::Duration::ZERO;
+                let mut resolve = std::time::Duration::ZERO;
+                let mut dispatch = std::time::Duration::ZERO;
+                let mut peak = 0usize;
+                let mut reports = 0usize;
+                let mut sends = 0usize;
+                let mut ids = 0usize;
+                let mut actors = 0usize;
+                for _ in 0..BEATS {
+                    let started = std::time::Instant::now();
+                    scene.advance(1, heartbeat, 6).expect("step");
+                    step += started.elapsed();
+                    let started = std::time::Instant::now();
+                    let contacts = crate::thread::contact_reports(scene);
+                    drain += started.elapsed();
+                    let started = std::time::Instant::now();
+                    let frame_ids = sets.frame_ids(&contacts);
+                    let mut frame_actors = scene.frame_avatars();
+                    frame_actors.extend(scene.frame_prims(&frame_ids));
+                    resolve += started.elapsed();
+                    ids = frame_ids.len();
+                    actors = frame_actors.len();
+                    let contact_n = contacts.len();
+                    let started = std::time::Instant::now();
+                    let out = sets.dispatch(&crate::FrameInput {
+                        time,
+                        merge_substeps: true,
+                        overflow: false,
+                        capacity: super::CONTACT_RING_CAP,
+                        actors: frame_actors,
+                        contacts,
+                    });
+                    dispatch += started.elapsed();
+                    time += f64::from(heartbeat);
+                    peak = peak.max(contact_n);
+                    reports += contact_n;
+                    sends += out.sends.len();
+                }
+                Ok((
+                    step, drain, resolve, dispatch, peak, reports, sends, ids, actors,
+                ))
+            });
+        let beats = f64::from(u32::try_from(BEATS).expect("beats fit"));
+        let per = |total: std::time::Duration| total.as_micros() as f64 / beats;
+        let whole = |total: std::time::Duration| total.as_micros() as f64 / 1_000.0;
+        eprintln!(
+            "Q842A parts={PARTS} beats={BEATS} cap={}",
+            super::CONTACT_RING_CAP
+        );
+        eprintln!(
+            "  step     {:>8.1} us/beat {:>8.2} ms total",
+            per(step),
+            whole(step)
+        );
+        eprintln!(
+            "  drain    {:>8.1} us/beat {:>8.2} ms total",
+            per(drain),
+            whole(drain)
+        );
+        eprintln!(
+            "  resolve  {:>8.1} us/beat {:>8.2} ms total  ids={ids} actors={actors}",
+            per(resolve),
+            whole(resolve)
+        );
+        eprintln!(
+            "  dispatch {:>8.1} us/beat {:>8.2} ms total  sends={sends}",
+            per(dispatch),
+            whole(dispatch)
+        );
+        eprintln!(
+            "  reports={reports} peak/beat={peak} of {}",
+            super::CONTACT_RING_CAP
+        );
+        assert!(reports > 0, "the region reported nothing at all");
+    }
+
     /// Q162 (P3.20c): the activation drain is what tells the two branches of
     /// `BodyHadContact` apart, and this is the witness for it. The engine's
     /// activation listener queues one delta per body
@@ -65601,6 +70427,7 @@ mod tests {
                 friction: 0.6,
                 restitution: 0.0,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             };
             // A static platform 0.75 m over the terrain and a dynamic car
             // overlapping its top face, so the car's only support is the
@@ -66417,6 +71244,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -66719,6 +71547,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics
@@ -67317,6 +72146,7 @@ mod tests {
             friction: 0.6,
             restitution: 0.5,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         };
         assert_eq!(
             physics

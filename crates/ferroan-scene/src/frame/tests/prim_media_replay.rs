@@ -54,18 +54,21 @@
 //! `set_child` and `clear_child` name link 2 and reach the child, and
 //! `LINK_ROOT`'s cases reach the root.
 //!
-//! `queue` is zero in all three sections and the replay asserts the zero, for a
-//! reason that is the pin's own gate rather than Ferroan's gap. `SetMediaEntry`
-//! ends with `TriggerScriptChangedEvent(Changed.MEDIA)` (`MoapModule.cs` 200),
-//! but that body posts only when the part's `ScriptEvents` carries the `changed`
-//! bit (`SceneObjectPart.cs` 4748-4754, the gate at 4752); the bit is the
+//! `queue` is zero in all three sections and the replay asserts the zero. The
+//! pin's half is its own gate: `SetMediaEntry` ends with
+//! `TriggerScriptChangedEvent(Changed.MEDIA)` (`MoapModule.cs` 200), but that
+//! body posts only when the part's `ScriptEvents` carries the `changed` bit
+//! (`SceneObjectPart.cs` 4748-4754, the gate at 4752); the bit is the
 //! aggregation of the script's own subscriptions (`aggregateScriptEvents`
 //! 5451-5463, the field's only other write a reset) and none of the three
-//! scripts subscribes to anything, so the pin queues nothing. Ferroan posts no
-//! changed event at all yet
-//! ([docs/found/Q609.md](../../../../../docs/found/Q609.md)), so the zero is the
-//! same on both sides — two facts, and
-//! [docs/found/Q490.md](../../../../../docs/found/Q490.md) keeps them apart.
+//! scripts subscribes to anything, so the pin queues nothing. Ferroan's half is
+//! no longer a gap — Q848 wired the scene's media post — and the zero still
+//! reads on that side for its own reason: none of the three scripts carries a
+//! `changed` handler, so the post raises no say and the resting queue is empty
+//! when the section is read.
+//! [docs/found/Q490.md](../../../../../docs/found/Q490.md) keeps the pin's gate
+//! apart, and [docs/found/Q609.md](../../../../../docs/found/Q609.md) records
+//! the scene's posts as unwired on the day it was written.
 
 use super::*;
 use ferroan_scripting::{RegionNote, RunState};
@@ -658,14 +661,15 @@ fn pm_run_section(name: &str) {
     );
     // The recording's last two lines against the resting session's own
     // read-back, which is the only place Ferroan's side of them can be read:
-    // the run state the pin left the script in, and the queue's zero. The zero
-    // is two facts and not one. The pin's own gate answers zero — `SetMediaEntry`
-    // ends with `TriggerScriptChangedEvent(Changed.MEDIA)` (`MoapModule.cs` 200)
-    // but that body posts only when the part's `ScriptEvents` carries the
-    // `changed` bit (`SceneObjectPart.cs` 4748-4754), and the bit aggregates the
-    // script's own subscriptions, of which none of the three scripts has any —
-    // and Ferroan posts no media changed event at all
-    // ([docs/found/Q609.md](../../../../../docs/found/Q609.md)).
+    // the run state the pin left the script in, and the queue's zero. The pin's
+    // own gate answers zero — `SetMediaEntry` ends with
+    // `TriggerScriptChangedEvent(Changed.MEDIA)` (`MoapModule.cs` 200) but that
+    // body posts only when the part's `ScriptEvents` carries the `changed` bit
+    // (`SceneObjectPart.cs` 4748-4754), and the bit aggregates the script's own
+    // subscriptions, of which none of the three scripts has any. Ferroan posts
+    // the media changed event since Q848, and its half of the zero is that none
+    // of the three carries a `changed` handler, so the post raises no say and
+    // the resting queue reads empty.
     assert_eq!(
         Some(run.run_state.as_str()),
         section.run_state.as_deref(),
@@ -678,9 +682,9 @@ fn pm_run_section(name: &str) {
         section.queue.and_then(|count| usize::try_from(count).ok()),
         "Ferroan's resting session held {} queued event(s) for the {name} \
          section and the pin recorded {:?}. The pin's gate answers zero for a \
-         script that subscribes to nothing and Ferroan posts no media changed \
-         event at all, so the zero is the same on both sides \
-         (docs/found/Q490.md); the queue was {:?}",
+         script that subscribes to nothing, and Ferroan posts the media changed \
+         event since Q848 but these three carry no `changed` handler, so the \
+         zero holds on both sides (docs/found/Q490.md); the queue was {:?}",
         run.queue.len(),
         section.queue,
         run.queue,

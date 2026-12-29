@@ -292,7 +292,9 @@ async fn open_neighbour_child(
                     }
                 }
             }
-            Ok(Err(crate::caps::EqPollError::Retry)) => {}
+            // A refused poll and an answered-empty one alike: this loop wants
+            // the crossing hint, not proof of the queue's contents.
+            Ok(Err(crate::caps::EqPollError::Retry | crate::caps::EqPollError::Unreachable)) => {}
             Ok(Err(crate::caps::EqPollError::Stop)) => {
                 return Err("event queue closed before the neighbour child".into());
             }
@@ -395,7 +397,11 @@ async fn await_crossed(
                         }
                     }
                 }
-                Ok(Err(crate::caps::EqPollError::Retry)) => {}
+                // A refused poll and an answered-empty one alike: this loop
+                // wants the crossing hint, not proof of the queue's contents.
+                Ok(Err(
+                    crate::caps::EqPollError::Retry | crate::caps::EqPollError::Unreachable,
+                )) => {}
                 Ok(Err(crate::caps::EqPollError::Stop)) => {
                     return Err("event queue closed before CrossedRegion".into());
                 }

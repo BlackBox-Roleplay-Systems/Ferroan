@@ -1,0 +1,325 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+section params-parcel
+engine InWorldz.Phlox
+ossl (no keys)
+module installed
+region-day-length 7200
+region-day-offset 1800
+parcel-day-length 86400
+parcel-day-offset 43200
+band-a 0 128 00000000-0000-0000-0000-000005200203 00000000-0000-0000-0000-000005200201 00000000-0000-0000-0000-000000000000 false 2 parcel
+band-b 128 256 00000000-0000-0000-0000-000005200204 00000000-0000-0000-0000-000005200202 00000000-0000-0000-0000-000000000000 false 2 none
+band-a-land-object-is-stable true
+module-land-channel-is-the-scene-object true
+part-owner 00000000-0000-0000-0000-000005200201
+part-position 12.5 12.5 23
+script 7f7538b31163467d917e3c93d254d6159cfcd0d98fdff07c85c3a8319d51bd17
+case parcel-day-length d7bf096559f09ab211ea3c598139338401a09ba638612c3faa2269f6d6e3274f
+case parcel-year-length 2f36d6a6e149aaa4d7c8fc71e553a54bf7c872f4f12c800524d5e5de34ea70df
+case parcel-day-night-offset e252aad06a8d9771c1710ce26dbe9bafdcfb94d0f05f7686cec01e5d7e0d472d
+case parcel-update-interval 711e3dbdc3bb8af9966b0bf53f3ccf67ed6d07ac67825f74207585d60aea8300
+case parcel-day-time-scale 0000f0fa5166416a363da6d2bf115acad3f14f8523b22fdd02096f5509dee02b
+case parcel-unknown-name 38ce5b3a154e82176952f6845798079150fb50627c1b9e598c546a3d08ec55f5
+case parcel-upper-case-name 754e4ff72ee4416aff160835d642dd20ab2ef4b000b6269011f475045c34b456
+case parcel-empty-name dfa57a5b6e52e07a1d9dfe92a55a4d7e9ecd981cddd004150b9087024ccdde35
+case parcel-deprecated-day-length 06c426e064509b428237e150606c9f1654b872a74fb6f6840537fb227a18c93f
+case parcel-deprecated-year-length e86c725c41b93bea6bd588b462684c79a8a880858f887c4afe9d9176a017926b
+case set-sun-param 3650a7bee60cd2662c1319b8cf434826cf67899b5ecfdc709141b90d90a476b0
+case set-sun-param-deprecated e38a7ec04cdd478a001cf441f00c766f2ea029d265d77bc9ebc98266eb69eabb
+said 0 70617263656c2d6461792d6c656e677468202b3131303539323030702d37
+said 0 70617263656c2d796561722d6c656e677468202b3131393630333230702d3135
+said 0 70617263656c2d6461792d6e696768742d6f6666736574202b30
+said 0 70617263656c2d7570646174652d696e74657276616c202b3133343231373733702d3237
+said 0 70617263656c2d6461792d74696d652d7363616c65202b38333838363038702d3233
+said 0 70617263656c2d756e6b6e6f776e2d6e616d65202b30
+said 0 70617263656c2d75707065722d636173652d6e616d65202b3131303539323030702d37
+said 0 70617263656c2d656d7074792d6e616d65202b30
+said 0 70617263656c2d646570726563617465642d6461792d6c656e677468202b3131303539323030702d37
+said 0 70617263656c2d646570726563617465642d796561722d6c656e677468202b3131393630333230702d3135
+said 0 7365742d73756e2d706172616d202b3131303539323030702d37
+said 0 7365742d73756e2d706172616d2d64657072656361746564202b3131393630333230702d3135
+death 0
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section params-region-band
+engine InWorldz.Phlox
+ossl (no keys)
+module installed
+region-day-length 7200
+region-day-offset 1800
+parcel-day-length 86400
+parcel-day-offset 43200
+band-a 0 128 00000000-0000-0000-0000-000005200203 00000000-0000-0000-0000-000005200201 00000000-0000-0000-0000-000000000000 false 2 parcel
+band-b 128 256 00000000-0000-0000-0000-000005200204 00000000-0000-0000-0000-000005200202 00000000-0000-0000-0000-000000000000 false 2 none
+band-a-land-object-is-stable true
+module-land-channel-is-the-scene-object true
+part-owner 00000000-0000-0000-0000-000005200201
+part-position 200.5 12.5 23
+script d35b0ffd587da0361242e333749d7834d6c5fbe72e70d967cb74d0548debefe7
+case region-band-day-length 1973b7e9a8e64c71a57fbb94afd1a86a4fcd316f11b625e35f46b5ee1891c441
+case region-band-deprecated-day-length 3efd9c7f4c9843cfef3c8d6522b0c9614ba7a729df0dedf475076b880dace7c7
+case region-band-year-length 080d2e8bf40a3966f1e1958a535f245912fe5a5dd20a5308c1e685a8965756a0
+said 0 726567696f6e2d62616e642d6461792d6c656e677468202b3134373435363030702d3131
+said 0 726567696f6e2d62616e642d646570726563617465642d6461792d6c656e677468202b3134373435363030702d3131
+said 0 726567696f6e2d62616e642d796561722d6c656e677468202b3131393630333230702d3135
+death 0
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section params-no-module
+engine InWorldz.Phlox
+ossl (no keys)
+module none
+region-day-length 7200
+region-day-offset 1800
+parcel-day-length 86400
+parcel-day-offset 43200
+band-a 0 128 00000000-0000-0000-0000-000005200203 00000000-0000-0000-0000-000005200201 00000000-0000-0000-0000-000000000000 false 2 parcel
+band-b 128 256 00000000-0000-0000-0000-000005200204 00000000-0000-0000-0000-000005200202 00000000-0000-0000-0000-000000000000 false 2 none
+band-a-land-object-is-stable true
+module-land-channel-is-the-scene-object true
+part-owner 00000000-0000-0000-0000-000005200201
+part-position 12.5 12.5 23
+script 73065759db5073af3e0e16fbb53e4332c997b08a9ff787beac1781904fb34fdb
+case no-module-day-length 9efad45b163e0e4640de445fd382cc5e3fbde6e0f6b2af2d6edbccc37f4f623d
+case no-module-deprecated-day-length 6400f70f5f45a0d35a4bcf83d91aa7d85d3240cfa8c1707a0a67310942a824b0
+case no-module-year-length cbff643fa6fb9240c92671464ed2dce50519cd7e4592532a07942844c6853ab5
+case no-module-sun-hour 05ce68a4ecb9f1cfd77df74b4455c5bf701094aee07c281039b8ba89468d430b
+said 0 6e6f2d6d6f64756c652d6461792d6c656e677468202b3134373435363030702d3130
+said 0 6e6f2d6d6f64756c652d646570726563617465642d6461792d6c656e677468202b3134373435363030702d3130
+said 0 6e6f2d6d6f64756c652d796561722d6c656e677468202b3131393630333230702d3135
+said 0 6e6f2d6d6f64756c652d73756e2d686f7572202b30
+death 0
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section sun-hour-quarter
+engine InWorldz.Phlox
+ossl (no keys)
+module installed
+region-day-length 2147483647
+parcel-day-length 2147483647
+parcel-environment-frozen-target 0.75
+band-a 0 128 00000000-0000-0000-0000-000005200203 00000000-0000-0000-0000-000005200201 00000000-0000-0000-0000-000000000000 false 2 frozen
+band-b 128 256 00000000-0000-0000-0000-000005200204 00000000-0000-0000-0000-000005200202 00000000-0000-0000-0000-000000000000 false 2 none
+band-a-land-object-is-stable true
+module-land-channel-is-the-scene-object true
+part-owner 00000000-0000-0000-0000-000005200201
+part-position 12.5 12.5 23
+script c0e12753e09180654383c57bfd103d472f6753421ffcf6c87d7cf650cb99dc3f
+case t f2d35f56fea8f401217f2dbeb69c1ff7581d0c1daf93270dbc5242cff0f2f3fc
+said 0 74202b3132353832393132702d3231
+death 0
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+clock t 1798462868.4965343 1798462868.7292144 target 0.25 day-offset -1261591957 parcel-day-offset -187850133
+section sun-hour-noon
+engine InWorldz.Phlox
+ossl (no keys)
+module installed
+region-day-length 2147483647
+parcel-day-length 86400
+parcel-day-offset 43200
+band-a 0 128 00000000-0000-0000-0000-000005200203 00000000-0000-0000-0000-000005200201 00000000-0000-0000-0000-000000000000 false 2 parcel
+band-b 128 256 00000000-0000-0000-0000-000005200204 00000000-0000-0000-0000-000005200202 00000000-0000-0000-0000-000000000000 false 2 none
+band-a-land-object-is-stable true
+module-land-channel-is-the-scene-object true
+part-owner 00000000-0000-0000-0000-000005200201
+part-position 12.5 12.5 23
+script c0e12753e09180654383c57bfd103d472f6753421ffcf6c87d7cf650cb99dc3f
+case t f2d35f56fea8f401217f2dbeb69c1ff7581d0c1daf93270dbc5242cff0f2f3fc
+said 0 74202b3132353832393132702d3230
+death 0
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+clock t 1798462868.7449806 1798462868.989072 target 0.5 day-offset -724721045
+section sun-hour-afternoon
+engine InWorldz.Phlox
+ossl (no keys)
+module installed
+region-day-length 2147483647
+parcel-day-length 86400
+parcel-day-offset 43200
+band-a 0 128 00000000-0000-0000-0000-000005200203 00000000-0000-0000-0000-000005200201 00000000-0000-0000-0000-000000000000 false 2 parcel
+band-b 128 256 00000000-0000-0000-0000-000005200204 00000000-0000-0000-0000-000005200202 00000000-0000-0000-0000-000000000000 false 2 none
+band-a-land-object-is-stable true
+module-land-channel-is-the-scene-object true
+part-owner 00000000-0000-0000-0000-000005200201
+part-position 12.5 12.5 23
+script c0e12753e09180654383c57bfd103d472f6753421ffcf6c87d7cf650cb99dc3f
+case t f2d35f56fea8f401217f2dbeb69c1ff7581d0c1daf93270dbc5242cff0f2f3fc
+said 0 74202b39343337313834702d3139
+death 0
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+clock t 1798462868.9958448 1798462869.2341373 target 0.75 day-offset -187850134
+section sun-hour-midnight
+engine InWorldz.Phlox
+ossl (no keys)
+module installed
+region-day-length 2147483647
+parcel-day-length 86400
+parcel-day-offset 43200
+band-a 0 128 00000000-0000-0000-0000-000005200203 00000000-0000-0000-0000-000005200201 00000000-0000-0000-0000-000000000000 false 2 parcel
+band-b 128 256 00000000-0000-0000-0000-000005200204 00000000-0000-0000-0000-000005200202 00000000-0000-0000-0000-000000000000 false 2 none
+band-a-land-object-is-stable true
+module-land-channel-is-the-scene-object true
+part-owner 00000000-0000-0000-0000-000005200201
+part-position 12.5 12.5 23
+script c0e12753e09180654383c57bfd103d472f6753421ffcf6c87d7cf650cb99dc3f
+case t f2d35f56fea8f401217f2dbeb69c1ff7581d0c1daf93270dbc5242cff0f2f3fc
+said 0 74202b30
+death 0
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+clock t 1798462869.2484336 1798462869.482123 target 0 day-offset -1798463169
+section write-refused-region
+engine InWorldz.Phlox
+ossl (no keys)
+module installed
+region-day-length 7200
+region-day-offset 1800
+parcel-day-length 86400
+parcel-day-offset 43200
+band-a 0 128 00000000-0000-0000-0000-000005200203 00000000-0000-0000-0000-000005200201 00000000-0000-0000-0000-000000000000 false 2 parcel
+band-b 128 256 00000000-0000-0000-0000-000005200204 00000000-0000-0000-0000-000005200202 00000000-0000-0000-0000-000000000000 false 2 none
+band-a-land-object-is-stable true
+module-land-channel-is-the-scene-object true
+part-owner 00000000-0000-0000-0000-000005200201
+part-position 12.5 12.5 23
+script 357dbd44871c082e5c58de0a64ad7720b3aefca1408c3d3c7a340a83fe86bb92
+case write 9727fdea517c30c828abcec3182428ae869438207d07750986431b1eea3a07ca
+death 1 2147483647
+region-settings-before use-estate-sun true fixed-sun false sun-position 0
+region-settings-after use-estate-sun true fixed-sun false sun-position 0
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osSetRegionSunSettings permission denied.  Allowed threat level is VeryLow but function threat level is High
+on-run-queue false
+queue 0
+section write-refused-estate
+engine InWorldz.Phlox
+ossl (no keys)
+module installed
+region-day-length 7200
+region-day-offset 1800
+parcel-day-length 86400
+parcel-day-offset 43200
+band-a 0 128 00000000-0000-0000-0000-000005200203 00000000-0000-0000-0000-000005200201 00000000-0000-0000-0000-000000000000 false 2 parcel
+band-b 128 256 00000000-0000-0000-0000-000005200204 00000000-0000-0000-0000-000005200202 00000000-0000-0000-0000-000000000000 false 2 none
+band-a-land-object-is-stable true
+module-land-channel-is-the-scene-object true
+part-owner 00000000-0000-0000-0000-000005200201
+part-position 12.5 12.5 23
+script c8684bf72cbc7176548b0a1b792aef7dde3c9da3749caafef4920b0f05a9c852
+case write 34500c6ddd1d7a3f33c370c0e74f2ef72941a56dc7b401c420022245b2525eb6
+death 1 2147483647
+region-settings-before use-estate-sun true fixed-sun false sun-position 0
+region-settings-after use-estate-sun true fixed-sun false sun-position 0
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osSetEstateSunSettings permission denied.  Allowed threat level is VeryLow but function threat level is High
+on-run-queue false
+queue 0
+section write-owner-off
+engine InWorldz.Phlox
+ossl Allow_osSetRegionSunSettings = 00000000-0000-0000-0000-000005200201
+module installed
+region-day-length 7200
+region-day-offset 1800
+parcel-day-length 86400
+parcel-day-offset 43200
+band-a 0 128 00000000-0000-0000-0000-000005200203 00000000-0000-0000-0000-000005200201 00000000-0000-0000-0000-000000000000 false 2 parcel
+band-b 128 256 00000000-0000-0000-0000-000005200204 00000000-0000-0000-0000-000005200202 00000000-0000-0000-0000-000000000000 false 2 none
+band-a-land-object-is-stable true
+module-land-channel-is-the-scene-object true
+part-owner 00000000-0000-0000-0000-000005200201
+part-position 12.5 12.5 23
+script 93c54934c7a4cfef89aaa69b9a78111e47ae2f4d357c280f98293918614d67fb
+case write 2938ec1fbc86bef4ff9399679d56a6931b850f07089ad1f05f12e0e95cbe9df4
+said 0 777269746520646f6e65
+death 0
+region-settings-before use-estate-sun true fixed-sun false sun-position 0
+region-settings-after use-estate-sun false fixed-sun false sun-position 0
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section write-owner-wrap
+engine InWorldz.Phlox
+ossl Allow_osSetRegionSunSettings = 00000000-0000-0000-0000-000005200201
+module installed
+region-day-length 7200
+region-day-offset 1800
+parcel-day-length 86400
+parcel-day-offset 43200
+band-a 0 128 00000000-0000-0000-0000-000005200203 00000000-0000-0000-0000-000005200201 00000000-0000-0000-0000-000000000000 false 2 parcel
+band-b 128 256 00000000-0000-0000-0000-000005200204 00000000-0000-0000-0000-000005200202 00000000-0000-0000-0000-000000000000 false 2 none
+band-a-land-object-is-stable true
+module-land-channel-is-the-scene-object true
+part-owner 00000000-0000-0000-0000-000005200201
+part-position 12.5 12.5 23
+script b5a8a4dc594c678a6a1c56992315e9cb0380ce88f2ec5bf08d910bdcfc9ab083
+case write f397b4cf08f7067399958950585f20e3e93a2bcd281073790da50cdc1ddae600
+said 0 777269746520646f6e65
+death 0
+region-settings-before use-estate-sun true fixed-sun false sun-position 0
+region-settings-after use-estate-sun true fixed-sun false sun-position 0
+state Waiting
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+queue 0
+section write-owner-refused
+engine InWorldz.Phlox
+ossl Allow_osSetRegionSunSettings = 00000000-0000-0000-0000-000005200201
+module installed
+region-day-length 7200
+region-day-offset 1800
+parcel-day-length 86400
+parcel-day-offset 43200
+band-a 0 128 00000000-0000-0000-0000-000005200203 00000000-0000-0000-0000-000005200201 00000000-0000-0000-0000-000000000000 false 2 parcel
+band-b 128 256 00000000-0000-0000-0000-000005200204 00000000-0000-0000-0000-000005200202 00000000-0000-0000-0000-000000000000 false 2 none
+band-a-land-object-is-stable true
+module-land-channel-is-the-scene-object true
+part-owner 00000000-0000-0000-0000-000005200202
+part-position 40 60 23
+script 357dbd44871c082e5c58de0a64ad7720b3aefca1408c3d3c7a340a83fe86bb92
+case write 9727fdea517c30c828abcec3182428ae869438207d07750986431b1eea3a07ca
+death 1 2147483647
+region-settings-before use-estate-sun true fixed-sun false sun-position 0
+region-settings-after use-estate-sun true fixed-sun false sun-position 0
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osSetRegionSunSettings permission denied
+on-run-queue false
+queue 0
+section switch-off
+engine InWorldz.Phlox
+ossl AllowOSFunctions = false
+module installed
+region-day-length 7200
+region-day-offset 1800
+parcel-day-length 86400
+parcel-day-offset 43200
+band-a 0 128 00000000-0000-0000-0000-000005200203 00000000-0000-0000-0000-000005200201 00000000-0000-0000-0000-000000000000 false 2 parcel
+band-b 128 256 00000000-0000-0000-0000-000005200204 00000000-0000-0000-0000-000005200202 00000000-0000-0000-0000-000000000000 false 2 none
+band-a-land-object-is-stable true
+module-land-channel-is-the-scene-object true
+part-owner 00000000-0000-0000-0000-000005200201
+part-position 12.5 12.5 23
+script 07efa3d819acdcd32525b40ee0c2c805ee3224138a38a0f64a03b4714e8ada59
+case hour 0fc8a698b32a90f9a7db9ce6c629b4cc262a420b5a2d009e50c87ab72de63d8d
+death 1 2147483647
+state Killed
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: All unsafe OSSL funtions disabled
+on-run-queue false
+queue 0

@@ -1273,6 +1273,7 @@ fn give_an_actor(scene: &mut Scene) {
             friction: 0.5,
             restitution: 0.0,
             rotation_axis_locks: 0,
+            wants_contact_events: false,
         }],
     );
 }

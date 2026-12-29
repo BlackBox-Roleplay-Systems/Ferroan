@@ -107,6 +107,29 @@ pub const ESTATE_ACCESS_LIMIT: usize = 500;
 /// report under `estate.max-access` and `estate.max-bans`.
 pub const ESTATE_GROUP_LIMIT: usize = 63;
 
+/// The estate Experience lists' cap (Q720): `Constants.EstateAccessLimits
+/// .AllowedExperiences` (`Constants.cs` 105) and `.KeyExperiences` (106) at the
+/// pin, both 8. The blocked list has no constant of its own — the pin's
+/// `AddBlockedExperience` reuses the allowed cap (`EstateSettings.cs` 526–529)
+/// and its worker tests `AllowedExperiences` against the blocked count too
+/// (`EstateManagementModule.cs` 1518, 1534) — so one number covers all three.
+/// Each add branch tests its own list's count before it adds (1409, 1462,
+/// 1518) and `EstateSettings.AddAllowedExperience`, `.AddKeyExperience` and
+/// `.AddBlockedExperience` (482–489, 502–509, 522–530) re-test inside the branch
+/// the cap test let through. A refusal reports under
+/// [`estate.max-experiences`](../../../docs/limits/estate.max-experiences.md),
+/// the observed value the count the list would have reached, as the three id
+/// caps report under their own ids. The remove branches have no cap and raise
+/// nothing, as the allow, group and ban removes do.
+///
+/// The cap bounds what a *delta* adds, not what the reply carries: the three
+/// lists come from the store, where `estate.list-rows` bounds each at 4096, so
+/// [`estate_experience_packets`] answers at most 5 + 3 × 4096 blocks from a
+/// region that loaded a list no delta could have filled. The pin's sender has
+/// no batching either (`LLClientView.cs` 6567–6619 builds the whole reply as
+/// one packet), so the transitive bound is `estate.list-rows` and not this one.
+pub const ESTATE_EXPERIENCE_LIMIT: usize = 8;
+
 /// Owner, managers and the estate columns `SendLandProperties`,
 /// `EstateManagementModule.GetRegionFlags` and
 /// `LandObject.UpdateLandProperties` read. `owner` is `None` when the
@@ -449,12 +472,94 @@ pub fn estate_allowed_or_ban_packets(
     packets
 }
 
+/// `LLClientView.SendEstateExperiences` (`LLClientView.cs` 6567–6619, Q720):
+/// the `setexperience` reply, the one the estate module's flush sends for a
+/// client whose `sendExperienceLists` entry is set (1344–1345, through
+/// `SendEstateExperienceLists` 1305–1310). The method data carries the
+/// request's invoice (6573) and `Utils.StringToBytes("setexperience")` (6574);
+/// the parameters are the estate id (6589), the literal `"0"` the pin's own
+/// layout comment calls `send_to_agent_only` (6577, 6591), the three counts —
+/// blocked, trusted (key) and allowed, in that order (6592–6594) — and then the
+/// three id runs in the same order (6596–6614), each id the raw 16-byte
+/// `UUID.GetBytes()` value and the counts NUL-terminated decimal text as
+/// [`omv_string_to_bytes`] writes them.
+///
+/// The whole reply is **one packet**: the pin allocates `5 + numberIDs` blocks
+/// (6580–6587) and never batches, unlike [`estate_list_packets`]'s 63-id
+/// `do`/`while` (6507–6564), and the viewer replaces all three lists from it
+/// (6578–6579), so every list is sent every time and an empty one is a zero
+/// count and no id blocks — five blocks and nothing else.
+///
+/// The three lists are the pin's `es.AllowedExperiences`, `.KeyExperiences` and
+/// `.BlockedExperiences` (1308–1309), which are the plain `List<UUID>.ToArray()`
+/// properties (`EstateSettings.cs` 283–305): no filter and no zero drop, so an
+/// id the store loaded as nil goes out as nil, as it would from the pin. A
+/// delta cannot put one there — the three add methods skip it (484–485,
+/// 504–505, 524–525) — so only a stored nil reaches the wire and both sides
+/// send it, which is the opposite of [`estate_allowed_or_ban_packets`]'s ban
+/// run and is what the pin does.
+///
+/// `AgentData.SessionID` stays nil, as [`estate_list_packets`] does: the
+/// circuit stamps it (`LLClientView.cs` 6572 sets it to `SessionId`).
+/// `Header.Reliable` is true and the category is `Task` (6617–6618).
+pub fn estate_experience_packets(
+    agent: Uuid,
+    invoice: Uuid,
+    estate_id: u32,
+    blocked: &[Uuid],
+    key: &[Uuid],
+    allowed: &[Uuid],
+) -> Vec<ferroan_protocol::msgs::EstateOwnerMessage> {
+    let parameter = |text: &str| ferroan_protocol::msgs::estate_owner_message::ParamList {
+        parameter: omv_string_to_bytes(text),
+    };
+    let ids = |run: &[Uuid]| -> Vec<ferroan_protocol::msgs::estate_owner_message::ParamList> {
+        run.iter()
+            .map(
+                |id| ferroan_protocol::msgs::estate_owner_message::ParamList {
+                    parameter: id.as_bytes().to_vec(),
+                },
+            )
+            .collect()
+    };
+    let mut param_list = vec![
+        parameter(&estate_id.to_string()),
+        parameter("0"),
+        parameter(&blocked.len().to_string()),
+        parameter(&key.len().to_string()),
+        parameter(&allowed.len().to_string()),
+    ];
+    param_list.extend(ids(blocked));
+    param_list.extend(ids(key));
+    param_list.extend(ids(allowed));
+    vec![ferroan_protocol::msgs::EstateOwnerMessage {
+        agent_data: ferroan_protocol::msgs::estate_owner_message::AgentData {
+            agent_id: agent,
+            session_id: Uuid::nil(),
+            // `UUID.Random()` (6570): a fresh random id per reply, the value
+            // unobservable, as `estate_list_packets` records of its own.
+            transaction_id: Uuid::new_v4(),
+        },
+        method_data: ferroan_protocol::msgs::estate_owner_message::MethodData {
+            method: omv_string_to_bytes("setexperience"),
+            invoice,
+        },
+        // The pin allocates the block array to the full count (6582–6587) and
+        // writes every one of them.
+        omitted_trailing_blocks: 0,
+        param_list,
+    }]
+}
+
 /// What one estate access delta leaves for the frame side (Q617, Q618,
-/// Q619, Q620): the alert the pin sends at once, the allow-list, group and
-/// ban branches the frame runs against the live estate model — in the pin's
-/// worker's own order, 960, 1015 and 1067 — and the `setaccess` manager list
-/// reply with the changed list. All `None` is the pin's drop — the outer
-/// gate, the owner drop, or a request without a bit this region routes.
+/// Q619, Q620, Q719): the alert the pin sends at once, the allow-list, group
+/// and ban branches the frame runs against the live estate model — in the
+/// pin's worker's own order, 960, 1015 and 1067 — the `setaccess` manager
+/// list reply with the changed list, and the fan-out facts the gate attaches
+/// when the request carries bit 1 or 2 (Q719). All `None` is the pin's drop
+/// — the outer gate, the owner drop, or a request without a bit this region
+/// routes; the gate never attaches facts to a drop, so `fan_out` is never
+/// the one field a drop carries.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct EstateDeltaSend {
     /// `SendAlertMessage` (`LLClientView.cs` 3186–3192) text, `None` when
@@ -491,6 +596,16 @@ pub struct EstateDeltaSend {
     pub bans: Option<EstateBansDelta>,
     /// The manager list reply when the add or the remove committed.
     pub managers: Option<EstateManagersReply>,
+    /// The fan-out facts (Q719): present when the request carries bit 1 or 2
+    /// (`doOtherEstates`, 920) and the gate's two drops did not fire,
+    /// `None` otherwise. The frame's arm reduces these with the three
+    /// branches' flags into the [`EstateDeltaVerdict`] the region's fan-out
+    /// worker applies to the owner's other estates. The gate attaches them
+    /// to the owner-only gate's refusal send too, with both manager flags
+    /// false: the pin's `continue` (1209) skips the two manager loops, but
+    /// the allow, group and ban loops before it already ran (972–984,
+    /// 997–1006, 1027–1038, 1049–1058, 1097–1121, 1179–1188).
+    pub fan_out: Option<EstateFanOut>,
 }
 
 impl EstateDeltaSend {
@@ -542,6 +657,31 @@ pub struct EstateBranchSends {
     /// branch, whose write (1043, 1063) is unconditional and reads no
     /// `needReply` at all.
     pub queued: bool,
+    /// Whether the branch's add ran past the refusals the pin places before
+    /// its fan-out loop (Q719) — the cap for the allow (962–970) and group
+    /// (1017–1025) adds, and for the ban add the administrator (1068–1072),
+    /// cap (1073–1080) and duplicate (1083–1095) reads — so the pin's
+    /// `doOtherEstates` loop (972–984, 1027–1038, 1097–1121) would run for
+    /// the owner's other estates. A loop body's own list ops may still be
+    /// skips (`AddEstateUser`'s zero and duplicate), the way `changed[...]`
+    /// is written at 982, 1036 and 1119 whatever the op stored; the flag
+    /// says the loop ran, not that a list moved.
+    pub ran_add: bool,
+    /// Whether the branch's remove ran past its refusal, as [`ran_add`] does
+    /// for the add: none for the allow (997–1006) and group (1049–1058)
+    /// removes, and for the ban remove the duplicate's hit (1177–1192 — the
+    /// loop at 1179–1188 runs inside the found row's branch; a miss raises
+    /// only 1195).
+    pub ran_remove: bool,
+    /// Whether the branch ran the pin's `changed[thisEstateID] = thisSettings`
+    /// (988, 1009, 1041, 1061, 1135 and 1191), which is what makes the worker's
+    /// flush store at 871. It is not [`Self::queued`]: the flush stores whatever
+    /// `changed` holds and sends whatever the three reply dictionaries hold, so
+    /// a delta carrying bit 1024 changes the lists and stores the row while
+    /// queuing no packet, and a branch that alerted a full list changes nothing
+    /// and stores nothing. Q723 admits the estate write from this flag and not
+    /// from `queued`.
+    pub changed: bool,
 }
 
 /// The allow branch's one alert, the pin's own text
@@ -558,6 +698,23 @@ pub const BAN_ADMIN_ALERT: &str = "Cannot ban a Administrator";
 pub const BAN_FULL_ALERT: &str = "Estate Ban list is full";
 pub const BAN_ALREADY_ALERT: &str = "User is already on the region ban list";
 pub const BAN_NOT_LIST_ALERT: &str = "User is not on the region ban list";
+
+/// The Experience add branches' full-list alerts, the pin's own text
+/// (`EstateManagementModule.cs` 1414 for the key branch and 1467 for the
+/// allowed branch — the two are the same string, and 1414 is the pin's
+/// copy-paste: the branch that is full is the *key* list, and the alert it
+/// sends names the allowed one. Ferroan sends what the pin sends, and
+/// docs/tranquillity-bugs/tb459-the-key-list-full-alert-names-the-allowed-list.md
+/// records the text). One flag, `sentAllowedFull` (1323), guards all three add
+/// branches (1411, 1464, 1520), so a delta that finds two lists full alerts
+/// once — and Ferroan answers one delta at a time, so it alerts once per delta
+/// where the pin alerts once per worker run.
+pub const EXPERIENCE_ALLOWED_FULL_ALERT: &str = "Estate Allowed Experiences list is full";
+
+/// The blocked add branch's full-list alert, the pin's own text
+/// (`EstateManagementModule.cs` 1523) — the one of the three that names its
+/// own list.
+pub const EXPERIENCE_BLOCKED_FULL_ALERT: &str = "Estate Blocked Experiences list is full";
 
 /// The allow branch one delta asks the frame to run (Q619). The gate answers
 /// the two reads only it holds — the outer gate (11149) and the owner drop
@@ -581,6 +738,52 @@ pub struct EstateAccessListDelta {
     /// `needReply` (919): bit 1024 clear. Both branches queue the pair
     /// whenever they run past their refusals (990–991, 1011–1012).
     pub need_reply: bool,
+}
+
+/// One remote-admin edit of the estate allow list (P5.77b, Q698): the three
+/// list operations `RemoteAdminPlugin.cs` runs against
+/// `Scene.RegionInfo.EstateSettings.EstateAccess` directly, at 1991 (clear),
+/// 2029–2038 (add) and 2078–2087 (remove).
+///
+/// These are **not** the estate module's allow branch
+/// ([`EstateAccessListDelta`]), and the difference is the row's own: the three
+/// remote-admin bodies never reach `EstateSettings.AddEstateUser` or
+/// `RemoveEstateUser` (324–336), so the pin's route carries none of
+/// `MaxEstateAccessIds`' 500 cap, none of the zero-id skip `AddEstateUser`
+/// makes, and — for an add — none of the `RemoveBan` (448–452) row the
+/// module's branch takes away with the entry it adds. The duplicate rule is
+/// not among them: the add body carries it itself, an
+/// `if (!accessControlList.Contains(uuid))` at 2032–2035, and that is the
+/// test the `Add` variant reproduces. A user the region bans stays banned
+/// after `admin_acl_add` puts them on the list, which is the pin's answer and
+/// the opposite of the module's.
+///
+/// The one rule this port carries from the absent ones is the cap, on the
+/// `Add` variant's append: one list under two doors with two rules is the
+/// divergence
+/// [docs/decisions/D-Q698-the-remote-admin-add-carries-the-cap.md](../../../docs/decisions/D-Q698-the-remote-admin-add-carries-the-cap.md)
+/// records, reported under
+/// [`estate.max-access`](../../../docs/limits/estate.max-access.md) where the
+/// module's branch alerts.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EstateAccessEdit {
+    /// `XmlRpcAccessListClear` (1991): the list becomes empty. Its body sets no
+    /// count member, so the frame answers zero for it.
+    Clear,
+    /// `XmlRpcAccessListAdd` (2029–2038): append each id the live list does not
+    /// already hold, in the order given, up to [`ESTATE_ACCESS_LIMIT`]. The
+    /// answer is the count of entries that were new and fit, the pin's
+    /// `addedUsers` while the list stays under the cap; an id the full list
+    /// would not take is dropped, counted in nothing, and the request reports
+    /// once under
+    /// [`estate.max-access`](../../../docs/limits/estate.max-access.md) with
+    /// the observed value the count the list would have reached.
+    Add(Vec<Uuid>),
+    /// `XmlRpcAccessListRemove` (2078–2087): remove the first occurrence of
+    /// each id, as `List.Remove` does, and answer how many were found — the
+    /// pin's `removedUsers`. An id the list holds once, asked for twice, is
+    /// removed once and counted once; the second pass finds no entry.
+    Remove(Vec<Uuid>),
 }
 
 /// The group branch one delta asks the frame to run (Q620). The gate answers
@@ -661,6 +864,372 @@ pub struct EstateManagersReply {
     /// client). Ferroan answers each delta as it runs; the divergence is
     /// recorded in docs/found/Q617.md.
     pub managers: Vec<Uuid>,
+}
+
+/// One Experience list branch one delta asks the frame to run (Q720). The pin's
+/// worker runs the three lists as six branches of one loop
+/// (`EstateManagementModule.cs` 1407, 1440, 1460, 1493, 1516, 1549) and each
+/// carries the same shape as [`EstateAccessListDelta`]: the echoed invoice, the
+/// target — parameter 2, the `new UUID(…)` the circuit decoded at 11162, which
+/// here is the **experience** id and not a user's — the two arm flags, and
+/// `needReply` (1368). Unlike the group branch, whose reply write is
+/// unconditional (1043, 1063), all six of these arms gate their write on it
+/// (1435, 1456, 1488, 1509, 1544, 1565), so the payload carries the field.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateExperienceListDelta {
+    /// `MethodData.Invoice`, echoed by the `setexperience` reply (6573).
+    pub invoice: Uuid,
+    /// The experience — parameter 2, the id every branch adds or removes.
+    pub target: Uuid,
+    /// The list's add bit: 4 for the key list (1407), 16 for the allowed list
+    /// (1460), 64 for the blocked list (1516).
+    pub add: bool,
+    /// The list's remove bit: 8 for the key list (1440), 32 for the allowed
+    /// list (1493), 128 for the blocked list (1549).
+    pub remove: bool,
+    /// `needReply` (1368): bit 1024 clear.
+    pub need_reply: bool,
+}
+
+/// What one `estateexperiencedelta` asks the frame to run (Q720): the three
+/// Experience list branches in the pin's worker's own order — key add 1407, key
+/// remove 1440, allowed add 1460, allowed remove 1493, blocked add 1516,
+/// blocked remove 1549 — the recheck's alert, and the fan-out facts.
+///
+/// This is a second delta type and not a fourth branch of [`EstateDeltaSend`]
+/// because the pin runs it on a **second worker**: its own queue (1279), its own
+/// running flag and lock (1268–1269), its own `changed` and
+/// `sendExperienceLists` dictionaries (1318–1319) and its own idle flush
+/// (1334–1356). The two workers share nothing but the `EstateSettings` objects
+/// they mutate, and a delta is either one or the other — the two UDP cases are
+/// different method names (11147, 11156) — so the two payloads never meet.
+///
+/// All `None` is the pin's drop: the outer gate (11157) or a request carrying
+/// none of the six bits this region routes. Unlike the access delta there is
+/// **no owner drop** — `handleEstateExperienceDeltaRequest` (1281–1299) has no
+/// counterpart of `HandleEstateAccessDeltaRequest`'s return at 816–817 — so the
+/// estate owner is a manager here like any other and its delta commits.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EstateExperienceDeltaSend {
+    /// The recheck's `SendAlertMessage` text (1380), `None` when the pin sends
+    /// no alert. It is the access worker's own string, and the frame queues it
+    /// before the reply as the access arm queues its own.
+    pub alert: Option<String>,
+    /// The key list's branch instruction: bits 4 and 8 (1407, 1440).
+    pub key: Option<EstateExperienceListDelta>,
+    /// The allowed list's branch instruction: bits 16 and 32 (1460, 1493).
+    pub allowed: Option<EstateExperienceListDelta>,
+    /// The blocked list's branch instruction: bits 64 and 128 (1516, 1549).
+    pub blocked: Option<EstateExperienceListDelta>,
+    /// The fan-out facts (Q719's shape, Q720's worker): present when the
+    /// request carries bit 1 or 2 (`doOtherEstates`, 1369) and the outer gate
+    /// let it through, `None` otherwise. The frame's arm reduces these with the
+    /// six branches' flags into the [`EstateExperienceVerdict`] the region's
+    /// fan-out worker applies to the owner's other estates (1384–1405).
+    pub fan_out: Option<EstateFanOut>,
+}
+
+impl EstateExperienceDeltaSend {
+    /// The pin's drop: nothing the frame would send or change. The outer gate's
+    /// silent return (11157) and a request without a routed bit both leave
+    /// every field `None`. The loop recheck's refusal (1380) is **not** a drop
+    /// by this test, whatever it routes: it carries the alert and nothing else,
+    /// and the region's dispatch returns early only on a drop, so the alert has
+    /// to be posted for the frame to queue it on the requester's feed.
+    pub fn is_drop(&self) -> bool {
+        self.alert.is_none()
+            && self.key.is_none()
+            && self.allowed.is_none()
+            && self.blocked.is_none()
+    }
+
+    /// The invoice the request carried — `MethodData.Invoice`, which the flush
+    /// echoes into the `setexperience` reply (6573). Every payload this struct
+    /// holds is built from the one delta, so all three carry the same one and
+    /// any of them answers; `None` is the drop, which sends nothing and needs
+    /// no invoice.
+    pub fn invoice(&self) -> Option<Uuid> {
+        self.key
+            .as_ref()
+            .map(|key| key.invoice)
+            .or_else(|| self.allowed.as_ref().map(|allowed| allowed.invoice))
+            .or_else(|| self.blocked.as_ref().map(|blocked| blocked.invoice))
+    }
+}
+
+/// The circuit one estate Experience delta arrived on (Q720): the session id
+/// and the generation, the two halves of the pin's `remote_client` key.
+///
+/// The pin's request holds the client object it arrived on
+/// (`EstateExperienceDeltaRequest.remote_client`, `EstateManagementModule.cs`
+/// 1271–1277 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and both of
+/// its dequeue-time answers are about that object: the `IsActive` skip
+/// (1359–1360) and the flush's reply (1344–1345, through
+/// `SendEstateExperienceLists`, which stamps the packet with the client's own
+/// `AgentId` and `SessionId`, `LLClientView.cs` 6571–6572). Ferroan's circuit is
+/// no object the frame can hold, so the request carries the circuit's identity
+/// beside the packet's three fields — and the identity is the **pair**, because
+/// a replayed admission can preserve the Presence session id while replacing
+/// the circuit: the region's row then holds the same session under a generation
+/// the retired circuit never had, and a session-only answer lets the retired
+/// circuit's queued edit pass the dequeue and its queued invoice pass the flush
+/// onto the replacement's feed. The generation is fresh per admission — the
+/// region's `SimulationState::accept` makes one with `Uuid::new_v4()` — so it is
+/// the half that always moves.
+///
+/// Both halves ride the three places the pin's key answers: the dequeue gate
+/// ([`EstateExperienceDoor::circuit_current`]), the batch's reply coalescing
+/// (whose entry is one client and not one agent) and the flush's delivery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EstateExperienceCircuit {
+    /// The Presence session the circuit serves — the region's
+    /// `CircuitExpect::session_id`, which the packet never carries:
+    /// `estateexperiencedelta` (`LLClientView.cs` 11156–11164) carries the
+    /// invoice, the access type and the experience and nothing else.
+    pub session: Uuid,
+    /// The generation the region's admission made for this circuit, which is
+    /// what tells two circuits of one session apart.
+    pub generation: Uuid,
+}
+
+/// The region's side of one queued estate experience request (Q720), installed
+/// on the frame by [`TerrainFrame::set_experience_door`](crate::TerrainFrame::set_experience_door)
+/// and asked when the frame **consumes** the request and not when the circuit
+/// posted it.
+///
+/// The pin's worker asks three of these at dequeue (`EstateManagementModule.cs`
+/// 1359–1360 for the session, then 1376 and 1376–1382 for the two rights reads)
+/// and Ferroan's frame now asks them too, because the frame's request queue is a
+/// queue of its own and a request can wait behind frame work long enough for all
+/// three answers to move. The fourth is Ferroan's own, with no counterpart on the
+/// pin: the place a posted request holds under the region's ingress bound, which
+/// the pin needs no equivalent of because its `BlockingCollection` (1279) grows
+/// without limit.
+///
+/// A frame with no door installed runs the pre-Q720 shape — every request read
+/// as active, as entitled, and as holding the standing it arrived with, and no
+/// place bounded. The region installs one; a test frame that wants the three pin
+/// checks installs a spy.
+pub trait EstateExperienceDoor: Send + Sync + 'static {
+    /// The pin's `remote_client.IsActive` skip (1359–1360): `false` when the
+    /// circuit that posted the request is no longer the agent's current one. The
+    /// frame then discards the request silently — no branch runs, no alert, no
+    /// reply and no store, exactly as the pin's `continue` leaves the rest of its
+    /// batch alone.
+    ///
+    /// The question names the [`EstateExperienceCircuit`] and not only
+    /// the agent, because the pin's question is about the **connection**:
+    /// `EstateExperienceDeltaRequest` carries `public IClientAPI remote_client;`
+    /// (`EstateManagementModule.cs` 1271–1277 at Pin10 `7dbaf74dd6`) and 1359
+    /// tests that object, so an agent who logs out and back in inside the queue's
+    /// wait meets a dead client there and a discarded request. An agent-keyed
+    /// answer would say yes to the replacement and apply the old request to it.
+    ///
+    /// Both halves of the circuit are asked and not the session alone, because a
+    /// replayed admission can preserve the Presence session id while replacing
+    /// the circuit: the region's row then holds the same session under a
+    /// generation the retired circuit never had, and a session-only answer would
+    /// let the retired circuit's queued edit through onto its replacement.
+    ///
+    /// The flush asks this again before it sends a queued reply, for the same
+    /// reason and from the other end: the pin's `sendExperienceLists` dictionary
+    /// is keyed by that client object (1319) and `SendEstateExperienceLists`
+    /// answers it (1344–1345), stamping the packet with the client's own
+    /// `AgentId` and `SessionId` (`LLClientView.cs` 6571–6572), so the reply
+    /// reaches the connection the request arrived on and not whichever connection
+    /// answers the agent when the flush runs.
+    fn circuit_current(&self, agent: Uuid, circuit: EstateExperienceCircuit) -> bool;
+
+    /// The pin's rights recheck (1376–1382), read now and not when the packet
+    /// arrived: `Some(text)` is the alert the pin sends before its `continue`,
+    /// and `None` the requester who still holds the rights. The text is the
+    /// region's because the sentence is the region's own constant and this
+    /// crate holds no copy of it.
+    ///
+    /// The frame asks only where the gate's payload carries no alert of its
+    /// own. The gate asks the same question at ingress and raises the same
+    /// sentence there, so a request that failed both would send it twice where
+    /// the pin sends it once.
+    fn lost_rights_alert(&self, agent: Uuid) -> Option<&'static str>;
+
+    /// `bool isadmin = Scene.Permissions.IsAdministrator(agentID);` (1376), read
+    /// at consumption and not only at ingress (Q720).
+    ///
+    /// [`EstateFanOut::is_admin`] is computed once, where the circuit answers the
+    /// packet, and the verdict copies it and the region's worker filters every
+    /// estate it walks with the copy — the pin's 1400. The pin does not do that:
+    /// it reads the flag at dequeue and filters with the value it read there, so
+    /// a requester who lost the flag inside the idle interval but still manages
+    /// this estate stops walking as an administrator and walks only the estates
+    /// they manage or own. The frame re-asks here and writes the answer over the
+    /// copy before it builds the verdict.
+    ///
+    /// It is the same predicate the gate asked at ingress and not a second one,
+    /// so the two reads differ only in when they were asked. A frame with no door
+    /// installed never asks and keeps the flag the gate computed, which is the
+    /// pre-Q720 shape this trait's document names.
+    fn is_administrator(&self, agent: Uuid) -> bool;
+
+    /// One posted request has been answered, whatever the answer was, and the
+    /// region may spend another place on the next packet. The frame calls this
+    /// on every path through the arm, the two discards included: a place spent
+    /// by a request the pin throws away is a place the next viewer's edit
+    /// waits for.
+    fn request_settled(&self);
+}
+
+/// The gate-side facts the pin's fan-out build loop carries (Q719): bits 1
+/// and 2 of the estate access type (`doOtherEstates`, 920) ask the worker to
+/// apply the same change to every other estate the owner holds, and the build
+/// loop (936–956) reads three things the gate is the one to answer — the
+/// requester's administrator fold (927, `Scene.Permissions.IsAdministrator(
+/// agentID)`), the target every branch acts on, and whether each manager arm
+/// ran past the refusals that precede its loop. The worker re-reads every
+/// estate's own standing from the store where the pin re-reads it from
+/// `LoadEstateSettings` (946–949); these facts are what the pin's flush-time
+/// rechecks (951–952, 1101–1102, 1183–1184, 1228–1229, 1250–1251) read from
+/// the loaded settings, and the two manager flags are the gate's half of the
+/// owner-only gate's answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateFanOut {
+    /// The requesting agent (`remote_client.AgentId`, 925) — the
+    /// administrator fold's subject at 927 and the ban row's `BanningUserID`
+    /// (1113, 1129).
+    pub agent: Uuid,
+    /// The target user — parameter 2, the one `user` every branch adds or
+    /// removes; the fan-out's per-estate standing filters read the agent
+    /// against each estate's owner and managers, and this is the id the list
+    /// ops act on. The manager-only delta carries no list payload of its own
+    /// to take it from, which is why it rides here.
+    ///
+    /// Q720's experience delta puts the same field to the same use with a
+    /// different kind of id: parameter 2 there is the **experience**
+    /// (`EstateManagementModule.cs` 1364), and the list ops the worker's
+    /// per-estate loops run (1427, 1448, 1480, 1501, 1536, 1557) act on it. The
+    /// standing filters are unchanged and still read `agent`, never `target`.
+    pub target: Uuid,
+    /// `isadmin` (927): `Scene.Permissions.IsAdministrator(agentID)` as the
+    /// gate's permissions world answers it — the same fold the ban branch's
+    /// target read (1068) takes, the pin calling the one function at both —
+    /// and the first arm of every fan-out filter (`!isadmin &&
+    /// IsEstateManagerOrOwner(agentID)`, 951–952 and the loop rechecks). Q720's
+    /// worker takes the same read at 1376 and filters the same way at 1400.
+    pub is_admin: bool,
+    /// Whether the manager add (1212) ran past the owner-only gate
+    /// (1206–1210) and this estate's cap (1214–1222), so its fan-out loop
+    /// (1224–1235) runs. The loop's own per-estate filter is
+    /// `IsEstateOwner(agentID)` (1228–1229 — the pin's "redundante check?"
+    /// comment) and its cap a silent `continue` (1230–1231), both the
+    /// worker's to re-read from the store.
+    ///
+    /// The access worker's alone: Q720's experience worker has no manager bits
+    /// and no owner-only gate, so an experience delta's facts carry both flags
+    /// false and [`crate::estate_fanout`]'s experience walk never reads them.
+    pub manager_add: bool,
+    /// Whether the manager remove (1244) ran past the owner-only gate, so
+    /// its fan-out loop (1246–1256) runs with the same owner filter
+    /// (1250–1251). No cap precedes the loop: the remove arm has none.
+    ///
+    /// The access worker's alone, as [`manager_add`] is.
+    pub manager_remove: bool,
+}
+
+/// What the frame's `EstateAccessDelta` arm answers the caller with (Q719):
+/// everything the region's fan-out worker needs to apply the delta to the
+/// owner's other estates, and nothing the worker can re-read for itself. The
+/// gate's facts ride in [`EstateFanOut`]; the six branch flags reduce the
+/// three branches' [`EstateBranchSends::ran_add`] and
+/// [`EstateBranchSends::ran_remove`] — which arm the pin's fan-out loop would
+/// run for, past the refusals the pin places before the loop — and the last
+/// three fields are the reads the pin takes at request time (922–923, 938)
+/// that the worker's store walk cannot answer: this estate's id, which the
+/// build loop skips (942–943); the estate owner, whose estates the loop walks
+/// (938–939, `GetEstatesByOwner`); and the stamp the ban rows carry (1114,
+/// 1130 — `Util.UnixTimeSinceEpoch()`), which the frame reads through its
+/// wall-clock seam once per delta so a replay pins the instant (Q510's
+/// `wall_override`, Q724's `CovenantWriteJob` stamp precedent), the pin
+/// reading its own clock per row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateDeltaVerdict {
+    /// The gate's fan-out facts, `None` when the request carried neither bit
+    /// 1 nor bit 2 — the pin's `doOtherEstates` false (920), where the change
+    /// touches this estate alone and the worker has nothing to walk.
+    pub fan_out: Option<EstateFanOut>,
+    /// The allow add's fan-out loop would run (972–984): bit 4 and this
+    /// estate's access list not full.
+    pub access_add: bool,
+    /// The allow remove's loop would run (997–1006): bit 8, which has no
+    /// refusal.
+    pub access_remove: bool,
+    /// The group add's loop would run (1027–1038): bit 16 and this estate's
+    /// group list not full.
+    pub group_add: bool,
+    /// The group remove's loop would run (1049–1058): bit 32.
+    pub group_remove: bool,
+    /// The ban add's loop would run (1097–1121): bit 64 and none of the
+    /// administrator (1068–1072), full-list (1073–1080) or duplicate
+    /// (1083–1095) refusals fired.
+    pub ban_add: bool,
+    /// The ban remove's loop would run (1179–1188): bit 128 and this estate's
+    /// ban list held a row for the target (1177).
+    pub ban_remove: bool,
+    /// This estate's id — `(int)thisSettings.EstateID` (923), the id the
+    /// build loop skips (942–943). Read at commit time from the live model,
+    /// as the pin reads it before the loop.
+    pub estate_id: u32,
+    /// The estate owner — `Scene.RegionInfo.EstateSettings.EstateOwner`
+    /// (938), whose estates `GetEstatesByOwner` (939) walks. The owner drop
+    /// (816–817) guards the target, not this read.
+    pub owner: Uuid,
+    /// The instant the ban rows are stamped with, `Util.UnixTimeSinceEpoch()`
+    /// (1114, 1130) through the frame's wall-clock seam — one reading for the
+    /// delta, where the pin reads the clock per row; under the replay's
+    /// injected instant the two agree, and on the host clock no wire-visible
+    /// surface carries the difference (the ban list packet is UUIDs only).
+    pub now: i32,
+}
+
+/// The frame's answer for one `estateexperiencedelta` (Q720): the sibling of
+/// [`EstateDeltaVerdict`], carrying the gate's fan-out facts and the six
+/// branches' flags with this estate's id and owner for the region's fan-out
+/// worker to walk (1384–1405 and each add branch's loop at 1419–1430,
+/// 1472–1483, 1528–1539, each remove's at 1442–1451, 1495–1504, 1551–1560).
+///
+/// It is a separate type and not six more flags on the access verdict because
+/// the two deltas belong to the pin's two workers (1312 and the access
+/// worker's own), the two carry different `EstateFanOut` facts — an experience
+/// delta has no owner-only gate and so no manager flags — and the region's
+/// fan-out queue holds one job per delta. There is no `now` field: the stamp
+/// the access verdict carries is the ban row's (1114, 1130), and an Experience
+/// list holds ids and no timestamps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateExperienceVerdict {
+    /// The gate's fan-out facts, `None` when the request carried neither bit 1
+    /// nor bit 2 — the pin's `doOtherEstates` false (1369).
+    pub fan_out: Option<EstateFanOut>,
+    /// The key add's loop would run (1419–1430): bit 4 and this estate's key
+    /// list not full (1409).
+    pub key_add: bool,
+    /// The key remove's loop would run (1442–1451): bit 8, which has no
+    /// refusal.
+    pub key_remove: bool,
+    /// The allowed add's loop would run (1472–1483): bit 16 and this estate's
+    /// allowed list not full (1462).
+    pub allowed_add: bool,
+    /// The allowed remove's loop would run (1495–1504): bit 32.
+    pub allowed_remove: bool,
+    /// The blocked add's loop would run (1528–1539): bit 64 and this estate's
+    /// blocked list not full (1518, the allowed cap).
+    pub blocked_add: bool,
+    /// The blocked remove's loop would run (1551–1560): bit 128.
+    pub blocked_remove: bool,
+    /// This estate's id — `(int)thisSettings.EstateID` (1372), the id the build
+    /// loop skips (1391–1392). Read at commit time from the live model, as the
+    /// pin reads it before the loop.
+    pub estate_id: u32,
+    /// The estate owner — `Scene.RegionInfo.EstateSettings.EstateOwner` (1387),
+    /// whose estates `GetEstatesByOwner` (1388) walks.
+    pub owner: Uuid,
 }
 
 /// A refused estate request, a missing settings row, or a store read that
@@ -1694,6 +2263,290 @@ mod tests {
                 assert!(
                     !packet.agent_data.transaction_id.is_nil(),
                     "{label}: UUID.Random() at 6517"
+                );
+                assert_eq!(packet.omitted_trailing_blocks, 0, "{label}");
+            }
+        }
+    }
+
+    /// `SendEstateExperiences` (LLClientView.cs 6567–6619, Q720): the
+    /// `setexperience` reply the builder produces, compared block for block
+    /// against the packets the pin's own method handed its UDP server. The
+    /// `experience-list` rows run that method on the same recording client view
+    /// the estate-list and ban-list rows use, over the empty estate, the
+    /// blocked list alone, the trusted and the allowed lists, all three and all
+    /// three at their caps of 8 — 29 blocks in one packet, which is the
+    /// no-batching claim (6580–6587 allocate `5 + numberIDs` and write every
+    /// one, where `SendEstateList` splits at 63 ids). Every parameter block,
+    /// the method bytes, the invoice and the agent are read off the pin's
+    /// packet, so a reordered header, a count block in another of the three
+    /// lists' order, a blocked run after the trusted one, an id block in another
+    /// byte order or a different packet size fails here rather than against a
+    /// literal this test writes. The estate-list replay's half that the rows
+    /// cannot carry — the session the circuit stamps at send and the random
+    /// transaction id — is asserted on the one packet below.
+    #[test]
+    fn the_experience_list_packets_match_the_recorded_reply() {
+        assert_eq!(
+            include_str!("../../../fixtures/estate-delta/revision.txt").trim(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+        );
+        let text = include_str!("../../../fixtures/estate-delta/cases.txt");
+        fn hex(bytes: &[u8]) -> String {
+            bytes.iter().map(|byte| format!("{byte:02X}")).collect()
+        }
+        fn unhex(value: &str, line: &str) -> Vec<u8> {
+            assert!(
+                value.len().is_multiple_of(2),
+                "{line}: the hex has an odd length"
+            );
+            (0..value.len() / 2)
+                .map(|index| {
+                    u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)
+                        .unwrap_or_else(|error| panic!("{line}: {error}"))
+                })
+                .collect()
+        }
+
+        /// One recorded run, in the `base=<12 hex>,count=<n>` form the fixture's
+        /// comment convention names: the ids run up from the word, as the
+        /// harness parses them and as `UUID.GetBytes()` writes them.
+        fn run(value: &str, line: &str) -> Vec<Uuid> {
+            let (base, count) = value
+                .split_once(',')
+                .unwrap_or_else(|| panic!("{line}: the run is not a base and a count"));
+            let base = u128::from_str_radix(
+                base.strip_prefix("base=")
+                    .unwrap_or_else(|| panic!("{line}: the run carries no base")),
+                16,
+            )
+            .unwrap_or_else(|error| panic!("{line}: {error}"));
+            let count: usize = count
+                .strip_prefix("count=")
+                .unwrap_or_else(|| panic!("{line}: the run carries no count"))
+                .parse()
+                .unwrap_or_else(|error| panic!("{line}: {error}"));
+            (0..count)
+                .map(|index| Uuid::from_u128(base + u128::try_from(index).unwrap()))
+                .collect()
+        }
+
+        /// One recorded packet: what the pin's method handed the server.
+        struct Packet {
+            agent: Uuid,
+            invoice: Uuid,
+            method: Vec<u8>,
+            category: String,
+            reliable: bool,
+            blocks: usize,
+            params: Vec<Vec<u8>>,
+        }
+        /// One recorded call: the three lists it ran with and the packets it
+        /// produced. No `code=` field, unlike the estate-list rows — this reply
+        /// carries no codex, the three lists riding in one packet whatever they
+        /// hold (6592–6594).
+        struct Case {
+            shape: String,
+            estate: u32,
+            blocked: Vec<Uuid>,
+            key: Vec<Uuid>,
+            allowed: Vec<Uuid>,
+            declared: usize,
+            packets: Vec<Packet>,
+        }
+
+        let mut cases: Vec<Case> = Vec::new();
+        for line in text.lines() {
+            let Some(rest) = line.strip_prefix("experience-list ") else {
+                continue;
+            };
+            let (head, outcome) = match rest.split_once(" -> ") {
+                Some((head, outcome)) => (head, Some(outcome)),
+                None => (rest, None),
+            };
+            let words: Vec<&str> = head.split_whitespace().collect();
+            let shape = words
+                .first()
+                .copied()
+                .unwrap_or_else(|| panic!("{line} names no shape"))
+                .to_owned();
+            let field = |key: &str| -> &str {
+                let prefix = format!("{key}=");
+                words
+                    .iter()
+                    .skip(1)
+                    .find_map(|word| word.strip_prefix(prefix.as_str()))
+                    .unwrap_or_else(|| panic!("{line} carries no {key}"))
+            };
+            match outcome {
+                Some(outcome) => {
+                    let declared = outcome
+                        .strip_prefix("packets=")
+                        .unwrap_or_else(|| panic!("{line}: the outcome is not a packet count"))
+                        .parse::<usize>()
+                        .unwrap_or_else(|error| panic!("{line}: {error}"));
+                    cases.push(Case {
+                        shape: shape.clone(),
+                        estate: field("estate")
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        blocked: run(field("blocked"), line),
+                        key: run(field("key"), line),
+                        allowed: run(field("allowed"), line),
+                        declared,
+                        packets: Vec::new(),
+                    });
+                }
+                None => {
+                    let case = cases
+                        .last_mut()
+                        .unwrap_or_else(|| panic!("{line} follows no experience-list case"));
+                    assert_eq!(case.shape, shape, "{line} follows another shape");
+                    let index: usize = field("packet")
+                        .parse()
+                        .unwrap_or_else(|error| panic!("{line}: {error}"));
+                    assert_eq!(index, case.packets.len(), "{line} is out of order");
+                    case.packets.push(Packet {
+                        agent: field("agent")
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        invoice: field("invoice")
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        method: unhex(field("method"), line),
+                        category: field("category").to_owned(),
+                        reliable: match field("reliable") {
+                            "True" => true,
+                            "False" => false,
+                            other => panic!("{line}: the flag is {other}"),
+                        },
+                        blocks: field("blocks")
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        params: field("params")
+                            .split(',')
+                            .map(|parameter| unhex(parameter, line))
+                            .collect(),
+                    });
+                }
+            }
+        }
+
+        // The shapes the row names, so a dropped case cannot pass unnoticed.
+        let shapes: Vec<&str> = cases.iter().map(|case| case.shape.as_str()).collect();
+        assert_eq!(
+            shapes,
+            [
+                "empty",
+                "blocked-only",
+                "key-and-allowed",
+                "all-three",
+                "all-three-full"
+            ],
+            "the recorded experience-list shapes"
+        );
+
+        let agent = Uuid::from_u128(0x11);
+        let invoice = Uuid::from_u128(0x22);
+        // The harness's own client and the request's invoice, as the fixture's
+        // role table names them: the pin writes the client's agent id into
+        // `AgentData` (6569) and echoes the invoice it was given (6573).
+        let reply_agent = Uuid::parse_str("00000000-0000-0000-0000-00000000002e").unwrap();
+        let reply_invoice = Uuid::parse_str("00000000-0000-0000-0000-000000000077").unwrap();
+        for case in &cases {
+            let built = estate_experience_packets(
+                agent,
+                invoice,
+                case.estate,
+                &case.blocked,
+                &case.key,
+                &case.allowed,
+            );
+            assert_eq!(
+                built.len(),
+                case.declared,
+                "{}: the packet count",
+                case.shape
+            );
+            assert_eq!(
+                built.len(),
+                case.packets.len(),
+                "{}: the recorded packets",
+                case.shape
+            );
+            let ids = case.blocked.len() + case.key.len() + case.allowed.len();
+            for (index, packet) in built.iter().enumerate() {
+                let row = &case.packets[index];
+                let label = format!("{} packet {index}", case.shape);
+                assert_eq!(
+                    packet.param_list.len(),
+                    row.blocks,
+                    "{label}: the block count"
+                );
+                assert_eq!(row.blocks, row.params.len(), "{label}: the recorded blocks");
+                // `5 + numberIDs` (6582–6587), read off the pin's own block
+                // count and off the three counts its blocks carry, and not off
+                // the arguments this test passed: the two halves agree or one of
+                // them is wrong.
+                assert_eq!(
+                    row.blocks,
+                    5 + ids,
+                    "{label}: the pin allocates `5 + numberIDs` blocks"
+                );
+                let counts: Vec<usize> = row.params[2..5]
+                    .iter()
+                    .map(|block| {
+                        let text = block.strip_suffix(&[0u8]).unwrap_or(block);
+                        std::str::from_utf8(text)
+                            .unwrap_or_else(|error| panic!("{label}: {error}"))
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{label}: {error}"))
+                    })
+                    .collect();
+                assert_eq!(
+                    counts,
+                    [case.blocked.len(), case.key.len(), case.allowed.len()],
+                    "{label}: the three counts at blocks 2, 3 and 4, in the wire's order"
+                );
+                for (slot, (block, parameter)) in
+                    packet.param_list.iter().zip(&row.params).enumerate()
+                {
+                    assert_eq!(
+                        hex(&block.parameter),
+                        hex(parameter),
+                        "{label}: block {slot} of {}",
+                        case.shape
+                    );
+                }
+                assert_eq!(
+                    hex(&packet.method_data.method),
+                    hex(&row.method),
+                    "{label}: the method bytes"
+                );
+                assert_eq!(
+                    packet.method_data.method, b"setexperience\0",
+                    "{label}: the method name the circuit dispatches on"
+                );
+                assert_eq!(packet.agent_data.agent_id, agent, "{label}: the agent");
+                assert_eq!(packet.method_data.invoice, invoice, "{label}: the invoice");
+                assert_eq!(row.agent, reply_agent, "{label}: the pin's own client");
+                assert_eq!(row.invoice, reply_invoice, "{label}: the echoed invoice");
+                assert_eq!(
+                    row.category, "Task",
+                    "{label}: the category the circuit copies"
+                );
+                assert!(row.reliable, "{label}: the pin marks the reply reliable");
+                // Ferroan's half, which the pin's packet cannot carry: the
+                // circuit stamps the session (6572) and the transaction is the
+                // pin's `UUID.Random()` (6570).
+                assert_eq!(
+                    packet.agent_data.session_id,
+                    Uuid::nil(),
+                    "{label}: the circuit stamps the session"
+                );
+                assert!(
+                    !packet.agent_data.transaction_id.is_nil(),
+                    "{label}: UUID.Random() at 6570"
                 );
                 assert_eq!(packet.omitted_trailing_blocks, 0, "{label}");
             }

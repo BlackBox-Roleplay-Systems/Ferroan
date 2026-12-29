@@ -8,9 +8,9 @@
 // state.
 //
 // Ported to Rust for Ferroan from
-//   Source/InWorldz.Phlox/VM/RuntimeState.cs 284-302 (StartTimeOnSimulator,
-//     OtherRuntime and TotalRuntime), 403 (the constructor's Reset call) and
-//     565-569 (ResetRuntime)
+//   Source/InWorldz.Phlox/VM/RuntimeState.cs 139-151 (ProfilingMemory,
+//     PeakMemoryUsed, SampleMemoryPeak), 284-302 (StartTimeOnSimulator,
+//     OtherRuntime, TotalRuntime), 403 (Reset) and 565-569 (ResetRuntime)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -128,8 +128,9 @@ const NOT_FROZEN: u64 = u64::MAX;
 /// One session's run-time mark: the clock reading its run time started
 /// at (`RuntimeState.StartTimeOnSimulator`), the seconds carried in
 /// from earlier sessions (`RuntimeState.OtherRuntime`, which only a
-/// state restore sets — a Ferroan restore carries no marks until P4.27c
-/// wires host state into the save payload, D181), and the two per-script
+/// state restore sets — Q802's restore publishes a fresh mark with these at
+/// zero, and carrying the earlier sessions' seconds is P4.27b's host state,
+/// D181), and the two per-script
 /// figures Q772's four object-detail codes read behind it (the pin keeps
 /// both on the same `ScriptState` the run time lives on,
 /// `RuntimeState.cs` 347-352 and `MemInfo` beside it).
@@ -164,9 +165,53 @@ pub(crate) struct RuntimeMark {
     /// zero, as an idle pin script's frame-charged memory reads once its
     /// `state_entry` frame has popped.
     memory_used: i32,
+    /// `llScriptProfiler` with `PROFILE_SCRIPT_MEMORY` on
+    /// (`RuntimeState.ProfilingMemory`, `RuntimeState.cs` 139-140 at Pin10
+    /// `7dbaf74dd6`, serialized as tag 24). False on a fresh session, and
+    /// the pin's `Reset` (410-447) and `StateChangePrep` (520-538) neither
+    /// read nor write it, so a reset and a state change both leave a script
+    /// profiling exactly as it left itself.
+    profiling: bool,
+    /// The high-water mark of the session's VM memory since profiling last
+    /// started (`RuntimeState.PeakMemoryUsed`, `RuntimeState.cs` 142-144,
+    /// tag 25): the pin's answer to `llGetSPMaxMemory`
+    /// (`LSLSystemAPI.cs` 16974-16980). It only rises — `SampleMemoryPeak`
+    /// (146-151) writes it when the reading above it is higher — except when
+    /// `llScriptProfiler` turns profiling on from off, which resets it to
+    /// the usage at that moment (`LSLSystemAPI.cs` 3151-3162). Zero until a
+    /// script asks for profiling, so `llGetSPMaxMemory` before the first
+    /// request answers 0.
+    peak_memory: i32,
+    /// The subscription mask the session's current state advertises (Q859):
+    /// the engine's own current-state handler bits, narrowed by
+    /// `executor::session_subscription_mask`'s one implication. The pin keeps
+    /// the same figure per item on the part — `m_scriptEvents`, written by
+    /// `SetScriptEvents(m_ItemID, GetStateEventFlags(stateCode))` at the reset
+    /// (`XMRInstRun.cs` 888, state 0 before `state_entry` posts) and at every
+    /// state change (`XMRInstBackend.cs` 609) — and ORs the values into the
+    /// part's `AggregatedScriptEvents` (`SceneObjectPart.cs` 5451-5465).
+    ///
+    /// Zero on a fresh mark, so a session admitted and not yet driven reads as
+    /// subscribing to nothing; the thread publishes the real mask where a
+    /// session is kept, at every drive's start, and at every state change
+    /// inside a drive — the last at the pin's own point, `StateChange` writing
+    /// the new state's flags as it runs (`XMRInstBackend.cs` 609), so a script
+    /// that changes state and then goes idle leaves the frame on the new word
+    /// and not on the event's. The engine's mask moves
+    /// inside a drive and its handle is not `Send`, so the frame never reads it
+    /// itself — it reads what the thread published, as it does the queue depth.
+    subscription: u64,
 }
 
 impl RuntimeMark {
+    /// Fold one reading into the peak, the pin's `SampleMemoryPeak`
+    /// (`RuntimeState.cs` 146-151): only while profiling, and only when the
+    /// reading is higher than what is held, so the peak never falls.
+    fn fold_peak(&mut self, used: i32) {
+        if self.profiling && used > self.peak_memory {
+            self.peak_memory = used;
+        }
+    }
     /// The pin's `TotalRuntime`: `OtherRuntime + ((now - start) / 1000.0f)`
     /// (`RuntimeState.cs` 296-301), in the pin's own float order — the
     /// millisecond difference converted to `f32`, divided by 1000.0f,
@@ -334,7 +379,8 @@ impl SharedRuntime {
     /// (`RuntimeState.cs` 403). A mark already under the id is replaced —
     /// the admission that made it stale has ended the old session. The
     /// accounting fields start at their fresh-session readings: no slice
-    /// has completed and no scene call has sampled the VM (Q772).
+    /// has completed and no scene call has sampled the VM (Q772), and no
+    /// script has asked for profiling (Q509b).
     pub fn mark(&self, id: SessionId, start_ms: u64) {
         let mut marks = self.lock_marks();
         marks.insert(
@@ -344,6 +390,9 @@ impl SharedRuntime {
                 other_s: 0.0,
                 exec_ms: 0.0,
                 memory_used: 0,
+                profiling: false,
+                peak_memory: 0,
+                subscription: 0,
             },
         );
     }
@@ -474,6 +523,12 @@ impl SharedRuntime {
     /// 0 and the start to now (`RuntimeState.ResetRuntime`, 565-569).
     /// `false` when no mark is held — the caller's internal mismatch, not
     /// a silent no-op.
+    ///
+    /// The profiler's two fields are not the run time's and are left alone,
+    /// as the pin's `RuntimeState.Reset` (410-447) leaves them: a reset keeps
+    /// a script profiling and keeps its peak, so a peak read after a reset
+    /// still answers the high-water mark the reset's own zeroing of the usage
+    /// cannot lower.
     pub fn reset(&self, id: SessionId) -> bool {
         let mut marks = self.lock_marks();
         match marks.get_mut(&id) {
@@ -535,6 +590,61 @@ impl SharedRuntime {
         if let Some(mark) = marks.get_mut(&id) {
             mark.memory_used = used;
         }
+    }
+
+    /// Fold the session's live VM memory into its profiler peak at one of
+    /// the pin's three sample points (Q509b). The pin folds in three places
+    /// and nowhere else: at the event boundary — the call commented
+    /// `// Event boundary` in `PhloxExecutionScheduler.StartEvent`
+    /// (`PhloxExecutionScheduler.cs` 3143 at Pin10 `7dbaf74dd6`), whose one
+    /// call site is the queue's pop for a `Waiting` script (1847-1858): it
+    /// runs before a delivered handler, and before none it resumes, none the
+    /// two drains deliver (1545, 2204). Inside the two calls,
+    /// `llScriptProfiler` and `llGetSPMaxMemory`. Sampling at every scene call
+    /// would read higher, the shape Q772's code-10001 family already diverges
+    /// on, so [`SharedRuntime::note_memory`] does not fold. An id with no mark
+    /// folds nothing, as the pin's null `ScriptState` answers nothing.
+    pub fn sample_memory_peak(&self, id: SessionId, used: i32) {
+        let mut marks = self.lock_marks();
+        if let Some(mark) = marks.get_mut(&id) {
+            mark.fold_peak(used);
+        }
+    }
+
+    /// `llScriptProfiler(flags)`'s writes for the session (Q509b), the pin's
+    /// body at `LSLSystemAPI.cs` 3151-3162 in its own order: fold the usage
+    /// at the moment of the call *first*, with the flag still as it was, so a
+    /// `PROFILE_NONE` that cleared the flag before sampling would not lose
+    /// everything allocated since the last boundary; then, turning profiling
+    /// on from off, reset the peak to the usage now; then set the flag; then
+    /// fold again under the new flag.
+    ///
+    /// `on` is the pin's `(flags & PROFILE_SCRIPT_MEMORY) != 0` — bit 0 alone
+    /// — so a flag of 3, 5 or -1 turns profiling on and 2, 4 or -2 turns it
+    /// off, and the caller does that test. An id with no mark writes nothing,
+    /// the pin's `m_thisScript?.ScriptState` null answering with a return.
+    pub fn note_profiler_call(&self, id: SessionId, on: bool, used: i32) {
+        let mut marks = self.lock_marks();
+        if let Some(mark) = marks.get_mut(&id) {
+            mark.fold_peak(used);
+            if on && !mark.profiling {
+                mark.peak_memory = used;
+            }
+            mark.profiling = on;
+            mark.fold_peak(used);
+        }
+    }
+
+    /// `llGetSPMaxMemory()`'s answer for the session (Q509b): fold the
+    /// session's live usage into its peak and answer the peak, the pin's body
+    /// at `LSLSystemAPI.cs` 16974-16980. `None` when the thread holds no mark
+    /// for the session, which is the pin's `m_thisScript?.ScriptState` null
+    /// answering 0 — the caller turns that into the reading the pin gives.
+    pub fn memory_peak(&self, id: SessionId, used: i32) -> Option<i32> {
+        let mut marks = self.lock_marks();
+        let mark = marks.get_mut(&id)?;
+        mark.fold_peak(used);
+        Some(mark.peak_memory)
     }
 
     /// Publish the session's posted-event depth at its drive's start
@@ -617,6 +727,59 @@ impl SharedRuntime {
         }
         totals.time_s = time / 1000.0;
         totals
+    }
+
+    /// The pin's `scriptEvents.anytouch` (`SceneObjectGroup.cs` 155:
+    /// `touch | touch_end | touch_start`), over the engine's own event indices
+    /// (`LSLBuiltins.h`'s `LUAU_LSL_EVENTS`, 3 through 5 for the trio) and
+    /// spelled the way `executor::session_subscription_mask` spells them. The
+    /// grab path tests a part's aggregated mask against it — the root's own
+    /// branch and the child's alike (`SceneObjectGroup.cs` 2975, 2983) and the
+    /// non-physical drag's (`SceneObjectGroup.cs` 4930) — to decide whether a
+    /// touch opened the 250 ms window a drag must not run inside.
+    pub const ANYTOUCH: u64 = (1 << (crate::events::ObjectEvent::TouchStart.index() as u64 - 1))
+        | (1 << (crate::events::ObjectEvent::Touch.index() as u64 - 1))
+        | (1 << (crate::events::ObjectEvent::TouchEnd.index() as u64 - 1));
+
+    /// Publishes one held session's subscription mask (Q859): the thread calls
+    /// it where a session is kept, at every drive's start, at every state change
+    /// inside one — that last at the pin's own point, `StateChange` writing the
+    /// new state's flags as it runs (`XMRInstBackend.cs` 609), so a script that
+    /// changes state and then goes idle leaves the frame on the new word and not
+    /// on the event's — and at the two the pin makes at an enable-state change
+    /// and at a restore (`PhloxExecutionScheduler.cs` 2074, 374). The last two
+    /// carry the *effective* word and not the declared one: `LSLSystemAPI.cs`
+    /// 562-569 computes the declared handlers only while the session is enabled
+    /// and not paused, and sends zero otherwise, so a stopped script stops
+    /// advertising the touch trio and a row restored frozen restores no
+    /// subscription either. An id with no mark publishes nothing, as
+    /// [`SharedRuntime::note_memory`] does — a session the admission refused or
+    /// the thread retired has no subscriptions to carry, and the pin's
+    /// `RemoveScriptEvents` (`SceneObjectPart.cs` 3212) leaves the same nothing
+    /// behind.
+    pub fn publish_subscription(&self, id: SessionId, mask: u64) {
+        let mut marks = self.lock_marks();
+        if let Some(mark) = marks.get_mut(&id) {
+            mark.subscription = mask;
+        }
+    }
+
+    /// The aggregated subscription mask for one group's LSL items (Q859): the
+    /// OR of every held session's published mask over `items`, which is the
+    /// pin's `AggregatedScriptEvents` (`SceneObjectPart.cs` 5451-5465) read
+    /// for the parts a caller names. An item with no held session contributes
+    /// nothing, so a group whose scripts all stopped or never started answers
+    /// zero and the grab path admits the drag — the two cases the inventory
+    /// test this replaces could not tell apart.
+    pub fn subscription_mask(&self, items: &[Uuid]) -> u64 {
+        let marks = self.lock_marks();
+        let mut mask = 0u64;
+        for item in items {
+            if let Some(mark) = marks.get(&SessionId::Item(*item)) {
+                mask |= mark.subscription;
+            }
+        }
+        mask
     }
 
     fn lock_marks(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, RuntimeMark>> {
@@ -702,9 +865,10 @@ mod tests {
         let runtime = frozen_runtime(1_000_000);
         let id = SessionId::Item(Uuid::nil());
         runtime.mark(id, 1_000_000);
-        // The pin's restore path sets `OtherRuntime` directly; Ferroan's
-        // marks carry 0 until P4.27c, so the test drives the arithmetic
-        // through the mark itself.
+        // The pin's restore path sets `OtherRuntime` directly; Q802's
+        // restore publishes a fresh mark with it at zero until P4.27b
+        // carries the earlier sessions' seconds, so the test drives the
+        // arithmetic through the mark itself.
         {
             let mut marks = runtime.lock_marks();
             marks.get_mut(&id).expect("the mark").other_s = 100.25;
@@ -1303,6 +1467,307 @@ mod tests {
                     .strip_prefix("bits=")
                     .expect("the first bits field"),
                 "the f32 order's bits differ from the runtime section's at {line}"
+            );
+        }
+    }
+
+    /// A session with a mark at a base reading, for the profiler tests
+    /// (Q509b): the shape a held region-start session has from its admission
+    /// on, when the pin's own `RuntimeState` is fresh.
+    fn marked_runtime() -> (Arc<SharedRuntime>, SessionId) {
+        let runtime = frozen_runtime(1_000_000);
+        let id = SessionId::Item(Uuid::nil());
+        runtime.mark(id, 1_000_000);
+        (runtime, id)
+    }
+
+    /// The peak answers the pin's 0 until a script asks for profiling
+    /// (Q509b, the brief's first question): a fresh
+    /// `RuntimeState.PeakMemoryUsed` is 0 and `SampleMemoryPeak` folds nothing
+    /// while `ProfilingMemory` is false (`RuntimeState.cs` 139-151 at Pin10
+    /// `7dbaf74dd6`), so neither a boundary sample nor a read before the
+    /// first `llScriptProfiler` moves it.
+    #[test]
+    fn the_peak_answers_zero_until_a_script_asks_for_profiling() {
+        let (runtime, id) = marked_runtime();
+        runtime.sample_memory_peak(id, 40_000);
+        assert_eq!(
+            runtime.memory_peak(id, 40_000),
+            Some(0),
+            "a read before profiling answers the pin's 0"
+        );
+        runtime.note_profiler_call(id, false, 40_000);
+        assert_eq!(
+            runtime.memory_peak(id, 40_000),
+            Some(0),
+            "a call that asks for nothing folds nothing either"
+        );
+    }
+
+    /// The peak only rises, and only at the pin's sample points (Q509b).
+    #[test]
+    fn the_peak_rises_only_while_profiling_and_only_up() {
+        let (runtime, id) = marked_runtime();
+        runtime.note_profiler_call(id, true, 1_000);
+        assert_eq!(runtime.memory_peak(id, 1_000), Some(1_000));
+        runtime.sample_memory_peak(id, 4_000);
+        assert_eq!(runtime.memory_peak(id, 4_000), Some(4_000));
+        // A reading below the peak folds nothing, and the boundary sample the
+        // script thread takes before a drive is the same fold as the one
+        // inside a call.
+        runtime.sample_memory_peak(id, 500);
+        assert_eq!(
+            runtime.memory_peak(id, 500),
+            Some(4_000),
+            "the peak never falls"
+        );
+    }
+
+    /// Enabling from off resets the peak to the usage at the call and
+    /// disabling keeps it (Q509b, the brief's second question): the pin's
+    /// `llScriptProfiler` samples with the old flag first, so a `PROFILE_NONE`
+    /// does not lose everything allocated since the last boundary, then resets
+    /// only when the flag turns on from off, then samples again
+    /// (`LSLSystemAPI.cs` 3151-3162 at Pin10 `7dbaf74dd6`).
+    #[test]
+    fn turning_profiling_on_resets_the_peak_and_turning_it_off_keeps_it() {
+        let (runtime, id) = marked_runtime();
+        runtime.note_profiler_call(id, true, 1_000);
+        runtime.sample_memory_peak(id, 9_000);
+        assert_eq!(runtime.memory_peak(id, 9_000), Some(9_000));
+
+        // Off: the peak stands, and the growth since folds into nothing. The
+        // sample at the call still happens with the flag as it was, so a
+        // usage that rose above the peak during the last handler is kept.
+        runtime.sample_memory_peak(id, 11_000);
+        runtime.note_profiler_call(id, false, 11_000);
+        assert_eq!(
+            runtime.memory_peak(id, 11_000),
+            Some(11_000),
+            "disabling keeps the peak the last handler raised"
+        );
+        runtime.sample_memory_peak(id, 50_000);
+        assert_eq!(
+            runtime.memory_peak(id, 50_000),
+            Some(11_000),
+            "a script not profiling keeps its peak"
+        );
+
+        // On again from off: the peak is reset to the usage now, so the 50_000
+        // above is discarded and the high-water mark starts over.
+        runtime.note_profiler_call(id, true, 2_000);
+        assert_eq!(
+            runtime.memory_peak(id, 2_000),
+            Some(2_000),
+            "enabling from off resets the peak to the usage at the call"
+        );
+
+        // And on while already on: no reset, the peak only rises.
+        runtime.note_profiler_call(id, true, 3_000);
+        assert_eq!(runtime.memory_peak(id, 3_000), Some(3_000));
+    }
+
+    /// The disabling call's own fold runs before its flag write (Q509b), and
+    /// `turning_profiling_on_resets_the_peak_and_turning_it_off_keeps_it`
+    /// cannot see that: its peak already stands at the reading the call
+    /// carries, so an order that cleared the flag first and then folded would
+    /// answer the same figure there. Here nothing raises the peak before the
+    /// call, so the two orders answer differently.
+    #[test]
+    fn a_disabling_call_folds_its_own_reading_above_an_older_peak() {
+        let (runtime, id) = marked_runtime();
+        runtime.note_profiler_call(id, true, 1_000);
+        assert_eq!(runtime.memory_peak(id, 1_000), Some(1_000));
+        runtime.note_profiler_call(id, false, 11_000);
+        // The reader folds only while the flag is set, so with the call above
+        // having turned it off the figure it answers is the peak the disabling
+        // call left, and the 0 raises nothing either way.
+        assert_eq!(
+            runtime.memory_peak(id, 0),
+            Some(11_000),
+            "the disabling call folds its own reading with the old flag still set"
+        );
+    }
+
+    /// Q772's scene-call memory sample does not fold the peak (Q509b). The row
+    /// forbids it: "sampling at every scene call would read higher, the Q772
+    /// code-10001 family's shape". The sample still publishes the session's
+    /// live figure for the object-detail codes.
+    #[test]
+    fn the_scene_call_memory_sample_does_not_fold_the_peak() {
+        let (runtime, id) = marked_runtime();
+        runtime.note_profiler_call(id, true, 1_000);
+        runtime.note_memory(id, 60_000);
+        assert_eq!(
+            runtime.memory_peak(id, 1_000),
+            Some(1_000),
+            "the peak is folded at the three sample points and nowhere else"
+        );
+        assert_eq!(
+            runtime.script_totals(&[Uuid::nil()]).memory_used,
+            60_000,
+            "the scene-call sample still answers the accounting codes"
+        );
+    }
+
+    /// A reset keeps both fields (Q509b, the brief's fourth question): the
+    /// pin's `RuntimeState.Reset` (410-447) zeroes the usage and touches
+    /// neither profiler field, and its `ResetRuntime` (565-569) is the run
+    /// time's alone — so a reset script is still profiling and still carries
+    /// its high-water mark, which the reset's own zeroing cannot lower.
+    /// `llGetAndResetTime`'s reset is the run time's alone here too.
+    #[test]
+    fn a_reset_keeps_profiling_and_the_peak() {
+        let (runtime, id) = marked_runtime();
+        runtime.note_profiler_call(id, true, 1_000);
+        runtime.sample_memory_peak(id, 7_000);
+        assert!(runtime.reset(id));
+        assert_eq!(
+            runtime.memory_peak(id, 0),
+            Some(7_000),
+            "the peak survives the reset that zeroed the usage"
+        );
+        runtime.sample_memory_peak(id, 0);
+        assert_eq!(runtime.memory_peak(id, 0), Some(7_000));
+        runtime.get_and_reset_s(id);
+        assert_eq!(
+            runtime.memory_peak(id, 0),
+            Some(7_000),
+            "llGetAndResetTime's reset leaves the profiler alone too"
+        );
+        // Still profiling after both: a growth folds into the surviving peak.
+        runtime.sample_memory_peak(id, 9_000);
+        assert_eq!(runtime.memory_peak(id, 9_000), Some(9_000));
+    }
+
+    /// A session with no mark folds and answers nothing (Q509b): the pin's
+    /// `m_thisScript?.ScriptState` null returns without writing
+    /// (`LSLSystemAPI.cs` 3153-3154, 16976-16978 at Pin10 `7dbaf74dd6`), and
+    /// the entries turn that absence into the pin's own answers — nothing
+    /// written, 0 read. A mark published afterwards starts from the pin's
+    /// fresh reading, not from anything the absent session left.
+    #[test]
+    fn a_session_with_no_mark_folds_and_answers_nothing() {
+        let (runtime, id) = marked_runtime();
+        let other = SessionId::Item(Uuid::from_u128(7));
+        runtime.note_profiler_call(other, true, 5_000);
+        runtime.sample_memory_peak(other, 6_000);
+        assert_eq!(runtime.memory_peak(other, 6_000), None);
+        runtime.mark(other, 1_000_000);
+        assert_eq!(
+            runtime.memory_peak(other, 6_000),
+            Some(0),
+            "a fresh mark carries the pin's fresh reading, profiling off"
+        );
+        runtime.note_profiler_call(other, true, 6_000);
+        assert_eq!(
+            runtime.memory_peak(other, 6_000),
+            Some(6_000),
+            "and the mark the absent session never got answers on its own"
+        );
+        assert_eq!(
+            runtime.memory_peak(id, 6_000),
+            Some(0),
+            "the absent session left nothing behind"
+        );
+    }
+
+    /// The subscription the frame's drag gates read (Q859): the mask a session's
+    /// current state advertises, published by the script thread and OR-ed across
+    /// a group's items the way the pin's `AggregatedScriptEvents` does
+    /// (`SceneObjectPart.cs` 5451-5465 at Pin10 `7dbaf74dd6`).
+    ///
+    /// The word rides the mark, so the pin's own retirements come free and are
+    /// witnessed here rather than asserted: a session with no mark subscribes to
+    /// nothing, which is `RemoveScriptEvents` (`SceneObjectPart.cs` 3212) for a
+    /// script that stopped; a mark published and not yet driven carries the
+    /// fresh mark's zero, so a session admitted between drives subscribes to
+    /// nothing rather than to what its predecessor held; a publication to a
+    /// session with no mark is dropped, and `forget` takes the word with the
+    /// mark. And `ANYTOUCH` is exactly the touch trio and no other bit of
+    /// `ObjectEvent`, so a state declaring `timer()` — which carries no bit of
+    /// that enum at all — or `collision_start` alone answers zero against it,
+    /// while a state declaring `touch` answers non-zero.
+    #[test]
+    fn the_subscription_mask_is_the_published_word_and_nothing_else() {
+        let runtime = frozen_runtime(1_000_000);
+        let marked = SessionId::Item(Uuid::from_u128(1));
+        let unmarked = SessionId::Item(Uuid::from_u128(2));
+        let item = |n: u128| Uuid::from_u128(n);
+        let items = [item(1), item(2), item(3)];
+
+        assert_eq!(
+            runtime.subscription_mask(&items),
+            0,
+            "a session with no mark subscribed to something"
+        );
+
+        runtime.mark(marked, 1_000_000);
+        assert_eq!(
+            runtime.subscription_mask(&items),
+            0,
+            "a mark published and not yet driven subscribed to something"
+        );
+        assert_eq!(
+            runtime.subscription_mask(&[item(3)]),
+            0,
+            "an item with no session at all subscribed to something"
+        );
+
+        // A publication to a session with no mark is dropped: the word has
+        // nowhere to ride, and the frame must not read a subscription for a
+        // session the thread does not hold.
+        runtime.publish_subscription(unmarked, SharedRuntime::ANYTOUCH);
+        assert_eq!(
+            runtime.subscription_mask(&[item(2)]),
+            0,
+            "a publication to a session with no mark was kept"
+        );
+
+        runtime.publish_subscription(marked, SharedRuntime::ANYTOUCH);
+        assert_eq!(
+            runtime.subscription_mask(&items),
+            SharedRuntime::ANYTOUCH,
+            "the published word is not the group's aggregate"
+        );
+        assert_eq!(
+            runtime.subscription_mask(&[item(1), item(3)]),
+            SharedRuntime::ANYTOUCH,
+            "an item with no session contributed to the aggregate"
+        );
+
+        // Retiring the session retires its word, as the pin's stop does.
+        runtime.forget(marked);
+        assert_eq!(
+            runtime.subscription_mask(&items),
+            0,
+            "a retired session kept its subscription"
+        );
+
+        // The trio and nothing else, over all nine events the enum carries.
+        for event in [
+            crate::events::ObjectEvent::TouchStart,
+            crate::events::ObjectEvent::Touch,
+            crate::events::ObjectEvent::TouchEnd,
+            crate::events::ObjectEvent::CollisionStart,
+            crate::events::ObjectEvent::Collision,
+            crate::events::ObjectEvent::CollisionEnd,
+            crate::events::ObjectEvent::LandCollisionStart,
+            crate::events::ObjectEvent::LandCollision,
+            crate::events::ObjectEvent::LandCollisionEnd,
+        ] {
+            let bit = 1u64 << (event.index() as u64 - 1);
+            let subscribed = matches!(
+                event,
+                crate::events::ObjectEvent::TouchStart
+                    | crate::events::ObjectEvent::Touch
+                    | crate::events::ObjectEvent::TouchEnd
+            );
+            assert_eq!(
+                SharedRuntime::ANYTOUCH & bit != 0,
+                subscribed,
+                "the event's index is {} and its membership is wrong",
+                event.index()
             );
         }
     }

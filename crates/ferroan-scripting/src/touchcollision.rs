@@ -568,9 +568,9 @@ mod tests {
     use crate::events::ObjectEvent;
     use crate::routing::EngineLayout;
     use crate::{
-        CHANGED_REGION_START, ObjectPost, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
-        POST_DETECT_RECORDS, POSTED_EVENTS, PostedObjectEvent, PostedOutcome, RanEvent, RegionNote,
-        RegionSink, ScheduleError, ScriptThread, StartRouting,
+        CHANGED_REGION_START, ObjectPost, ObjectTouchPart, ObjectTouchRoute, POST_DETECT_KEY_BYTES,
+        POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POSTED_EVENTS, PostedObjectEvent,
+        PostedOutcome, RanEvent, RegionNote, RegionSink, ScheduleError, ScriptThread, StartRouting,
     };
 
     /// The recording's digest-checked file, its five sections and its six
@@ -806,7 +806,7 @@ mod tests {
 
     /// One detect record of the run's touch posts: the grabbing avatar as
     /// the harness's grab path built it (`BuildTouchDetectParams`,
-    /// `PhloxEngine.cs` 1168-1187) — the agent's key and name, the agent
+    /// `PhloxEngine.cs` 1168-1186) — the agent's key and name, the agent
     /// type, the presence's position, the touched prim's link number and the
     /// grab offset the post named; no surface data, so the face and the ST
     /// and UV are the invalid defaults. The key, position, offset and link
@@ -1887,6 +1887,353 @@ mod tests {
                 (ObjectEvent::TouchEnd, PostedOutcome::Ran),
             ],
             "the log's completion order"
+        );
+        thread.stop().unwrap();
+    }
+
+    // ── Q837's routing gate: the pin's ProcessObjectGrab pass rule ──────────
+
+    /// One post of the routing tests: `touch_start` with the recording's
+    /// toucher's one record and the zero offset the grab carries, as the
+    /// pin's grab path builds it (`PhloxEngine.cs` 1122-1123's
+    /// `BuildTouchDetectParams` with `Vector3.Zero`).
+    fn touch_start_post() -> ObjectPost {
+        ObjectPost {
+            event: ObjectEvent::TouchStart,
+            grab_update: false,
+            pos: [0.0; 3],
+            detect: DetectVars::one(toucher_record(
+                "00000000-0000-0000-0000-000000005555",
+                [12.5, 50.0, 23.0],
+                [0.0; 3],
+            )),
+        }
+    }
+
+    /// Start one held session from the recording's named script.
+    fn start_recording_script(
+        thread: &mut ScriptThread,
+        id: Uuid,
+        sources: &[(String, String)],
+        name: &str,
+    ) {
+        let source = script(sources, name);
+        let (sink, _notes) = channel_sink();
+        let start = thread
+            .region_start(
+                id,
+                asset(id.as_u128()),
+                source.as_bytes(),
+                CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished && start.ran_state_entry);
+    }
+
+    /// One session's log as the (event, outcome) pairs the assertions read.
+    fn log_pairs(thread: &ScriptThread, id: Uuid) -> Vec<(ObjectEvent, PostedOutcome)> {
+        read_log(thread, id)
+            .iter()
+            .map(|entry| (entry.event, entry.outcome))
+            .collect()
+    }
+
+    /// Q837's gate, the pin's first branch: the touched part's scripts take
+    /// the post, and with no `llPassTouches` the walk stops before the root
+    /// (`Scene.PacketHandlers.cs` 315-429 at Pin10: the child's post, then
+    /// `if (!part.PassTouches) return;`).
+    #[test]
+    fn a_touch_the_child_part_handled_stops_before_the_root() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(27220), &sources, "fold");
+        start_recording_script(&mut thread, item(27221), &sources, "touch");
+
+        let route = ObjectTouchRoute {
+            touched: 7,
+            pass_touches: false,
+            items: vec![item(27220)],
+            root: Some(ObjectTouchPart {
+                local_id: 3,
+                items: vec![item(27221)],
+            }),
+        };
+        thread.post_object_touch(route, touch_start_post()).unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert_eq!(
+            log_pairs(&thread, item(27220)),
+            vec![(ObjectEvent::TouchStart, PostedOutcome::Ran)],
+            "the touched part's script ran the event"
+        );
+        assert!(
+            read_log(&thread, item(27221)).is_empty(),
+            "the root took nothing: the child handled the touch and the part carries no llPassTouches"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The pin's fall-through: a touched part whose scripts take no hand for
+    /// the event posts nothing of its own, and the root branch still runs
+    /// (`partLocalId != rootLocalId && (obj.RootPart.ScriptEvents & bit) != 0`).
+    #[test]
+    fn the_root_takes_a_touch_the_child_did_not_handle() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(27222), &sources, "idle");
+        start_recording_script(&mut thread, item(27223), &sources, "fold");
+
+        let route = ObjectTouchRoute {
+            touched: 7,
+            pass_touches: false,
+            items: vec![item(27222)],
+            root: Some(ObjectTouchPart {
+                local_id: 3,
+                items: vec![item(27223)],
+            }),
+        };
+        thread.post_object_touch(route, touch_start_post()).unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert!(
+            read_log(&thread, item(27222)).is_empty(),
+            "the touched part's scripts subscribe no touch event: the pin's gate posts nothing"
+        );
+        assert_eq!(
+            log_pairs(&thread, item(27223)),
+            vec![(ObjectEvent::TouchStart, PostedOutcome::Ran)],
+            "the root took the touch the child did not handle"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// `llPassTouches` carries a touch the child handled to the root as well
+    /// (`Scene.PacketHandlers.cs` 315-429: the `return` stands down only when
+    /// the part does not pass, and the root branch then runs).
+    #[test]
+    fn ll_pass_touches_carries_a_handled_touch_to_the_root_too() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(27224), &sources, "fold");
+        start_recording_script(&mut thread, item(27225), &sources, "touch");
+
+        let route = ObjectTouchRoute {
+            touched: 7,
+            pass_touches: true,
+            items: vec![item(27224)],
+            root: Some(ObjectTouchPart {
+                local_id: 3,
+                items: vec![item(27225)],
+            }),
+        };
+        thread.post_object_touch(route, touch_start_post()).unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert_eq!(
+            log_pairs(&thread, item(27224)),
+            vec![(ObjectEvent::TouchStart, PostedOutcome::Ran)],
+            "the touched part still takes its own"
+        );
+        assert_eq!(
+            log_pairs(&thread, item(27225)),
+            vec![(ObjectEvent::TouchStart, PostedOutcome::Ran)],
+            "and the root takes the passed touch"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The pass rule's other gate: `llPassTouches` reaches the root, but the
+    /// root's own scripts subscribe no touch event, so nothing posts there.
+    #[test]
+    fn ll_pass_touches_to_a_root_whose_scripts_take_no_touch_posts_nothing_there() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(27226), &sources, "fold");
+        start_recording_script(&mut thread, item(27227), &sources, "idle");
+
+        let route = ObjectTouchRoute {
+            touched: 7,
+            pass_touches: true,
+            items: vec![item(27226)],
+            root: Some(ObjectTouchPart {
+                local_id: 3,
+                items: vec![item(27227)],
+            }),
+        };
+        thread.post_object_touch(route, touch_start_post()).unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert_eq!(
+            log_pairs(&thread, item(27226)),
+            vec![(ObjectEvent::TouchStart, PostedOutcome::Ran)]
+        );
+        assert!(
+            read_log(&thread, item(27227)).is_empty(),
+            "the root's gate is its own: a passed touch still needs a script that subscribes it"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A part whose scripts subscribe no touch event at all — the pin's
+    /// `part.ScriptEvents & bit == 0` — posts nothing, and with the touched
+    /// part the root there is no second branch (`partLocalId != rootLocalId`
+    /// is false). This is the recording's no-handler shape read through the
+    /// gate rather than through the delivery's drop.
+    #[test]
+    fn a_part_whose_scripts_take_no_touch_gets_no_post() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(27228), &sources, "idle");
+
+        let route = ObjectTouchRoute {
+            touched: 7,
+            pass_touches: false,
+            items: vec![item(27228)],
+            root: None,
+        };
+        thread.post_object_touch(route, touch_start_post()).unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert!(
+            read_log(&thread, item(27228)).is_empty(),
+            "the pin's gate stops the post before any session's log"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The pin's one subscription implication (`LSLSystemAPI.MapEventFlag`
+    /// 19607-19612): a script that declares `touch()` and nothing else still
+    /// takes the grab path's first post — the region asks for touch_start and
+    /// touch_end with it — and the post drops at its delivery because the
+    /// state has no handler for it, as `PhloxEngine.cs` 1132-1133's comment
+    /// and the recording's no-handler section both show. The fold that follows
+    /// proves the dropped start still opened the sequence
+    /// (`CheckAndResetTouchWait`, `PhloxExecutionScheduler.cs` 1634-1664).
+    #[test]
+    fn a_touch_only_script_takes_start_through_the_subscription_implication() {
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        let source = "default { state_entry() { llSay(0, \"entry\"); } touch(integer n) { llSay(0, \"touch \" + (string) n); } }";
+        let (sink, _notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(27229),
+                asset(27229),
+                source.as_bytes(),
+                CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished && start.ran_state_entry);
+
+        let route = ObjectTouchRoute {
+            touched: 7,
+            pass_touches: false,
+            items: vec![item(27229)],
+            root: None,
+        };
+        thread
+            .post_object_touch(route.clone(), touch_start_post())
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        // The grab update folds onto the sequence the dropped start opened.
+        let mut update = touch_start_post();
+        update.event = ObjectEvent::Touch;
+        update.grab_update = true;
+        update.detect = DetectVars::one(toucher_record(
+            "00000000-0000-0000-0000-000000005555",
+            [12.5, 50.0, 23.0],
+            [1.5, -2.5, 3.5],
+        ));
+        thread.post_object_touch(route, update).unwrap();
+        thread.set_region_clock(Some(t0 + 10)).unwrap();
+
+        assert_eq!(
+            log_pairs(&thread, item(27229)),
+            vec![
+                (ObjectEvent::TouchStart, PostedOutcome::Dropped),
+                (ObjectEvent::Touch, PostedOutcome::Folded),
+            ],
+            "the implication let the start through to the delivery's drop, and the start opened the sequence the update folded onto"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The pin's `DrainPrimLane` fan-out (`PhloxEngine.cs` 2036-2044): the
+    /// one post goes to every item of the part that takes it, in inventory
+    /// order — here both of the touched part's scripts run the event, and
+    /// with the touched part the root there is no second branch.
+    #[test]
+    fn the_route_posts_to_every_item_of_the_part_that_takes_it() {
+        let Recording { sources, .. } = recording();
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        start_recording_script(&mut thread, item(27230), &sources, "fold");
+        start_recording_script(&mut thread, item(27231), &sources, "touch");
+
+        let route = ObjectTouchRoute {
+            touched: 3,
+            pass_touches: false,
+            items: vec![item(27230), item(27231)],
+            root: None,
+        };
+        thread.post_object_touch(route, touch_start_post()).unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        assert_eq!(
+            log_pairs(&thread, item(27230)),
+            vec![(ObjectEvent::TouchStart, PostedOutcome::Ran)]
+        );
+        assert_eq!(
+            log_pairs(&thread, item(27231)),
+            vec![(ObjectEvent::TouchStart, PostedOutcome::Ran)],
+            "the fan-out reaches every item of the part, not only the first that takes the event"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The routed door rides `post_object`'s caps: the detect record count
+    /// refuses past [`POST_DETECT_RECORDS`] before the command queues, under
+    /// the same `script.object-post-detect` id.
+    #[test]
+    fn the_routed_post_rides_the_same_detect_caps_as_the_single_item_post() {
+        let mut thread = ScriptThread::start().unwrap();
+        let route = ObjectTouchRoute {
+            touched: 7,
+            pass_touches: false,
+            items: vec![],
+            root: None,
+        };
+        let post = ObjectPost {
+            event: ObjectEvent::TouchStart,
+            grab_update: false,
+            pos: [0.0; 3],
+            detect: DetectVars::many(vec![DetectRecord::default(); POST_DETECT_RECORDS + 1]),
+        };
+        let error = thread.post_object_touch(route, post).unwrap_err();
+        assert!(
+            matches!(error, ScheduleError::Engine(_)),
+            "the refusal is the cap's: {error}"
         );
         thread.stop().unwrap();
     }

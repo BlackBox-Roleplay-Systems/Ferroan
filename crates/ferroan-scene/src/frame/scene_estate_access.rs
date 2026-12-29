@@ -41,7 +41,8 @@
 //! region's gate routes here runs against the live estate model — the cap,
 //! `EstateSettings.AddEstateUser`'s own skips, the ban row the add takes away
 //! and the remove — and answers the branch's alert, the flag that queues the
-//! flush's allow-and-ban lists.
+//! flush's allow-and-ban lists, and the two fan-out flags Q719's verdict
+//! reduces.
 //!
 //! The pin's worker mutates its one live `EstateSettings` object
 //! (`Scene.RegionInfo.EstateSettings`, `EstateManagementModule.cs` 915) and
@@ -93,13 +94,17 @@
 //!   one build through
 //!   [`crate::estate::estate_allowed_or_ban_packets`].
 //!
-//! The all-estates fan-out is not this row's: bits 1 and 2 (919–920) make the
-//! same two branches walk `Scene.EstateDataService.GetEstatesByOwner` over
-//! the owner's other estates (972–984, 997–1006), which is Q719's; this
-//! branch runs against this estate alone. Nor is the store swap: the pin's
+//! The all-estates fan-out (Q719) rides this branch's flags: bits 1 and 2
+//! (920, `doOtherEstates`) make the pin's worker walk
+//! `Scene.EstateDataService.GetEstatesByOwner` over the owner's other estates
+//! with the same two ops per estate (972–984 add, 997–1006 remove), and
+//! [`EstateBranchSends::ran_add`] and [`EstateBranchSends::ran_remove`] say
+//! whether each loop would run. The live model stays this branch's alone;
+//! the region's fan-out worker applies the two ops store-side, one bounded
+//! write per touched estate. Nor is the store swap this branch's: the pin's
 //! flush persists the changed settings (871) before it sends, and Ferroan
-//! writes no store row — the estate store's write path is the P2.0e4.w4
-//! row's and the reopen P5.16e's (docs/found/Q619.md records it, as
+//! writes no store row for this estate — the estate store's write path is the
+//! P2.0e4.w4 row's and the reopen P5.16e's (docs/found/Q619.md records it, as
 //! docs/found/Q618.md records the same for the ban lists and docs/found/
 //! Q617.md for the manager list).
 
@@ -114,8 +119,9 @@ impl Scene {
     /// live [`crate::region_info::EstateInfo`] the region installed at
     /// startup. The gate has already answered the outer gate (11149), the
     /// owner drop (816–817) and the loop recheck (927–933); what remains
-    /// reads and writes the model, and the answer is the branch's alert and
-    /// the flag that queues the flush's pair — [`EstateBranchSends`].
+    /// reads and writes the model, and the answer is the branch's alert, the
+    /// flag that queues the flush's pair and the two fan-out flags (Q719) —
+    /// [`EstateBranchSends`].
     ///
     /// The branch reads no permission of the target's, unlike the ban add's
     /// administrator read (1068), so it needs nothing from the gate's
@@ -128,6 +134,14 @@ impl Scene {
     ) -> EstateBranchSends {
         let mut alerts = Vec::new();
         let mut queued = false;
+        // The fan-out flags (Q719): the pin's `doOtherEstates` loops (972–
+        // 984 add, 997–1006 remove) sit inside the structures below, so the
+        // flags say whether each loop would run for the owner's other
+        // estates — that the loop ran, not that a list moved: `changed[...]`
+        // (982, 1004) is written whatever the two list ops stored.
+        let mut ran_add = false;
+        let mut ran_remove = false;
+        let mut changed = false;
         let estate = &mut self.region_info.estate;
         if delta.add {
             if estate.allowed.len() >= ESTATE_ACCESS_LIMIT {
@@ -148,6 +162,10 @@ impl Scene {
                 );
                 alerts.push(ALLOW_FULL_ALERT.to_owned());
             } else {
+                // 972: the pin's fan-out loop runs here, before this
+                // estate's own ops (986–987) — the flag says the loop ran
+                // (Q719).
+                ran_add = true;
                 // `AddEstateUser` (324–331) at 986: the zero id and the
                 // duplicate are both skipped, silently, and the cap needs no
                 // re-read — this branch's structure passed it a moment ago on
@@ -160,11 +178,17 @@ impl Scene {
                 // and no alert.
                 estate.bans.retain(|ban| ban.banned != delta.target);
                 // 988 and 990–991: the changed settings and the queued reply.
-                // The store swap waits on P2.0e4.w4; the reopen is P5.16e.
+                // Q723 stores the row 988 marks changed, off the frame thread,
+                // through the region's estate writer.
+                changed = true;
                 queued = delta.need_reply;
             }
         }
         if delta.remove {
+            // 997: the pin's fan-out loop runs here too (997–1006, before
+            // this estate's own op at 1008), with no refusal ahead of it —
+            // the flag says the loop ran (Q719).
+            ran_remove = true;
             // `RemoveEstateUser` (333–336) at 1008: `List.Remove` takes the
             // first occurrence and a miss is silent. The add's duplicate rule
             // keeps at most one, so the first is the only.
@@ -173,8 +197,129 @@ impl Scene {
             }
             // 1009 and 1011–1012: the changed settings and the queued reply,
             // found or not.
+            changed = true;
             queued = delta.need_reply;
         }
-        EstateBranchSends { alerts, queued }
+        EstateBranchSends {
+            alerts,
+            queued,
+            ran_add,
+            ran_remove,
+            changed,
+        }
+    }
+
+    /// One remote-admin edit of the allow list (P5.77b, Q698), against the same
+    /// live [`crate::region_info::EstateInfo`] the branch above runs against.
+    ///
+    /// `XmlRpcAccessListClear`, `XmlRpcAccessListAdd` and
+    /// `XmlRpcAccessListRemove` (`RemoteAdminPlugin.cs` 1977–2096) build a
+    /// `List<UUID>` from `EstateSettings.EstateAccess`, run their one operation
+    /// over it and assign the array back (1991, 2038, 2087). They never call
+    /// `AddEstateUser` or `RemoveEstateUser`, so the 500 cap, the zero-id skip
+    /// and the `RemoveBan` row the module's add takes with it are all absent
+    /// from the pin's route — a nil id is an entry like any other, and a banned
+    /// user stays banned. The duplicate rule is not one of the absent ones: the
+    /// add body carries it itself, an `if (!accessControlList.Contains(uuid))`
+    /// at 2032–2035, and this port reproduces that test rather than the
+    /// helper's, so an id a request repeats is appended once and counted once.
+    /// The one absent rule this port carries is the cap, run on the add's
+    /// append: the pin's route grows the list without bound while the viewer's
+    /// branch refuses past 500, and one list under two doors with two rules is
+    /// the divergence
+    /// [docs/decisions/D-Q698-the-remote-admin-add-carries-the-cap.md](../../../../docs/decisions/D-Q698-the-remote-admin-add-carries-the-cap.md)
+    /// records. It reports under
+    /// [`estate.max-access`](../../../../docs/limits/estate.max-access.md)
+    /// where the branch above alerts; the zero-id skip and the ban row stay
+    /// absent, as the pin's route holds them.
+    ///
+    /// The answer is the count the pin's reply carries: `addedUsers` (2011,
+    /// 2035, 2043) for an add, `removedUsers` (2060, 2084, 2092) for a remove,
+    /// and zero for a clear, whose body writes no count member. Under the cap
+    /// the add's answer is the pin's; when the cap drops an id the answer
+    /// counts what was appended and not what was asked for, the one member the
+    /// reply can no longer carry the pin's value in.
+    ///
+    /// The store is Q723's admission, run whether or not the edit moved an
+    /// entry. The pin assigns and stores on the clear unconditionally (1991,
+    /// 1993–1994) and on the add and the remove inside their own
+    /// `Contains("users")` guard (2013 and 2062; 2038, 2039–2040 and 2087,
+    /// 2088–2089), so a request that names no `users` stores nothing and the
+    /// caller skips this door for it. `RegionInfo.Persistent` guards the store
+    /// and a Ferroan region configuration does not carry it.
+    /// [`Self::admit_estate_write`] admits nothing for a region the store holds
+    /// no row for, which is the fresh-grid case docs/found/Q723.md already
+    /// records.
+    pub(super) fn estate_access_edit(&mut self, edit: &crate::estate::EstateAccessEdit) -> usize {
+        let estate = &mut self.region_info.estate;
+        let answer = match edit {
+            crate::estate::EstateAccessEdit::Clear => {
+                // 1991: `EstateSettings.EstateAccess = new UUID[]{}`.
+                estate.allowed.clear();
+                0
+            }
+            crate::estate::EstateAccessEdit::Add(ids) => {
+                // 2032–2035: `if (!accessControlList.Contains(uuid))` then add
+                // and count. The duplicate rule is the live list's own, read
+                // before each append, so an id the request repeats once is
+                // counted once.
+                //
+                // The cap runs on the append, in the shape
+                // `AddEstateUser`'s own rule takes (`EstateSettings.cs`
+                // 324–331, `Constants.EstateAccessLimits.AllowedAccess`): an id
+                // the full list would not take is dropped, counted in nothing,
+                // and the request reports once under
+                // [`estate.max-access`](../../../../docs/limits/estate.max-access.md)
+                // with the observed value the count the list would have
+                // reached, as the branch above reports its refusal. The pin's
+                // route bypasses the helper and so bypasses the cap too (2029–
+                // 2038 assign the array directly); carrying it here is the
+                // recorded divergence
+                // [docs/decisions/D-Q698-the-remote-admin-add-carries-the-cap.md](../../../../docs/decisions/D-Q698-the-remote-admin-add-carries-the-cap.md),
+                // and it is what bounds the list the remote admin's own
+                // `admin_acl_list` reads before its per-entry account-service
+                // lookups (AGENTS §6).
+                let mut added = 0usize;
+                let mut dropped = 0usize;
+                for id in ids {
+                    if !estate.allowed.contains(id) {
+                        if estate.allowed.len() >= ESTATE_ACCESS_LIMIT {
+                            dropped += 1;
+                            continue;
+                        }
+                        estate.allowed.push(*id);
+                        added += 1;
+                    }
+                }
+                if dropped > 0 {
+                    ferroan_diag::refuse(
+                        ferroan_diag::ESTATE_MAX_ACCESS,
+                        ferroan_diag::Kind::Hard,
+                        ESTATE_ACCESS_LIMIT as u64,
+                        (estate.allowed.len() + dropped) as u64,
+                        "estate",
+                    );
+                }
+                added
+            }
+            crate::estate::EstateAccessEdit::Remove(ids) => {
+                // 2081–2084: `if (accessControlList.Contains(uuid))` then
+                // `List.Remove`, which takes the first occurrence, then count.
+                let mut removed = 0usize;
+                for id in ids {
+                    if let Some(position) = estate.allowed.iter().position(|held| held == id) {
+                        estate.allowed.remove(position);
+                        removed += 1;
+                    }
+                }
+                removed
+            }
+        };
+        // No raiser on the job: the pin's access flush raises at 873 and this
+        // arm has none of its own yet (Q719's row, not Q720's), so the walk's
+        // other estates and this estate's row both land with the estate's other
+        // regions unnotified. Recorded rather than silently widened here.
+        self.admit_estate_write(false);
+        answer
     }
 }

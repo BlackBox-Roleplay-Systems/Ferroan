@@ -864,6 +864,7 @@ mod tests {
                 friction: 18.0,
                 restitution: 0.5,
                 rotation_axis_locks: 0,
+                wants_contact_events: false,
             });
         }
         if !placed.is_empty() {

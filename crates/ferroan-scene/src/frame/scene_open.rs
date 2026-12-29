@@ -220,6 +220,11 @@ impl TerrainFrame {
         // the scene constructor reads it. A value the frame test cannot divide
         // by stops the open, as the backup interval does (Q382).
         let update_terrain = terrain_interval(&frame_physics.config)?;
+        // `Scene.m_update_temp_cleaning` (`Scene.cs` 391, 1159 at Pin10): the
+        // temporary sweep's period, read in the pin's own `[Startup]` block one
+        // line below the terrain one (1158). A value the frame test cannot
+        // divide by stops the open, as the terrain interval above does (Q849).
+        let update_temp_cleaning = temp_cleaning_interval(&frame_physics.config)?;
         // The notecard knobs (Q375): `NotecardThrottle`, `NotecardPause` and
         // `NotecardCache` beside the gate's, and the line cap the pin reads
         // lazily on the first read (`LSLSystemAPI.cs` 466-485 at Pin10) —
@@ -318,9 +323,21 @@ impl TerrainFrame {
         // outside the frame thread reads the stamps the loop writes without
         // waiting on a frame, the shape `stats` and `time_dilation` already use.
         let health = Arc::new(crate::frame_health::FrameHealth::new());
+        // The live god flags (Q858 FIX 3 and FIX 4), one value shared with the
+        // handle for exactly the reason `health` is: the frame thread writes
+        // this at attach, toggle and departure and the region reads it off the
+        // handle for the god-mark pre-check and the group profile override, and
+        // D39 keeps the scene on that thread, so the handle's copy is the only
+        // one the region can reach. Two `LiveGodFlags::new()` calls here would
+        // be two maps that never meet — the region would read `None` for every
+        // agent and refuse every god mark and every override, and no test in
+        // either crate would see it, since the scene's own tests read the scene
+        // and the region's read the handle.
+        let live_god_flags = crate::frame::LiveGodFlags::new();
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
+        let (set_home_tx, set_home_rx) = set_home_channel();
         let (notecard_asset_tx, notecard_asset_rx) =
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
         let (landmark_tx, landmark_rx) =
@@ -330,19 +347,34 @@ impl TerrainFrame {
         let (settings_save_tx, settings_save_rx) = crate::environment_door::settings_save_channel();
         let (environment_store_tx, environment_store_rx) =
             crate::environment_door::environment_store_channel();
+        let (estate_write_tx, estate_write_rx) = crate::estate_write::estate_write_channel();
         let oar_wires = oar_objects::oar_objects_wires();
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
+        let (inventory_op_tx, inventory_op_rx) = tokio::sync::mpsc::channel(INVENTORY_OP_JOBS);
+        // The `region.inventory-op-jobs` count (Q854, extended by Q855): moves
+        // and removals admitted and not yet answered, reserved by
+        // `inventory_move_items` and `inventory_remove_items` and freed when
+        // the frame applies a job's last delivery, or by the worker where the
+        // job has no delivery to apply.
+        let inventory_op_waiting = Arc::new(AtomicUsize::new(0));
         let (save_tx, save_rx) = appearance_channel();
         let (delete_tx, delete_rx) = item_delete_channel();
         let (attachment_save_tx, attachment_save_rx) = attachment_save_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
+        let (terrain_decode_tx, terrain_decode_rx) = terrain_decode_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let buy_waiting = Arc::new(AtomicUsize::new(0));
+        let set_home_waiting = Arc::new(AtomicUsize::new(0));
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let notecard_waiting = Arc::new(AtomicUsize::new(0));
         let (account_tx, account_rx) = tokio::sync::mpsc::channel(ACCOUNT_JOBS);
+        // Q368's owner-identity queue, its own and not the account queue's for
+        // the reason `docs/limits/region.owner-name-jobs.md` records: a second
+        // producer on `ACCOUNT_JOBS`' queue would stale that row's arithmetic,
+        // which D-Q790 puts out of this row's reach.
+        let (owner_name_tx, owner_name_rx) = tokio::sync::mpsc::channel(OWNER_NAME_JOBS);
         let name_places = Arc::new(AtomicUsize::new(0));
         let name_waiters = Arc::new(AtomicUsize::new(0));
         let name_entered = Arc::new(AtomicUsize::new(0));
@@ -352,9 +384,30 @@ impl TerrainFrame {
         // frame thread below and D39 keeps it there, so the handle's copy is the
         // only way a test can read what this door decided.
         let pose_owner = character::PoseOwner::resolve(region_ini, &frame_physics.config);
+        // Q842c: the line is the decision's own name, so a region that logs it
+        // is a region on Jolt characters and one on the stand-in logs nothing.
+        // The live harness reads it back as the Ferroan side of a
+        // `--physics jolt` run; `require_jolt_physics` beside it covers the C#
+        // region, whose module logs a line of its own.
+        if let Some(line) = pose_owner.startup_line() {
+            tracing::info!("{line}");
+        }
+        // Q830: the line the harness reads back. Here and not inside `resolve`,
+        // because `resolve` is also what every rig calls and a rig's frame must
+        // not write a region's readout.
+        pose_owner.log_resolved(region_ini);
+        // Q368's production dialog door: the seat registry the frame fills as
+        // viewers attach and empties as they leave, and the door that writes
+        // the family's four sends to the seated viewer's own feed. Every scene
+        // opens with one, the way it opens with a listen manager and a grid;
+        // a test that wants the pin's null-module stance takes it back out
+        // through `set_dialog_door`, and an avatar the region holds no viewer
+        // for is the pin's null-client case whatever the door is.
+        let (dialog_seats, dialog_door) = crate::dialog_seats::production();
         let scene = Scene {
             presences: HashMap::new(),
             viewers: HashMap::new(),
+            pending_attachments: HashMap::new(),
             board: board.clone(),
             local_ids: Arc::clone(&local_ids),
             watch: Arc::clone(&watch),
@@ -363,6 +416,8 @@ impl TerrainFrame {
             parcel_region: crate::parcels::ParcelRegion::default(),
             ban_lines: scene_ban_enforcement::BanLines::default(),
             give_out: None,
+            script_out: None,
+            script_engines_wanted: None,
             server_teleport_out: None,
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
@@ -372,15 +427,21 @@ impl TerrainFrame {
             land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
+            lure_module: false,
+            prim_limits_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             environment: None,
+            viewer_delivery: None,
             map_regen: crate::map_refresh::MapRegenCooldown::default(),
             maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
+            estate_base: None,
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
             xfer: crate::xfer::XferModule::new(),
+            task_inventory_files: HashMap::new(),
+            task_inventory_bytes: 0,
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env,
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -389,6 +450,7 @@ impl TerrainFrame {
             unix_start: 0,
             scripts_enabled: true,
             ossl: Arc::clone(&ossl),
+            url_source: None,
             grid,
             grid_service,
             npc: crate::npc::NpcModule::default(),
@@ -413,6 +475,8 @@ impl TerrainFrame {
             use_trash_on_delete: true,
             interest,
             water_height: rez::DEFAULT_WATER_HEIGHT,
+            telehub_object: Uuid::nil(),
+            spawn_points: Vec::new(),
             water_pending: None,
             inertia_pending: Vec::new(),
             pending_script_brushes: Vec::new(),
@@ -422,6 +486,14 @@ impl TerrainFrame {
             float_on_water_forwarded: Vec::new(),
             #[cfg(test)]
             vehicle_forwarded: Vec::new(),
+            #[cfg(test)]
+            move_forwarded: Vec::new(),
+            #[cfg(test)]
+            hover_forwarded: Vec::new(),
+            #[cfg(test)]
+            buoyancy_forwarded: Vec::new(),
+            #[cfg(test)]
+            push_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -437,7 +509,14 @@ impl TerrainFrame {
             http_shard,
             http_in_flight_throttle,
             instant_message: None,
-            dialog_door: None,
+            off_region_send: None,
+            experience_door: None,
+            experience_batch: super::scene_estate_experiences::ExperienceBatch::default(),
+            // Q666's hand-off seat: the frame's own request channel, so a door
+            // can post the pin's callback answer back onto this loop.
+            frame_tx: tx.clone(),
+            dialog_door: Some(dialog_door),
+            dialog_seats,
             chat_sink: None,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -458,9 +537,11 @@ impl TerrainFrame {
             held_answered_pose: None,
             time_dilation: Arc::clone(&time_dilation),
             health: Arc::clone(&health),
+            live_god_flags: live_god_flags.clone(),
             script_rez_tx,
             settings_save_tx,
             environment_store_tx,
+            estate_write_tx,
             oar_objects: oar_objects::OarObjectDriver::new(
                 oar_wires.jobs_tx,
                 oar_wires.events_rx,
@@ -476,20 +557,35 @@ impl TerrainFrame {
             _backup_hold: None,
             backup_stopped: false,
             land_queue: crate::persist::LandQueue::default(),
+            oar_parcels: std::collections::VecDeque::default(),
             terrain_modify: Arc::new(Mutex::new(())),
             next_modify_terrain: None,
             baked: None,
             pending_height_mutation: None,
+            pending_terrain_install: None,
             terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: update_terrain,
+            // `Scene.m_update_temp_cleaning` (`Scene.cs` 391, 1159 at Pin10):
+            // the temporary sweep's period, the read above. The pin counts frames
+            // with it and its name says seconds; Ferroan does the same with the
+            // validated figure (`temp_cleaning_interval`, Q849).
+            update_temp_cleaning_every_n_frames: update_temp_cleaning,
             terrain_tx,
             _terrain_hold: None,
+            terrain_upload: None,
+            terrain_xfer_ids: crate::xfer_upload::XferIdSource::default(),
+            terrain_decode_tx,
+            _terrain_decode_hold: None,
             take_tx: take_tx.clone(),
             _take_hold: None,
             take_waiting: Arc::clone(&take_waiting),
+            attach_copy_waits: HashMap::new(),
             buy_tx,
             _buy_hold: None,
             buy_waiting: Arc::clone(&buy_waiting),
+            set_home_tx,
+            _set_home_hold: None,
+            set_home_waiting: Arc::clone(&set_home_waiting),
             notecard_tx: notecard_tx.clone(),
             _notecard_hold: None,
             notecard_waiting: Arc::clone(&notecard_waiting),
@@ -499,9 +595,13 @@ impl TerrainFrame {
             scene_reply_slot: None,
             pending_sync_reply: None,
             pending_name_reply: None,
+            pending_text_box: None,
             account_names: None,
             account_tx: account_tx.clone(),
             _account_hold: None,
+            owner_names: None,
+            owner_name_tx: owner_name_tx.clone(),
+            _owner_name_hold: None,
             name_places: Arc::clone(&name_places),
             name_waiters: Arc::clone(&name_waiters),
             name_entered: Arc::clone(&name_entered),
@@ -526,6 +626,7 @@ impl TerrainFrame {
             sound_enabled: true,
             script_clock: FrameScriptClock::idle(),
             perms_questions: HashMap::new(),
+            control_records: HashMap::new(),
             remote_load_tx,
             next_remote_load_id: 1,
             script_runtime: None,
@@ -591,12 +692,15 @@ impl TerrainFrame {
             watch,
             time_dilation,
             health,
+            live_god_flags,
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
             buy_rx: Mutex::new(Some(buy_rx)),
+            set_home_rx: Mutex::new(Some(set_home_rx)),
             notecard_rx: Mutex::new(Some(notecard_rx)),
             account_rx: Mutex::new(Some(account_rx)),
+            owner_name_rx: Mutex::new(Some(owner_name_rx)),
             notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
             landmark_rx: Mutex::new(Some(landmark_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
@@ -604,11 +708,13 @@ impl TerrainFrame {
             attachment_save_rx: Mutex::new(Some(attachment_save_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
             terrain_rx: Mutex::new(Some(terrain_rx)),
+            terrain_decode_rx: Mutex::new(Some(terrain_decode_rx)),
             inventory_rez_tx,
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
             script_rez_rx: Mutex::new(Some(script_rez_rx)),
             settings_save_rx: Mutex::new(Some(settings_save_rx)),
             environment_store_rx: Mutex::new(Some(environment_store_rx)),
+            estate_write_rx: Mutex::new(Some(estate_write_rx)),
             oar_jobs_rx: Mutex::new(Some(oar_wires.jobs_rx)),
             oar_events_tx: Mutex::new(Some(oar_wires.events_tx)),
             oar_state: oar_wires.state,
@@ -617,8 +723,12 @@ impl TerrainFrame {
             remote_load_rx: Mutex::new(Some(remote_load_rx)),
             response_tx,
             response_rx: Mutex::new(Some(response_rx)),
+            inventory_op_tx,
+            inventory_op_rx: Mutex::new(Some(inventory_op_rx)),
+            inventory_op_waiting,
             take_waiting,
             buy_waiting,
+            set_home_waiting,
             notecard_waiting,
             name_places,
             name_waiters,
@@ -635,6 +745,11 @@ impl TerrainFrame {
             cast_refused_logs,
             #[cfg(test)]
             pose_owner,
+            // Q849's copy of the period the door read above (227) and installed on
+            // the scene (526), for the reason `pose_owner`'s doc gives. The local
+            // is `update_temp_cleaning` because the pin's field is `m_update_temp_cleaning`.
+            #[cfg(test)]
+            update_temp_cleaning_every_n_frames: update_temp_cleaning,
         })
     }
 
@@ -655,6 +770,14 @@ impl TerrainFrame {
     #[must_use]
     pub fn health(&self) -> Arc<crate::frame_health::FrameHealth> {
         Arc::clone(&self.health)
+    }
+
+    /// The live god flags the region reads for the god-mark pre-check and the
+    /// group profile override (Q858 FIX 3 and FIX 4). The frame thread writes
+    /// this at attach, toggle and departure.
+    #[must_use]
+    pub fn live_god_flags(&self) -> crate::frame::LiveGodFlags {
+        self.live_god_flags.clone()
     }
 
     /// The region task takes this once and writes each queued batch.
@@ -694,6 +817,18 @@ impl TerrainFrame {
             .map(|rx| crate::buy::BuyInbox::new(rx, Arc::clone(&self.buy_waiting)))
     }
 
+    /// The region's set-home worker takes this once and answers each admitted
+    /// request (Q658b). Every job the inbox takes back its
+    /// `region.set-home-jobs` slot, so the frame's reservation keeps counting
+    /// the jobs accepted and untaken.
+    pub fn set_home_inbox(&self) -> Option<crate::set_home::SetHomeInbox> {
+        self.set_home_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .map(|rx| crate::set_home::SetHomeInbox::new(rx, Arc::clone(&self.set_home_waiting)))
+    }
+
     /// The region's notecard worker takes this once and fetches each admitted
     /// job (Q375). Every job the inbox takes back its `region.notecard-fetch-jobs`
     /// slot, so the frame's reservation keeps counting the jobs accepted and
@@ -714,6 +849,16 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(AccountInbox::new)
+    }
+
+    /// The region's owner-name worker takes this once and runs each admitted
+    /// lookup (Q368). `None` when it was already taken.
+    pub fn owner_name_inbox(&self) -> Option<OwnerNameInbox> {
+        self.owner_name_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .map(OwnerNameInbox::new)
     }
 
     /// The async-cap observables of Q484b's two requests (P4.G9.10b): the places
@@ -806,6 +951,19 @@ impl TerrainFrame {
     /// was already taken.
     pub fn terrain_inbox(&self) -> Option<tokio::sync::mpsc::Receiver<crate::TerrainSaveJob>> {
         self.terrain_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+    /// The region's decode worker takes this once and drains the upload files
+    /// the frame has finished assembling (Q738): it runs
+    /// [`crate::terrain_formats::decode_from_stream`] on each and posts the channel back
+    /// through [`Self::terrain_decoded`], which the frame thread merges. `None`
+    /// when it was already taken.
+    pub fn terrain_decode_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::TerrainDecodeJob>> {
+        self.terrain_decode_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .take()

@@ -63,6 +63,15 @@
 //! measured total passes the bound is projected as NULL, so an oversized cell
 //! reaches neither the driver nor a Rust `String`, as the inventory and avatar
 //! stores do. C#'s plugins return every row the query finds.
+//!
+//! The row bound reaches the write as well (Q824). A list past [`MAX_ROWS`]
+//! rows reads as a refusal, so the store that would take one agent's list past
+//! the bound is itself refused: nothing is stored, the request answers Failure,
+//! and every later read of that agent's list still returns all of it. Offline IM
+//! guards its per-principal cap the same way, in its service, because that cap
+//! is configured and the encode it bounds is the service's; this bound is a
+//! constant of the store and nothing else can be told about it, so the guard
+//! sits here where every caller of [`MuteListStore::store`] is covered.
 
 use std::collections::BTreeMap;
 
@@ -74,7 +83,8 @@ use uuid::Uuid;
 
 use super::model::{MuteData, MuteRow, TABLE, UuidField};
 
-/// Rows one read may return before Ferroan refuses.
+/// Rows one agent's list may hold before Ferroan refuses: a read past it, and
+/// the write that would take the list past it (Q824).
 pub const MAX_ROWS: usize = 4096;
 
 /// Total column text one read may keep before Ferroan refuses. A row is at
@@ -164,7 +174,7 @@ pub enum StoreError {
     Db(#[from] sqlx::Error),
     #[error("a mute-list column is not text, a number or a uuid")]
     Row(String),
-    #[error("a mute-list read passed its row or byte bound")]
+    #[error("a mute-list row or byte bound was passed, by a read or by a write")]
     Limit,
 }
 
@@ -261,11 +271,21 @@ macro_rules! read_rows {
 
 pub struct MuteListStore {
     pool: Pool,
+    /// Held across a store's count and the write that count guards, so two
+    /// stores for one agent cannot each see a list one row short of [`MAX_ROWS`]
+    /// and both add to it. One lock for every agent, as offline IM's is: a lock
+    /// per principal would grow without bound, and a mute is written rarely
+    /// enough that the serial window costs nothing. What it does not close is
+    /// two processes sharing one database, which no in-process lock can.
+    write: tokio::sync::Mutex<()>,
 }
 
 impl MuteListStore {
     pub fn new(pool: Pool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            write: tokio::sync::Mutex::new(()),
+        }
     }
 
     pub const fn backend(&self) -> Backend {
@@ -324,8 +344,89 @@ impl MuteListStore {
         }
     }
 
+    /// The rows one agent holds beside the [`MuteData`] `data` names, which is
+    /// the size of that agent's list after a store of `data`.
+    ///
+    /// The predicate is `get`'s own with the row `data` names taken out: a store
+    /// of a row already there updates it and leaves the list the size it was, so
+    /// a full list must still answer one. `AgentID` is the column the read
+    /// selects on; `MuteID` and `MuteName` are `NOT NULL` at all three backends'
+    /// schema, so the comparison below has no NULL arm and three-valued logic
+    /// drops no row.
+    async fn rows_beside(&self, data: &MuteData) -> Result<i64, StoreError> {
+        let agent = data.agent_id.to_string();
+        let mute = data.mute_id.to_string();
+        let name = data.mute_name.clone();
+        match self.backend() {
+            Backend::Sqlite => {
+                let Some(pool) = self.pool.sqlite() else {
+                    return Err(StoreError::Db(sqlx::Error::PoolClosed));
+                };
+                let sql = format!(
+                    "select count(*) from {TABLE} where `AgentID` in (?) \
+                     and not (`MuteID` = ? and `MuteName` = ?)"
+                );
+                Ok(sqlx::query_scalar(&sql)
+                    .bind(agent)
+                    .bind(mute)
+                    .bind(name)
+                    .fetch_one(pool)
+                    .await?)
+            }
+            Backend::Mysql => {
+                let Some(pool) = self.pool.mysql() else {
+                    return Err(StoreError::Db(sqlx::Error::PoolClosed));
+                };
+                let sql = format!(
+                    "select count(*) from {TABLE} where `AgentID` = ? \
+                     and not (`MuteID` = ? and `MuteName` = ?)"
+                );
+                Ok(sqlx::query_scalar(&sql)
+                    .bind(agent)
+                    .bind(mute)
+                    .bind(name)
+                    .fetch_one(pool)
+                    .await?)
+            }
+            Backend::Postgres => {
+                let Some(pool) = self.pool.postgres() else {
+                    return Err(StoreError::Db(sqlx::Error::PoolClosed));
+                };
+                let sql = format!(
+                    r#"SELECT count(*) FROM {TABLE} WHERE "AgentID" = $1
+                       AND NOT ("MuteID" = $2 AND "MuteName" = $3)"#
+                );
+                Ok(sqlx::query_scalar(&sql)
+                    .bind(agent)
+                    .bind(mute)
+                    .bind(name)
+                    .fetch_one(pool)
+                    .await?)
+            }
+        }
+    }
+
     /// `Store(MuteData)`.
     pub async fn store(&self, data: &MuteData) -> Result<bool, StoreError> {
+        // The write a later read could not return is refused before it is made
+        // (Q824). A list past `MAX_ROWS` rows reads as a refusal, so the store
+        // that would take one agent's list past the bound would store the row
+        // that turns every later read of that list into a Failure: the agent is
+        // muted nobody, and the row that caused it stays until something deletes
+        // it. `rows_beside` counts the rows the write would leave, so a store of
+        // a row already held updates it however full the list is.
+        let _write = self.write.lock().await;
+        let beside = self.rows_beside(data).await?;
+        if beside >= MAX_ROWS as i64 {
+            ferroan_diag::refuse(
+                ferroan_diag::MUTELIST_ROWS,
+                Kind::Hard,
+                MAX_ROWS as u64,
+                u64::try_from(beside.saturating_add(1)).unwrap_or(u64::MAX),
+                "mutelist",
+            );
+            return Err(StoreError::Limit);
+        }
         match self.backend() {
             Backend::Postgres => {
                 let Some(pool) = self.pool.postgres() else {

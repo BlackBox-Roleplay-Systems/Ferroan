@@ -10,7 +10,7 @@ mod open;
 mod service;
 
 pub use http::AppearanceHttp;
-pub use open::AppearanceRoute;
+pub use open::{AppearanceRoute, CONNECTOR, SECTION};
 
 #[cfg(test)]
 mod tests;

@@ -132,6 +132,8 @@ use crate::payloads::{
     parse_animations, parse_dyn_attrs, parse_inertia, parse_keyframe, parse_linkset,
     parse_materials, parse_media, parse_vehicle,
 };
+use crate::shape_floats::ShapeFloats;
+use crate::xml::decode_shape_floats;
 
 /// Prim count a region load admits. Scene startup has no such cap (D42).
 pub const MAX_REGION_OBJECTS: u64 = 100_000;
@@ -241,7 +243,11 @@ pub struct ObjectPart {
     /// `CollisionSound` setter derives it from the uuid (1693-1712): the
     /// invalid uuid answers -1, the zero uuid 0, any other 1. Runtime-only,
     /// as the pin's is: `[XmlIgnore]` with "runtime thing.. do not persist"
-    /// (1668-1670), no store column, and the field initialiser 0 (424).
+    /// (1668-1670) and no store column, so every reader in this file and
+    /// [`crate::xml_read`] calls
+    /// [`crate::collision_sounds::saved_collision_sound_type`] on the saved
+    /// uuid — the setter's own rule — and 0 is what a part built fresh carries,
+    /// the field initialiser (424).
     pub collision_sound_type: i8,
     pub collision_sound_volume: f32,
     pub volume_detect: bool,
@@ -323,7 +329,13 @@ pub struct ObjectPart {
 }
 
 /// One task-inventory row as the load leaves it. Nothing here is sent.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// The `Clone` is the derived one everywhere but under `cfg(test)`, where a
+/// hand-written impl below counts every copy of a row and copies the fields
+/// through a pattern that names all of them. `item_copies` says what that
+/// holds and why the address could not.
+#[cfg_attr(not(test), derive(Clone))]
+#[derive(Debug, PartialEq)]
 pub struct InventoryItem {
     pub item_id: Uuid,
     pub parent_part_id: Uuid,
@@ -347,11 +359,35 @@ pub struct InventoryItem {
     pub group_permissions: u32,
     pub flags: u32,
     pub experience_id: Uuid,
-    /// `TaskInventoryItem.ScriptRunning`: the Running checkbox and
-    /// `llSetScriptState`. True on every loaded item: it is this bool's
-    /// default, the stores never keep it, and the engine's stop and start
-    /// that write it are a later row. A fresh region start does not start an
-    /// item whose flag is off.
+    /// `TaskInventoryItem.ScriptRunning`, which the pin's own doc calls "used
+    /// ONLY during copy. It can't be relied on at other times!" and defers to
+    /// `IEntityInventory.TryGetScriptInstanceRunning()` for the true status
+    /// (`TaskInventoryItem.cs` 140–146, the constructor defaulting it true at
+    /// 172–176): `gatherScriptsAndQueryStates`
+    /// (`SceneObjectPartInventory.cs` 294–335) refreshes it from each engine's
+    /// `HasScript`, and no store keeps it — the pin's restore pushes it false
+    /// against a stopped row "with its Running flag at the default, true - the
+    /// DB never stores it" (`PhloxExecutionScheduler.cs` 485–489). The
+    /// viewer's checkbox does not write it under Phlox, the engine Ferroan
+    /// ports: `Scene.SetScriptRunning` (`Scene.Inventory.cs` 3561–3574) reaches
+    /// `ChangeEnabledStatus` alone through `PhloxEngine.OnStartScript` and
+    /// `OnStopScript` (1010–1020), and `SetItemRunningFlag` (999–1008) belongs
+    /// to `llSetScriptState` (`LSLSystemAPI.cs` 2959), another engine's same
+    /// call arriving here (`PhloxEngine.cs` 2383–2393), a reset reviving a
+    /// crash (866), `TerminateWithError` (3463) and that restore. YEngine is
+    /// the exception, its two handlers writing `m_Item.ScriptRunning`
+    /// (`XMREngine.cs` 1612–1631). Q846's checkbox therefore writes the
+    /// engine's general enable and leaves this bool alone, and an answer built
+    /// from it would be wrong on the first stopped script; `get_script_running`
+    /// answers from the engine. Here the bool is the copy's to carry —
+    /// `llRemoteLoadScriptPin`'s path is the one writer that lands it off, over
+    /// `remote_load.rs`'s `copy_item` — and Q878 (P4.G12.12a1) adds the three
+    /// acts that write it from the engine, the kill, the crashed reset and the
+    /// stopped restore, over [`crate::StoredScene::set_item_running`], with
+    /// the region start's walk and the save's restore reading it to hold an
+    /// item whose flag is off instead of refusing it, as the pin's
+    /// loaded-and-held branch does (`PhloxExecutionScheduler.cs` 395–405).
+    /// docs/found/Q846.md records the correction.
     pub running: bool,
     /// `TaskInventoryItem.PermsGranter` and `PermsMask` (Q476): the grant the
     /// script's permission-gated calls read — the pin's `GetInventorySelf`
@@ -372,6 +408,116 @@ pub struct InventoryItem {
     /// `ApiCallRig.Grant` writes it (`ApiCallRig.cs` 59-64).
     pub perms_granter: Uuid,
     pub perms_mask: i32,
+}
+
+/// The copy of one task-inventory row, counted under `cfg(test)` and derived
+/// everywhere else (Q856's review of 28 December 2026).
+///
+/// The review's mutation read each of the two field projections in
+/// `Scene::with_target_attachment` off a complete copy of the part it was
+/// handed, and all nineteen Contents replay cases and both gate cases passed
+/// with it in place: the address witness names the allocation each projection
+/// is *handed*, and the copy is made one expression later, on the way to
+/// `TargetPart::from`. The thing that must not be copied is the row. A clone
+/// of a part carries its `items` with it, so counting the copies of a row
+/// counts the part copies an address cannot see.
+///
+/// Three properties, and each is why the impl is written by hand:
+///
+/// * It adds one to a thread-local count. No allocator (`unsafe_code =
+///   "forbid"` refuses a `#[global_allocator]`), no clock (Q867 bars a timing
+///   bound), no `unsafe`, and nothing held past the call.
+/// * It copies the fields through a pattern that names all of them and carries
+///   no `..`, so a field added to [`InventoryItem`] fails to compile here
+///   until it is added to the pattern too. A derived `Clone` would go on
+///   counting a row the pattern no longer knows about.
+/// * It answers the copy the derived one answers, field for field, so no
+///   behaviour moves with it.
+#[cfg(test)]
+impl Clone for InventoryItem {
+    fn clone(&self) -> Self {
+        item_copies::bump();
+        let InventoryItem {
+            item_id,
+            parent_part_id,
+            asset_id,
+            parent_id,
+            inv_type,
+            asset_type,
+            name,
+            description,
+            creation_date,
+            creator_id,
+            xml_creator_data,
+            owner_id,
+            last_owner_id,
+            group_id,
+            next_permissions,
+            current_permissions,
+            base_permissions,
+            everyone_permissions,
+            group_permissions,
+            flags,
+            experience_id,
+            running,
+            perms_granter,
+            perms_mask,
+        } = self;
+        Self {
+            item_id: *item_id,
+            parent_part_id: *parent_part_id,
+            asset_id: *asset_id,
+            parent_id: *parent_id,
+            inv_type: *inv_type,
+            asset_type: *asset_type,
+            name: name.clone(),
+            description: description.clone(),
+            creation_date: *creation_date,
+            creator_id: creator_id.clone(),
+            xml_creator_data: xml_creator_data.clone(),
+            owner_id: *owner_id,
+            last_owner_id: *last_owner_id,
+            group_id: *group_id,
+            next_permissions: *next_permissions,
+            current_permissions: *current_permissions,
+            base_permissions: *base_permissions,
+            everyone_permissions: *everyone_permissions,
+            group_permissions: *group_permissions,
+            flags: *flags,
+            experience_id: *experience_id,
+            running: *running,
+            perms_granter: *perms_granter,
+            perms_mask: *perms_mask,
+        }
+    }
+}
+
+/// The count the hand-written [`Clone`] adds to, for the case that reads it.
+///
+/// Test-only, and a thread-local for the reason libtest reuses its threads:
+/// the request that drives the case runs on the calling thread, so `take`
+/// clears whatever a previous case on the same thread left behind.
+/// `a_refused_contents_request_copies_no_inventory_row` in
+/// `frame/tests/task_inventory_replay.rs` reads it across a Contents request
+/// the permission gate refuses.
+#[cfg(test)]
+pub(crate) mod item_copies {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COPIES: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Adds one. Every hand-written [`Clone`] for [`super::InventoryItem`]
+    /// under `cfg(test)` runs it.
+    pub(super) fn bump() {
+        COPIES.with(|slot| slot.set(slot.get().saturating_add(1)));
+    }
+
+    /// The copies since the last `take`, cleared.
+    pub(crate) fn take() -> u64 {
+        COPIES.with(|slot| slot.replace(0))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -401,6 +547,12 @@ pub struct ObjectShape {
     pub last_attach_point: u8,
     pub texture: Vec<u8>,
     pub extra_params: Vec<u8>,
+    /// The extra-parameter values the blob does not carry exactly, beside it at
+    /// the precision the pin holds them. No column carries them: the pin's own
+    /// fields are `[XmlIgnore]` (`PrimitiveBaseShape.cs` 114-132) and its row
+    /// stores only `ExtraParams`, so every load re-derives them from the blob
+    /// and loses the precision, which is what each reader here does.
+    pub shape_floats: ShapeFloats,
     /// The face list, with the `Option` each entry carries: the object reader
     /// never produces a null (`parse_media`), but a media update or a
     /// `SetMediaEntry` stores one, and the reply and the column writer render
@@ -831,6 +983,29 @@ fn enforce(
     Ok(groups)
 }
 
+/// The item rows a store load read for one part, landed on it the way
+/// `SceneObjectPartInventory.RestoreInventoryItems` (1117-1142) lands them.
+///
+/// The counter steps here and nowhere else on a load, because the pin steps it
+/// there: `SQLiteSimulationData.cs` 869 calls `RestoreInventoryItems` once per
+/// part after reading its rows, and that method returns early on an empty
+/// collection and otherwise increments `m_inventorySerial` once the items are in
+/// the dictionary. The schema holds no column for the counter
+/// (`createItemsTable` 1441-1473), so a loaded part's number is this one and not
+/// anything stored — which is also why the first edit after a load steps to 2 and
+/// not to 1. An empty part keeps the field's unset reading, which every reader
+/// spells 0 ([`crate::object_properties::stored_inventory_serial`]) and which is
+/// not the same fact as an explicit zero.
+///
+/// All three backends land here, one call each, for the reason the pin's own load
+/// runs the same method on all three.
+fn restore_inventory(part: &mut ObjectPart, items: Vec<InventoryItem>) {
+    part.items = items;
+    if !part.items.is_empty() {
+        part.inventory_serial = Some(1);
+    }
+}
+
 fn read_prim(row: &SqliteRow, items: &mut HashMap<Uuid, Vec<InventoryItem>>) -> Option<PrimRow> {
     // Root and link order compare the stored text, the same way the SQLite load does.
     let uuid_text = text_or_empty(row, "UUID");
@@ -879,7 +1054,10 @@ fn read_prim(row: &SqliteRow, items: &mut HashMap<Uuid, Vec<InventoryItem>>) -> 
             });
         }
     };
-    part.items = items.remove(&part.uuid).unwrap_or_default();
+    // The part's own key, read before `part` is borrowed mutably: `restore_inventory`
+    // takes the part and the rows together, and the two borrows cannot overlap.
+    let part_uuid = part.uuid;
+    restore_inventory(&mut part, items.remove(&part_uuid).unwrap_or_default());
     Some(PrimRow {
         uuid_text,
         group_text,
@@ -995,6 +1173,10 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
     if flag_i16(row, "VolumeDetect")? {
         flags |= FLAG_VOLUME_DETECT;
     }
+    // SQLiteSimulationData.cs 1870 assigns the saved uuid through the
+    // `CollisionSound` property, and its setter (SceneObjectPart.cs 1693-1712)
+    // derives the type from it.
+    let collision_sound = required_uuid(row, "CollisionSound")?;
     Ok(ObjectPart {
         uuid,
         link_num: 0,
@@ -1080,10 +1262,8 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         sale_price: required_i32(row, "SalePrice")?,
         sale_type: required_u8(row, "SaleType")?,
         material: required_u8(row, "Material")?,
-        collision_sound: required_uuid(row, "CollisionSound")?,
-        // Runtime-only, `[XmlIgnore]` in the pin: a restored part carries the
-        // field initialiser, 0 (SceneObjectPart.cs 424).
-        collision_sound_type: 0,
+        collision_sound,
+        collision_sound_type: crate::collision_sounds::saved_collision_sound_type(collision_sound),
         collision_sound_volume: required_f32(row, "CollisionSoundVolume")?,
         volume_detect: (flags & FLAG_VOLUME_DETECT) != 0,
         media_url: optional_text(row, "MediaURL").unwrap_or_default(),
@@ -1135,6 +1315,8 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
 }
 
 fn build_shape(row: &SqliteRow) -> Result<ObjectShape, ()> {
+    let extra_params = required_blob(row, "ExtraParams")?;
+    let shape_floats = decode_shape_floats(&extra_params);
     Ok(ObjectShape {
         default_box: false,
         scale: vec3(row, "ScaleX", "ScaleY", "ScaleZ")?,
@@ -1160,13 +1342,14 @@ fn build_shape(row: &SqliteRow) -> Result<ObjectShape, ()> {
         state: required_u8(row, "State")?,
         last_attach_point: required_u8(row, "LastAttachPoint")?,
         texture: required_blob(row, "Texture")?,
-        extra_params: required_blob(row, "ExtraParams")?,
+        extra_params,
+        shape_floats,
         media_entries: None,
         materials: None,
     })
 }
 
-fn default_box() -> ObjectShape {
+pub(crate) fn default_box() -> ObjectShape {
     ObjectShape {
         default_box: true,
         scale: [0.5, 0.5, 0.5],
@@ -1193,6 +1376,9 @@ fn default_box() -> ObjectShape {
         last_attach_point: 0,
         texture: DEFAULT_BOX_TEXTURE.to_vec(),
         extra_params: vec![0],
+        // The literal blob above decodes to exactly this. The test in
+        // `shape_floats` holds the two together.
+        shape_floats: ShapeFloats::default(),
         media_entries: None,
         materials: None,
     }
@@ -1716,7 +1902,7 @@ async fn load_mysql(
             }
         }
         drop(rows);
-        groups[slot].parts[index].items = items;
+        restore_inventory(&mut groups[slot].parts[index], items);
     }
     enforce(groups, max_objects, max_linkset)
 }
@@ -1894,6 +2080,10 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         .filter(|value| *value != 0);
     let flags = mysql_u32(row, "ObjectFlags", 0)? & !(FLAG_TOUCH | FLAG_MONEY | FLAG_ALLOW_DROP);
     let creator = mysql_text(row, "CreatorID").ok_or(())?;
+    // MySQLSimulationData.cs 1198 assigns the saved uuid through the
+    // `CollisionSound` property, and its setter (SceneObjectPart.cs 1693-1712)
+    // derives the type from it.
+    let collision_sound = mysql_uuid(row, "CollisionSound").ok_or(())?;
     let part = ObjectPart {
         uuid,
         link_num: mysql_i32(row, "LinkNumber")?,
@@ -2005,8 +2195,8 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         sale_price: mysql_i32(row, "SalePrice")?,
         sale_type: mysql_i64(row, "SaleType").ok_or(())? as u8,
         material: mysql_i64(row, "Material").ok_or(())? as u8,
-        collision_sound: mysql_uuid(row, "CollisionSound").ok_or(())?,
-        collision_sound_type: 0,
+        collision_sound,
+        collision_sound_type: crate::collision_sounds::saved_collision_sound_type(collision_sound),
         collision_sound_volume: mysql_f32_required(row, "CollisionSoundVolume")?,
         volume_detect: (flags & FLAG_VOLUME_DETECT) != 0,
         media_url: mysql_text(row, "MediaURL").unwrap_or_default(),
@@ -2076,6 +2266,7 @@ fn mysql_shape(row: &MySqlRow) -> Result<ObjectShape, ()> {
         Some(bytes) => bytes,
         None => vec![0],
     };
+    let shape_floats = decode_shape_floats(&extra);
     Ok(ObjectShape {
         default_box: false,
         scale: mysql_vec3_required(row, "ScaleX", "ScaleY", "ScaleZ")?,
@@ -2102,6 +2293,7 @@ fn mysql_shape(row: &MySqlRow) -> Result<ObjectShape, ()> {
         last_attach_point: mysql_i64(row, "LastAttachPoint").ok_or(())? as u8,
         texture,
         extra_params: extra,
+        shape_floats,
         media_entries: None,
         materials: None,
     })
@@ -2522,7 +2714,7 @@ async fn load_postgres(
             }
         }
         drop(rows);
-        groups[slot].parts[index].items = items;
+        restore_inventory(&mut groups[slot].parts[index], items);
     }
     enforce(groups, max_objects, max_linkset)
 }
@@ -2675,6 +2867,10 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
     let pseudo = (pseudo != 0).then_some(pseudo);
     let flags = pg_u32_req(row, "ObjectFlags")? & !(FLAG_TOUCH | FLAG_MONEY | FLAG_ALLOW_DROP);
     let creator = pg_text_req(row, "CreatorID")?;
+    // PGSQLSimulationData.cs 1422 assigns the saved uuid through the
+    // `CollisionSound` property, and its setter (SceneObjectPart.cs 1693-1712)
+    // derives the type from it.
+    let collision_sound = pg_uuid_required(row, "CollisionSound")?;
     let part = ObjectPart {
         uuid,
         link_num: 0,
@@ -2760,8 +2956,8 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         sale_price: pg_i32_req(row, "SalePrice")?,
         sale_type: pg_u8_req(row, "SaleType")?,
         material: pg_u8_req(row, "Material")?,
-        collision_sound: pg_uuid_required(row, "CollisionSound")?,
-        collision_sound_type: 0,
+        collision_sound,
+        collision_sound_type: crate::collision_sounds::saved_collision_sound_type(collision_sound),
         collision_sound_volume: pg_f32_req(row, "CollisionSoundVolume")?,
         volume_detect: (flags & FLAG_VOLUME_DETECT) != 0,
         media_url: pg_text(row, "MediaURL").unwrap_or_default(),
@@ -2821,6 +3017,7 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
 fn pg_shape(row: &PgRow) -> Result<ObjectShape, ()> {
     let texture = pg_blob(row, "Texture")?.ok_or(())?;
     let extra = pg_blob(row, "ExtraParams")?.ok_or(())?;
+    let shape_floats = decode_shape_floats(&extra);
     Ok(ObjectShape {
         default_box: false,
         scale: pg_vec3_req(row, "ScaleX", "ScaleY", "ScaleZ")?,
@@ -2850,6 +3047,7 @@ fn pg_shape(row: &PgRow) -> Result<ObjectShape, ()> {
         last_attach_point: 0,
         texture,
         extra_params: extra,
+        shape_floats,
         media_entries: None,
         materials: None,
     })
@@ -3854,10 +4052,43 @@ mod tests {
             i64::from(part.material),
             json_i64(&take(&mut obj, "material"), "material")
         );
-        expect_uuid(
-            "collision_sound",
-            part.collision_sound,
-            &take(&mut obj, "collision_sound"),
+        let saved_sound = take(&mut obj, "collision_sound");
+        expect_uuid("collision_sound", part.collision_sound, &saved_sound);
+        // No store column carries the type, so no dump can hold it: each reader
+        // derives it from the saved uuid through the `CollisionSound` property's
+        // own rule (`saved_collision_sound_type`, `SceneObjectPart.cs`
+        // 1693-1712). The expectation is the literal the dump's own uuid implies
+        // and not a second call to the function under test — calling that one
+        // would let a derivation that answers wrong pass here, which is what
+        // makes this a witness of the wiring rather than of the rule. A third
+        // uuid means the fixture moved and this comparison owes it a literal
+        // rather than a pass. It witnesses the wiring on every backend whose
+        // load is compared here — SQLite in every run, MySQL and PostgreSQL
+        // under `FERROAN_REGIONSTORE_CROSS=1` with a live server answering,
+        // which is the one condition under which they load at all.
+        let saved_text = match saved_sound.as_str() {
+            Some(text) => text,
+            None => panic!("{label} collision_sound is not a uuid string"),
+        };
+        let saved = match Uuid::parse_str(saved_text) {
+            Ok(uuid) => uuid,
+            Err(error) => panic!("{label} collision_sound: {error}"),
+        };
+        let expected_type = if saved == Uuid::nil() {
+            // The zero uuid answers 0 (SceneObjectPart.cs 1693-1712).
+            0
+        } else if saved == Uuid::from_u128(0xbb) {
+            // The one saved sound the committed store holds, …0000000000bb.
+            1
+        } else {
+            panic!(
+                "{label}: the dump's saved collision sound {saved} is neither the zero \
+                 uuid nor the one this comparison carries a literal for"
+            );
+        };
+        assert_eq!(
+            part.collision_sound_type, expected_type,
+            "{label} collision_sound_type, saved {saved_sound}"
         );
         let volume = take(&mut obj, "collision_sound_volume").as_f64().unwrap() as f32;
         assert_eq!(volume.to_bits(), part.collision_sound_volume.to_bits());
@@ -4156,6 +4387,29 @@ mod tests {
         assert_eq!(groups[3].parts[0].pay_price, [0, 0, 0, 0, 0]);
         assert_eq!(groups[3].parts[0].pseudo_crc, None);
         assert_eq!(groups[3].parts[0].media_url, "");
+        // The inventory counter is not in the schema: `createItemsTable`
+        // (`SQLiteSimulationData.cs` 1441-1473) declares twenty `createCol` calls
+        // and none is a serial, and 58-62 says why — "no need for this to be part of Database
+        // backup". `RestoreInventoryItems` (`SceneObjectPartInventory.cs`
+        // 1117-1142, called at `SQLiteSimulationData.cs` 869) is therefore the only
+        // thing that ever sets it on a loaded part, and it steps the counter to 1
+        // only when the rows it restored are not empty. Both halves are here: the two populated parts
+        // come back `Some(1)` and the five parts with no rows keep the field unset,
+        // which every reader spells 0 and which 1529 refuses. An absent serial read
+        // as a zero would drop the two populated parts' contents on the floor.
+        assert_eq!(groups[0].parts[0].inventory_serial, Some(1));
+        assert_eq!(groups[3].parts[0].inventory_serial, Some(1));
+        for part in groups.iter().flat_map(|group| &group.parts) {
+            assert_eq!(
+                crate::object_properties::stored_inventory_serial(
+                    part.inventory_serial,
+                    &part.items
+                ),
+                if part.items.is_empty() { 0 } else { 1 },
+                "{}: the counter 1529 and 1543-1547 read",
+                part.name
+            );
+        }
         let showcase = &groups[0].parts[0];
         assert!(
             showcase
@@ -4224,6 +4478,45 @@ mod tests {
         assert!(
             !loaded.contains(&Uuid::parse_str("b2222222-2222-2222-2222-222222222222").unwrap())
         );
+    }
+
+    /// No column carries a collision-sound type, so the reader derives it from
+    /// the saved uuid the way `SQLiteSimulationData.cs` 1870 does — that path
+    /// assigns through the `CollisionSound` property and the setter
+    /// (`SceneObjectPart.cs` 1693-1712) writes the type. The committed store
+    /// holds both halves of the rule: `showcase` saved
+    /// `00000000-0000-0000-0000-0000000000bb` at volume 0.25, the six other
+    /// loaded parts saved the zero uuid at 0.0.
+    #[tokio::test]
+    async fn the_sqlite_reader_derives_the_collision_sound_type_from_the_saved_uuid() {
+        let store = CopiedStore::new("regionstore/objects.db");
+        let groups = open_objects(
+            &store.connection(),
+            Uuid::parse_str(REGION).unwrap(),
+            ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        let saved = Uuid::parse_str("00000000-0000-0000-0000-0000000000bb").unwrap();
+        let mut selected = 0;
+        let mut zeroed = 0;
+        for group in &groups {
+            for part in &group.parts {
+                if part.collision_sound == saved {
+                    selected += 1;
+                    assert_eq!(part.name, "showcase");
+                    assert_eq!(part.collision_sound_type, 1, "a selected uuid");
+                    assert_eq!(part.collision_sound_volume, 0.25);
+                } else {
+                    zeroed += 1;
+                    assert_eq!(part.collision_sound, Uuid::nil(), "{}", part.name);
+                    assert_eq!(part.collision_sound_type, 0, "the zero uuid");
+                    assert_eq!(part.collision_sound_volume, 0.0);
+                }
+            }
+        }
+        assert_eq!(selected, 1, "the store's one saved sound");
+        assert_eq!(zeroed, 6, "the parts that saved nothing");
     }
 
     #[tokio::test]

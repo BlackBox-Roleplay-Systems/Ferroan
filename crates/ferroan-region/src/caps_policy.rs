@@ -31,6 +31,12 @@
 //   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCapsModule.cs
 //   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 40432e0f83d3802434f898a4e28687bd977d5cf5
+// The two agent-inventory saver grants Q857 added follow
+//   Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs
+//     (the constructor 131-160, which sets `ItemUpdatedCall` from
+//      `m_Scene.CapsUpdateItemAsset` at 155, and
+//      `RegisterInventoryServiceHandlers` 240-300)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -57,6 +63,30 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // BunchOfCaps registers this on every region whose config exists. The
     // seed omits it unless the client lists the name.
     grants.grant("NewFileAgentInventory", CapTarget::Local);
+    // BunchOfCaps.RegisterInventoryServiceHandlers (240-300) binds one
+    // `SimpleOSDMapHandler` per pair, reusing a single `oreq` for both names,
+    // and registers it under an agent-inventory name with `addToListener: true`
+    // and under a second name with `false`. That flag suppresses the duplicate
+    // listener entry, not access: the names of a pair share one handler and one
+    // path, and the recording's `registration` reads that path in the
+    // listener's simple-stream dictionary for all sixteen `SimpleOSDMapHandler`
+    // names, and not for `NewFileAgentInventory`, which `Caps.RegisterHandler`
+    // (244-246) adds as an ordinary stream handler. The two names a viewer is
+    // given for the types this
+    // part serves are granted here, unconditionally, in the same group as the
+    // inventory upload: the whole block sits behind `ItemUpdatedCall is not
+    // null` (249), and the constructor sets that delegate from
+    // `m_Scene.CapsUpdateItemAsset` (155) with nothing the configuration can
+    // turn off. `NewFileAgentInventory` (244-246) was granted above as the
+    // upload path this row followed; of the other fourteen,
+    // `UpdateNotecardAgentInventory`'s partner (254) is marked "// a object inv"
+    // and `UpdateScriptAgentInventory` (262) "//legacy", and the gesture,
+    // settings, material and anim-set pairs serve types this row does not;
+    // `UpdateScriptTask` and `UpdateScriptTaskInventory` (277-281) are the
+    // compile-and-start saver. All belong to the row's second part.
+    // `docs/found/Q857.md` records the split.
+    grants.grant("UpdateNotecardAgentInventory", CapTarget::Local);
+    grants.grant("UpdateScriptAgent", CapTarget::Local);
     // LandManagementModule.EventManagerOnRegisterCaps registers
     // RemoteParcelRequest and ParcelPropertiesUpdate on every agent's cap
     // set, independent of the client-stack section below, so both are
@@ -87,6 +117,17 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // string compare, which throws nothing, so the grant returns no error the
     // way the media grant's Nini `GetBoolean` throw does.
     crate::experience_caps::grant(&mut grants, config);
+    // EnvironmentModule registers EnvironmentSettings and ExtEnvironment from
+    // RegionLoaded's OnRegisterCaps (352-369), on the region's own event and
+    // not through the `[ClientStack.LindenCaps]` seed, so both names belong in
+    // the unconditional group above the section check. The module's own gate is
+    // `Initialise`'s 83: `Cap_EnvironmentSettings` exactly `localhost`, which
+    // `AddRegion` (110-111) and `RegionLoaded` both return on when it is not,
+    // so a region without that word subscribes to nothing and grants nothing.
+    // The same key carries `ExtEnvironment` — `RegionServerDefaults.ini` 926's
+    // own comment says so beside the key — and the pin registers the two names
+    // together or not at all.
+    crate::environment_caps::grant(&mut grants, config);
     if !config.section_names().any(|name| name == SECTION) {
         return Ok(grants);
     }
@@ -207,6 +248,30 @@ mod tests {
         assert!(grants.contains("DispatchRegionInfo"));
         assert!(!grants.contains("FetchInventoryDescendents2"));
         assert!(!grants.contains("GetTexture"));
+    }
+
+    /// `BunchOfCaps.RegisterInventoryServiceHandlers` 250-275 registers six
+    /// agent-inventory savers, one per asset type, each under a name a viewer
+    /// is given and a second name of the same handler. This row serves the
+    /// notecard and the script, so those two agent names are granted and the
+    /// rest of the block is not: the anim-set, settings, material and gesture
+    /// savers belong to later parts of the row, and `UpdateScriptTask` /
+    /// `UpdateScriptTaskInventory` (277-281) are the compile-and-start saver
+    /// behind `TaskScriptUpdatedCall`, which is the second part.
+    /// `docs/found/Q857.md` records the split.
+    #[test]
+    fn the_two_agent_inventory_savers_this_row_serves_are_granted() {
+        let grants = grants("[Startup]\n");
+        assert!(grants.contains("UpdateNotecardAgentInventory"));
+        assert!(grants.contains("UpdateScriptAgent"));
+        assert!(!grants.contains("UpdateNotecardTaskInventory"));
+        assert!(!grants.contains("UpdateAnimSetAgentInventory"));
+        assert!(!grants.contains("UpdateScriptAgentInventory"));
+        assert!(!grants.contains("UpdateSettingsAgentInventory"));
+        assert!(!grants.contains("UpdateMaterialAgentInventory"));
+        assert!(!grants.contains("UpdateGestureAgentInventory"));
+        assert!(!grants.contains("UpdateScriptTask"));
+        assert!(!grants.contains("UpdateScriptTaskInventory"));
     }
 
     /// `ExperienceModule.RegisterCaps` fires on the region's own
@@ -537,6 +602,55 @@ Cap_GetAsset = localhost
             };
             assert_eq!(baked_target(&text), expected, "{setting:?}");
         }
+    }
+
+    /// The seventeen names `BunchOfCaps.RegisterInventoryServiceHandlers`
+    /// registers at the pin (`fixtures/viewer-bakes/cases.json`,
+    /// `saved_item_asset.registration`), and of those the three the shipped
+    /// configuration grants: the upload path this row followed, and the two
+    /// savers this row adds.
+    #[test]
+    fn the_saved_item_registration_seventeen_names_and_three_granted() {
+        let document: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../fixtures/viewer-bakes/cases.json"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        let rows = document["saved_item_asset"]["registration"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rows.len(), 17, "every name the pin registers");
+        let saved = grants("[Startup]\n");
+        let mut granted = Vec::new();
+        for row in rows {
+            let name = row["name"].as_str().unwrap();
+            // The sixteen `SimpleOSDMapHandler` names all have their path in the
+            // listener's simple-stream dictionary, `addToListener: false`
+            // suppressing only the duplicate entry; `NewFileAgentInventory` goes
+            // through `Caps.RegisterHandler` (244-246), whose indexer adds an
+            // ordinary stream handler, and so is not in that dictionary.
+            assert_eq!(
+                row["listener_has_path"].as_bool().unwrap(),
+                name != "NewFileAgentInventory",
+                "{name}"
+            );
+            if saved.contains(name) {
+                granted.push(name.to_owned());
+            }
+        }
+        assert_eq!(
+            granted,
+            vec![
+                "NewFileAgentInventory",
+                "UpdateNotecardAgentInventory",
+                "UpdateScriptAgent"
+            ],
+            "in the pin's own order: the upload path granted before this row, \
+             then the two savers it adds, and none of the other fourteen"
+        );
     }
 
     #[test]

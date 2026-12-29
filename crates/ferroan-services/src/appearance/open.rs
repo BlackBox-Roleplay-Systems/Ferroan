@@ -65,11 +65,12 @@ use ferroan_config::Config;
 
 use crate::asset::AssetHttp;
 use crate::avatar::AvatarHttp;
+use crate::connector::{self, Selection};
 
 use super::http::AppearanceHttp;
 
-const SECTION: &str = "AppearanceService";
-const CONNECTOR: &str = "OpenSim.Server.Handlers.dll:AppearanceServerConnector";
+pub const SECTION: &str = "AppearanceService";
+pub const CONNECTOR: &str = "OpenSim.Server.Handlers.dll:AppearanceServerConnector";
 const STOCK_AVATAR: &str = "OpenSim.Services.AvatarService.dll:AvatarService";
 const STOCK_ASSET: &str = "OpenSim.Services.AssetService.dll:AssetService";
 
@@ -89,50 +90,27 @@ pub enum AppearanceError {
 }
 
 impl AppearanceHttp {
-    /// The config section and public port, when this process should serve the route.
+    /// The config section and the listener the route is served on, when this
+    /// process should serve the route.
+    ///
+    /// `public_port` is set only for a port other than `[Network] port`, which
+    /// is the listener the viewer fetches the bake from and the one the pin's
+    /// shipped list puts this connector on (139). The parse itself is the
+    /// shared [`crate::connector::selected`], so an entry's `Section@` prefix
+    /// names the section this reads as it does for every other connector.
     pub fn selected(
         config: &Config,
         listen_port: u16,
     ) -> Result<Option<AppearanceRoute>, AppearanceError> {
-        let startup = config.get("Startup", "ServiceConnectors");
-        let has_list = config.section_names().any(|name| name == "ServiceList");
-        if startup.is_none() && !has_list {
-            return Ok(config.section_names().any(|name| name == SECTION).then(|| {
-                AppearanceRoute {
-                    section: SECTION.to_string(),
-                    public_port: None,
-                }
-            }));
-        }
-        let entries = startup
-            .into_iter()
-            .chain(config.keys("ServiceList").map(|(_, value)| value));
-        let mut selected = None;
-        for entry in entries.flat_map(|list| list.split([',', ' ', '\n', '\r', '\t'])) {
-            if entry.is_empty() {
-                continue;
-            }
-            let (prefix, module) = entry.split_once('/').unwrap_or(("", entry));
-            if module != CONNECTOR {
-                continue;
-            }
-            let (section, port) = prefix.split_once('@').unwrap_or((SECTION, prefix));
-            let section = if section.is_empty() { SECTION } else { section };
-            if selected.is_none() {
-                selected = Some(AppearanceRoute {
-                    section: section.to_string(),
-                    public_port: dedicated_port(port, listen_port)?,
-                });
-            }
-        }
-        if let Some(route) = &selected
-            && !config.section_names().any(|name| name == route.section)
-        {
-            return Err(AppearanceError::Config(
-                "No section for AppearanceServerConnector in config file",
-            ));
-        }
-        Ok(selected)
+        let selection = connector::selected(config, SECTION, CONNECTOR, listen_port)
+            .map_err(AppearanceError::Message)?;
+        let Selection::Serve { port, section } = selection else {
+            return Ok(None);
+        };
+        Ok(Some(AppearanceRoute {
+            section,
+            public_port: (port != listen_port).then_some(port),
+        }))
     }
 
     /// Open the bake read on the modules named by the appearance section.
@@ -189,20 +167,6 @@ impl AppearanceHttp {
             !crate::auth::config_bool_either(config, section, "AllowllHTTPRequestIn", false)
                 .map_err(|error| AppearanceError::Message(error.to_string()))?;
         Ok(Self::from_services(avatars, assets, reject_shard))
-    }
-}
-
-fn dedicated_port(port: &str, listen_port: u16) -> Result<Option<u16>, AppearanceError> {
-    if port.is_empty() {
-        return Ok(None);
-    }
-    let parsed = port.parse::<u16>().map_err(|_| {
-        AppearanceError::Config("AppearanceServerConnector port is not a port number")
-    })?;
-    if parsed == 0 || parsed == listen_port {
-        Ok(None)
-    } else {
-        Ok(Some(parsed))
     }
 }
 

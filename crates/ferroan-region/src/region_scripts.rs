@@ -141,10 +141,10 @@
 //! `CapChatBytes` cut — and the sink only queues the computed
 //! [`ScriptChat`] and returns, so the frame thread never waits on the
 //! delivery either. The delivery carries the viewer packet on channel 0 and
-//! `DEBUG_CHANNEL` and the line to the region's listen router on every
-//! channel, as the say notes' delivery does; the router holds no
-//! registrations until `llListen` (Q366) lands, so the listen side is
-//! structural today.
+//! `DEBUG_CHANNEL`. The listen half of every line is not this thread's (Q836):
+//! the frame owns the region's one store of registrations and runs the match on
+//! the frame thread where each line is computed, so this thread holds no
+//! registrations and posts none.
 //!
 //! Until Phase 5 supplies parcel script rules, the parcel answer is that
 //! the parcel allows the script. The frame's own `parcel_allows` argument
@@ -155,7 +155,7 @@
 //! [`AssetClient`], and the frame refuses an oversize source before it is
 //! copied. No thread is spawned per item.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, Weak};
@@ -168,7 +168,6 @@ use ferroan_scene::{
     RegionSink, TerrainError, TerrainFrame,
     chat::{ScriptChat, ScriptChatSink},
 };
-use ferroan_scripting::{ListenLimits, ListenRouter};
 use uuid::Uuid;
 
 use crate::remote_asset::AssetClient;
@@ -284,7 +283,8 @@ impl StartChat {
     /// sink, and the sink only queues it on the route's bounded queue and
     /// returns — it runs on the frame thread inside the scene call, which
     /// the frame must never be made to wait on. The delivery thread delivers
-    /// the line to the viewers and the listen router like any start note.
+    /// the line to the viewers like any start note. The listen half ran on the
+    /// frame thread inside the scene call (Q836).
     ///
     /// Install this before the walk starts the items: the first started
     /// item's first drive can already whisper. The sink reads the sending
@@ -459,11 +459,9 @@ impl ScriptChatSink for FrameChatSink {
 /// each say and whisper and shout once, until the route closes. A fault a
 /// later drive met is logged; the session closed with it.
 ///
-/// The thread owns the region's [`ListenRouter`] for its life (Q364): the
-/// say notes and the scene-chat lines both deliver through it, so the
-/// registrations `llListen` (Q366) adds reach every channel's chat alike.
-/// The router holds no registrations until that row lands, so today it
-/// delivers to nobody and the viewers' delivery is unaffected.
+/// The thread holds no listen registrations (Q836). The frame owns the
+/// region's one store and runs the match on the frame thread where each line
+/// is computed, so what reaches this thread is the viewer half alone.
 fn deliver_notes(
     rx: &Receiver<ChatMsg>,
     frame: &Weak<TerrainFrame>,
@@ -471,7 +469,6 @@ fn deliver_notes(
     built: &AtomicUsize,
     stop: &AtomicBool,
 ) {
-    let mut router = ListenRouter::new(ListenLimits::default());
     while let Ok(msg) = rx.recv() {
         if stop.load(Ordering::Acquire) {
             return;
@@ -491,8 +488,7 @@ fn deliver_notes(
                         .lock()
                         .unwrap_or_else(|poison| poison.into_inner())
                         .clone();
-                    let count =
-                        deliver_start_says(&frame, source.as_ref(), part_id, &mut router, &says);
+                    let count = deliver_start_says(&frame, source.as_ref(), part_id, &says);
                     built.fetch_add(count, Ordering::AcqRel);
                 }
                 RegionNote::Fault(reason) => {
@@ -516,8 +512,9 @@ fn deliver_notes(
                 }
             },
             // The frame computed this line for an `llWhisper` or `llShout`
-            // scene call (Q364): the viewers' packet and the listen delivery
-            // run exactly as a start say's do, on the same router.
+            // scene call (Q364): the viewers' packet runs here, and the listen
+            // half already ran on the frame thread inside that scene call
+            // (Q836), so this arm delivers it once and not twice.
             ChatMsg::Chat(chat) => {
                 let Some(frame) = frame.upgrade() else {
                     continue;
@@ -526,7 +523,7 @@ fn deliver_notes(
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .clone();
-                let count = deliver_scene_chat(&frame, source.as_ref(), &mut router, &chat);
+                let count = deliver_scene_chat(&frame, source.as_ref(), &chat);
                 built.fetch_add(count, Ordering::AcqRel);
             }
         }
@@ -542,11 +539,18 @@ fn deliver_notes(
 /// it passed over. The setting is region-wide and constant across the
 /// walk, so the gate is applied once.
 ///
-/// An item whose `ScriptRunning` flag is off is recorded
-/// [`RegionScriptOutcome::Stopped`] without a fetch: the flag gates the
-/// fetch as well as the start, a recorded deviation from the pin, where
-/// the engine fetches and compiles before the flag check. The flag is
-/// never stored, so a loaded item is always running.
+/// An item whose `ScriptRunning` flag is off is fetched and started like any
+/// other, and the frame's re-read holds it: the pin's engine fetches and
+/// compiles before it reads the flag (`PhloxExecutionScheduler.cs` 397 at
+/// Pin10, inside the load's fresh-start branch), and the loaded-and-held
+/// script is a session with its owner's flag off rather than an item passed
+/// over (Q878, P4.G12.12a1). The record then answers
+/// [`RegionScriptOutcome::Stopped`], as nothing ran and nothing was posted.
+/// The skip this replaced was a recorded deviation from the pin, and the
+/// flag it read is the runtime item's: the region database never stores it,
+/// as the pin's own comment at 485-488 records, so the rows carrying one off
+/// are the ones this process wrote — `llRemoteLoadScriptPin`'s copy at pin
+/// zero, and the engine's three acts through the running-flag door.
 ///
 /// A fetch failure is recorded [`RegionScriptOutcome::FetchFailed`], and
 /// an empty asset, an absent asset or no asset service at all is recorded
@@ -574,19 +578,30 @@ pub async fn start_loaded_scripts(
     chat: &mut StartChat,
 ) -> Vec<RegionStartRecord> {
     let mut records = Vec::new();
+    // Q802: every LSL item id the stored groups hold, collected as the walk
+    // passes over them and handed to the store's prune after it (or, on the
+    // disabled path, in place of it): an entry for an item the region no
+    // longer holds does not outlive the restart that passed over it.
+    // Stopped, fetch-failed and missing-asset items stay in the set —
+    // their entries wait for the restart that can read them.
+    let mut keep: HashSet<Uuid> = HashSet::new();
     if scripts_disabled {
-        let count = frame
-            .stored_groups()
-            .iter()
-            .flat_map(|group| group.parts.iter())
-            .flat_map(|part| part.items.iter())
-            .filter(|item| item.inv_type == INV_TYPE_LSL)
-            .count();
+        for group in frame.stored_groups().iter() {
+            for part in &group.parts {
+                for item in &part.items {
+                    if item.inv_type == INV_TYPE_LSL {
+                        keep.insert(item.item_id);
+                    }
+                }
+            }
+        }
+        let count = keep.len();
         if count > 0 {
             tracing::info!(
                 "ferroan-region: region start: scripts disabled by region settings; {count} LSL items not started"
             );
         }
+        prune_saved_scripts(frame, &keep).await;
         return records;
     }
     for group in frame.stored_groups().iter() {
@@ -595,20 +610,12 @@ pub async fn start_loaded_scripts(
                 if item.inv_type != INV_TYPE_LSL {
                     continue;
                 }
+                keep.insert(item.item_id);
                 let offer = RegionScriptItem {
                     item_id: item.item_id,
                     part_id: part.uuid,
                     asset_id: item.asset_id,
                 };
-                if !item.running {
-                    records.push(RegionStartRecord {
-                        part_id: part.uuid,
-                        item_id: item.item_id,
-                        asset_id: item.asset_id,
-                        outcome: RegionScriptOutcome::Stopped,
-                    });
-                    continue;
-                }
                 let fetched = match assets {
                     Some(client) => client.get(item.asset_id).await,
                     None => Ok(None),
@@ -623,18 +630,68 @@ pub async fn start_loaded_scripts(
                     // The service answered that the asset is absent,
                     // empty or nil: the pin's `StoreScriptError` skip.
                     Ok(None) => RegionScriptOutcome::MissingAsset,
-                    Ok(Some(asset)) => match frame.start_region_script(
-                        offer,
-                        &asset.data,
-                        true,
-                        chat.sink(part.uuid, item.item_id),
-                        engines.clone(),
-                    ) {
-                        Ok(pending) => pending.wait().await.unwrap_or_else(|error| {
-                            RegionScriptOutcome::Refused(error.to_string())
-                        }),
-                        Err(error) => RegionScriptOutcome::Refused(error.to_string()),
-                    },
+                    Ok(Some(asset)) => {
+                        // Q802: the entry the stop's save left for this
+                        // item, if any. Taking removes it, so an item
+                        // never restores twice; an entry the store holds
+                        // none of — no save ran, the save crossed its
+                        // bound, or an earlier walk consumed it — begins
+                        // the item fresh. The pin's `LoadState` discards a
+                        // row saved under another asset
+                        // (`StateManager.cs` 518-530): the item changed
+                        // while the region was down, and the script starts
+                        // fresh with one line about it.
+                        let saved = match frame.take_saved_script(item.item_id) {
+                            Ok(pending) => pending.wait().await.ok().flatten(),
+                            Err(error) => {
+                                tracing::warn!(
+                                    "ferroan-region: region start: the saved-script read failed for item {}: {error}; the script starts fresh",
+                                    item.item_id
+                                );
+                                None
+                            }
+                        };
+                        let state = match saved {
+                            Some(entry) if entry.asset == item.asset_id => {
+                                Some((entry.state, entry.lifecycle, entry.sleep_rest_ms))
+                            }
+                            Some(entry) => {
+                                tracing::warn!(
+                                    "ferroan-region: region start: item {}'s saved state was written under asset {}, which the stored item no longer carries; the script starts fresh",
+                                    item.item_id,
+                                    entry.asset
+                                );
+                                None
+                            }
+                            None => None,
+                        };
+                        let sink = chat.sink(part.uuid, item.item_id);
+                        let started = match state {
+                            Some((state, lifecycle, sleep_rest_ms)) => frame.restore_region_script(
+                                offer,
+                                &asset.data,
+                                &state,
+                                lifecycle,
+                                sleep_rest_ms,
+                                true,
+                                sink,
+                                engines.clone(),
+                            ),
+                            None => frame.start_region_script(
+                                offer,
+                                &asset.data,
+                                true,
+                                sink,
+                                engines.clone(),
+                            ),
+                        };
+                        match started {
+                            Ok(pending) => pending.wait().await.unwrap_or_else(|error| {
+                                RegionScriptOutcome::Refused(error.to_string())
+                            }),
+                            Err(error) => RegionScriptOutcome::Refused(error.to_string()),
+                        }
+                    }
                 };
                 records.push(RegionStartRecord {
                     part_id: part.uuid,
@@ -645,38 +702,64 @@ pub async fn start_loaded_scripts(
             }
         }
     }
+    prune_saved_scripts(frame, &keep).await;
     records
+}
+
+/// Q802: hand the walk's keep set to the frame's saved-script store and log
+/// what went. A frame that installed no store answers 0 for every item, and
+/// a request the frame refuses leaves the entries standing for the next
+/// restart — the walk's records are already answered by then, so the prune
+/// is the walk's last word and its failure is one line, not a refusal.
+async fn prune_saved_scripts(frame: &TerrainFrame, keep: &HashSet<Uuid>) {
+    let dropped = match frame.prune_saved_scripts(keep.clone()) {
+        Ok(pending) => match pending.wait().await {
+            Ok(dropped) => dropped,
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: region start: the saved-script prune failed: {error}; the entries stand for the next restart"
+                );
+                return;
+            }
+        },
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: region start: the saved-script prune failed: {error}; the entries stand for the next restart"
+            );
+            return;
+        }
+    };
+    if dropped > 0 {
+        tracing::info!(
+            "ferroan-region: region start: dropped {dropped} saved script state(s) for items the region no longer holds"
+        );
+    }
 }
 
 /// Route one drive's says through the object-say path, carrying the source
 /// prim. The audience is read now: the seats `source` reports at this moment
 /// and their poses from the frame, so the say-range check uses where each
 /// viewer is when the say is delivered (`ChatModule.cs` 451-456). No source,
-/// or no seat, is nobody. The object-say path carries every channel to the
-/// region's listens through `router` and the viewer packet on channel 0 and
-/// `DEBUG_CHANNEL` alone (Q364). The router the delivery thread owns holds
-/// no registrations — `llListen` is Q366, a later row — and delivers to
-/// nobody; the viewers' delivery is unaffected. This runs on the delivery
-/// thread, a plain thread, so it may block on the frame; the script thread
-/// never waits on it. Returns the number of says that built a viewer packet.
+/// or no seat, is nobody. The object-say path carries the viewer packet on
+/// channel 0 and `DEBUG_CHANNEL` alone (Q364), and runs the region's listens
+/// for every channel inside `frame.object_chat`, on the frame thread (Q836).
+/// This runs on the delivery thread, a plain thread, so it may block on the
+/// frame; the script thread never waits on it. Returns the number of says that
+/// built a viewer packet.
 fn deliver_start_says(
     frame: &TerrainFrame,
     source: Option<&AudienceSource>,
     part_id: Uuid,
-    router: &mut ListenRouter,
     says: &[HostSay],
 ) -> usize {
     let audience = source.map_or_else(ChatAudience::empty, |source| source());
     let places = chat_places(frame, &audience, &format!("part {part_id}"));
-    // A fresh region start registers no listen in this router, so it delivers
-    // to nobody and the viewers' delivery is unaffected. The four listen calls
-    // (P4.F3.3, Q366) register in the region frame's own `ListenManager` and
-    // not in this one: they are scene calls (D39), answered on the frame's
-    // thread, which owns the scene state, while Q364 gave this router to the
-    // delivery thread, which owns it for its life — `deliver_notes` builds it
-    // once, above the note loop, and delivers every channel's chat through it.
-    // Handing the registrations across is a cross-thread move and not a line,
-    // and it is recorded in `docs/found/Q366.md` rather than closed here.
+    // The registrations are not here (Q836). The four listen calls register in
+    // the region frame's own `ListenManager` — they are scene calls (D39),
+    // answered on the frame's thread, which owns the scene state — and
+    // `deliver_script_say` runs the match inside `frame.object_chat`, so a say
+    // reaches every channel's listens exactly once and this loop builds only
+    // the viewer packets.
     let mut built = 0;
     for say in says {
         // The outbox carries strict UTF-8: the shim's start say record runs
@@ -686,15 +769,7 @@ fn deliver_start_says(
         // into three. The lossy read only bounds a say the engine never
         // produced.
         let message = String::from_utf8_lossy(&say.message);
-        match deliver_script_say(
-            frame,
-            &audience,
-            &places,
-            &mut *router,
-            part_id,
-            say.channel,
-            &message,
-        ) {
+        match deliver_script_say(frame, &audience, &places, part_id, say.channel, &message) {
             Ok(Some(_)) => built += 1,
             Ok(None) => {}
             Err(error) => {
@@ -708,22 +783,22 @@ fn deliver_start_says(
 }
 
 /// Deliver one chat line the frame computed for an `llWhisper` or `llShout`
-/// scene call (Q364): the viewer packet on channel 0 and `DEBUG_CHANNEL` and
-/// the line to the region's listens on every channel, through the same
-/// [`deliver_object_chat`] a start say's delivery converges on. The audience
-/// and the seats' poses are read now, as the says' are. Returns the number
-/// of viewer packets built (zero or one). This runs on the delivery thread,
-/// a plain thread, so it may block on the frame; the script thread never
-/// waits on it.
+/// scene call (Q364): the viewer packet on channel 0 and `DEBUG_CHANNEL`,
+/// through the same [`deliver_object_chat`] a start say's delivery converges
+/// on. The listens are not this function's (Q836) — the frame ran the match
+/// inside the scene call that computed the line, and running it again here
+/// would post the event twice. The audience and the seats' poses are read
+/// now, as the says' are. Returns the number of viewer packets built (zero or
+/// one). This runs on the delivery thread, a plain thread, so it may block on
+/// the frame; the script thread never waits on it.
 fn deliver_scene_chat(
     frame: &TerrainFrame,
     source: Option<&AudienceSource>,
-    router: &mut ListenRouter,
     chat: &ScriptChat,
 ) -> usize {
     let audience = source.map_or_else(ChatAudience::empty, |source| source());
     let places = chat_places(frame, &audience, "scene chat");
-    usize::from(deliver_object_chat(&audience, &places, router, chat).is_some())
+    usize::from(deliver_object_chat(&audience, &places, chat).is_some())
 }
 
 /// The scene poses of the audience's seated agents, for a chat delivery's
@@ -732,9 +807,9 @@ fn deliver_scene_chat(
 /// it wakes (`ChatModule.cs` 451-456). No seat is nobody and no pose; a
 /// frame that refuses the lookup logs and answers no poses, the say still
 /// building its packet and reaching no viewer by distance. The map answers
-/// the seated agents only; the router's prim-keyed lookups — the listening
-/// and the speaking prims — miss on it until Q366 gives the resolver scene
-/// poses (D-Q364-chat-resolver-poses).
+/// the seated agents only. The listening and the speaking prims are not in
+/// it: the frame's own resolvers answer them from the scene (Q836), which is
+/// what closed D-Q364-chat-resolver-poses.
 fn chat_places(
     frame: &TerrainFrame,
     audience: &ChatAudience,
@@ -763,6 +838,7 @@ fn chat_places(
 /// the service failed instead, so the two never read alike.
 pub fn log_summary(records: &[RegionStartRecord]) {
     let mut started = 0usize;
+    let mut restored = 0usize;
     let mut paused = 0usize;
     let mut stopped = 0usize;
     let mut missing = 0usize;
@@ -791,6 +867,24 @@ pub fn log_summary(records: &[RegionStartRecord]) {
                     record.item_id,
                     says.len(),
                     if *says_truncated { " (truncated)" } else { "" },
+                    if *finished {
+                        String::new()
+                    } else {
+                        format!(" (parked; engine holds {sleep}s)")
+                    },
+                );
+            }
+            // Q802: the item came back from the stop's save instead of a
+            // fresh start. Nothing ran at the restore — the payload carries
+            // the engine's state, not the run's readouts — so the line
+            // carries no `state_entry`/`changed`/says fields the fresh
+            // start's does; the parked detail is the same read as the
+            // Started arm's.
+            RegionScriptOutcome::Restored { sleep, finished } => {
+                restored += 1;
+                tracing::debug!(
+                    "ferroan-region: region start: item {} restored from the stop's save{}",
+                    record.item_id,
                     if *finished {
                         String::new()
                     } else {
@@ -846,8 +940,9 @@ pub fn log_summary(records: &[RegionStartRecord]) {
     }
     if !records.is_empty() {
         tracing::info!(
-            "ferroan-region: region start: {} started, {} paused, {} stopped, {} missing assets, {} fetch failures, {} refused, {} only YEngine can compile",
+            "ferroan-region: region start: {} started, {} restored, {} paused, {} stopped, {} missing assets, {} fetch failures, {} refused, {} only YEngine can compile",
             started,
+            restored,
             paused,
             stopped,
             missing,
@@ -1121,17 +1216,25 @@ mod tests {
         log_summary(&records);
     }
 
-    /// A fresh region start fetches each running item's asset and starts
-    /// it, skips a stopped item without fetching it, and records a missing
-    /// asset as the pin's `StoreScriptError` skips it.
+    /// A fresh region start fetches each item's asset and starts it, holds an
+    /// item whose stored Running flag is off instead of skipping it, and
+    /// records a missing asset as the pin's `StoreScriptError` skips it.
+    ///
+    /// Q878 (P4.G12.12a1) removed the walk's skip: the pin's engine fetches
+    /// and compiles before it reads the flag
+    /// (`PhloxExecutionScheduler.cs` 397 at Pin10), so the stopped item is
+    /// fetched like the others and the frame's re-read holds it. Its record is
+    /// still `Stopped` — nothing ran and nothing was posted — and the fetch
+    /// order is the walk's, all three items in it.
     #[tokio::test]
-    async fn a_fresh_region_start_fetches_and_starts_each_running_item() {
+    async fn a_fresh_region_start_fetches_each_item_and_holds_the_stopped_one() {
         let source = b"default { state_entry() { llSay(0, \"entered\"); } changed(integer change) { llSay(1, (string)change); } }";
         let running_asset = Uuid::from_u128(51);
         let missing_asset = Uuid::from_u128(52);
         let stopped_asset = Uuid::from_u128(53);
         let mut bodies = HashMap::new();
         bodies.insert(running_asset, asset_body(running_asset, source));
+        bodies.insert(stopped_asset, asset_body(stopped_asset, source));
         let (base, fetched, server) = mock_assets(bodies).await;
 
         let part_id = Uuid::from_u128(61);
@@ -1194,11 +1297,16 @@ mod tests {
             }
             other => panic!("the running item did not start: {other:?}"),
         }
+        // The stopped item's own record: held, not started, and not skipped
+        // on the way past (Q878). Its asset is fetched like the others'.
         assert_eq!(records[1].outcome, RegionScriptOutcome::Stopped);
         assert_eq!(records[2].outcome, RegionScriptOutcome::MissingAsset);
-        // The stopped item was never fetched; the running and missing items
-        // were, in walk order.
-        assert_eq!(*fetched.lock().unwrap(), vec![running_asset, missing_asset]);
+        // All three fetched, in walk order: the flag no longer gates the
+        // fetch, which is the deviation Q878 removed.
+        assert_eq!(
+            *fetched.lock().unwrap(),
+            vec![running_asset, stopped_asset, missing_asset]
+        );
     }
 
     /// Wait until the delivery thread has built `count` packets, then a
@@ -1262,6 +1370,541 @@ mod tests {
             }
         ));
         wait_built(&chat, 2).await;
+    }
+
+    /// Q802: the walk's asset rule. The store holds the stop's entry for a
+    /// running item, but written under another asset — the item changed while
+    /// the region was down. The walk takes the entry (taking removes it, so an
+    /// item never restores twice), finds the asset does not match the stored
+    /// item, drops it and starts the script fresh, as the pin's `LoadState`
+    /// discards a row saved under another asset (`StateManager.cs` 518-530).
+    #[tokio::test]
+    async fn a_saved_entry_written_under_another_asset_starts_the_item_fresh() {
+        let source = b"default { state_entry() { llSay(0, \"entered\"); } }";
+        let asset = Uuid::from_u128(201);
+        let old_asset = Uuid::from_u128(202);
+        let mut bodies = HashMap::new();
+        bodies.insert(asset, asset_body(asset, source));
+        let (base, _fetched, server) = mock_assets(bodies).await;
+
+        let item_id = Uuid::from_u128(205);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(203);
+        part.owner_id = Uuid::from_u128(204);
+        part.items.push(lsl_item(item_id, asset, true));
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let store = Arc::new(ferroan_scene::script_store::ScriptStore::new());
+        store.save(vec![ferroan_scripting::SavedScript {
+            item: item_id,
+            asset: old_asset,
+            state: b"the payload the stop wrote under the old asset".to_vec(),
+            lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
+            sleep_rest_ms: None,
+        }]);
+        frame
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let http = reqwest::Client::new();
+        let assets = AssetClient::new(&base, http).unwrap();
+        let mut chat = StartChat::new(&frame);
+        let records =
+            start_loaded_scripts(&frame, Some(&assets), false, &shipped_engines(), &mut chat).await;
+        server.abort();
+
+        // The item starts fresh, and the entry left the store with the walk.
+        assert!(
+            matches!(records[0].outcome, RegionScriptOutcome::Started { .. }),
+            "the item did not start fresh: {:?}",
+            records[0].outcome
+        );
+        assert_eq!(store.len(), 0, "the mismatched entry was not taken");
+        wait_built(&chat, 1).await;
+    }
+
+    /// Q802: the walk's prune. The store holds entries for two items the
+    /// region no longer starts — one gone from the stored groups, one never
+    /// held — beside the one running item the walk starts fresh. The walk's
+    /// keep set is the running item's id, so the prune drops both foreign
+    /// entries and the store ends empty.
+    #[tokio::test]
+    async fn a_saved_entry_for_an_item_the_region_no_longer_holds_is_pruned() {
+        let source = b"default { state_entry() { llSay(0, \"entered\"); } }";
+        let asset = Uuid::from_u128(211);
+        let mut bodies = HashMap::new();
+        bodies.insert(asset, asset_body(asset, source));
+        let (base, _fetched, server) = mock_assets(bodies).await;
+
+        let live_item = Uuid::from_u128(215);
+        let gone_item = Uuid::from_u128(216);
+        let foreign_item = Uuid::from_u128(217);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(213);
+        part.owner_id = Uuid::from_u128(214);
+        part.items.push(lsl_item(live_item, asset, true));
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let store = Arc::new(ferroan_scene::script_store::ScriptStore::new());
+        store.save(vec![
+            ferroan_scripting::SavedScript {
+                item: gone_item,
+                asset,
+                state: b"gone".to_vec(),
+                lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
+                sleep_rest_ms: None,
+            },
+            ferroan_scripting::SavedScript {
+                item: foreign_item,
+                asset,
+                state: b"foreign".to_vec(),
+                lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
+                sleep_rest_ms: None,
+            },
+        ]);
+        frame
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let http = reqwest::Client::new();
+        let assets = AssetClient::new(&base, http).unwrap();
+        let mut chat = StartChat::new(&frame);
+        let records =
+            start_loaded_scripts(&frame, Some(&assets), false, &shipped_engines(), &mut chat).await;
+        server.abort();
+
+        // The live item starts fresh (the store held no entry for it), and
+        // the prune dropped both foreign entries.
+        assert!(
+            matches!(records[0].outcome, RegionScriptOutcome::Started { .. }),
+            "the live item did not start: {:?}",
+            records[0].outcome
+        );
+        assert_eq!(store.len(), 0, "the foreign entries were not pruned");
+        wait_built(&chat, 1).await;
+    }
+
+    /// Q802: a stopped item's entry stands. The item is in the walk's keep set
+    /// either way, so the prune keeps its entry and the payload waits for the
+    /// restart that can read it.
+    ///
+    /// What keeps it standing here is the fetch, and not the flag. Q802 wrote
+    /// this over a walk that skipped a stopped item before it fetched, so the
+    /// entry was never taken and the outcome was `Stopped`; Q878 removed that
+    /// skip (`PhloxExecutionScheduler.cs` 397 at Pin10 reads the flag inside
+    /// the load, after the item's script instance exists), so the walk fetches
+    /// every LSL item whatever its flag says and this one answers
+    /// [`RegionScriptOutcome::MissingAsset`] for want of an asset service. The
+    /// entry still stands, because the walk takes an entry only on a fetched
+    /// asset. The flag's own effect is witnessed on the script thread, where a
+    /// held start runs nothing and the owner's first enable spends the load's
+    /// owed `state_entry`; a restart over a saved row restores whatever that
+    /// row's lifecycle says, frozen or not, and the two figures disagreeing is
+    /// the end-to-end witness below.
+    #[tokio::test]
+    async fn a_stopped_items_saved_entry_stands_for_the_restart_that_can_read_it() {
+        let stopped_item = Uuid::from_u128(301);
+        let asset = Uuid::from_u128(304);
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(302);
+        part.owner_id = Uuid::from_u128(303);
+        part.items.push(lsl_item(stopped_item, asset, false));
+        let frame = Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        );
+
+        let store = Arc::new(ferroan_scene::script_store::ScriptStore::new());
+        store.save(vec![ferroan_scripting::SavedScript {
+            item: stopped_item,
+            asset,
+            state: b"the payload the stop left for the stopped item".to_vec(),
+            lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
+            sleep_rest_ms: None,
+        }]);
+        frame
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        // No asset service, so the walk answers the absent asset and takes no
+        // entry. The item's flag is off and the walk never reads it: Q878
+        // removed the skip that did.
+        let mut chat = StartChat::new(&frame);
+        let records =
+            start_loaded_scripts(&frame, None, false, &shipped_engines(), &mut chat).await;
+
+        assert_eq!(records[0].outcome, RegionScriptOutcome::MissingAsset);
+        // The entry was neither taken nor pruned: it stands for the next
+        // restart.
+        assert_eq!(store.len(), 1, "the stopped item's entry did not stand");
+    }
+
+    /// Q802's end-to-end witness, the row's own evidence shape: a region runs
+    /// a script that sleeps, the frame drops — its `Drop` sends `Request::Stop`,
+    /// the run loop breaks and the exit hook writes the held session's payload
+    /// into the store — and a second region over the same groups and the same
+    /// store restores the session. The record says `Restored` with the sleep
+    /// kept, the entry left the store (the item never restores twice), and the
+    /// say the sleeping script makes after it wakes arrives in the second
+    /// region's chat: the count goes on across the restart. The save hook runs
+    /// on the dropped frame's worker thread, so the test waits for the store's
+    /// entry rather than for a call.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_region_restart_restores_a_sleeping_scripts_state_and_its_later_say() {
+        let source =
+            b"default { state_entry() { llSay(0, \"first\"); llSleep(3.0); llSay(0, \"second\"); } }";
+        let asset = Uuid::from_u128(401);
+        let mut bodies = HashMap::new();
+        bodies.insert(asset, asset_body(asset, source));
+        let (base, _fetched, server) = mock_assets(bodies).await;
+
+        let item_id = Uuid::from_u128(404);
+        let part_id = Uuid::from_u128(402);
+        let owner_id = Uuid::from_u128(403);
+        // The same groups twice: the second region sees the same part, item
+        // and asset, so the store's entry — keyed by the item id — answers it.
+        let groups = || {
+            let mut part = ferroan_scene::blank_part();
+            part.uuid = part_id;
+            part.owner_id = owner_id;
+            // The same pose in both regions, and the seated viewer five metres
+            // from it: the say's range cap is exclusive at the boundary, so the
+            // geometry the viewer test proves is the geometry this test seats.
+            part.group_position = [128.0, 128.0, 25.0];
+            part.items.push(lsl_item(item_id, asset, true));
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }])
+        };
+        let store = Arc::new(ferroan_scene::script_store::ScriptStore::new());
+        let http = reqwest::Client::new();
+        let assets = AssetClient::new(&base, http).unwrap();
+        let engines = shipped_engines();
+
+        // The first region: the walk starts the item, which parks in its
+        // sleep, and the frame's store is installed.
+        let frame1 = Arc::new(TerrainFrame::with_objects(None, groups(), None).unwrap());
+        frame1
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mut chat1 = StartChat::new(&frame1);
+        let records =
+            start_loaded_scripts(&frame1, Some(&assets), false, &engines, &mut chat1).await;
+        assert!(
+            matches!(
+                records[0].outcome,
+                RegionScriptOutcome::Started {
+                    finished: false,
+                    ..
+                }
+            ),
+            "the script must still be asleep when the region stops: {:?}",
+            records[0].outcome
+        );
+
+        // The stop: dropping the frame ends its run loop, whose exit hook
+        // writes the held session's payload into the store. StartChat holds
+        // the frame weakly, so neither the chat nor its delivery thread keeps
+        // the frame alive.
+        drop(frame1);
+        drop(chat1);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while store.is_empty() {
+            assert!(
+                std::time::Instant::now() < until,
+                "the stop's save wrote no entry into the store"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // The restart: a second region over the same groups and the same
+        // store. The walk takes the entry, the asset matches, and the session
+        // is restored.
+        let frame2 = Arc::new(TerrainFrame::with_objects(None, groups(), None).unwrap());
+        frame2
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mut chat2 = StartChat::new(&frame2);
+        // A viewer seated before the walk, so the restarted region's say is
+        // read with its body and not only counted: the restore resumes the
+        // session inside its sleep, and a restore that re-ran `state_entry`
+        // instead would say "first" and reach a count of one long before this
+        // say lands, so the count alone passes on the wrong implementation.
+        let seats: Arc<Mutex<Option<ChatListener>>> = Arc::new(Mutex::new(None));
+        {
+            let seats = Arc::clone(&seats);
+            chat2.set_audience(Arc::new(move || {
+                seats
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map_or_else(ChatAudience::empty, ChatListener::audience)
+            }));
+        }
+        let viewer = Uuid::from_u128(405);
+        *seats.lock().unwrap() = Some(ChatListener::seat(viewer, "Viewer"));
+        frame2
+            .post_login(
+                viewer,
+                ferroan_scene::Presence {
+                    position: [133.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let records =
+            start_loaded_scripts(&frame2, Some(&assets), false, &engines, &mut chat2).await;
+        server.abort();
+
+        match &records[0].outcome {
+            RegionScriptOutcome::Restored { sleep, finished } => {
+                assert!(*sleep > 0.0, "the restored script keeps the sleep: {sleep}");
+                assert!(!finished, "the restored session resumes mid-handler");
+            }
+            other => panic!("the restarted item did not restore: {other:?}"),
+        }
+        // The entry was taken: the item never restores twice.
+        assert_eq!(store.len(), 0, "the restored entry did not leave the store");
+        // The count goes on: the restored session wakes inside its sleep and
+        // says "second" into the second region's chat — and only that say, the
+        // restore resuming the session where the payload left it rather than
+        // re-running state_entry. The body is what carries the "and only that
+        // say" half. The count is reached by the first line either
+        // implementation speaks, so a restore that re-ran `state_entry` hands
+        // this test "first" and still answers one packet, and the say the
+        // payload left behind would arrive seconds later behind it.
+        wait_built(&chat2, 1).await;
+        let heard = seats.lock().unwrap().as_mut().unwrap().take();
+        assert_eq!(heard.len(), 1, "the viewer heard {heard:?}");
+        assert_eq!(
+            ferroan_protocol::field_str(&heard[0].chat_data.message),
+            "second",
+            "the restarted region's one say is not the one after the wake"
+        );
+    }
+
+    /// The review's follow-up to the restart witness above: the same restart
+    /// over a saved row whose session is **stopped**, and over an inventory
+    /// item whose Running flag is the stores' own default of true. The witness
+    /// above restores a row that was running, and there the saved lifecycle and
+    /// [`SavedLifecycle::fresh`] agree, so substituting the fresh figure for the
+    /// saved one at the forward would leave it green. Here the two disagree, and
+    /// the disagreement is the test: the saved flag is off, so the restored
+    /// session is born frozen and the say the payload's sleep owes is never
+    /// made, while a fresh figure would schedule that sleep, let it run out
+    /// inside the wait below and deliver the say to the seated viewer.
+    ///
+    /// The stopped figure is written into the store by the test rather than by a
+    /// stop, because the frame exposes no door that stops a held script — the
+    /// pin's own stop is what writes the flag off
+    /// (`PhloxExecutionScheduler.cs` 2064) and the item's database column does
+    /// not carry it (485-488), so the saved row is the only place the figure
+    /// lives. The payload beside it is the engine's own, written by the first
+    /// region's exit hook exactly as the witness above gets its.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_region_restart_of_a_stopped_session_speaks_nothing_and_keeps_its_rest() {
+        let source =
+            b"default { state_entry() { llSay(0, \"first\"); llSleep(3.0); llSay(0, \"second\"); } }";
+        let asset = Uuid::from_u128(421);
+        let mut bodies = HashMap::new();
+        bodies.insert(asset, asset_body(asset, source));
+        let (base, _fetched, server) = mock_assets(bodies).await;
+
+        let item_id = Uuid::from_u128(424);
+        let part_id = Uuid::from_u128(422);
+        let owner_id = Uuid::from_u128(423);
+        let groups = || {
+            let mut part = ferroan_scene::blank_part();
+            part.uuid = part_id;
+            part.owner_id = owner_id;
+            part.group_position = [128.0, 128.0, 25.0];
+            // The stores' own default, and the flag the walk no longer reads:
+            // Q878 removed its skip, so an item is fetched whatever this says.
+            // It stays true here because the witness needs the script to have
+            // run and parked in its sleep in the first region, and the sleep
+            // the payload carries is what the second region must not spend.
+            part.items.push(lsl_item(item_id, asset, true));
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }])
+        };
+        let store = Arc::new(ferroan_scene::script_store::ScriptStore::new());
+        let http = reqwest::Client::new();
+        let assets = AssetClient::new(&base, http).unwrap();
+        let engines = shipped_engines();
+
+        // The first region: the walk starts the item, which parks in its sleep,
+        // and the frame's store is installed.
+        let frame1 = Arc::new(TerrainFrame::with_objects(None, groups(), None).unwrap());
+        frame1
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mut chat1 = StartChat::new(&frame1);
+        let records =
+            start_loaded_scripts(&frame1, Some(&assets), false, &engines, &mut chat1).await;
+        assert!(
+            matches!(
+                records[0].outcome,
+                RegionScriptOutcome::Started {
+                    finished: false,
+                    ..
+                }
+            ),
+            "the script must still be asleep when the region stops: {:?}",
+            records[0].outcome
+        );
+
+        // The stop: dropping the frame ends its run loop, whose exit hook writes
+        // the held session's payload into the store. The save hook runs on the
+        // dropped frame's worker thread, so the test waits for the store's entry.
+        drop(frame1);
+        drop(chat1);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while store.is_empty() {
+            assert!(
+                std::time::Instant::now() < until,
+                "the stop's save wrote no entry into the store"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // The row a stop leaves: the engine's payload unchanged, the owner's
+        // flag off and no engine reason beside it.
+        let entry = store.take(item_id).expect("the save wrote this item's row");
+        store.save(vec![ferroan_scripting::SavedScript {
+            lifecycle: ferroan_scripting::SavedLifecycle {
+                general_enable: false,
+                terminated: None,
+            },
+            ..entry
+        }]);
+
+        // The restart over the same groups and the same store.
+        let frame2 = Arc::new(TerrainFrame::with_objects(None, groups(), None).unwrap());
+        frame2
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mut chat2 = StartChat::new(&frame2);
+        // A viewer seated before the walk, so the silence below is a say that
+        // reached nobody and not a say the harness could not have delivered:
+        // the witness above seats the same viewer on the same geometry and
+        // hears the one say a running restore makes.
+        let seats: Arc<Mutex<Option<ChatListener>>> = Arc::new(Mutex::new(None));
+        {
+            let seats = Arc::clone(&seats);
+            chat2.set_audience(Arc::new(move || {
+                seats
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map_or_else(ChatAudience::empty, ChatListener::audience)
+            }));
+        }
+        let viewer = Uuid::from_u128(425);
+        *seats.lock().unwrap() = Some(ChatListener::seat(viewer, "Viewer"));
+        frame2
+            .post_login(
+                viewer,
+                ferroan_scene::Presence {
+                    position: [133.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let records =
+            start_loaded_scripts(&frame2, Some(&assets), false, &engines, &mut chat2).await;
+        server.abort();
+
+        match &records[0].outcome {
+            RegionScriptOutcome::Restored { sleep, finished } => {
+                assert!(*sleep > 0.0, "the restored script keeps the sleep: {sleep}");
+                assert!(!finished, "the restored session resumes mid-handler");
+            }
+            other => panic!("the restarted item did not restore: {other:?}"),
+        }
+        assert_eq!(store.len(), 0, "the restored entry did not leave the store");
+
+        // The witness. The wait outlives every sleep the row can carry: the
+        // first region's drop lands inside the three seconds the script owes, so
+        // a restore that took the fresh figure would schedule that sleep and
+        // deliver its say well inside this window, and the seated viewer would
+        // hear it. A frozen session makes no say at all, and the rest it keeps
+        // is the record's `sleep` above rather than a wake the start drops.
+        tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
+        let heard = seats.lock().unwrap().as_mut().unwrap().take();
+        assert!(
+            heard.is_empty(),
+            "a stopped session spoke in the restarted region: {heard:?}"
+        );
     }
 
     /// A viewer seated while a started item sleeps hears what the item says
@@ -1606,25 +2249,33 @@ mod tests {
             .unwrap_or(0)
     }
 
-    /// Q364 round nine: the listen half driven through the resolver the
-    /// region actually supplies, not a hand-built map. The whisper travels
-    /// the production chain — the rez drive runs `llWhisper`'s scene call,
-    /// the frame computes the line, the production `FrameChatSink` queues it
-    /// into the test slot — and the delivery below is what the region's
-    /// delivery thread runs (`deliver_scene_chat`: `chat_places` +
-    /// `deliver_object_chat`). The map `chat_places` builds answers the
-    /// seated agents only, while the router asks it for the listening prim's
-    /// UUID, so the miss fails the ranged check open to not-heard: the
-    /// whisper two metres from a registered listener reaches it nowhere, and
-    /// the pin's listeners hear it — `PhloxListenManager.cs` 543-557 resolves
-    /// the listening prim's `ChatPosition` per delivery (599-608, the
-    /// attachment case included). D-Q364-chat-resolver-poses records the gap and Q366's obligation;
-    /// this test exercises it so the gap cannot hide behind the client tests'
-    /// hand-built maps. When Q366 gives the resolver scene object poses this
-    /// test reddens — that is the signal to update it to the pin's heard
-    /// behavior, not a regression to revert.
+    /// The drain's three bounds, in the shape `listens_notes` gives in
+    /// `crates/ferroan-scene/src/frame/tests/listen_delivery_replay.rs`: how
+    /// long to wait for the first note, the quiet window after each note, and
+    /// the whole drain's bound so a run that posts nothing fails with what it
+    /// did get instead of hanging. The window is the bound and not a count,
+    /// because one delivery can make more than one note. That file's two outer
+    /// bounds are longer because its drain serves a whole recording's worth of
+    /// lines and this one expects a single note; the quiet window is the same
+    /// in both, because the gap after a note does not depend on how many notes
+    /// a run expects.
+    const NOTE_FIRST_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+    const NOTE_QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+    const NOTE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Q836: the whisper inside a listener's range reaches it, through the
+    /// region's own chain and not a hand-built map. The listener is a real
+    /// script on the frame's region start, so its `llListen` registers in the
+    /// one store the frame owns; the speaker's `llWhisper` scene call runs the
+    /// match on the frame thread where the line is computed, the event is
+    /// posted to the listener's session, and the listener says what it heard
+    /// back. The frame's own resolver answers the listening prim's position
+    /// (`PhloxListenManager.cs` 599-608 at Pin10), so the two metres between
+    /// them are inside the ten-metre whisper range and the gap
+    /// D-Q364-chat-resolver-poses recorded is closed. The viewer half is
+    /// asserted beside it: channel 5 builds no packet.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_whisper_inside_a_listeners_range_misses_it_through_the_regions_resolver() {
+    async fn a_whisper_inside_a_listeners_range_reaches_it_through_the_regions_chain() {
         let speaker_id = Uuid::from_u128(0x5A01);
         let listener_prim = Uuid::from_u128(0x5A02);
         let owner = Uuid::from_u128(0x5A03);
@@ -1640,6 +2291,13 @@ mod tests {
         listening.name = "Listener".to_owned();
         // Two metres from the speaker: inside the ten-metre whisper range.
         listening.group_position = [2.0, 0.0, 0.0];
+        // The region start opens the item by its stored slot, so the listener
+        // needs one of its own.
+        let mut stored_listen = ferroan_scene::blank_item(1);
+        stored_listen.item_id = Uuid::from_u128(0x9A01);
+        stored_listen.inv_type = INV_TYPE_LSL;
+        stored_listen.running = true;
+        listening.items.push(stored_listen);
         let frame = Arc::new(
             TerrainFrame::with_objects(
                 None,
@@ -1663,6 +2321,31 @@ mod tests {
                     draw_distance: 255.0,
                 },
                 Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        // The listener's own script, started first so its registration is in
+        // the frame's store before any whisper can ask for it. The sink carries
+        // what the listener says back.
+        let (ntx, nrx) = sync_channel::<RegionNote>(64);
+        let listen_sink: RegionSink = Box::new(move |note| {
+            let _ = ntx.send(note);
+        });
+        frame
+            .start_region_script(
+                RegionScriptItem {
+                    item_id: Uuid::from_u128(0x9A01),
+                    part_id: listener_prim,
+                    asset_id: Uuid::from_u128(0x9A02),
+                },
+                b"default {\n    state_entry() { llListen(5, \"\", NULL_KEY, \"\"); }\n    \
+                   listen(integer channel, string name, key id, string message) {\n        llSay(0, \"heard \" + message);\n    }\n}",
+                true,
+                listen_sink,
+                shipped_engines(),
             )
             .unwrap()
             .wait()
@@ -1720,8 +2403,8 @@ mod tests {
         assert_eq!(chat.channel, 5);
         assert_eq!(chat.speaker, speaker_id);
 
-        // The region's own delivery half: the map `chat_places` builds for a
-        // delivery, and a router with one listen registered on the channel.
+        // The region's own viewer half: the map `chat_places` builds for a
+        // delivery.
         let listener_seat = ChatListener::seat(viewer, "Viewer");
         let audience = listener_seat.audience();
         // `chat_places` blocks on the frame's reply; inside the runtime that
@@ -1734,22 +2417,46 @@ mod tests {
         );
         assert!(
             !places.contains_key(&listener_prim),
-            "the listening prim is not — the gap D-Q364-chat-resolver-poses records"
+            "the listening prim is not in the viewer map — the frame's own \
+             resolver answers it, not this one"
         );
         assert!(!places.contains_key(&speaker_id), "nor the speaking prim");
-        let mut router = ListenRouter::new(ListenLimits::default());
-        let listen_item = Uuid::from_u128(0x9A01);
-        assert!(router.add(listen_item, listener_prim, 5, "", Uuid::nil(), "") > 0);
-        let packet = deliver_object_chat(&audience, &places, &mut router, chat);
+        let packet = deliver_object_chat(&audience, &places, chat);
         assert!(packet.is_none(), "channel 5 builds no viewer packet");
+
+        // The listen half, which Q836 moved onto the frame thread: the whisper
+        // inside the range reaches the registration and the posted event says
+        // back. The frame answered `Stopped` or `MissingAsset` above would have
+        // panicked, so a silence here is a delivery that never happened.
+        //
+        // The drain ends on the quiet window and not on a timeout that has to
+        // expire: a bare `recv_timeout` loop cannot leave before a full timeout
+        // of silence, so every run would cost the whole wait and read its pass
+        // off the clock rather than off the settle window that follows the note.
+        let mut heard = Vec::new();
+        let until = std::time::Instant::now() + NOTE_DEADLINE;
+        let mut wait = NOTE_FIRST_WAIT;
+        while std::time::Instant::now() < until {
+            let note = match nrx.recv_timeout(wait) {
+                Ok(note) => note,
+                Err(_) => break,
+            };
+            if let RegionNote::Says(says) = note {
+                heard.extend(says);
+            }
+            wait = NOTE_QUIET;
+        }
         assert_eq!(
-            router.queue_len(listen_item),
-            0,
-            "the whisper inside the range misses the listener: the resolver \
-             answers seated agents only and the miss fails the ranged check \
-             open to not-heard (D-Q364-chat-resolver-poses)"
+            heard.len(),
+            1,
+            "the whisper inside the listener's range reached it {} times",
+            heard.len()
         );
-        assert!(router.take(listen_item).is_none());
+        assert_eq!(
+            String::from_utf8_lossy(&heard[0].message),
+            "heard missed",
+            "the listener's own say"
+        );
     }
 
     /// Q364 round nine: the scene-chat sink is the queue's second producer and

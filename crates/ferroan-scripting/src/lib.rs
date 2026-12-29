@@ -102,9 +102,10 @@
 //! check` compiles it.
 //! [`ListenManager`] holds the region's listens and delivers
 //! chat to them under the shipped caps (P4.7), and the P4.19c recording is
-//! its pass; [`ListenRouter`] is the region-owned unit the channel-0 object
-//! say path delivers through: the manager and the per-script event queues a
-//! delivered listen posts to, one owner on the script thread.
+//! its pass. Q836 (P4.F3.3a) gave it one owner and one route: the region
+//! frame runs the match on the frame thread, and a matched event leaves
+//! through [`ListenSink`] to [`ScriptThread::post_listen`], which never
+//! waits, so the frame never waits for the script thread.
 //! The memory account runs on that thread. Ordinary evaluation installs the
 //! memory functions, and the mailbox copies a source only after its one slot
 //! is free. The script stats account runs there too:
@@ -152,6 +153,7 @@ mod slots;
 mod snapshot;
 mod state_doc;
 mod stats;
+mod teleport_throttle;
 mod thread;
 mod throttles;
 mod timers;
@@ -211,23 +213,25 @@ pub use halcyon::{CodecError, CodecHost, CodecParam, iw_string_codec};
 pub use error::Failure;
 pub use events::{
     ControlPost, DamageAdjust, DamageEventKind, DamagePost, DataserverPost, EVENT_QUEUE_DEPTH,
-    EVENT_RETAIN, EventQueue, HttpResponsePost, LinkMessagePost, LinksetDataPost, ListenPost,
-    OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, POST_DATA_BYTES, POST_DATASERVER_BYTES,
-    POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES,
-    POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES,
-    PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, RestoredEvent, RestoredParam,
-    SessionPost, TargetEvent, TargetPost,
+    EVENT_RETAIN, EventQueue, HttpRequestPost, HttpResponsePost, LinkMessagePost, LinksetDataPost,
+    ListenPost, OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, ObjectTouchPart, ObjectTouchRoute,
+    POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
+    POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_HTTP_REQUEST_BODY_BYTES, POST_KEY_BYTES,
+    POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES, POST_LISTEN_NAME_BYTES, POST_MESSAGE_BYTES,
+    POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, RestoredEvent,
+    RestoredParam, SensorEvent, SensorPost, SessionPost, TargetEvent, TargetPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
-    ListSortError, LslValue, RegexCall, RegexListEntry, RegexOutcome, Shout, camera_aspect,
-    camera_fov, cast_to_int, dotnet_long_date, dotnet_long_time, escape_url, float_text,
-    float_to_integer, iw_format_string_with, iw_list_includes_elements, iw_list_remove_duplicates,
-    iw_list_remove_elements, iw_match_list, iw_match_string, iw_parse_string2_list,
-    iw_reverse_list, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, ordinal_index_of,
-    os_format_string, pst_wallclock_at, pst_wallclock_now, single_text, strict_utf8_text,
-    string_to_bytes_no_term, try_parse_double, try_parse_float_component, try_parse_integer,
-    uuid_try_parse,
+    ListSortError, LslValue, NO_ENVIRONMENT_DAY_FRACTION, RegexCall, RegexListEntry, RegexOutcome,
+    Shout, apparent_time_seconds, apparent_time_string, camera_aspect, camera_fov, cast_to_int,
+    convert_to_double, convert_to_number_body, convert_to_single, dotnet_long_date,
+    dotnet_long_time, escape_url, float_text, float_to_integer, iw_format_string_with,
+    iw_list_includes_elements, iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list,
+    iw_match_string, iw_parse_string2_list, iw_reverse_list, ll_list_sort, ll_list_sort_strided,
+    ll_sort_list_strided, ordinal_index_of, os_format_string, pst_wallclock_at, pst_wallclock_now,
+    single_text, strict_utf8_text, string_to_bytes_no_term, try_parse_double,
+    try_parse_float_component, try_parse_integer, uuid_try_parse,
 };
 pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
@@ -242,12 +246,12 @@ pub use lane::{
     SERVICE_THREAD_IDLE_MS,
 };
 pub use listens::{
-    CHAT_DIRECT, CHAT_OWNER, CHAT_REGION, CHAT_SAY, CHAT_SHOUT, CHAT_WHISPER, Chat,
-    DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND, DEFAULT_MAX_LISTENS_PER_REGION,
+    CHAT_DEBUG_CHANNEL, CHAT_DIRECT, CHAT_OWNER, CHAT_REGION, CHAT_SAY, CHAT_SHOUT, CHAT_WHISPER,
+    Chat, DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND, DEFAULT_MAX_LISTENS_PER_REGION,
     DEFAULT_MAX_LISTENS_PER_SCRIPT, DEFAULT_SAY_DISTANCE, DEFAULT_SHOUT_DISTANCE,
     DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_REGEX_TIMED_OUT_NOTICE,
-    LISTEN_TEXT_BYTES, ListenEvent, ListenHost, ListenLimits, ListenManager, ListenRouter,
-    ListenSink, OS_LISTEN_REGEX_MESSAGE, OS_LISTEN_REGEX_NAME,
+    LISTEN_TEXT_BYTES, ListenEvent, ListenHost, ListenLimits, ListenManager, ListenSink,
+    OS_LISTEN_REGEX_MESSAGE, OS_LISTEN_REGEX_NAME,
 };
 pub use number::format_f32;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
@@ -257,9 +261,10 @@ pub use ossl_gate::{
     parse_openmetaverse_uuid,
 };
 pub use routing::{
-    Engine, EngineLayout, REFUSAL_REASON_BYTES, Refusal, RezRouting, StartRouting,
-    YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
-    refuse_yengine_only_if, resolve_engine, yengine_only,
+    Engine, EngineLayout, REFUSAL_REASON_BYTES, Refusal, RezRouting, SaveTarget, StartRouting,
+    YENGINE_ONLY_ROUTE, apply_save_target, choice_from_flags, header_engine, parse_save_target,
+    refuse_yengine_only, refuse_yengine_only_if, resolve_engine, save_target_here,
+    with_save_target, yengine_only,
 };
 pub use runtime::{DamageHandoff, HttpReleaseHook, ScriptTotals, SharedRuntime};
 pub use scene::{
@@ -283,10 +288,11 @@ pub use part_facts::{LOCAL_PRIM_CAP, PartFacts, PartFactsAsk};
 /// The service door (Q273a): the region's services a lane body reaches, and the
 /// per-session box the thread makes one of at a region start. The key-value
 /// reaches Q445's bodies read through ride the same trait, with their
-/// [`KvDoorError`].
+/// [`KvDoorError`]. The URL bridge's seat and source (Q844a) carry the same
+/// shape: region state, one box per session.
 pub use service::{
     EMAIL_POST_BYTES, EmailSend, KvDoorError, ServiceDoor, ServiceDoorSource, ServiceHost,
-    ServiceMail,
+    ServiceMail, UrlHostSource, UrlSeat,
 };
 pub use slots::{GlobalArray, assign_global_slots, state_names};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
@@ -313,12 +319,22 @@ pub use stats::{
     VIEWER_SLOT_TOTAL_PRIM, VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS, reported_viewer_stats,
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
+/// The `ll` teleport throttle (Q482d, P4.G9.8d): the pin's per-script token
+/// bucket over its three `ll` teleport functions, with its burst, its refill
+/// and its lockout, on a clock the caller supplies so a test can freeze it and
+/// a replay can inject it. The three functions themselves are not bound on
+/// this branch; Q482b owns them.
+pub use teleport_throttle::{
+    SL_TELEPORT_BURST, SL_TELEPORT_LOCKOUT_MS, SL_TELEPORT_REFILL_MS, TeleportCall,
+    TeleportThrottle,
+};
 pub use thread::{
-    DEBUG_CHANNEL, DamageLaneFactory, DocumentStart, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS,
-    PERMS_SESSIONS, POSTED_EVENTS, PostedEvents, PostedObjectEvent, PostedOutcome, REGION_HELD,
-    REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent,
-    RegionNote, RegionPump, RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule,
-    ScheduleError, ScriptThread, SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
+    BoundedSave, DEBUG_CHANNEL, DamageLaneFactory, DocumentStart, MIN_DELAY_EVENTS,
+    MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, POSTED_EVENTS, PostedEvents, PostedObjectEvent,
+    PostedOutcome, REGION_HELD, REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE,
+    RegionDelay, RegionEvent, RegionNote, RegionPump, RegionSink, RestoreRouting, RezError,
+    RunState, SAVE_BOUND, SLEEP_HEAP, SavedLifecycle, SavedScript, Schedule, ScheduleError,
+    ScriptLifecycle, ScriptThread, SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
     TOUCH_INTERVAL_MS, ThreadError, Wake,
 };
 pub use throttles::{EngineThrottleError, EngineThrottles};

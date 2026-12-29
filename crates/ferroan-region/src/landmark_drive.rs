@@ -144,7 +144,10 @@ async fn run(frame: Arc<TerrainFrame>, mut inbox: Receiver<LandmarkJob>, assets:
 /// match and warns in the `Err` arm while the answer stays the pin's null.
 async fn fetch_landmark(assets: &AssetClient, asset: Uuid) -> LandmarkFetch {
     match assets.get(asset).await {
-        Ok(Some(fetched)) => LandmarkFetch::Data(fetched.data),
+        Ok(Some(fetched)) => LandmarkFetch::Data {
+            type_code: fetched.type_code,
+            data: fetched.data,
+        },
         // The service holds no asset for the id. The pin's 404 branch is
         // silent, so this is the null with no line: the empty text, which the
         // frame posts.
@@ -277,10 +280,16 @@ mod tests {
     async fn the_fetch_hands_back_the_landmarks_own_bytes() {
         let base = mock_asset_server(Serve::Landmark).await;
         let assets = asset_client(&base);
-        let LandmarkFetch::Data(bytes) = fetch_landmark(&assets, landmark_asset()).await else {
+        let LandmarkFetch::Data { type_code, data } =
+            fetch_landmark(&assets, landmark_asset()).await
+        else {
             panic!("the landmark asset read as the null answer");
         };
-        assert_eq!(bytes, landmark_text());
+        assert_eq!(data, landmark_text());
+        // The asset's own type code rides with the bytes, because the teleport
+        // leg (Q482e) type-checks the asset as well as the inventory item it
+        // found; the dataserver leg never looks at it.
+        assert_eq!(type_code, ASSET_TYPE_LANDMARK as i8);
     }
 
     /// The service does not hold the id: the null answer, which the frame posts

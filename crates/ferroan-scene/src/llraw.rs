@@ -85,14 +85,20 @@
 //! too.
 //!
 //! The loader table itself, `LoadFromStream`'s `Merge` and `SaveToStream`'s
-//! `SupportedHeight > MaxHeight()` gate are P5.18i (Q733), and the download and
-//! upload that feed these bytes are P5.18e (Q737) and P5.18j (Q735). Nothing
-//! here calls them and nothing here is called by production yet, as
-//! [`crate::raw32::load_raw32_section`] is not. The offset `LoadFile` (88-150)
-//! and the tile-save `SaveFile` overloads (262-268, 288-291) belong to those
-//! rows and are not ported. [`is_llraw_name`] is the predicate the table's
-//! `.raw` row answers, with the same ordinal decision
-//! [`crate::raw32::is_raw32_name`] records (TB214, D153).
+//! `SupportedHeight > MaxHeight()` gate are P5.18i (Q733), and the three rows
+//! that feed these bytes are the terrain download P5.18e (Q737), the Xfer
+//! engine it rides P5.18j (Q735) and the terrain upload P5.18g (Q738).
+//! `save_llraw` has its first production caller in the download:
+//! `Scene::apply_request_terrain` saves `terrain.raw` through it. `load_llraw`
+//! has its first in the upload: the table's `.raw` row answers it,
+//! [`crate::terrain_formats::decode_from_stream`] walks that row, and the region's
+//! decode worker runs `decode_from_stream` over every assembled upload file, so a
+//! viewer's `terrain.raw` is loaded by this function. As
+//! [`crate::raw32::load_raw32_section`] still has none. The offset `LoadFile`
+//! (88-150) and the tile-save `SaveFile` overloads (262-268, 288-291) belong to
+//! those rows and are not ported.
+//! [`is_llraw_name`] is the predicate the table's `.raw` row answers, with the
+//! same ordinal decision [`crate::raw32::is_raw32_name`] records (TB214, D153).
 
 use std::cmp::Ordering;
 use std::sync::OnceLock;
@@ -133,11 +139,16 @@ pub fn is_llraw_name(filename: &str) -> bool {
 /// [`TerrainError::Edge`] before the cell buffer is allocated; the pin allocates
 /// that square. A length whose square root will not cast to an `int` is
 /// [`TerrainError::Llraw`], as the RAW32 guard is. A file that runs out of
-/// stream at a cell's `ReadByte` is [`TerrainError::Llraw`] where the pin's
-/// `BinaryReader` throws `EndOfStreamException`, and the recording names the
-/// pin's exception. Every length under the full square runs out of stream
+/// stream at a cell's `ReadByte` is [`TerrainError::LlrawTruncated`] where the
+/// pin's `BinaryReader` throws `EndOfStreamException`, and the recording names
+/// the pin's exception. Every length under the full square runs out of stream
 /// except the eleven one to eleven bytes under it: there the last cell's
 /// `ReadBytes(11)` short-reads and both sides answer a complete channel.
+///
+/// Every cell goes through the channel's indexer, so a height that is not the
+/// `ClearLand(0f)` base taints its 16 m patch and
+/// [`Heightmap::from_loader_cells`] carries those taints. Here that is a cell
+/// whose two bytes are both non-zero, the product being exact.
 pub fn load_llraw(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
     let edge = trimmed_edge(bytes.len())?;
     let side = usize::try_from(edge).map_err(|_| TerrainError::Llraw)?;
@@ -162,7 +173,7 @@ pub fn load_llraw(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
             cells[row * side + column] = value;
         }
     }
-    Ok(Heightmap::from_cells(edge, edge, cells))
+    Ok(Heightmap::from_loader_cells(edge, edge, cells))
 }
 
 /// Encode one heightmap the way `LLRAW.SaveStream` (189-250) writes a stream.
@@ -308,10 +319,13 @@ fn trimmed_edge(byte_len: usize) -> Result<i32, TerrainError> {
 }
 
 /// One byte of a cell, the pin's `ReadByte`, which throws at the end of the
-/// stream.
+/// stream. The throw is `EndOfStreamException`, an `IOException`, so this is
+/// [`TerrainError::LlrawTruncated`] and not the length guard's
+/// [`TerrainError::Llraw`]: the two reach different catches of
+/// `HandleTerrainApplication`.
 fn read_byte(bytes: &[u8], pos: &mut usize) -> Result<u8, TerrainError> {
     let Some(&byte) = bytes.get(*pos) else {
-        return Err(TerrainError::Llraw);
+        return Err(TerrainError::LlrawTruncated);
     };
     *pos += 1;
     Ok(byte)
@@ -565,6 +579,26 @@ mod tests {
         }
     }
 
+    /// The taints a `.raw` load leaves on the channel it returns:
+    /// `LLRAW.LoadStream` writes every cell through the channel's indexer, so a
+    /// height that is not the `ClearLand(0f)` base taints its 16 m patch. The
+    /// count is the pin's rule recomputed from the decoded cells — a second
+    /// implementation, not a call into the pass under test — over the
+    /// recording's own 256 by 256 body, whose heights are non-zero
+    /// throughout. That body cannot tell a correct fold from one that taints
+    /// everything; `crate::raw32`'s test carries a sparse body for that.
+    #[test]
+    fn a_load_taints_the_patches_its_non_zero_heights_touched() {
+        let map = load_llraw(&input("body.raw")).unwrap();
+        let tainted = map.tainted_patches();
+        assert!(tainted > 0, "the recording's body is not all zeros");
+        assert_eq!(
+            tainted,
+            crate::height::tainted_patches_from_cells(&map),
+            "the taints are the patches the heights touched"
+        );
+    }
+
     #[test]
     fn the_body_loads_to_the_pins_channel() {
         let map = load_llraw(&input("body.raw")).unwrap();
@@ -609,7 +643,12 @@ mod tests {
     #[test]
     fn a_short_file_fails() {
         let err = load_llraw(&input("short.raw")).unwrap_err();
-        assert!(matches!(err, TerrainError::Llraw));
+        assert!(matches!(err, TerrainError::LlrawTruncated));
+        // The recording's exception is the pin's `EndOfStreamException`, whose
+        // base is `IOException`, so the upload answers 1756's alert with it;
+        // the length guard's `Llraw` stays on 1780's.
+        assert!(err.is_io_exception(), "{err}");
+        assert!(!TerrainError::Llraw.is_io_exception());
         let line = recorded(&cases(), "load short ").join(" ");
         assert!(
             line.contains("EndOfStreamException"),
@@ -620,7 +659,7 @@ mod tests {
     #[test]
     fn an_empty_file_fails() {
         let err = load_llraw(&input("empty.raw")).unwrap_err();
-        assert!(matches!(err, TerrainError::Llraw));
+        assert!(matches!(err, TerrainError::LlrawTruncated));
         let line = recorded(&cases(), "load empty ").join(" ");
         assert!(
             line.contains("EndOfStreamException"),
@@ -687,7 +726,7 @@ mod tests {
         let cut = body[..body.len() - 12].to_vec();
         assert_eq!(derived[2], sha256_hex(&cut));
         let err = load_llraw(&cut).unwrap_err();
-        assert!(matches!(err, TerrainError::Llraw));
+        assert!(matches!(err, TerrainError::LlrawTruncated));
         let line = recorded(&cases, "load cut12 ").join(" ");
         assert!(
             line.contains("EndOfStreamException"),

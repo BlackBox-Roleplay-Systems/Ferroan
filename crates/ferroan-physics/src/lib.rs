@@ -99,6 +99,17 @@
 //! `physics.avatar-status-avatars`, the depth of the scene's own character table.
 //! No wall-clock field is in the text. The replay is
 //! `fixtures/jolt-file/avatar-status`.
+//! P3.82 closes `jolt sitstatus`, the seated-versus-physics-presence
+//! diagnostic (`JoltScene.cs` 921–954): the missing backend line, the missing
+//! scene with its stamp, the header's step and its raw distinct-LocalID
+//! character count, the walk over the presences that skips child agents and
+//! counts roots, and the four-way seated/has-character verdict per root —
+//! the two PASS arms, the FAIL arm that names the suspend that did not take,
+//! and the note for a root that is neither. The two counts are the pin's own
+//! raw ones and they differ. The name is interpolated raw and no control
+//! character is filtered. A report past 256 presences or 256 characters is
+//! refused as `physics.sit-status-avatars`. No wall-clock field is in the
+//! text. The replay is `fixtures/jolt-file/sit-status`.
 //! P3.83 closes `jolt vehiclestatus`, the live vehicle-state diagnostic
 //! (`JoltScene.cs` 854–866): the missing backend line before the region stamp,
 //! the raw prim and vehicle counts and the water level in the header, the
@@ -187,6 +198,7 @@ mod script_force;
 mod sculpt;
 mod sensor_query;
 mod sit_ray;
+mod sit_status;
 mod substep;
 mod target_body;
 mod targets;
@@ -218,13 +230,15 @@ pub use camera_ray::{
     DEFAULT_BUDGET_MS, base_miss, queue_miss, supports_ray,
 };
 pub use character::{
-    Capsule, DEFAULT_AVATAR_MASS, DEFAULT_AVATAR_SIZE, EDGE_MARGIN, GroundFlags, Intent,
-    MarkerDesc, MarkerRequest, PlaceBack, RegionClamp, Reground, ShapeState, SpeedFactors,
-    TERRAIN_UNBURY_EPS, capsule_from_size, contact_wanted_after_subscribe,
-    contact_wanted_after_unsubscribe, desired_velocity, ground_flags, jump_latch_after_drain,
-    jump_latch_on_press, keep_in_region, marker_body_user_data, marker_descriptor, mass_for,
-    movement_sends_latch, place_back_on_ground, reground, stand_half_for, store_buoyancy,
-    store_position, store_target, try_compute_unbury,
+    Capsule, ConstantForce, DEFAULT_AVATAR_MASS, DEFAULT_AVATAR_SIZE, EDGE_MARGIN, GroundFlags,
+    HoverKind, HoverRequest, Intent, MAX_HOVER_HEIGHT, MarkerDesc, MarkerRequest, PlaceBack,
+    RegionClamp, Reground, ShapeState, SpeedFactors, TERRAIN_UNBURY_EPS, add_force,
+    capsule_from_size, clamp_hover_height, contact_wanted_after_subscribe,
+    contact_wanted_after_unsubscribe, desired_velocity, ground_flags, hover_height_at,
+    jump_latch_after_drain, jump_latch_on_press, keep_in_region, marker_body_user_data,
+    marker_descriptor, mass_for, movement_sends_latch, place_back_on_ground, reground,
+    rotate_by_quaternion, stand_half_for, store_buoyancy, store_position, store_target,
+    try_compute_unbury,
 };
 pub use collision::{
     AVATAR_FEET_NORMAL_Z, Actor, ActorSets, ContactPhase, ContactReport, Delivery, FrameInput,
@@ -314,6 +328,7 @@ pub use sit_ray::{
     RAY_SIT_FLAGS, STATUS_IGNORE, STATUS_NO_SURFACE, STATUS_SEATED, STATUS_WIDE_TOP, SitCast,
     SitPart, SitResponse, sit,
 };
+pub use sit_status::{MAX_REPORTED_SIT_AVATARS, SitCharacter, sit_status};
 pub use substep::{MAX_STEPS_PER_FRAME, RateError, SubstepAccumulator};
 pub use target_body::{
     TargetCommand, TargetDrive, TargetFlags, TargetPose, TargetSettings, TargetWrite,
@@ -323,15 +338,15 @@ pub use targets::{
     MIN_HOVER_DAMPING_VELOCITY, SCRIPT_HOVER_DAMPING, STEP_SECONDS, height_above, hover,
     move_to_velocity,
 };
-pub use terrain::{GroundMapError, GroundSpan, TerrainOwner, pad_heightfield};
+pub use terrain::{GroundMapError, GroundSpan, TerrainOwner, pad_heightfield, terrain_height_at};
 pub use terrain_probe::{
     MAX_PROBE_TOKEN_BYTES, TerrainProbeBackend, TerrainProbeFilter, TerrainProbeHeightmap,
     TerrainProbeHit, TerrainProbeScene, terrain_command_lines,
 };
 pub use thread::{
-    BodyEdit, BodyReply, CharacterAnswer, CharacterCreate, CharacterMovement, CharacterOp,
-    CharacterRefusal, CharacterTransform, CharacterWork, HeldWork, InertiaData, Physics, Pose,
-    REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step, StockBox,
+    BodyEdit, BodyReply, COLLISION_DELIVERIES, CharacterAnswer, CharacterCreate, CharacterMovement,
+    CharacterOp, CharacterRefusal, CharacterTransform, CharacterWork, HeldWork, InertiaData,
+    Physics, Pose, REQUEST_QUEUE, RayReply, Refusal, SpawnError, Step, StockBox,
 };
 pub use vehicle_body::{
     MotorRunningState, StepBody, StepInfo, VehicleBody, VehicleStepHost, VehicleStepListener,

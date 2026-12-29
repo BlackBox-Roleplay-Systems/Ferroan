@@ -41,7 +41,9 @@ async fn capture(
 ) -> Result<(), String> {
     stand(owner).await?;
     stand(other).await?;
-    let known = collect_known(owner, other).await?;
+    // One bounded implementation for every rez scenario: the set is built
+    // from what the region sends, so each copy used to accumulate without end.
+    let known = super::edit_transform::collect_known(owner, other).await?;
     let prim = world::box_at(owner.agent(), PLACE, SCALE);
     owner
         .send(&prim, true)
@@ -95,36 +97,6 @@ async fn select(owner: &mut Session, local_id: u32) -> Result<(), String> {
         .send(&select, true)
         .await
         .map_err(|error| error.to_string())
-}
-
-/// Prim full ids already on the wire before `ObjectAdd`. The standard region
-/// store is not empty, so the new box is the id that appears afterwards.
-async fn collect_known(owner: &mut Session, other: &mut Session) -> Result<BTreeSet<Uuid>, String> {
-    let mut known = BTreeSet::new();
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut quiet = Instant::now();
-    while Instant::now() < deadline {
-        drive(owner, other).await?;
-        let added = note_prims(owner, &mut known) + note_prims(other, &mut known);
-        if added > 0 {
-            quiet = Instant::now();
-        } else if quiet.elapsed() >= Duration::from_secs(2) {
-            break;
-        }
-    }
-    Ok(known)
-}
-
-fn note_prims(session: &mut Session, known: &mut BTreeSet<Uuid>) -> usize {
-    let mut added = 0;
-    while let Some(packet) = session.poll_inbox() {
-        for object in world::objects_in(&packet) {
-            if object.pcode == world::PCODE_PRIM && known.insert(object.full_id) {
-                added += 1;
-            }
-        }
-    }
-    added
 }
 
 async fn wait_box(
@@ -236,7 +208,9 @@ async fn wait_physics(
                     return Ok(());
                 }
             }
-            Err(EqPollError::Retry) => {}
+            // Either kind of empty answer keeps the wait going: this loop wants
+            // the event and not proof of what the queue holds.
+            Err(EqPollError::Retry | EqPollError::Unreachable) => {}
             Err(EqPollError::Stop) => {
                 return Err("event queue closed before ObjectPhysicsProperties".into());
             }

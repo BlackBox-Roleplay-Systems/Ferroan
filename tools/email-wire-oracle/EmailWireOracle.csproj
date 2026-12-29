@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <RootNamespace>Ferroan.EmailWireOracle</RootNamespace>
+    <AssemblyName>EmailWireOracle</AssemblyName>
+    <Description>The SMTP dialogue and message bytes MailKit 4.18.2 puts on the wire for the message EmailModule.SendEmail builds, recorded against a local receiver.</Description>
+    <AnalysisLevel>none</AnalysisLevel>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <GeneratePackageOnBuild>false</GeneratePackageOnBuild>
+    <UseSharedCompilation>false</UseSharedCompilation>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- No project reference into the pin: `EmailModule.SendEmail` (`EmailModule.cs`
+         376) needs a Scene, a loaded prim and a script thread to reach, and the
+         bytes this records are MailKit's and MimeKit's, not OpenSim's. The
+         message construction and the client block at `EmailModule.cs` 468-506
+         are transcribed there, line for line, and the transcription is the only
+         thing this tool could get wrong; the encoding it is measured against
+         comes from the two packages below, at the versions the pin's own
+         `OpenSim.Region.CoreModules.csproj` 37-38 references. MailKit is
+         MIT and stays under its original licence upstream; nothing of it is
+         copied into this repository. -->
+    <PackageReference Include="MailKit" Version="4.18.2" />
+    <PackageReference Include="MimeKit" Version="4.18.2" />
+  </ItemGroup>
+</Project>

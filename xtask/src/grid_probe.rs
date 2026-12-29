@@ -5,9 +5,17 @@
 //! Presence/GridUser HTTP services at Tranquillity f67db54399c027fd74e5aefcb2193905b4dc1646.
 //! Requests contain only committed fixture identities. Responses retain status,
 //! content type and parsed JSON; only the test region name/UUID are folded.
+//! The root-arrival baseline is the exception: Q833 regenerated it at Pin10
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a` with both logins of one run held,
+//! and it carries one pair of observations per physics regime the capture run
+//! selected. [`compare_arrival`] reads the pair for the regime the run itself
+//! selected and compares the stored row's whole position on every one of them,
+//! except the coordinates [`NAMED_DIFFERENCES`] holds as a measured pair on each
+//! side, each named to the item that removes the movement stand-in.
 
+use crate::live_args::Physics;
 use ferroan_http::{Field, FieldMap};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{
     fs,
     io::{Read, Write},
@@ -49,12 +57,49 @@ const CASES: &[&str] = &[
     "query-legacy",
 ];
 
+/// Which login of one run an observation belongs to (Q833).
+///
+/// Both arms of a `Compare::Login` run log in twice, and the second login
+/// arrives at the row the first one's logout left, so one run writes two
+/// GridUser rows and holds two observations. The fixture carries both and
+/// each leg is compared with its own and not with the other's: a second-login
+/// number read against a first-login baseline reddens a run that agrees with
+/// C# exactly, which is how a Ferroan `--physics jolt` login run failed before
+/// this leg marker existed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LoginLeg {
+    First,
+    Second,
+}
+
+impl LoginLeg {
+    /// The fixture block holding this leg's C# observation where the module was
+    /// selected, which is the regime the fixture's original unsuffixed names were
+    /// read under. Every other regime carries [`Physics::fixture_suffix`].
+    fn block(self) -> &'static str {
+        match self {
+            Self::First => "online",
+            Self::Second => "online_second",
+        }
+    }
+
+    /// The word a refusal names this leg by.
+    fn label(self) -> &'static str {
+        match self {
+            Self::First => "first",
+            Self::Second => "second",
+        }
+    }
+}
+
 pub async fn online(
     private_uri: &str,
     griduser_uri: &str,
     directory: &Path,
     ferroan: bool,
     arrival: ferroan_bot::scenario::RootArrival,
+    leg: LoginLeg,
+    physics: crate::live_args::Physics,
 ) -> Result<String, String> {
     let deadline = tokio::time::Instant::now() + SERVICE_DEADLINE;
     loop {
@@ -89,29 +134,69 @@ pub async fn online(
                     json!({"online":true,"presence_region":REGION,"last_region":REGION,"last_position":position,"last_look_at":look,"arrival_position":arrival.position,"arrival_look_at":arrival.look_at,"arrival_handle":arrival.region_handle}),
                 )?;
                 if ferroan {
-                    let baseline =
-                        read(&crate::repo_root().join("fixtures/root-arrival/exchanges.json"))?;
-                    for key in [
-                        "online",
-                        "presence_region",
-                        "last_region",
-                        "last_look_at",
-                        "arrival_look_at",
-                        "arrival_handle",
-                    ] {
-                        if observation[key] != baseline["online"][key] {
-                            return Err(format!("root-arrival {key} differs from C#"));
+                    let baseline = read(&fixture_directory().join("exchanges.json"))?;
+                    let regime = physics.fixture_regime();
+                    let expected = arrival_block(&baseline, leg, regime)?;
+                    // Ferroan's half of the held pair is read out of the committed
+                    // capture of a Ferroan run beside the C# fixture, and not out of
+                    // a number in this source, so that neither side of the pair is
+                    // fitted to the other.
+                    let stand_in = leg_stand_in_capture(regime, leg)?;
+                    compare_arrival(&observation, expected, stand_in.as_ref(), leg, regime)?;
+                    // The regime named is the one whose capture was read, and that
+                    // is not always the one the run selected: a Ferroan region's ini
+                    // carries no `physics` key at all outside the Jolt selection, so
+                    // the two selections that are not Jolt are one region and read
+                    // one pair.
+                    let selected = if physics == regime {
+                        String::new()
+                    } else {
+                        format!(
+                            "; this run selected {}, and a Ferroan region's ini carries no key for that selection, so the {} capture stands in for it",
+                            physics.label(),
+                            regime.label()
+                        )
+                    };
+                    let held = leg_differences(regime, leg);
+                    let axes = if held.is_empty() {
+                        format!(
+                            "matches the {} C# observation on all three axes",
+                            regime.label()
+                        )
+                    } else {
+                        let mut clause = format!(
+                            "matches the {} C# observation on every axis except the held difference",
+                            regime.label()
+                        );
+                        for difference in held {
+                            let capture = stand_in.as_ref().ok_or_else(|| {
+                                format!(
+                                    "the {} login holds a named difference and no Ferroan capture to read",
+                                    leg.label()
+                                )
+                            })?;
+                            let ferroan = stand_in_number(capture, difference)?;
+                            clause.push_str(&format!(
+                                " on axis {}: Ferroan's {} stand-in answers {} where C# answers {}, named to {} because {}",
+                                difference.axis,
+                                difference.item,
+                                ferroan,
+                                difference.csharp,
+                                difference.item,
+                                difference.why
+                            ));
                         }
-                    }
-                    for axis in 0..2 {
-                        if observation["last_position"][axis]
-                            != baseline["online"]["last_position"][axis]
-                        {
-                            return Err("root-arrival XY differs from C#".into());
-                        }
-                    }
+                        clause
+                    };
+                    return Ok(format!(
+                        "root arrival: Presence and GridUser match the current circuit and region; stored look is zero; the {} login's stored row {axes}{selected}",
+                        leg.label()
+                    ));
                 }
-                return Ok("root arrival: Presence and GridUser match the current circuit and region; stored look is zero".into());
+                return Ok(format!(
+                    "root arrival: Presence and GridUser match the current circuit and region; stored look is zero; the {} login's stored row is C#'s own and is written as this run's baseline, not compared with a fixture",
+                    leg.label()
+                ));
             }
         }
         if tokio::time::Instant::now() >= deadline {
@@ -119,6 +204,303 @@ pub async fn online(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// How many coordinates of the stored row a Ferroan observation is compared
+/// with the fixture on. Every axis of every regime: the fixture holds one pair
+/// of observations per regime, so no regime is left whose position falls outside
+/// what its own capture describes and no axis is waived.
+const POSITION_AXES: usize = 3;
+
+/// One coordinate a Ferroan login stores where the pin's does not, held exactly
+/// on **both** sides and pointing at the item the movement stand-in goes away
+/// with.
+///
+/// The stand-in is temporary and Q196 deletes it, so its login height is not
+/// repaired here or anywhere else while it stands. The check does not look away
+/// either: it holds the pair it measured instead of adding a tolerance, and any
+/// other number on either side is red — the fixture's own capture must still
+/// carry [`NamedDifference::csharp`], the one literal an entry holds, and the run
+/// must still answer the number the capture [`NamedDifference::ferroan_capture`]
+/// names holds. A leg with no entry here is compared with C# on every axis and
+/// with no tolerance, exactly as before.
+#[derive(Clone, Copy, Debug)]
+struct NamedDifference {
+    /// The **fixture** regime the pair was measured in, and not the run's
+    /// selection: a Ferroan region's ini carries no `physics` key at all outside
+    /// the Jolt selection, so [`Physics::fixture_regime`] maps both of its
+    /// non-Jolt selections onto this one capture.
+    regime: Physics,
+    /// Which login the pair belongs to. The second login arrives above both
+    /// sides' lift threshold, so neither lifts and the two agree; only the first
+    /// login, whose start Z is under the ground, exposes the height.
+    leg: LoginLeg,
+    /// The coordinate: 0 X, 1 Y, 2 Z.
+    axis: usize,
+    /// The number the pin's own capture holds, which is what the fixture carries.
+    /// It is a cross-check and not the source: [`compare_arrival`] reads C#'s
+    /// side out of the fixture and refuses when this is no longer what the
+    /// fixture holds, so a fixture regenerated from a C# run whose height moved
+    /// reddens on the pin's side first.
+    csharp: f64,
+    /// The committed capture of **Ferroan's own** observation on that login,
+    /// which holds the number Ferroan's stand-in answers. It sits beside the C#
+    /// fixture under `fixtures/root-arrival/` and [`compare_arrival`] reads it
+    /// from there, so the number a run is held to on that axis is read out of a
+    /// file and not typed here. The one literal an entry holds is
+    /// [`NamedDifference::csharp`], which cross-checks the committed C# fixture
+    /// and is not a value any run answers. The file is a Ferroan run's own
+    /// first-leg snapshot of the online observation, carried over with the
+    /// `source` and `revision` the probe wrote into it, and it witnesses
+    /// Ferroan's answer and nothing else: the match against the pin is proved by
+    /// the C# fixture beside it, and this file's work is to give the stand-in's
+    /// number a provenance a reader can re-measure.
+    /// `fixtures/root-arrival/README.md` records the run that makes it and the
+    /// reader's own refusals.
+    ferroan_capture: &'static str,
+    /// The item the stand-in goes away with, named by every refusal and by the
+    /// report line a green run writes.
+    item: &'static str,
+    /// Why the two differ, in one line.
+    why: &'static str,
+}
+
+/// Every named difference the gate holds. Neither side of an entry is a formula,
+/// and the only number typed into this source is [`NamedDifference::csharp`],
+/// which is a cross-check on the committed C# fixture and not a value any run
+/// answers: that fixture's Z is refused once it has moved away from the literal,
+/// and Ferroan's is read out of the committed capture of a Ferroan run named by
+/// [`NamedDifference::ferroan_capture`], which is the number the run answers.
+/// Both are the f32 halves as the runs stored them, so a change in either
+/// region's arithmetic reddens instead of being absorbed by arithmetic that
+/// moves with it.
+const NAMED_DIFFERENCES: &[NamedDifference] = &[NamedDifference {
+    regime: Physics::Basic,
+    leg: LoginLeg::First,
+    axis: 2,
+    // C# over the island's 25.0 m cell at (128, 128): 25.0 + 0.01 + half of the
+    // appearance's 1.899999976158142.
+    csharp: 25.96000099182129,
+    // Ferroan's stand-in over the same cell answers 25.0 + 0.01 + 0.8. The
+    // capture is the run that measured it, and the file's own `source` and
+    // `revision` keys are what the run wrote.
+    ferroan_capture: "ferroan-first-basic.json",
+    item: "Q196",
+    why: "the stand-in's MakeRootAgent arm answers 0.8 where the pin halves the appearance's height",
+}];
+
+/// The difference [`NAMED_DIFFERENCES`] holds for one coordinate, if any.
+fn named_difference(
+    regime: Physics,
+    leg: LoginLeg,
+    axis: usize,
+) -> Option<&'static NamedDifference> {
+    NAMED_DIFFERENCES
+        .iter()
+        .find(|entry| entry.regime == regime && entry.leg == leg && entry.axis == axis)
+}
+
+/// Every difference [`NAMED_DIFFERENCES`] holds for one leg in one regime, in
+/// axis order. A green run's report line names them, so a leg that carries one
+/// never reads as a leg that matched C# on all three axes.
+fn leg_differences(regime: Physics, leg: LoginLeg) -> Vec<&'static NamedDifference> {
+    (0..POSITION_AXES)
+        .filter_map(|axis| named_difference(regime, leg, axis))
+        .collect()
+}
+
+/// The directory the root-arrival fixtures sit in, beside the C# capture.
+fn fixture_directory() -> std::path::PathBuf {
+    crate::repo_root().join("fixtures/root-arrival")
+}
+
+/// One named difference's committed capture of Ferroan's own observation, read
+/// from the file its entry names.
+fn read_stand_in_capture(difference: &NamedDifference) -> Result<Value, String> {
+    read(&fixture_directory().join(difference.ferroan_capture))
+}
+
+/// The Ferroan side of one leg: the committed capture the leg's named differences
+/// name, or `None` when that leg in that regime holds none and there is no
+/// Ferroan side to read.
+///
+/// The revision the run recorded inside the capture is **not** checked against
+/// the current pin. The capture is Ferroan's answer and not the pin's, a pin move
+/// does not change what the stand-in answers, and gating on it would redden every
+/// leg for a reason unrelated to the difference. What keeps it from going stale is
+/// the comparison itself: a run that answers any other number reddens against this
+/// file, and the run that makes it is recorded in the directory's README.
+fn leg_stand_in_capture(regime: Physics, leg: LoginLeg) -> Result<Option<Value>, String> {
+    let held = leg_differences(regime, leg);
+    let Some(first) = held.first() else {
+        return Ok(None);
+    };
+    // One capture holds one leg's whole observation, so every difference on that
+    // leg must name the same file; two names would mean two legs' rows in one
+    // file and the axis alone could not say which was read.
+    if held
+        .iter()
+        .any(|entry| entry.ferroan_capture != first.ferroan_capture)
+    {
+        return Err(format!(
+            "the {} regime's {} login holds named differences naming more than one Ferroan capture",
+            regime.label(),
+            leg.label()
+        ));
+    }
+    Ok(Some(read_stand_in_capture(first)?))
+}
+
+/// One coordinate's Ferroan side, out of that leg's capture.
+///
+/// The capture is read and not trusted. Its `source` is what the harness wrote
+/// when the run's own arm wrote it, so a capture that is not Ferroan's refuses
+/// here rather than answering a number no Ferroan run measured; and the
+/// coordinate the difference names must be present and numeric, so a capture
+/// copied from another leg or truncated refuses by name too.
+fn stand_in_number(capture: &Value, difference: &NamedDifference) -> Result<f64, String> {
+    if capture["source"] != json!("ferroan") {
+        return Err(format!(
+            "the named difference's capture {} is not a Ferroan run's observation, so it holds no number Ferroan's stand-in answered",
+            difference.ferroan_capture
+        ));
+    }
+    capture["last_position"][difference.axis].as_f64().ok_or_else(|| {
+        format!(
+            "the named difference's capture {} holds no numeric position axis {} for the {} login in the {} regime",
+            difference.ferroan_capture,
+            difference.axis,
+            difference.leg.label(),
+            difference.regime.label()
+        )
+    })
+}
+
+/// The fixture block holding **that** leg's C# observation in **that** regime,
+/// named by the leg and the regime and not taken as the first one.
+///
+/// The second login arrives at the row the first one's logout left, so its
+/// stored row differs from the first leg's laterally and vertically. A read that
+/// took one block for both legs, or the first block for every leg, would compare
+/// the second login with the first and refuse a run that agrees with C# on both
+/// of its own legs — which is the defect this row exists to remove.
+///
+/// The regime is a parameter and not an assumption about the run. A Ferroan
+/// region's ini carries no `physics` key at all outside the Jolt selection, so a
+/// run that selected nothing and one that selected BasicPhysics are one region
+/// reading one ini, the extractor reads that absent key as the shipped
+/// selection, and [`Physics::fixture_regime`] names the capture that stands in
+/// for it. A fixture holding no pair for that regime refuses by name rather than
+/// comparing the run against a pair captured in another regime's region.
+fn arrival_block(baseline: &Value, leg: LoginLeg, regime: Physics) -> Result<&Value, String> {
+    let key = format!("{}{}", leg.block(), regime.fixture_suffix());
+    baseline.get(&key).ok_or_else(|| {
+        format!(
+            "the root-arrival fixture holds no {} login observation captured in the {} regime",
+            leg.label(),
+            regime.label()
+        )
+    })
+}
+
+/// One Ferroan login's observation against the block [`arrival_block`] selects
+/// for its leg and regime. The leg travels in so a refusal names the leg it read
+/// and the regime so a coordinate a [`NamedDifference`] holds is read against
+/// that pair and not against C#.
+///
+/// `stand_in` is that leg's committed capture of Ferroan's own observation, read
+/// by [`leg_stand_in_capture`] and `None` for a leg holding no named difference.
+/// It travels in and is not read here so that every coordinate the comparison
+/// answers comes from a file the caller read: C#'s from the fixture and
+/// Ferroan's from its capture, and neither from a number in this source.
+fn compare_arrival(
+    observation: &Value,
+    expected: &Value,
+    stand_in: Option<&Value>,
+    leg: LoginLeg,
+    regime: Physics,
+) -> Result<(), String> {
+    // A capture belongs to a leg that holds at least one named difference, and
+    // the leg and not the axis is the unit: one capture holds one leg's whole
+    // observation, so a leg whose only difference is on Z carries that capture
+    // past its X and Y too, and those two stay exact against C#. A caller that
+    // read a capture for a leg holding no difference is refused here rather than
+    // spending it as a waiver on an axis nothing named.
+    if stand_in.is_some() && leg_differences(regime, leg).is_empty() {
+        return Err(format!(
+            "root-arrival {} login holds no named difference in the {} regime, so no Ferroan capture belongs to it",
+            leg.label(),
+            regime.label()
+        ));
+    }
+    for key in [
+        "online",
+        "presence_region",
+        "last_region",
+        "last_look_at",
+        "arrival_look_at",
+        "arrival_handle",
+    ] {
+        if observation[key] != expected[key] {
+            return Err(format!("root-arrival {key} differs from C#"));
+        }
+    }
+    for axis in 0..POSITION_AXES {
+        let stored = &observation["last_position"][axis];
+        let captured = &expected["last_position"][axis];
+        match named_difference(regime, leg, axis) {
+            Some(difference) => {
+                // The pin's side of the pair first, so a fixture regenerated from
+                // a C# run that moved reddens here and not by answering a Ferroan
+                // number the pair no longer describes.
+                if captured.as_f64() != Some(difference.csharp) {
+                    return Err(format!(
+                        "root-arrival {} login position axis {axis} is {} in the {} capture and not the {} the named {} difference holds",
+                        leg.label(),
+                        captured
+                            .as_f64()
+                            .map_or_else(|| "?".to_string(), |value| value.to_string()),
+                        regime.label(),
+                        difference.csharp,
+                        difference.item,
+                    ));
+                }
+                let ferroan = stand_in_number(
+                    stand_in.ok_or_else(|| {
+                        format!(
+                            "root-arrival {} login position axis {axis} holds a named difference whose Ferroan side was never read from {}",
+                            leg.label(),
+                            difference.ferroan_capture
+                        )
+                    })?,
+                    difference,
+                )?;
+                if stored.as_f64() != Some(ferroan) {
+                    return Err(format!(
+                        "root-arrival {} login position axis {axis} is {} and not the {} Ferroan's stand-in answers on this login, read from {}; the named difference with C# is {} because {}, and {} removes the stand-in",
+                        leg.label(),
+                        stored
+                            .as_f64()
+                            .map_or_else(|| "?".to_string(), |value| value.to_string()),
+                        ferroan,
+                        difference.ferroan_capture,
+                        difference.csharp,
+                        difference.why,
+                        difference.item,
+                    ));
+                }
+            }
+            None => {
+                if stored != captured {
+                    return Err(format!(
+                        "root-arrival {} login position axis {axis} differs from C#",
+                        leg.label()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn online_matches(
@@ -1183,10 +1565,18 @@ pub fn generate(directory: &Path) -> Result<String, String> {
     Ok("region parity fixtures: six C# HTTP answers captured".into())
 }
 
-pub(super) fn verify_csharp_login_position(directory: &Path) -> Result<(), String> {
+/// The stored row of the **first** login against the `setposition` form that
+/// login sent (Q833).
+///
+/// Every C# login run logs in twice, so the run directory holds both legs'
+/// snapshots and the live `root-arrival-online.json` holds the *second*
+/// observation beside a private capture with two `setposition` records — which
+/// `login_capture::verify_login_set_position` refuses as ambiguous. Naming the
+/// first leg's two files is what keeps this check reading the login it is about.
+pub(super) fn verify_csharp_first_login(directory: &Path) -> Result<(), String> {
     verify_csharp_login_files(
-        &directory.join("root-arrival-online.json"),
-        &directory.join("proxy-robust-private.cap"),
+        &directory.join("root-arrival-online-first.json"),
+        &directory.join("proxy-robust-private-first.cap"),
     )
 }
 
@@ -1213,9 +1603,9 @@ pub(super) fn verify_csharp_login_position(directory: &Path) -> Result<(), Strin
 /// exactly and a run whose Z differed by a ground correction are different
 /// observations and a reader must not take one for the other.
 ///
-/// `--rust avatar` keeps the first login's file, because the relog appends
-/// another report and rewrites `root-arrival-online.json`; the caller names
-/// which one.
+/// The caller names the first login's snapshot, because the relog appends
+/// another report and rewrites `root-arrival-online.json`; since Q833 every
+/// C# login run keeps one, `--rust avatar` included.
 pub(super) fn verify_rust_login_position(online_path: &Path) -> Result<String, String> {
     let online = read(online_path)?;
     let stored: [f32; 3] = serde_json::from_value(online["last_position"].clone())
@@ -1237,8 +1627,9 @@ pub(super) fn verify_rust_login_position(online_path: &Path) -> Result<String, S
 }
 
 /// `setposition` from one capture against one saved GridUser observation.
-/// `--rust avatar` keeps the first login's files, because the relog appends
-/// another report and rewrites `root-arrival-online.json`.
+/// Both files are the first login's snapshots, because the relog appends
+/// another `setposition` to the live capture and rewrites the live online
+/// file; [`verify_csharp_first_login`] names the pair.
 pub(super) fn verify_csharp_login_files(
     online_path: &Path,
     capture_path: &Path,
@@ -1250,37 +1641,192 @@ pub(super) fn verify_csharp_login_files(
     super::login_capture::verify_login_set_position(&records, stored)
 }
 
-pub fn generate_root_arrival(directory: &Path) -> Result<String, String> {
-    let pin = crate::live::read_pin()?;
-    let online = read(&directory.join("root-arrival-online.json"))?;
-    require_csharp_revision(&online, &pin)?;
-    verify_csharp_login_position(directory)?;
-    let marker = super::login_capture::root_arrival_marker(directory, &pin)?;
-    for key in ["arrival_position", "arrival_look_at", "arrival_handle"] {
-        if marker[key] != online[key] {
-            return Err(format!(
-                "online {key} does not match the captured C# arrival"
-            ));
+/// The physics selection a C# run directory's own region ini carries.
+///
+/// The fixture's blocks are named by the regime they were captured in, and the
+/// name is read back out of the run and not taken on trust from the command
+/// line: the harness wrote the key ([`Physics::csharp_startup_lines`]), the
+/// region read it, and an extractor that took the regime from its own argument
+/// could label a Jolt run's observations as a no-module run's, after which the
+/// gate would compare a Ferroan run against numbers no C# region produced.
+fn regime_of(directory: &Path) -> Result<Physics, String> {
+    let path = directory.join("home/config/RegionServer.ini");
+    // The run directory is named on the command line, so the size of what it
+    // holds is not. The ini is read under the bound [`read`] puts on this
+    // extractor's JSON reports, and a file past that bound is refused for its
+    // own size and not reported as a file the run directory does not carry.
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .and_then(|file| file.take(LIMIT as u64 + 1).read_to_end(&mut bytes))
+        .map_err(|error| {
+            format!(
+                "the root-arrival extractor reads a C# run directory, and {} carries no region ini to read a physics selection from: {error}",
+                directory.display()
+            )
+        })?;
+    if bytes.len() > LIMIT {
+        return Err(format!(
+            "{} carries a region ini past the root-arrival extractor's {LIMIT}-byte bound",
+            directory.display()
+        ));
+    }
+    let text = String::from_utf8(bytes).map_err(|error| {
+        format!(
+            "{} carries a region ini that is not UTF-8: {error}",
+            directory.display()
+        )
+    })?;
+    let mut startup = false;
+    let mut selected = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(section) = line.strip_prefix('[') {
+            startup = section.trim_end_matches(']') == "Startup";
+            continue;
+        }
+        if !startup || line.starts_with([';', '#']) {
+            continue;
+        }
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim() == "physics"
+        {
+            selected = Some(value.trim().to_ascii_lowercase());
         }
     }
+    match selected.as_deref() {
+        None => Ok(Physics::Shipped),
+        Some("jolt") => Ok(Physics::Jolt),
+        Some("basicphysics") => Ok(Physics::Basic),
+        Some(other) => Err(format!(
+            "the run directory's region ini selects a physics module this extractor does not name: {other}"
+        )),
+    }
+}
+
+/// One run directory's two online observations and the first leg's arrival
+/// marker, each observation verified against the pin, the private capture and
+/// the `AgentMovementComplete` its own leg sent.
+///
+/// The C# login run logs in twice, so the directory holds two snapshots and not
+/// the live file the second login overwrote.
+fn observations(directory: &Path, pin: &str) -> Result<([Value; 2], Value), String> {
+    let first = read(&directory.join("root-arrival-online-first.json"))?;
+    let second = read(&directory.join("root-arrival-online-second.json"))?;
+    require_csharp_revision(&first, pin)?;
+    require_csharp_revision(&second, pin)?;
+    verify_csharp_first_login(directory)?;
+    let marker = super::login_capture::root_arrival_marker(directory, pin, 0)?;
+    check_csharp_arrival(&marker, &first, "first")?;
+    let relog = super::login_capture::root_arrival_marker(directory, pin, 1)?;
+    check_csharp_arrival(&relog, &second, "second")?;
+    Ok(([first, second], marker))
+}
+
+/// The root-arrival fixture: one file holding the two C# HTTP exchanges and one
+/// pair of online observations per physics regime, so that a Ferroan run of any
+/// regime reads a capture taken in a region configured as that run is (Q833).
+///
+/// Two run directories are therefore required and neither may be ignored: a
+/// fixture made from one run describes one regime, and the regimes the pin's own
+/// region answers differently are not one observation. The first directory
+/// supplies the exchanges and the channel marker as well as its pair, because
+/// those are the run the fixture's HTTP form comparison reads. Neither may name
+/// no module either: the blocks are named by the regime, and one that named none
+/// would be filed under a name the gate reads for no regime.
+pub fn generate_root_arrival(
+    directory: &Path,
+    second_directory: Option<&Path>,
+) -> Result<String, String> {
+    let pin = crate::live::read_pin()?;
+    let Some(second) = second_directory else {
+        return Err(
+            "root-arrival-fixtures needs two C# run directories: the fixture holds one pair of \
+             online observations per physics regime, and the pin's region answers the regimes \
+             differently, so it is made from a run that selected Jolt and a run that selected \
+             BasicPhysics and not from one run alone"
+                .into(),
+        );
+    };
+    let regimes = (regime_of(directory)?, regime_of(second)?);
+    if regimes.0 == regimes.1 {
+        return Err(format!(
+            "both run directories selected {}, and the fixture holds one pair of observations \
+             per regime: give one run that selected Jolt and one that selected BasicPhysics",
+            regimes.0.label()
+        ));
+    }
+    // A directory whose ini names no module is refused here, before any
+    // observation is read and before the fixture is written, because the block
+    // name this would file it under is not one the gate reads: the gate looks a
+    // pair up by [`Physics::fixture_regime`], which maps both non-Jolt selections
+    // onto the BasicPhysics pair, so a run with no `physics` key would land in
+    // `_shipped` blocks nothing reads while the fixture lost the `_basic` pair
+    // every non-Jolt Ferroan login reads. That absent key is also what a Ferroan
+    // region's ini carries outside the Jolt selection, and this extractor reads
+    // C# revisions and C# captures.
+    for (root, regime) in [(directory, regimes.0), (second, regimes.1)] {
+        if regime != Physics::Shipped {
+            continue;
+        }
+        return Err(format!(
+            "{} selects no physics module, and the fixture holds one pair of observation blocks \
+             per regime the gate can read: a run whose region ini names no module would be filed \
+             under a name no gate reads, so give one run that selected Jolt and one that selected \
+             BasicPhysics",
+            root.display()
+        ));
+    }
+    let ([first_leg, second_leg], marker) = observations(directory, &pin)?;
+    let [other_first_leg, other_second_leg] = observations(second, &pin)?.0;
     // The C# baseline: both exchanges are in the private capture, because a
     // C# run posts them to Robust's own port and binds no presence capture
-    // (Q36g2's proxy is a `--region ferroan --rust login` harness only).
-    let root_arrival = json!({"source":"csharp", "revision":pin,"channel_version":marker["channel_version"],"services":super::login_capture::root_arrival_exchanges(directory, None)?,"online":online});
+    // (Q36g2's proxy is a `--region ferroan --rust login` harness only). They
+    // are the first login's, which is the exchange `service_exchanges_in`
+    // selects out of a capture that now holds both legs'.
+    let mut root_arrival = Map::new();
+    root_arrival.insert("source".into(), json!("csharp"));
+    root_arrival.insert("revision".into(), json!(pin));
+    root_arrival.insert("channel_version".into(), marker["channel_version"].clone());
+    root_arrival.insert(
+        "services".into(),
+        super::login_capture::root_arrival_exchanges(directory, None)?,
+    );
+    let own = regimes.0.fixture_suffix();
+    root_arrival.insert(format!("online{own}"), first_leg);
+    root_arrival.insert(format!("online_second{own}"), second_leg);
+    let other = regimes.1.fixture_suffix();
+    root_arrival.insert(format!("online{other}"), other_first_leg);
+    root_arrival.insert(format!("online_second{other}"), other_second_leg);
     let target = crate::repo_root().join("fixtures/root-arrival");
     fs::create_dir_all(&target).map_err(|error| error.to_string())?;
     fs::write(
         target.join("exchanges.json"),
         format!(
             "{}\n",
-            serde_json::to_string_pretty(&root_arrival).map_err(|error| error.to_string())?
+            serde_json::to_string_pretty(&Value::Object(root_arrival))
+                .map_err(|error| error.to_string())?
         ),
     )
     .map_err(|error| error.to_string())?;
-    Ok(
-        "root-arrival fixtures: two C# HTTP exchanges and online service observation captured"
-            .into(),
-    )
+    Ok(format!(
+        "root-arrival fixtures: two C# HTTP exchanges and the online observations of both logins \
+         of two runs, {} and {}",
+        regimes.0.label(),
+        regimes.1.label()
+    ))
+}
+
+/// One leg's stored observation against the `AgentMovementComplete` the region
+/// sent on that leg's circuit.
+fn check_csharp_arrival(marker: &Value, online: &Value, leg: &str) -> Result<(), String> {
+    for key in ["arrival_position", "arrival_look_at", "arrival_handle"] {
+        if marker[key] != online[key] {
+            return Err(format!(
+                "the {leg} login's {key} does not match the captured C# arrival"
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1698,11 +2244,16 @@ mod tests {
         let Field::Str(position) = &form["Position"] else {
             panic!("fixture position");
         };
+        // The f32 the fixture's own form spells `26.06`, asserted against that
+        // form and not only written beside it: a regenerated capture which moves
+        // the position reddens here, and a transcription of it would pass.
+        let centre = [128.0, 128.0, f32::from_bits(0x41d0_7ae1)];
+        assert_eq!(vector(position), Some(centre), "the fixture's own position");
         let arrival = ferroan_bot::scenario::RootArrival {
             agent_id: uuid::Uuid::parse_str(AGENT).unwrap(),
             session_id: uuid::Uuid::from_u128(4),
             region_id: uuid::Uuid::parse_str(REGION).unwrap(),
-            position: [128.0, 128.0, f32::from_bits(0x41cf_ae15)],
+            position: centre,
             look_at: [0.99, 0.042, 0.0],
             region_handle: 1_099_511_628_032_000,
         };
@@ -1725,7 +2276,7 @@ mod tests {
             ("UserID", "wrong"),
             ("LastRegionID", "00000000-0000-0000-0000-000000000000"),
             ("Online", "False"),
-            ("LastPosition", "<128, 128, 25.96>"),
+            ("LastPosition", "<128, 128, 26.05>"),
             ("LastLookAt", "<0.99, 0.042, 0>"),
         ] {
             let mut stale = grid.clone();
@@ -1738,7 +2289,9 @@ mod tests {
             assert!(!online_matches(&grid, &wrong, &arrival, true));
         }
         // Delay the C# setposition request by 220 ms and physics moves the
-        // viewer to 26.023798 while GridUser correctly retains 25.960001.
+        // viewer to 26.023798 while GridUser correctly retains the fixture's
+        // 26.06: inside the pin's own vertical step, so the C# arm takes it and
+        // the Ferroan arm, which reports and sends one position, does not.
         let mut later = arrival;
         later.position[2] = 26.023798;
         assert!(online_matches(&grid, &presence, &later, false));
@@ -1758,6 +2311,343 @@ mod tests {
             fixture["online"]["last_look_at"],
             fixture["online"]["arrival_look_at"]
         );
+        // Q833: the fixture holds both logins of one C# run, and the two legs are
+        // not one observation written twice. The second arrives at the row the
+        // first one's logout left, so it differs from the first laterally and
+        // vertically while carrying the same look and the same handle. A fixture
+        // that repeated one block, or that held the same triple for both legs,
+        // would let a comparison of the second login against the first pass.
+        assert_eq!(
+            fixture["online_second"]["last_position"],
+            fixture["online_second"]["arrival_position"]
+        );
+        assert_ne!(
+            fixture["online"]["last_position"],
+            fixture["online_second"]["last_position"]
+        );
+        assert_eq!(
+            fixture["online"]["arrival_look_at"],
+            fixture["online_second"]["arrival_look_at"]
+        );
+        assert_eq!(
+            fixture["online"]["arrival_handle"],
+            fixture["online_second"]["arrival_handle"]
+        );
+        assert_eq!(
+            fixture["online"]["revision"],
+            fixture["online_second"]["revision"]
+        );
+    }
+
+    /// Q833: the comparison a Ferroan login makes, offline over the committed
+    /// fixture. What passes is each leg's own observation read against its own
+    /// block in its own regime; every refusal below is a wrong implementation,
+    /// and each names the axis, the key or the regime it reddens on.
+    #[test]
+    fn the_two_legs_are_read_against_their_own_blocks_in_every_regime_on_three_axes() {
+        let fixture: Value =
+            serde_json::from_slice(include_bytes!("../../fixtures/root-arrival/exchanges.json"))
+                .unwrap();
+        let first = fixture["online"].clone();
+        let second = fixture["online_second"].clone();
+        let basic_first = fixture["online_basic"].clone();
+        let basic_second = fixture["online_second_basic"].clone();
+        // The block is selected from the committed fixture and not handed to the
+        // comparison, so a read that always took one block — or the first one's —
+        // reddens here and not only in the refusals below.
+        assert_eq!(
+            arrival_block(&fixture, LoginLeg::Second, Physics::Jolt).unwrap(),
+            &second
+        );
+        assert_ne!(first["last_position"], second["last_position"]);
+        // The regime is read and not assumed. The two captures in one file are
+        // different observations of two regions, and no block serves for both.
+        assert_eq!(
+            arrival_block(&fixture, LoginLeg::Second, Physics::Basic).unwrap(),
+            &basic_second
+        );
+        assert_ne!(basic_first["last_position"], first["last_position"]);
+        assert_ne!(basic_second["last_position"], second["last_position"]);
+        // A Ferroan region's ini carries no `physics` key at all outside the Jolt
+        // selection, so the two selections that are not Jolt are one region and
+        // read one pair; the fixture holds no no-module pair, and a read that
+        // asked for one by name would find none.
+        assert_eq!(Physics::Jolt.fixture_regime(), Physics::Jolt);
+        assert_eq!(Physics::Basic.fixture_regime(), Physics::Basic);
+        assert_eq!(Physics::Shipped.fixture_regime(), Physics::Basic);
+        assert_eq!(
+            arrival_block(&fixture, LoginLeg::First, Physics::Shipped.fixture_regime()).unwrap(),
+            &basic_first
+        );
+        let mut without = fixture.clone();
+        without
+            .as_object_mut()
+            .expect("the fixture is an object")
+            .remove("online_second_basic");
+        let error = arrival_block(&without, LoginLeg::Second, Physics::Basic).unwrap_err();
+        assert!(
+            error.contains(
+                "the root-arrival fixture holds no second login observation captured in the \
+                 BasicPhysics regime"
+            ),
+            "{error}"
+        );
+        // The selector is proved per (leg, regime) on its own: the four blocks are
+        // pairwise distinct in position, so a selector that mixed a leg or a
+        // regime reddens here and not only in the refusals below.
+        assert_eq!(POSITION_AXES, 3);
+        for (leg, regime, block) in [
+            (LoginLeg::First, Physics::Jolt, &first),
+            (LoginLeg::Second, Physics::Jolt, &second),
+            (LoginLeg::First, Physics::Basic, &basic_first),
+            (LoginLeg::Second, Physics::Basic, &basic_second),
+        ] {
+            assert_eq!(
+                arrival_block(&fixture, leg, regime).unwrap(),
+                block,
+                "the {} regime's {} login block",
+                regime.label(),
+                leg.label()
+            );
+        }
+        // Every regime's own pair passes on its own leg. The BasicPhysics first
+        // leg's passing observation is **not** C#'s block: it is that block with
+        // the one axis the named difference holds answered by Ferroan's stand-in,
+        // so a gate that compared C#'s number on that leg reddens here and so
+        // does one that waived the axis instead of holding the pair.
+        let held = named_difference(Physics::Basic, LoginLeg::First, 2)
+            .expect("the BasicPhysics first leg carries the named difference");
+        assert_eq!(
+            held.csharp,
+            basic_first["last_position"][2].as_f64().unwrap()
+        );
+        // Ferroan's half of the pair is read out of the committed capture that
+        // sits beside the C# fixture, and not out of this source: the file the
+        // entry names is the one the reader opens, the run's own `source` key says
+        // which arm measured it, and the number the gate holds is the one in it.
+        let capture: Value = serde_json::from_slice(include_bytes!(
+            "../../fixtures/root-arrival/ferroan-first-basic.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            leg_stand_in_capture(Physics::Basic, LoginLeg::First).unwrap(),
+            Some(capture.clone())
+        );
+        let ferroan = stand_in_number(&capture, held).unwrap();
+        assert_eq!(Some(ferroan), capture["last_position"][2].as_f64());
+        // The pair is a pair and not one number written twice: the two files hold
+        // different numbers on that axis, so neither side can be copied onto the
+        // other and still pass.
+        assert_ne!(ferroan, basic_first["last_position"][2].as_f64().unwrap());
+        let mut stand_in = basic_first.clone();
+        stand_in["last_position"][2] = json!(ferroan);
+        for (leg, regime, observed) in [
+            (LoginLeg::First, Physics::Jolt, first.clone()),
+            (LoginLeg::Second, Physics::Jolt, second.clone()),
+            (LoginLeg::First, Physics::Basic, stand_in.clone()),
+            (LoginLeg::Second, Physics::Basic, basic_second.clone()),
+        ] {
+            let block = arrival_block(&fixture, leg, regime).unwrap();
+            // The capture is read per leg and not handed over ready-made, so a leg
+            // that holds no difference reads none and one that does reads its own.
+            let leg_capture = leg_stand_in_capture(regime, leg).unwrap();
+            compare_arrival(&observed, block, leg_capture.as_ref(), leg, regime).unwrap();
+        }
+        // The second leg read against the first reddens, which is the defect the
+        // leg marker exists to remove: the two rows differ laterally and
+        // vertically, so one block read for the other refuses an agreeing run.
+        let error =
+            compare_arrival(&second, &first, None, LoginLeg::Second, Physics::Jolt).unwrap_err();
+        assert!(error.contains("second login position axis 0"), "{error}");
+        let error =
+            compare_arrival(&first, &second, None, LoginLeg::First, Physics::Jolt).unwrap_err();
+        assert!(error.contains("first login position axis 0"), "{error}");
+        // One regime's observation read against the other's reddens, on the axis
+        // the two captures disagree about first: a gate that took the regime as
+        // given and compared a Jolt row against a no-Jolt capture lands here.
+        let error = compare_arrival(
+            &second,
+            &basic_second,
+            None,
+            LoginLeg::Second,
+            Physics::Basic,
+        )
+        .unwrap_err();
+        assert!(error.contains("second login position axis 0"), "{error}");
+        // And the vertical axis binds on its own inside one regime, when the
+        // lateral pair agrees: an observation that landed where the module's
+        // second login landed, in a run that selected no module, is refused and
+        // the refusal names the axis and not the laterals.
+        let mut vertical = basic_second.clone();
+        vertical["last_position"][2] = second["last_position"][2].clone();
+        let error = compare_arrival(
+            &vertical,
+            &basic_second,
+            None,
+            LoginLeg::Second,
+            Physics::Basic,
+        )
+        .unwrap_err();
+        assert!(error.contains("second login position axis 2"), "{error}");
+        // Each of the three axes reddens on its own in each regime, so a run is
+        // proved to read X and Y and not only Z, in both captures.
+        for (observed, regime) in [(&second, Physics::Jolt), (&basic_second, Physics::Basic)] {
+            for axis in 0..POSITION_AXES {
+                let mut mutated = observed.clone();
+                mutated["last_position"][axis] = json!(0.0);
+                let error = compare_arrival(&mutated, observed, None, LoginLeg::Second, regime)
+                    .unwrap_err();
+                assert!(
+                    error.contains(&format!("second login position axis {axis}")),
+                    "{error}"
+                );
+            }
+        }
+        // Each non-positional key binds in both regimes: the position comparison
+        // is exact everywhere now, and nothing else is waived to pay for it.
+        for (observed, regime) in [(&second, Physics::Jolt), (&basic_second, Physics::Basic)] {
+            for (key, wrong) in [
+                ("arrival_handle", json!(0)),
+                ("arrival_look_at", json!([0.0, 0.0, 0.0])),
+                ("last_region", json!("elsewhere")),
+            ] {
+                let mut mutated = observed.clone();
+                mutated[key] = wrong;
+                let error = compare_arrival(&mutated, observed, None, LoginLeg::Second, regime)
+                    .unwrap_err();
+                assert!(
+                    error.contains(&format!("{key} differs from C#")),
+                    "{error} in the {} regime",
+                    regime.label()
+                );
+            }
+        }
+        // The named difference is held on **both** sides and on its own leg, its
+        // own regime and its own axis, and nowhere else.
+        //
+        // C#'s own number on that leg reddens, which is the half that stops the
+        // gate from reading as a waiver: a run that answered what the pin answers
+        // is refused for answering the pin, because Ferroan's stand-in does not.
+        let error = compare_arrival(
+            &basic_first,
+            &basic_first,
+            Some(&capture),
+            LoginLeg::First,
+            Physics::Basic,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(&ferroan.to_string()) && error.contains("Q196"),
+            "{error}"
+        );
+        // A third number on Ferroan's side reddens too, so the held pair is the
+        // only thing that passes and no tolerance sits around it.
+        let mut third = stand_in.clone();
+        third["last_position"][2] = json!(25.9);
+        let error = compare_arrival(
+            &third,
+            &basic_first,
+            Some(&capture),
+            LoginLeg::First,
+            Physics::Basic,
+        )
+        .unwrap_err();
+        assert!(error.contains("axis 2"), "{error}");
+        // And a third number on C#'s side reddens first, so a fixture regenerated
+        // from a pin that moved cannot be answered by a Ferroan number the pair no
+        // longer describes.
+        let mut moved = basic_first.clone();
+        moved["last_position"][2] = json!(25.96);
+        let error = compare_arrival(
+            &stand_in,
+            &moved,
+            Some(&capture),
+            LoginLeg::First,
+            Physics::Basic,
+        )
+        .unwrap_err();
+        assert!(error.contains("named Q196 difference holds"), "{error}");
+        // The difference belongs to its own leg and its own regime: the Jolt
+        // first leg's Z is exact against C#, the BasicPhysics second leg's Z is
+        // exact against C#, and a run that selected no module reads the
+        // BasicPhysics capture and holds the same difference.
+        let mut jolt_first = first.clone();
+        jolt_first["last_position"][2] = json!(ferroan);
+        let error =
+            compare_arrival(&jolt_first, &first, None, LoginLeg::First, Physics::Jolt).unwrap_err();
+        assert!(error.contains("first login position axis 2"), "{error}");
+        let mut basic_second_off = basic_second.clone();
+        basic_second_off["last_position"][2] = json!(ferroan);
+        let error = compare_arrival(
+            &basic_second_off,
+            &basic_second,
+            None,
+            LoginLeg::Second,
+            Physics::Basic,
+        )
+        .unwrap_err();
+        assert!(error.contains("second login position axis 2"), "{error}");
+        let error = compare_arrival(
+            &basic_first,
+            &basic_first,
+            Some(&capture),
+            LoginLeg::First,
+            Physics::Shipped.fixture_regime(),
+        )
+        .unwrap_err();
+        assert!(error.contains("Q196"), "{error}");
+        // A leg that holds no named difference reads no capture, and a capture
+        // read for such a leg is refused rather than spent as a waiver: the pair
+        // belongs to the one leg and axis its entry names and to nowhere else.
+        for (regime, leg) in [
+            (Physics::Jolt, LoginLeg::First),
+            (Physics::Jolt, LoginLeg::Second),
+            (Physics::Basic, LoginLeg::Second),
+        ] {
+            assert_eq!(leg_stand_in_capture(regime, leg).unwrap(), None);
+        }
+        let error = compare_arrival(
+            &second,
+            &second,
+            Some(&capture),
+            LoginLeg::Second,
+            Physics::Jolt,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(
+                "second login holds no named difference in the Jolt regime, so no Ferroan \
+                 capture belongs to it"
+            ),
+            "{error}"
+        );
+        // And the reader refuses a capture that is not Ferroan's own, or one whose
+        // named axis is missing, so a file copied from the C# fixture or from
+        // another leg cannot stand in for the run's answer.
+        let mut borrowed = basic_first.clone();
+        borrowed["source"] = json!("csharp");
+        let error = stand_in_number(&borrowed, held).unwrap_err();
+        assert!(
+            error.contains("is not a Ferroan run's observation"),
+            "{error}"
+        );
+        let mut axisless = capture.clone();
+        axisless["last_position"][2] = Value::Null;
+        let error = stand_in_number(&axisless, held).unwrap_err();
+        assert!(
+            error.contains("holds no numeric position axis 2"),
+            "{error}"
+        );
+        let truncated = json!({ "source": "ferroan" });
+        let error = stand_in_number(&truncated, held).unwrap_err();
+        assert!(
+            error.contains("holds no numeric position axis 2"),
+            "{error}"
+        );
+        // The capture is the first login's row and not the second's: the two legs'
+        // rows differ, so a capture filed under the wrong leg refuses on the axis
+        // it belongs to instead of agreeing with one it was never measured on.
+        assert_ne!(capture["last_position"], basic_second["last_position"]);
     }
 
     #[test]
@@ -1789,25 +2679,183 @@ mod tests {
         let directory = crate::repo_root()
             .join(".scratch")
             .join(uuid::Uuid::new_v4().to_string());
-        fs::create_dir_all(&directory).unwrap();
+        // Q833: the root-arrival generator reads two run directories and one
+        // snapshot per login in each, so a stale report has to be stale in all of
+        // them before the refusal it gets can be read as the pin's rather than a
+        // missing file's. It reads each directory's own region ini to learn the
+        // regime before it reads any observation, so both inis are here too and
+        // they differ, or the refusal would be the regime's and not the pin's.
+        let second_directory = crate::repo_root()
+            .join(".scratch")
+            .join(uuid::Uuid::new_v4().to_string());
         let pin =
             crate::asset_oracle::pinned_revision(include_str!("../../docs/REFERENCES.md")).unwrap();
-        for name in ["region-parity.json", "root-arrival-online.json"] {
-            let path = directory.join(name);
-            write_observation(&path, false, json!({"online": true})).unwrap();
-            let report = read(&path).unwrap();
-            assert_eq!(report["revision"], pin);
-            assert_eq!(report["source"], "csharp");
+        for (root, physics) in [(&directory, "Jolt"), (&second_directory, "basicphysics")] {
+            fs::create_dir_all(root).unwrap();
+            let config = root.join("home/config");
+            fs::create_dir_all(&config).unwrap();
             fs::write(
-                path,
-                br#"{"source":"csharp","revision":"0000000000000000000000000000000000000000"}"#,
+                config.join("RegionServer.ini"),
+                format!("[Startup]\nphysics = {physics}\n"),
             )
             .unwrap();
+            for name in [
+                "region-parity.json",
+                "root-arrival-online-first.json",
+                "root-arrival-online-second.json",
+            ] {
+                let path = root.join(name);
+                write_observation(&path, false, json!({"online": true})).unwrap();
+                let report = read(&path).unwrap();
+                assert_eq!(report["revision"], pin);
+                assert_eq!(report["source"], "csharp");
+                fs::write(
+                    path,
+                    br#"{"source":"csharp","revision":"0000000000000000000000000000000000000000"}"#,
+                )
+                .unwrap();
+            }
         }
-        for result in [generate(&directory), generate_root_arrival(&directory)] {
+        for result in [
+            generate(&directory),
+            generate_root_arrival(&directory, Some(&second_directory)),
+        ] {
             assert!(result.unwrap_err().contains(&pin));
         }
+        // A single directory is refused by name and never silently treated as
+        // both regimes' fixture.
+        let error = generate_root_arrival(&directory, None).unwrap_err();
+        assert!(
+            error.contains("root-arrival-fixtures needs two C# run directories"),
+            "{error}"
+        );
         fs::remove_dir_all(directory).unwrap();
+        fs::remove_dir_all(second_directory).unwrap();
+    }
+
+    /// Q833: the regime a run directory's own region ini carries is read out of
+    /// that file, so an extractor cannot label a run by what its command line
+    /// said. The ini is the harness's own output, and the key is the one the
+    /// harness wrote ([`Physics::csharp_startup_lines`]).
+    #[test]
+    fn the_physics_regime_is_read_from_the_runs_region_ini() {
+        let directory = crate::repo_root()
+            .join(".scratch")
+            .join(format!("regime-test-{}", uuid::Uuid::new_v4()));
+        let config = directory.join("home/config");
+        fs::create_dir_all(&config).unwrap();
+        let path = config.join("RegionServer.ini");
+        for (text, expected) in [
+            ("[Startup]\nphysics = Jolt\n", Physics::Jolt),
+            ("[Startup]\nphysics = basicphysics\n", Physics::Basic),
+            ("[Startup]\nmeshing = Meshmerizer\n", Physics::Shipped),
+            (
+                ";[Startup]\nphysics = Jolt\n[Environment]\nphysics = basicphysics\n",
+                Physics::Shipped,
+            ),
+            (
+                "[Startup]\nphysics = Jolt\n; physics = basicphysics\n",
+                Physics::Jolt,
+            ),
+        ] {
+            fs::write(&path, text).unwrap();
+            assert_eq!(regime_of(&directory).unwrap(), expected, "{text}");
+        }
+        // A module this extractor does not name is refused rather than read as
+        // no module: guessing would label the run's observations with a block
+        // name no other run of that regime carries.
+        fs::write(&path, "[Startup]\nphysics = ODE\n").unwrap();
+        let error = regime_of(&directory).unwrap_err();
+        assert!(error.contains("ode"), "{error}");
+        // The directory is named on the command line, so what it holds is not:
+        // the ini is read under the bound this extractor puts on its JSON
+        // reports, and a file past that bound is refused for its own size and
+        // not reported as a file the run directory does not carry.
+        fs::write(&path, vec![b'#'; LIMIT + 1]).unwrap();
+        let error = regime_of(&directory).unwrap_err();
+        assert!(
+            error.contains(&format!(
+                "past the root-arrival extractor's {LIMIT}-byte bound"
+            )),
+            "{error}"
+        );
+        // An ini the harness could not have written is refused as itself for the
+        // same reason.
+        fs::write(&path, [0xff, 0xfe, b'=', b'J', b'o', b'l', b't']).unwrap();
+        let error = regime_of(&directory).unwrap_err();
+        assert!(error.contains("is not UTF-8"), "{error}");
+        fs::remove_dir_all(&directory).unwrap();
+        // A directory that is not a run directory at all is refused by name.
+        let missing = crate::repo_root()
+            .join(".scratch")
+            .join(format!("regime-missing-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&missing).unwrap();
+        let error = regime_of(&missing).unwrap_err();
+        assert!(
+            error.contains("carries no region ini to read a physics selection from"),
+            "{error}"
+        );
+        fs::remove_dir_all(missing).unwrap();
+    }
+
+    /// Q833: the extractor files each directory's observations under the block
+    /// name its own regime spells, and the gate reads them by
+    /// [`Physics::fixture_regime`], which maps both non-Jolt selections onto the
+    /// BasicPhysics pair. A directory whose ini names no module would therefore be
+    /// filed under `_shipped`, a name no gate reads, while the fixture lost the
+    /// `_basic` pair every non-Jolt Ferroan login reads. It is refused before any
+    /// observation is read and before the fixture is written. The refused runs
+    /// carry nothing but an ini, so the byte comparison at the end witnesses the
+    /// order: a refusal that came after the write would have left the committed
+    /// fixture rewritten, and one that came after the observation read would have
+    /// failed on the missing capture instead of naming the regime.
+    #[test]
+    fn a_run_directory_that_names_no_physics_module_cannot_poison_the_fixture() {
+        fn run_directory(startup: &str) -> std::path::PathBuf {
+            let root = crate::repo_root()
+                .join(".scratch")
+                .join(format!("regime-poison-{}", uuid::Uuid::new_v4()));
+            let config = root.join("home/config");
+            fs::create_dir_all(&config).unwrap();
+            fs::write(
+                config.join("RegionServer.ini"),
+                format!("[Startup]\n{startup}"),
+            )
+            .unwrap();
+            root
+        }
+        let fixture = crate::repo_root().join("fixtures/root-arrival/exchanges.json");
+        let committed = fs::read(&fixture).unwrap();
+        let jolt = run_directory("physics = Jolt\n");
+        let basic = run_directory("physics = basicphysics\n");
+        // A region ini carrying every key the harness writes but `physics`, which
+        // is what a Ferroan region's ini looks like outside the Jolt selection.
+        let no_module = run_directory("meshing = Meshmerizer\n");
+        let no_module_text = no_module.display().to_string();
+        // The no-module directory sits in each seat in turn, so the refusal names
+        // the directory it refused and not whichever one was read first.
+        for (first, second) in [
+            (jolt.as_path(), no_module.as_path()),
+            (no_module.as_path(), jolt.as_path()),
+            (no_module.as_path(), basic.as_path()),
+            (basic.as_path(), no_module.as_path()),
+        ] {
+            let error = generate_root_arrival(first, Some(second)).unwrap_err();
+            assert!(
+                error.contains("selects no physics module") && error.contains(&no_module_text),
+                "{error}"
+            );
+        }
+        // Two directories naming no module are refused by the same-regime guard
+        // and refused all the same, so neither seat escapes the rule.
+        let none = no_module.as_path();
+        let error = generate_root_arrival(none, Some(none)).unwrap_err();
+        assert!(error.contains("both run directories selected"), "{error}");
+        // And the committed fixture is the fixture this test started with.
+        assert_eq!(fs::read(&fixture).unwrap(), committed);
+        fs::remove_dir_all(jolt).unwrap();
+        fs::remove_dir_all(basic).unwrap();
+        fs::remove_dir_all(no_module).unwrap();
     }
 
     #[test]

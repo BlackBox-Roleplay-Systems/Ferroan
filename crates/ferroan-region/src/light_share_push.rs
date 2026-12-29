@@ -44,7 +44,9 @@
 
 //! Q569d's region seam (P5.80d): the dispatch the light-share push group
 //! reaches through, the three completions the environment module's store
-//! halves name, and the handshake's `SentTPBR` latch.
+//! halves name, and the handshake's `SentTPBR` latch. Q569e (P5.80e) adds
+//! [`viewer_delivery`], the same two closures installed once for the frame
+//! thread's per-tick viewer-time delivery instead of closed over per walk.
 //!
 //! The pin runs `WindlightRefresh` inline on the module's own thread and
 //! reads three things it owns: the caps (`m_scene.CapsModule`), the event
@@ -69,10 +71,18 @@
 //! disabled completion walks nobody, sends nothing and answers the empty
 //! report. The third reads no guard, because `StoreOnRegion` (222-248) and
 //! `WindlightRefresh` (259-288) carry none and the pin's setters call both
-//! on a disabled module; its own note gives the measurement. The cap
-//! handlers that call the push group at the module's other five sites
-//! (427, 435, 630, 641 and 781, with the second arguments P5.80f's row
-//! maps), and the OSSL entries, reach the same dispatch; the AdvEnv branch's
+//! on a disabled module; its own note gives the measurement. A fourth,
+//! [`delete_region_environment`], is the same unguarded pair with the null
+//! store — `DeleteExtEnvironmentSettings`'s 426-427 — and it is the one the
+//! region's `ExtEnvironment` delete reaches; 435's parcel arm reaches
+//! [`windlight_refresh`] with `for_region` false through the scene's own cell
+//! clear. A fifth, [`store_cap_environment`], is the same unguarded pair with
+//! the stored object held by the caller rather than read out of a slot, and it
+//! covers the three sites P5.80f's two cap setters owe: 619/630 for
+//! `SetExtEnvironmentSettings`'s map arm, 638/641 for its array arm and
+//! 779/781 for `SetEnvironmentSettings`. 625's parcel arm reaches
+//! [`windlight_refresh`] with `for_region` false through the frame's own cell
+//! store instead. The OSSL entries reach the same dispatch; the AdvEnv branch's
 //! estate call is pending under P5.13b whatever the caller, and the report's
 //! `estate_pending` counts it.
 
@@ -82,10 +92,12 @@ use ferroan_client::{CapsRegistry, windlight_refresh_event};
 use ferroan_db::{Backend, Pool};
 use ferroan_scene::{
     EnvironmentModule, ObjectStoreKind, SharedEnvironment, TerrainError, TerrainFrame,
+    ViewerEnvironment,
     environment_door::EnvironmentStoreJob,
     light_share::{
         RefreshReport, RefreshSpec, RegionLightShareData, ViewerCapsBits, ViewerCapsState,
     },
+    viewer_time::ViewerDelivery,
 };
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -145,6 +157,25 @@ pub fn refresh_sink(caps: CapsRegistry) -> Arc<dyn Fn(Uuid, i32) -> bool + Send 
         caps.enqueue_for(agent, windlight_refresh_event(interpolate))
             .is_ok()
     })
+}
+
+/// Q569e's installed wiring: the same two answers [`viewer_caps`] and
+/// [`refresh_sink`] give the light-share walk per call, bundled once for the
+/// frame thread to hold for the region's lifetime.
+///
+/// The pin builds nothing per tick — `UpdateClientsSunTime` (941-984) reads
+/// `client.GetViewerCaps()` and `m_eventQueue` off the module's own fields — so
+/// this is the shape Ferroan's crate split needs and not a divergence from it.
+/// It is installed once and not closed over per call because the delivery runs
+/// every 2.5 s for as long as the region does, where the walk runs once per
+/// store; [`TerrainFrame::set_viewer_delivery`] is the door.
+pub fn viewer_delivery(caps: &CapsRegistry) -> ViewerDelivery {
+    let word_caps = caps.clone();
+    let sink_caps = caps.clone();
+    ViewerDelivery {
+        caps: Arc::new(move |agent| viewer_caps(&word_caps, agent)),
+        event_sink: refresh_sink(sink_caps),
+    }
 }
 
 /// One light-share refresh through the region's own sources: the walk
@@ -228,6 +259,152 @@ pub async fn reset_environment(
     if !store_ran {
         return Ok(RefreshReport::default());
     }
+    windlight_refresh(frame, caps, environment, 0, true).await
+}
+
+/// `DeleteExtEnvironmentSettings`'s region completion (424-428): the region's
+/// stored environment removed and then `WindlightRefresh(0)` with the pin's
+/// default `forRegion`. This is the fifth of the module's store-then-refresh
+/// pairs and the first whose store is the **null** one, so the row goes and the
+/// walk answers `WindlightReset` — `MakeLightShareData` reads
+/// [`EnvironmentModule::get_region_environment`], which the store has just
+/// nulled (229-230), and the light share is null.
+///
+/// **No `Enabled` guard, and that is the pin's shape.** 426 calls
+/// [`EnvironmentModule::store_on_region`] directly, which (222-248) reads no
+/// guard, and 427 calls `WindlightRefresh` (259-288), which reads none either.
+/// [`reset_environment`] above is the guarded form of the same two calls and is
+/// *not* what 426-428 does: the pin's `ResetEnvironmentSettings` returns at
+/// 252-253 before either, so a viewer that deletes a region environment on a
+/// region whose `Cap_EnvironmentSettings` is not `localhost` still gets the row
+/// removed and still gets the reset. The grant is what is gated — a viewer
+/// reaches these handlers only through the module's `Enabled` check (76-92) —
+/// so the guard's absence matters for a region whose configuration moved
+/// between the grant and the delete.
+///
+/// The store is `store_on_region(pool, None)` — 226-231's null branch, which
+/// removes the row of the module's own region and resets the version to `-1`.
+/// It needs no clone and no second borrow the way [`store_region_environment`]
+/// does, because there is no object to hand back.
+///
+/// The three arms are [`store_and_refresh`]'s and its reason is the same: the
+/// pin's `StoreOnRegion` catches its own failure at 244-247 and 427's walk runs
+/// regardless, so a region with no store configured or with a store that will
+/// not open still pushes to its viewers and still answers, and the failure is
+/// warned on the `tracing` registry rather than returned. What the no-store arm
+/// cannot do is remove anything, so the module keeps the row it has and the
+/// walk answers the environment rather than the reset; the pin has no such
+/// configuration, so nothing observes the difference.
+///
+/// The pool is opened for this call and closed when the store answers, as the
+/// environment worker's, the backup writer's and the terrain writer's are.
+pub async fn delete_region_environment(
+    frame: &TerrainFrame,
+    caps: &CapsRegistry,
+    environment: &Arc<Mutex<EnvironmentModule>>,
+    store: Option<&ObjectStore>,
+) -> Result<RefreshReport, TerrainError> {
+    match store {
+        None => tracing::warn!(
+            "ferroan-region: no object store is configured, so the region \
+             environment the viewer deleted was removed from the viewers but not \
+             from the row"
+        ),
+        Some(store) => match open_pool(store).await {
+            Err(error) => tracing::warn!(
+                "ferroan-region: the region store would not open, so the region \
+                 environment the viewer deleted was removed from the viewers but \
+                 not from the row: {error}"
+            ),
+            Ok(pool) => {
+                // 426: the null store, under the module's own lock, and the
+                // guard is dropped before the walk locks it again.
+                let mut module = environment.lock().await;
+                module.store_on_region(&pool, None).await;
+                drop(module);
+                pool.close().await;
+            }
+        },
+    }
+    // 427: `WindlightRefresh(0)`, the pin's default `forRegion`.
+    windlight_refresh(frame, caps, environment, 0, true).await
+}
+
+/// The two cap setters' region completion (Q569f): `StoreOnRegion(VEnv)` at
+/// `EnvironmentModule.cs` 619 and 638 and `SetEnvironmentSettings`'s 779, each
+/// followed by the `WindlightRefresh(0)` the pin runs at 630, 641 and 781 with
+/// its default `forRegion`. This is the sixth of the module's store-then-refresh
+/// pairs and the first whose stored object is **held by the caller rather than
+/// read out of a slot**, which is what separates it from
+/// [`store_region_environment`].
+///
+/// The object is the one the handler built: the seed 559 or 576 handed over, or
+/// the `new ViewerEnvironment()` 636 and 776, with the request's own values
+/// folded into it. [`EnvironmentModule::get_region_environment`] answers
+/// `m_scene.RegionEnvironment ?? m_DefaultEnv` (1007-1010) and so would store
+/// the **default** on a region whose row is empty, which is not what 617 does:
+/// the pin's `StoreOnRegion` writes the object it was passed and assigns that
+/// object to `m_scene.RegionEnvironment` at 239, and never reads either field.
+/// [`store_region_environment`] exists for Q462's script setters precisely
+/// because theirs mutate the object the getter answers; these two do not, and
+/// passing the object in is the only shape that stores the right one. The
+/// `from_default` sync that method carries is therefore absent here and its
+/// absence is the pin's: 239 assigns one field and leaves `m_DefaultEnv` naming
+/// what it named.
+///
+/// **No `Enabled` guard, for the reason [`delete_region_environment`] gives** —
+/// `StoreOnRegion` (222-248) and `WindlightRefresh` (259-288) both read none,
+/// and the grant is what the module's `Enabled` check (76-92) gates.
+///
+/// The three arms are [`delete_region_environment`]'s and its reason is the
+/// same: the pin's `StoreOnRegion` catches its own failure at 244-247 and logs
+/// it, the counter keeps whatever it reached before the throw (234-235 run at
+/// 231, ahead of the write), and the caller's refresh runs regardless — so a
+/// region with no store configured or with a store that will not open still
+/// pushes to its viewers and still answers. What the no-store arm cannot do is
+/// write the row, so the module keeps the environment it has and the walk
+/// answers what was there before.
+///
+/// Unlike [`delete_region_environment`]'s null store, this one stores rather
+/// than removes: the pin's two setters never call the null branch, and a null
+/// here would be a `RemoveRegionEnvironmentSettings` no viewer asked for.
+///
+/// The pool is opened for this call and closed when the store answers, as the
+/// environment worker's, the backup writer's and the terrain writer's are.
+pub async fn store_cap_environment(
+    frame: &TerrainFrame,
+    caps: &CapsRegistry,
+    environment: &SharedEnvironment,
+    stored: ViewerEnvironment,
+    store: Option<&ObjectStore>,
+) -> Result<RefreshReport, TerrainError> {
+    match store {
+        None => tracing::warn!(
+            "ferroan-region: no object store is configured, so the region \
+             environment the viewer set was pushed to the viewers but not written \
+             to the row"
+        ),
+        Some(store) => match open_pool(store).await {
+            Err(error) => tracing::warn!(
+                "ferroan-region: the region store would not open, so the region \
+                 environment the viewer set was pushed to the viewers but not \
+                 written to the row: {error}"
+            ),
+            Ok(pool) => {
+                // 617, 639 and 774: the object the handler holds, under the
+                // module's own lock, and the guard is dropped before the walk
+                // locks it again. 235's version write lands in `stored` inside
+                // the module and 239's assignment lands in the slot, so nothing
+                // here needs to read either back.
+                let mut module = environment.lock().await;
+                let mut stored = stored;
+                module.store_on_region(&pool, Some(&mut stored)).await;
+                drop(module);
+                pool.close().await;
+            }
+        },
+    }
+    // 630, 641 and 781: `WindlightRefresh(0)`, the pin's default `forRegion`.
     windlight_refresh(frame, caps, environment, 0, true).await
 }
 
@@ -509,7 +686,7 @@ mod tests {
         let feed = frame.new_feed();
         let link = ViewerLink {
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
             feed: Arc::clone(&feed),
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),

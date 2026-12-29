@@ -2345,6 +2345,7 @@ async fn the_neighbour_connector_survives_fuzzed_replies() {
                 None
             },
             animations: Vec::new(),
+            attach_objects: Vec::new(),
             agent_access: rng.u32(),
             default_animation: None,
             animation_state: None,

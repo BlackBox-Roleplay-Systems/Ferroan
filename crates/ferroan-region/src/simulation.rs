@@ -115,10 +115,13 @@ use axum::{
     routing::any,
 };
 use ferroan_client::{
-    CapsError, CapsRegistry, CircuitExpect, CircuitServer, CircuitStop, LoginReservation,
-    ROOT_WAIT, ReturnPose, ReturnSlot,
+    CapsError, CapsRegistry, CircuitExpect, CircuitServer, CircuitStop, CrossAttachment,
+    LoginReservation, ROOT_WAIT, ReturnPose, ReturnSlot,
 };
-use ferroan_diag::{self, HTTP_POST_BODY, Kind, REGION_CHILD_ADMISSIONS, ROOT_AGENTS, ROOT_BYPASS};
+use ferroan_diag::{
+    self, HTTP_POST_BODY, Kind, REGION_CHILD_ADMISSIONS, REGION_CROSS_ATTACHMENTS, ROOT_AGENTS,
+    ROOT_BYPASS,
+};
 use ferroan_http::control_plane::ControlPlaneAccess;
 use flate2::read::GzDecoder;
 use serde_json::{Map, Value, json};
@@ -961,6 +964,91 @@ impl SimulationState {
         self.admission_open.store(false, Ordering::Release);
     }
 
+    /// `Scene.Close`'s kick loop (`Scene.cs` 1584–1599): tell every connected
+    /// circuit the simulator is going down, one presence at a time.
+    ///
+    /// The pin walks `ForEachScenePresence` and, for each presence with a
+    /// controlling client, removes its neighbour region and then calls
+    /// `client.Kick("The simulator is going down.")` only when
+    /// `!avatar.IsChildAgent`, followed by `client.SendShutdownConnectionNotice()`
+    /// for every presence. Ferroan's two packets are the two kinds
+    /// `finish_close` already sends in `crates/ferroan-client/src/circuit.rs`:
+    /// `Shutdown` is the reliable `KickUser` carrying that same text and then
+    /// `DisableSimulator`, and `Disable` is the notice alone, so a root takes
+    /// `Shutdown` and a child takes `Disable`, which is the pin's own split on
+    /// `IsChildAgent`.
+    ///
+    /// The pin's first step inside that walk is not performed here, and is
+    /// recorded rather than left for the next reader to find in the pin.
+    /// `avatar.RemoveNeighbourRegion(RegionInfo.RegionHandle)` (`Scene.cs` 1593)
+    /// drops this region's own handle from the presence's known-neighbour map,
+    /// which pairs each handle with the caps path it was added under
+    /// (`ScenePresence.AddNeighbourRegion` and `RemoveNeighbourRegion`,
+    /// `ScenePresence.cs` 2121 and 2151) and which the entity-transfer module
+    /// fills (`EntityTransferModule.cs` 1935 and 2551). Ferroan's counterpart of
+    /// that bookkeeping is the child book, which remembers destinations per root
+    /// circuit generation rather than per presence; a session's own `known_seeds`
+    /// are the `ChildrenCapSeeds` stored for its agent. The kick clears neither.
+    /// No viewer packet is missing by that: the pin's own call only drops the two
+    /// map entries and sends nothing (`ScenePresence.cs` 2151–2162), so the leg
+    /// this kick omits is server-side bookkeeping, not a packet.
+    ///
+    /// Each kind goes down that session's own `cancel` channel — the one
+    /// `begin_root_close` and `close_if_authorized` already send on — so
+    /// the dispatch task ends *that* agent and `dispatch_circuits` goes on taking
+    /// logins until the process ends. That is what lets a runtime stop answer the
+    /// call that asked for it: the process shutdown flips the circuits watch
+    /// instead, in `startup.rs`'s `stage_circuits`, which ends the dispatch and
+    /// with it the listener.
+    ///
+    /// Returns how many circuits were told. A session whose `cancel` sender an
+    /// earlier close already took is not counted and is not told twice: its
+    /// circuit is on its way out under a kind of its own, which is the case the
+    /// pin's own loop skips by returning on a presence whose controlling client
+    /// is gone (1590–1591).
+    pub fn kick_every_circuit(&self) -> usize {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let mut told = 0;
+        for session in sessions.values_mut() {
+            let child = session.is_child();
+            let Some(cancel) = session.cancel.take() else {
+                continue;
+            };
+            let kind = if child {
+                CircuitStop::Disable
+            } else {
+                CircuitStop::Shutdown
+            };
+            if cancel.send(kind).is_ok() {
+                told += 1;
+            }
+        }
+        told
+    }
+
+    /// Kick one agent's circuit with a reason, as an estate owner's `kickestate`
+    /// does. Sends that session's own cancel channel `CircuitStop::Kick(reason)`,
+    /// so the dispatcher forwards it to the circuit, which sends the KickUser
+    /// packet and ends; the logout that drops the presence then runs exactly as
+    /// for a single-agent close. Returns whether the kick was sent — false when
+    /// the session is already gone or closing.
+    pub fn kick_agent(&self, agent: Uuid, reason: &'static str) -> bool {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let Some(session) = sessions.get_mut(&agent) else {
+            return false;
+        };
+        let Some(cancel) = session.cancel.take() else {
+            return false;
+        };
+        cancel.send(CircuitStop::Kick(reason)).is_ok()
+    }
+
     /// Look up a grid-god level when this agent is not already estate staff.
     /// `None` means the account is not a god, including a failed lookup.
     async fn lookup_level(&self, agent: Uuid) -> Option<i32> {
@@ -1193,6 +1281,7 @@ impl SimulationState {
         let expect = CircuitExpect {
             agent_id: fields.agent_id,
             session_id: fields.session_id,
+            generation,
             circuit_code: fields.circuit_code,
             region_id: self.region_id,
         };
@@ -1439,12 +1528,61 @@ impl SimulationState {
         }
     }
 
-    fn same_session(&self, agent: Uuid, session: Uuid) -> bool {
+    /// Whether `session` is still the live session `agent` holds in this region
+    /// (Q720): a row in [`Self::sessions`] whose `session_id` is `session` and
+    /// which a far hop has not marked `departed`.
+    ///
+    /// This answers the **session** and not the circuit. The admission path
+    /// reads it for "same session, not a login", where a replayed admission
+    /// keeping its session is exactly the case that keeps the circuit and the
+    /// caps. The estate Experience door reads [`Self::same_circuit`] instead,
+    /// because the pin's `remote_client.IsActive`
+    /// (`EstateManagementModule.cs` 1359–1360 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) tests the client **object**
+    /// the request arrived on, and a replayed admission can preserve the
+    /// Presence session id while replacing the circuit — which only the
+    /// generation tells apart. [`Self::seat_generation`] overwrites the row's
+    /// `session_id` on the replacement login, which is what makes the old
+    /// session's answer `false` here.
+    ///
+    /// A row is removed on logout and on the far hop's `close_departed`, and the
+    /// `departed` flag is set before the removal, so the hop's own cleanup cannot
+    /// be mistaken for a live session.
+    pub fn same_session(&self, agent: Uuid, session: Uuid) -> bool {
         self.sessions
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .get(&agent)
             .is_some_and(|row| row.session_id == session && !row.departed.load(Ordering::Acquire))
+    }
+
+    /// Whether `session` **and** `generation` are still the circuit `agent`
+    /// holds in this region (Q720): a row in [`Self::sessions`] whose
+    /// `session_id` is `session` and whose `generation` is `generation` and
+    /// which a far hop has not marked `departed`.
+    ///
+    /// This is [`Self::same_session`] with the circuit's generation added, and
+    /// the estate Experience door reads it at the pin's dequeue and at its
+    /// flush. The pin's `remote_client.IsActive`
+    /// (`EstateManagementModule.cs` 1359–1360 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) tests the client **object**
+    /// the request arrived on, and a replayed admission can preserve the
+    /// Presence session id while replacing the circuit: [`Self::accept`] makes a
+    /// fresh generation for every admission, so the generation is the half that
+    /// always moves and the pair is the half that names the connection. A row is
+    /// removed on logout and on the far hop's `close_departed`, and the
+    /// `departed` flag is set before the removal, so the hop's own cleanup
+    /// cannot be mistaken for a live circuit.
+    pub fn same_circuit(&self, agent: Uuid, session: Uuid, generation: Uuid) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&agent)
+            .is_some_and(|row| {
+                row.session_id == session
+                    && row.generation == generation
+                    && !row.departed.load(Ordering::Acquire)
+            })
     }
 
     /// Arm the release wait before `UpdateAgent`, so a callback during that
@@ -1981,6 +2119,13 @@ async fn apply_agent_data(state: &SimulationState, agent: Uuid, args: &Map<Strin
     let Some(session) = json_uuid(args.get("session_uuid")) else {
         return false;
     };
+    // `AgentData.Unpack` reads `attach_objects` (892–908) before any other
+    // field is applied. Ferroan bounds the array's own length here, before
+    // the first element is decoded and before the presence is resolved: a
+    // payload past the bound reports `region.cross-attachments` and rides on
+    // with no attachments, so the arrival completes the way an arrival with
+    // none does (docs/limits/region.cross-attachments.md).
+    let attachments = parse_cross_attachments(args.get("attach_objects"));
     let ChildGate::Child(slot) = child_gate(state, agent, session) else {
         return false;
     };
@@ -2008,6 +2153,7 @@ async fn apply_agent_data(state: &SimulationState, agent: Uuid, args: &Map<Strin
             control_flags: json_u32_text(args.get("control_flags")),
             always_run: json_bool(args.get("always_run")),
             animations: agent_animations(args),
+            attachments,
         },
         callback,
     ) {
@@ -2027,6 +2173,62 @@ async fn apply_agent_data(state: &SimulationState, agent: Uuid, args: &Map<Strin
     } else {
         true
     }
+}
+
+/// The `attach_objects` array as the hop carries it (Q571i). `Unpack`
+/// (`ChildAgentDataUpdate.cs` 893–907) skips an element that is not a map,
+/// and Ferroan bounds the array's own length before it decodes the first:
+/// an absent key, a non-array answer and a past-the-bound array all ride on
+/// as no attachments, and the bound refuses through
+/// `region.cross-attachments` while the rest of the payload still applies.
+/// A missing or invalid `sog` refuses its element alone — the pin's
+/// `info["sog"].AsString()` on a missing key throws and takes the whole
+/// `Unpack` with it (docs/found/Q571i.md).
+fn parse_cross_attachments(value: Option<&Value>) -> Vec<CrossAttachment> {
+    let Some(Value::Array(entries)) = value else {
+        return Vec::new();
+    };
+    let bound = ferroan_scene::attachments::MAX_CROSS_ATTACHMENTS;
+    if entries.len() > bound {
+        ferroan_diag::refuse(
+            REGION_CROSS_ATTACHMENTS,
+            Kind::Hard,
+            bound as u64,
+            entries.len() as u64,
+            "/agent",
+        );
+        return Vec::new();
+    }
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let Some(entry) = entry.as_object() else {
+                // 898: `if (o is OSDMap info)` — a non-map element is
+                // skipped, and it counted against the bound above.
+                return None;
+            };
+            let Some(sog) = entry.get("sog").and_then(Value::as_str) else {
+                tracing::warn!(
+                    "ferroan-region: refused a crossing attachment: the payload carried no `sog`"
+                );
+                return None;
+            };
+            Some(CrossAttachment {
+                sog: sog.to_owned(),
+                extra: entry
+                    .get("extra")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                modified: json_bool(entry.get("modified")),
+                state: entry
+                    .get("state")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// `LocalSimulationConnector.UpdateAgent(AgentPosition)`
@@ -2940,6 +3142,7 @@ fn required_str<'a>(
 #[cfg(test)]
 mod tests {
     mod child_neighbours;
+    mod runtime_stop_kick;
     use super::*;
     use std::io::Write;
 
@@ -3224,6 +3427,7 @@ mod tests {
         let expect = CircuitExpect {
             agent_id: agent,
             session_id: fields.session_id,
+            generation: Uuid::nil(),
             circuit_code: fields.circuit_code,
             region_id: region,
         };
@@ -3412,14 +3616,33 @@ mod tests {
         answer["your_ip"] = Value::String("192.0.2.1".into());
         assert_eq!(answer.to_string(), CREATE_RESPONSE.trim());
         let mut accepted = receiver.recv().await.unwrap();
-        assert_eq!(
-            accepted.expect,
-            CircuitExpect {
-                agent_id: agent,
-                session_id: expected.session_id,
-                circuit_code: expected.circuit_code,
-                region_id: region,
-            }
+        // Field by field, and the generation named on its own, because the
+        // captured request determines four of the five. The pin has no
+        // generation at all — its queue is keyed by the client object
+        // (`EstateExperienceDeltaRequest.remote_client`,
+        // `EstateManagementModule.cs` 1271–1277 at Pin10
+        // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and 1359–1360 tests that
+        // object — so `accept` mints one per admission (`Uuid::new_v4()`, 1224)
+        // and the capture holds no value for it to equal. The replay further
+        // down reads its three fields the same way. Two wrong answers were
+        // available here and neither is taken: comparing the whole struct
+        // against a nil generation cannot pass, and copying the actual into the
+        // expected would pass and witness nothing. So the one claim the capture
+        // cannot supply is made on its own terms — the admission minted a
+        // generation — and the rest is left to the test that can reach it:
+        // `a_replayed_admission_keeps_the_session_and_moves_the_circuits_generation`
+        // below reads the seated row through the installed door and asserts
+        // both directions of the pair, which this test cannot do because
+        // `SimulationState::router` takes `self` by value (1123) and is called
+        // on `state` at 3571, above, which moves it.
+        assert_eq!(accepted.expect.agent_id, agent);
+        assert_eq!(accepted.expect.session_id, expected.session_id);
+        assert_eq!(accepted.expect.circuit_code, expected.circuit_code);
+        assert_eq!(accepted.expect.region_id, region);
+        assert!(
+            !accepted.expect.generation.is_nil(),
+            "the admission minted a generation for this circuit, which the \
+             capture cannot carry because the pin has no generation"
         );
         assert_eq!(accepted.secure_session_id, expected.secure_session_id);
         assert_eq!(accepted.start_pos, [128.0, 128.0, 0.0]);
@@ -3589,6 +3812,99 @@ mod tests {
         assert!(state.accept(synthetic_agent()).is_err());
         assert!(state.sessions.lock().unwrap().is_empty());
         caps.register("/CAPS/after-closed-queue0000/").unwrap();
+    }
+
+    /// **A replayed admission, through the path that makes one** (Q720's
+    /// review): `accept` keeps the Presence session id a viewer presented and
+    /// mints a fresh generation beside it, so the row the estate Experience door
+    /// reads names the *same* session under a circuit the retired one never had.
+    /// The pin cannot inherit the retired circuit's queued edit — its request
+    /// holds the client object (`EstateExperienceDeltaRequest.remote_client`,
+    /// `EstateManagementModule.cs` 1271–1277 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and 1359–1360 tests that
+    /// object — but a door asked for the session alone answers yes here, and the
+    /// frame would then apply the retired circuit's edit to the estate its
+    /// replacement now sits in and answer the replacement under the retired
+    /// circuit's invoice (1319, 1344–1345).
+    ///
+    /// The shape is the review's own: keep the session id, move the circuit code,
+    /// wait for the old circuit to receive its stop, and read the replacement's
+    /// generation. The test goes through `accept` and not through
+    /// `seat_generation`, because `accept` is the only place a generation is
+    /// minted and a stand-in for it can drift from the thing it stands in for.
+    /// The frame's two sites — the dequeue gate and the flush's delivery — are
+    /// witnessed with a spy door in
+    /// `crates/ferroan-scene/src/frame/tests/estate_experiences.rs`, and the
+    /// door's own reading in
+    /// `crates/ferroan-region/src/estate_experience_door.rs`.
+    #[tokio::test]
+    async fn a_replayed_admission_keeps_the_session_and_moves_the_circuits_generation() {
+        let caps = CapsRegistry::new("http://127.0.0.1:8002").unwrap();
+        let (sender, mut receiver) = mpsc::channel(1);
+        let state = SimulationState::new(
+            &test_config("http://127.0.0.1:8003", Uuid::from_u128(5)),
+            caps,
+            sender,
+        );
+        let fields = synthetic_agent();
+        let agent_id = fields.agent_id;
+        let session_id = fields.session_id;
+        state.accept(fields.clone()).unwrap();
+        let mut accepted = receiver.recv().await.unwrap();
+        let first = accepted.expect.generation;
+        // The replay: the same Presence session id and the same seed path — the
+        // row's own caps registration is cleared before the replacement's is
+        // taken (1199–1207) — and a circuit code the first circuit never had.
+        let mut replay = fields;
+        replay.circuit_code = 43;
+        state.accept(replay).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), accepted.replaced())
+            .await
+            .unwrap();
+        let replacement = receiver.recv().await.unwrap();
+        assert_eq!(
+            replacement.expect.session_id, session_id,
+            "the replayed admission kept the session the viewer presented"
+        );
+        assert_ne!(
+            replacement.expect.generation, first,
+            "and minted a fresh generation for the circuit that replaced it"
+        );
+        // The hole, read where the admission leaves it: the session alone is
+        // still the live one, which is what a session-only answer says yes to.
+        assert!(
+            state.same_session(agent_id, session_id),
+            "the row keeps the session id, so the session half alone cannot \
+             tell the two circuits apart"
+        );
+        // The answer the door gives the frame, through the trait the frame calls:
+        // the pair names one circuit and the retired circuit's request is
+        // discarded at 1359–1360 while the replacement's own runs.
+        let door =
+            crate::estate_experience_door::ExperienceDoor::new(state.staff_gate(), state.clone());
+        let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        assert!(
+            !installed.circuit_current(
+                agent_id,
+                ferroan_scene::EstateExperienceCircuit {
+                    session: session_id,
+                    generation: first,
+                },
+            ),
+            "the retired circuit's queued delta does not pass the dequeue gate, \
+             although its session is the one the row still holds"
+        );
+        assert!(
+            installed.circuit_current(
+                agent_id,
+                ferroan_scene::EstateExperienceCircuit {
+                    session: replacement.expect.session_id,
+                    generation: replacement.expect.generation,
+                },
+            ),
+            "and the replacement circuit's own request runs"
+        );
     }
 
     #[tokio::test]
@@ -5494,7 +5810,7 @@ mod tests {
                 }),
                 teleport_flags: 1 << 7,
                 rights: ferroan_scene::DeleteRights::default(),
-                viewer_god: false,
+                god: ferroan_scene::GodController::default(),
             };
             let local_id = frame.attach(agent, link).unwrap().wait().await.unwrap();
             let pose = ferroan_scene::Presence {
@@ -5563,6 +5879,199 @@ mod tests {
         assert!(after > before);
     }
 
+    /// Q571i's bound, read the same way in the pure parse and on the wire:
+    /// `attach_objects` is bounded at `MAX_CROSS_ATTACHMENTS` before the
+    /// first element is decoded (`Unpack` 892–908 iterates the array, and
+    /// Ferroan bounds the array's own length ahead of it), 151 and 152 ride
+    /// on as attachments and 153 is refused with the structured
+    /// `region.cross-attachments` readout while the arrival still completes
+    /// with no attachments — rather than waiting on a flag nothing reads at
+    /// the pin. The bound counts the array's length, so a scalar element
+    /// counts against it and is skipped at the decode, and an element without
+    /// its `sog` is refused alone.
+    ///
+    /// One test drives every refusal of the id, so the process-wide counter's
+    /// deltas are exact without a guard; the lib binary runs its `#[test]` fns
+    /// in parallel, and a second driver here would read the other's hit.
+    #[tokio::test]
+    async fn the_crossing_bound_reads_the_same_way_in_parse_and_on_the_wire() {
+        let bound = ferroan_scene::attachments::MAX_CROSS_ATTACHMENTS;
+        assert_eq!(bound, 152, "the row's own number");
+        let crossing_entries = |count: usize| -> Value {
+            Value::Array(
+                (0..count)
+                    .map(|index| {
+                        json!({
+                            "sog": format!("<sog-{index} />"),
+                            "extra": "<ExtraFromItemID />",
+                            "modified": false,
+                            "state": "",
+                        })
+                    })
+                    .collect(),
+            )
+        };
+
+        // The pure parse, the way the PUT arm calls it.
+        let before = refuse_count(&ferroan_diag::metrics(), REGION_CROSS_ATTACHMENTS);
+        assert_eq!(
+            parse_cross_attachments(Some(&crossing_entries(bound - 1))).len(),
+            bound - 1,
+            "151 elements ride on"
+        );
+        assert_eq!(
+            parse_cross_attachments(Some(&crossing_entries(bound))).len(),
+            bound,
+            "the bound's own count rides on"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_ATTACHMENTS),
+            before,
+            "the admitted counts report nothing"
+        );
+        assert!(
+            parse_cross_attachments(Some(&crossing_entries(bound + 1))).is_empty(),
+            "153 elements are refused whole"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_ATTACHMENTS),
+            before + 1,
+            "the refusal reports the id"
+        );
+
+        // The bound is the array's own length, as `Unpack`'s loop reads it:
+        // one scalar among the maps counts against it and is skipped at the
+        // decode, so 152 elements with one scalar are the bound's count and
+        // 153 are past it.
+        let mixed = {
+            let mut entries = crossing_entries(bound - 1);
+            entries.as_array_mut().unwrap().push(json!(42));
+            entries
+        };
+        assert_eq!(
+            parse_cross_attachments(Some(&mixed)).len(),
+            bound - 1,
+            "the scalar counted against the bound and was skipped"
+        );
+        let over = {
+            let mut entries = crossing_entries(bound);
+            entries.as_array_mut().unwrap().push(json!(42));
+            entries
+        };
+        assert!(parse_cross_attachments(Some(&over)).is_empty());
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_ATTACHMENTS),
+            before + 2,
+            "the length is what the bound reads"
+        );
+
+        // An element without its `sog` is refused alone: 893–897's `info["sog"]`
+        // on a missing key throws at the pin and takes the whole `Unpack` with
+        // it, and the row records the divergence.
+        let holey = {
+            let mut entries = crossing_entries(3);
+            entries.as_array_mut().unwrap()[1] = json!({"extra": "no sog here"});
+            entries
+        };
+        let parsed = parse_cross_attachments(Some(&holey));
+        assert_eq!(parsed.len(), 2, "the two whole elements ride");
+        assert!(parsed[0].sog.contains("sog-0"));
+        assert!(parsed[1].sog.contains("sog-2"));
+        // An absent key and a non-array both ride on as no attachments, as
+        // the hop's own empty dress does.
+        assert!(parse_cross_attachments(None).is_empty());
+        assert!(parse_cross_attachments(Some(&json!({"not": "an array"}))).is_empty());
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_ATTACHMENTS),
+            before + 2,
+            "the skipped elements report nothing"
+        );
+
+        // And on the wire: a child's returning PUT whose `attach_objects` sit
+        // past the bound complete the arrival with no attachments, and one at
+        // the bound store every element the slot holds.
+        let region = Uuid::from_u128(571);
+        let caps = CapsRegistry::new("http://127.0.0.1:8002").unwrap();
+        let (sender, mut receiver) = mpsc::channel(2);
+        let mut state =
+            SimulationState::new(&test_config("http://127.0.0.1:9", region), caps, sender);
+        state.admission_open.store(true, Ordering::Release);
+        state.root_limit = 1;
+        let peer = "127.0.0.1:1234".parse().unwrap();
+        let login = synthetic_agent();
+        let agent = login.agent_id;
+        let session = login.session_id;
+        state.accept(login.clone()).unwrap();
+        let accepted = receiver.recv().await.unwrap();
+        accepted.mark_root();
+        let response = handle(
+            State(state.clone()),
+            ConnectInfo(peer),
+            child_request(&login, region, "cross-seed"),
+        )
+        .await;
+        let body = to_bytes(response.into_body(), MAX_BODY).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["success"], true);
+        assert!(accepted.return_slot.is_child());
+
+        let refused = put_agent(
+            &state,
+            peer,
+            &json!({
+                "message_type": "AgentData",
+                "agent_uuid": agent.to_string(),
+                "session_uuid": session.to_string(),
+                "region_id": region.to_string(),
+                "position": "<40, 40, 40>",
+                "at_axis": "<0, 1, 0>",
+                "wait_for_root": false,
+                "attach_objects": crossing_entries(bound + 1),
+            }),
+        )
+        .await;
+        assert_eq!(
+            refused, "True",
+            "the payload rides on, the way a bare one does"
+        );
+        assert!(
+            accepted.return_slot.pose().attachments.is_empty(),
+            "the refused array lands nothing"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_ATTACHMENTS),
+            before + 3,
+            "the wire's refusal reports the same id"
+        );
+
+        let admitted = put_agent(
+            &state,
+            peer,
+            &json!({
+                "message_type": "AgentData",
+                "agent_uuid": agent.to_string(),
+                "session_uuid": session.to_string(),
+                "region_id": region.to_string(),
+                "position": "<40, 40, 40>",
+                "at_axis": "<0, 1, 0>",
+                "wait_for_root": false,
+                "attach_objects": crossing_entries(bound),
+            }),
+        )
+        .await;
+        assert_eq!(admitted, "True");
+        assert_eq!(
+            accepted.return_slot.pose().attachments.len(),
+            bound,
+            "the bound's own count stores whole"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_CROSS_ATTACHMENTS),
+            before + 3,
+            "and reports nothing"
+        );
+    }
+
     async fn watch(
         frame: &ferroan_scene::TerrainFrame,
         agent: Uuid,
@@ -5570,7 +6079,7 @@ mod tests {
         let feed = frame.new_feed();
         let link = ferroan_scene::ViewerLink {
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
             feed: std::sync::Arc::clone(&feed),
             seeds_sent: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
@@ -7149,6 +7658,7 @@ mod tests {
         let expect = CircuitExpect {
             agent_id: child.agent_id,
             session_id: child.session_id,
+            generation: Uuid::nil(),
             circuit_code: child.circuit_code,
             region_id: region,
         };
@@ -7442,5 +7952,47 @@ mod tests {
             "a cache read posted a service call"
         );
         task.abort();
+    }
+
+    /// `Scene.Close` walks every presence on the region and splits on
+    /// `IsChildAgent` (`Scene.cs` 1584–1599): a root gets `KickUser` then
+    /// `DisableSimulator`, a child gets `DisableSimulator` alone. Each agent is
+    /// told down its own `cancel`, so one circuit's stop does not end another's
+    /// dispatch task and `dispatch_circuits` keeps taking logins afterwards.
+    #[tokio::test]
+    async fn kick_every_circuit_shuts_a_root_down_and_disables_a_child() {
+        let caps = CapsRegistry::new("http://127.0.0.1:8002").unwrap();
+        let (sender, mut receiver) = mpsc::channel(2);
+        let state = SimulationState::new(
+            &test_config("http://127.0.0.1:8003", Uuid::from_u128(5)),
+            caps,
+            sender,
+        );
+        state.accept(synthetic_agent()).unwrap();
+        let mut root = receiver.recv().await.unwrap();
+        let mut child = synthetic_agent();
+        child.agent_id = Uuid::from_u128(11);
+        child.session_id = Uuid::from_u128(12);
+        child.secure_session_id = Uuid::from_u128(13);
+        child.circuit_code = 14;
+        child.caps_path = Uuid::from_u128(15).to_string();
+        // A teleport child, not a view child: `view_child` needs no flags.
+        child.child = true;
+        state.accept(child).unwrap();
+        let mut child = receiver.recv().await.unwrap();
+        root.mark_root();
+
+        assert_eq!(state.kick_every_circuit(), 2);
+        assert!(
+            matches!(root.replaced().await, CircuitStop::Shutdown),
+            "a root circuit was not told to shut down"
+        );
+        assert!(
+            matches!(child.replaced().await, CircuitStop::Disable),
+            "a child circuit was not told to disable"
+        );
+        // Both senders are gone, so a second stop counts nobody: the kick is
+        // not a repeated CloseAgent on a circuit that has already left.
+        assert_eq!(state.kick_every_circuit(), 0);
     }
 }

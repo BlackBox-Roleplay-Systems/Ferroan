@@ -20,9 +20,13 @@
 //! A reply that is not the 200 JSON-RPC answer is the extractor failing, so
 //! the test reddens when the composition is dropped.
 
+#[path = "port_harness/mod.rs"]
+mod port_harness;
+
+use port_harness::free_port;
 use std::fs;
 use std::io::{Read as _, Write as _};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -70,17 +74,6 @@ impl Drop for ChildGuard {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-/// A port nothing else holds: bind the ephemeral one, read it, release it.
-/// The spawn right after claims it; a process that beats the test to the port
-/// makes the child fail to bind, which the readiness loop turns into its own
-/// panic naming the child's stderr.
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    port
 }
 
 fn fixture(name: &str) -> PathBuf {

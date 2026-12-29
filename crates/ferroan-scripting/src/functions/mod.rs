@@ -90,6 +90,13 @@
 //! [`the_parse_string2list_cases_match_the_phlox_recording`] compares every
 //! case against it.
 
+// The two bodies of P4.G23.2 Apparent time (Q547), behind the four scene
+// bindings `osGetApparentTime`, `osGetApparentTimeString` and their two
+// region names. Like Q546's wall clock below, they read no scene state the
+// arithmetic needs — the frame hands over the region's day fraction through
+// Q803's door — and the float answer has no pure-binding route (`Outcome`
+// carries an integer or a text only), so the scene bridge carries it (D181).
+mod apparent_time;
 // The four bindable camera calls of Q480 (P4.G9.6): the two deprecated
 // take-and-release stubs and the two constant getters the frame relays, the
 // row's other eight still blocked on scene state (docs/found/Q480.md).
@@ -260,6 +267,21 @@ pub use omv::uuid_try_parse;
 // the pin's assemblies on this host before the walk took them.
 pub use net::{float_text, try_parse_double};
 
+// The boundary `Convert.ToInt32` and `Convert.ToDouble` take over a text under
+// en-US, which is not the boundary `try_parse_double` above answers on: the two
+// .NET methods carry a trailing NUL and refuse the code points `str::trim`
+// takes. The prim-params setter's integer code and hollow arguments reach these,
+// because that is what the pin's own `Convert` calls carry (Q502). The two
+// `Convert` methods over a script's string are `convert_to_double` and
+// `convert_to_single`, which answer the whole of the `convert-numbers`
+// recording — both arms of the boundary and the runtime's own NaN bits (Q877).
+// `convert_to_double_counted` is the same answer with the digit count
+// `script.stat-digits` bounds, for the one caller that reads it:
+// `llListStatistics`'s element conversion (Q877).
+pub use net::{
+    convert_to_double, convert_to_double_counted, convert_to_number_body, convert_to_single,
+};
+
 // The pin's osUTF8 byte cut (Q537): the notecard body's walk over the
 // engine's bytes, the scene side's `OsslSaveNotecard` port reaching it the
 // way Q506's rules reach the two parsers above.
@@ -301,6 +323,11 @@ pub(crate) use local_time::{format_time, get_local_time, get_local_time_offset};
 // The Pacific wall clock of P4.G23.1 (Q546), public for the same reason: the
 // frame's scene handler relays it and this crate's own tests fix its instants.
 pub use wallclock::{pst_wallclock_at, pst_wallclock_now};
+// The two apparent-time bodies of P4.G23.2 (Q547), public for the same reason
+// again. The sentinel is public with them because the frame's handler is the
+// caller that hands `None` over for a region with no environment module, and
+// the pin's `-1f` is what `None` stands for.
+pub use apparent_time::{NO_ENVIRONMENT_DAY_FRACTION, apparent_time_seconds, apparent_time_string};
 
 // The list sort of P4.F2.4 (Q357), reached from the shim's two sort entries.
 pub use list_sort::{

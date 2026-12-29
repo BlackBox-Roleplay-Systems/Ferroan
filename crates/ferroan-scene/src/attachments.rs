@@ -88,6 +88,112 @@
 //! the six-subscription shells (`subscribe_to_client_events`,
 //! `unsubscribe_from_client_events`) whose handlers are later rows.
 
+use uuid::Uuid;
+
+/// One stored attachment row, as `IAvatarService.ToAvatarAppearance` reads it
+/// (`Source/OpenSim.Services.Interfaces/IAvatarService.cs` 397–413 at Pin10
+/// `7dbaf74dd6`): the avatar service holds what an agent wears as
+/// `_ap_<attach point>` keys whose value is a comma-separated list of item
+/// ids, and the appearance it builds carries one record per id.
+///
+/// The region parses these off the `getavatar` reply
+/// (`ferroan_region::avatar::stored_from_map`) and posts them to the frame
+/// between the viewer's attach and the arrival that builds the presence, which
+/// replays them into the model (Q571e). Every key whose suffix parses
+/// contributes a clear row ahead of its appends: the pin's reader does
+/// `SetAttachment(point, UUID.Zero, UUID.Zero)` per key (406) before the id
+/// loop, and that removal takes the map key as given (645–646), so a later
+/// key at the same raw point deletes the earlier key's appends — the "empty
+/// and extended slots" fixture keeps `…0032` alone at point 5. A flat list
+/// of append rows cannot express that, which is why [`Self::item`] is an
+/// `Option`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredAttachment {
+    /// The point the row's key names, as `Int32.TryParse` reads the key
+    /// suffix (402): the raw value, which the replay masks with the append bit
+    /// the way the pin's `SetAttachment(point | 0x80, ...)` (411) does. A key
+    /// whose suffix does not parse contributes no row, as the pin's failed
+    /// `TryParse` skips the whole key.
+    pub point: i32,
+    /// The worn item, or `None` for the pin's per-key clear row (406): the
+    /// replay writes that through `set_attachment`'s nil-item branch at the
+    /// raw point (645–646), which removes the map key and lifts the appends
+    /// an earlier key left under it. `Some` is an append row — the pin's
+    /// inner `UUID.TryParse` (410) answered true for the id and
+    /// `SetAttachment(point | 0x80, id, UUID.Zero)` (411) writes it; an id
+    /// that does not parse contributes no row, as the pin's `TryParse` skips
+    /// it and keeps the rest.
+    ///
+    /// The pin's record also carries an asset id, and the service writes
+    /// `UUID.Zero` for it (411): the asset is not stored beside the item, so a
+    /// row read back has none, and `frame/scene_detach.rs`'s `set_attachment`
+    /// carries an existing nil-asset record on rather than refusing it. This
+    /// type does not repeat a field that is the same nil value on every row.
+    pub item: Option<Uuid>,
+}
+
+/// What the gates in front of `AttachmentsModule.RezAttachments` (399–544)
+/// leave for the region to fetch (Q571e1).
+///
+/// The walk is the one part of the port that reads from outside the frame: 495's
+/// `GetMultipleItems` is a service call and the frame thread does no I/O (D39),
+/// so the region runs it and this is the answer the frame gives it first. The
+/// gates stay in the frame's order — the caller's real-login test at
+/// `ScenePresence.cs` 2532, then 401, then 410 — because each one reads state
+/// only the frame holds.
+///
+/// Two of the pin's reads have no counterpart and are named rather than folded
+/// into one of the arms below. 404–408's `sp.Appearance is null` cannot happen
+/// here: the appearance is a field on the presence (`Avatar::appearance_attachments`)
+/// that exists from the presence's birth, so there is no uninitialised one to
+/// warn about. 421–449's `IAttachmentsService` block is the pin's own empty
+/// `if` over an avination service that was never donated, so `itemData` is
+/// empty on every path and the `XmlDocument d` at 524 is always null; the walk
+/// therefore always takes the item form at 1303 and never loads a saved state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AttachmentWalk {
+    /// `ScenePresence.cs` 2532's negation: neither an NPC nor [`is_real_login`],
+    /// so the arrival that raised the walk was a teleport or a crossing and the
+    /// pin runs 2547's script-resume arm instead. Ferroan holds no script event
+    /// trigger for the frame thread to call, so that arm has no counterpart
+    /// either and the walk answers this for it.
+    NotRealLogin,
+    /// 401–402: `if (!Enabled) return;`.
+    Disabled,
+    /// 410–416: the viewer has already rezzed attachments, which the debug line
+    /// names as the reason. The pin returns without touching the appearance.
+    AlreadyRezzed,
+    /// 453–487's NPC branch: rezzes from assets for a presence with no
+    /// inventory, and cited and not ported here
+    /// ([`crate::npc::NpcAttachments`] names the same gap). An NPC presence
+    /// holds no viewer circuit in Ferroan, so 2532's NPC arm never raises a
+    /// walk and the region has nothing to do with this one.
+    Npc,
+    /// 451's `sp.Appearance.GetAttachments()` flattened into 491–493's item id
+    /// list, in the appearance's own order, for the region to fetch in one call.
+    /// An empty set is a walk the fetch answers with nothing, as 495's
+    /// `GetMultipleItems` over a zero-length array does.
+    Walk { items: Vec<StoredAttachment> },
+}
+
+/// `Constants.TeleportFlags.ViaLogin` (`Constants.cs` 128): the bit a plain
+/// login sets.
+const VIA_LOGIN: u32 = 1 << 7;
+/// `Constants.TeleportFlags.ViaHGLogin` (`Constants.cs` 152): the bit a
+/// Hypergrid arrival sets. `ferroan_region::hg_groups::VIA_HG_LOGIN` names the
+/// same bit for that gate; the two are not one const because the scene crate
+/// sits below the region crate and the bit is read here first.
+const VIA_HG_LOGIN: u32 = 1 << 30;
+
+/// `ScenePresence.IsRealLogin` (`ScenePresence.cs` 1694–1697):
+/// `(teleportFlags & (ViaLogin | ViaHGLogin)) == ViaLogin`. A login that also
+/// carries the Hypergrid bit is not a real login, and neither is a teleport, a
+/// lure or a crossing; `CompleteMovement`'s attachment arm (2532) reads it to
+/// decide whether the arrival raises [`AttachmentWalk`].
+pub fn is_real_login(teleport_flags: u32) -> bool {
+    (teleport_flags & (VIA_LOGIN | VIA_HG_LOGIN)) == VIA_LOGIN
+}
+
 /// `AttachmentsModule.RegionLoaded`'s gate warning (119), verbatim: the typo
 /// "unvailable" is the pin's and is reproduced, not corrected. The gate
 /// (111–121) clears `Enabled`, unregisters the module interface and
@@ -351,6 +457,33 @@ impl AttachmentsModule {
 /// already reaches the count (Q571c).
 pub(crate) const MAX_AGENT_ATTACHMENTS: usize = 38;
 
+/// The decoded `attach_objects` count one crossing payload may carry
+/// (`region.cross-attachments`, Q571i). Four times [`MAX_AGENT_ATTACHMENTS`],
+/// which is the pin's own `Constants.MaxAgentAttachments`
+/// (`Source/OpenSim.Framework/Constants.cs` 33 at Pin10 `7dbaf74dd6`) and the
+/// most the pin's sender can produce, because `CopyAttachments` 320 reads
+/// `sp.GetAttachments()` and `AttachObjectInternal` 703 holds the list at 38.
+/// The headroom over 38 is for a foreign grid whose own cap differs and for a
+/// list that changed between the send and the receive.
+///
+/// The bound is on the count the receiver decodes, not on the count a presence
+/// holds: [`REGION_ATTACHMENTS`] decides what stays attached, and nothing at
+/// the pin decides what one payload costs. `AgentData.Unpack`
+/// (`Source/OpenSim.Framework/ChildAgentDataUpdate.cs` 893) reads the array and
+/// 897 to 907 decode one whole group per element — `scene.DeserializeObject`
+/// at 901, the extra at 902, the state at 905 — with no cap, and the owner
+/// filter at `AttachmentsModule.cs` 371 runs after all of them, so a peer's
+/// payload sets both the decode count and the temporary-object count. The
+/// check therefore reads the array's own length before the first element is
+/// decoded, which stops the decodes and the add loop together.
+///
+/// 152 entries are accepted and the 153rd is refused, the shape
+/// [`MAX_AGENT_ATTACHMENTS`] uses where 38 are held and the 39th is refused.
+/// The pin has no opinion on the operator, because nothing on that path is
+/// capped at the pin; the row decides it, and `docs/limits/region.cross-attachments.md`
+/// records the decision and its reachability.
+pub const MAX_CROSS_ATTACHMENTS: usize = 152;
+
 /// `AttachmentPoint.LastValid`, the bound 671 tests. The enum lives in the
 /// OpenMetaverse build Tranquillity ships and not in the pin's source tree, so
 /// the value is read off the pin's own bytes through
@@ -372,7 +505,16 @@ pub(crate) const LEFT_HAND_POINT: u8 = 5;
 /// The append bit the viewer's `AttachmentPt` carries and 1485–1486 splits
 /// off, and the mask 632 and 1486 both apply.
 pub(crate) const APPEND_BIT: u8 = 0x80;
-pub(crate) const POINT_MASK: u8 = 0x7f;
+
+/// The mask 632 and 1486 both apply, and the point 1486 masks is masked
+/// again inside `attach_object_internal` through `resolve_point`.
+///
+/// Public for the arrival walk (Q571e1) in `crates/ferroan-region`: an
+/// appearance row's `attachPoint` is an `int` at the pin and reaches
+/// [`crate::inventory_rez::AttachmentRez`]'s `u8` field, so the walk masks here
+/// and the narrowing that follows is lossless. `APPEND_BIT` stays crate-private
+/// because the walk's own call at 534 hardcodes `append` true.
+pub const POINT_MASK: u8 = 0x7f;
 
 /// `AttachmentPoint.HUDCenter2` (31) and `HUDBottomRight` (38), the inclusive
 /// range `SceneObjectGroup.HasPrivateAttachmentPoint` (467–473) tests, and

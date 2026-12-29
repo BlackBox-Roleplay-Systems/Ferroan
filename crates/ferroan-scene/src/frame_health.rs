@@ -50,15 +50,18 @@
 //! traffic: `ThreadAlive(1)` and `ThreadAlive(2)` are the first statement of
 //! each iteration of the inbound and outbound packet threads' loops
 //! (`LLUDPServer.cs` 1848 and 1894), so they stay fresh within about 4500 ms
-//! of each other with no viewer connected, and they are per server and not
-//! per region — a busy neighbour keeps an idle one's stamps fresh. Ferroan has
-//! no such threads: its datagrams arrive on one shared read loop that blocks
-//! in `recv_from` (`crates/ferroan-client/src/circuit.rs` 5656–5672) and leave
-//! through the same counting socket, so [`FrameHealth::note_incoming`] and
-//! [`FrameHealth::note_outgoing`] are stamped per datagram at the two points
-//! that count packets. An idle Ferroan region therefore loses the incoming and
-//! outgoing bits after [`PACKET_WINDOW_MS`] of silence, where the pin keeps
-//! them. That divergence is Q690's to settle against a recording.
+//! of each other with no viewer connected. Each region has its own LLUDP
+//! server, `AddScene` refusing a second scene (519–524), so its own two
+//! threads keep its own stamps and a busy neighbour cannot. Ferroan has no
+//! such threads: its datagrams arrive on one read loop that blocks in
+//! `recv_from` and leave through the same counting socket, so
+//! [`FrameHealth::note_incoming`] and [`FrameHealth::note_outgoing`] are
+//! stamped per datagram at the two points that count packets. The circuit
+//! server holding the health runs one packet-liveness task while it lives,
+//! which writes each direction on that direction's own idle interval — 4500 ms,
+//! the pin's inbound take timeout, and 100 ms, the pin's outbound idle sleep —
+//! so an idle Ferroan region keeps both bits where the pin's idle region keeps
+//! them (Q690).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
@@ -132,7 +135,9 @@ pub struct HealthReadout {
 /// frame's root arrival and the created NPC's seat, the two doors that reach it.
 /// `m_lastIncoming` (447) and `m_lastOutgoing` (448)
 /// are written by `ThreadAlive` from the LLUDP packet threads (6468–6479), and
-/// here by the circuit's counting socket on each datagram in each direction.
+/// here by the circuit's counting socket on each datagram in each direction and
+/// by the circuit server's packet-liveness task on each direction's idle
+/// interval, so a region that moves no packet still keeps both stamps.
 ///
 /// Every stamp is milliseconds on [`clock_ms`]'s monotonic clock, and 0 means
 /// never written — the pin's own reading of a zero stamp, which is what makes

@@ -1,1 +1,1 @@
-| [`ferroan-config`](../../../../crates/ferroan-config/README.md) | Tranquillity INI loading | 0 | Done |
+| [`ferroan-config`](../../../../crates/ferroan-config/README.md) | Tranquillity INI loading, and the grid identity both grid sides read: `GridInfo` with its `OSHHTPHost` parse and `IsLocalGrid`, which `ferroan-scene` re-exports on the path it was ported to (Q37a2a) | 0 | Done |

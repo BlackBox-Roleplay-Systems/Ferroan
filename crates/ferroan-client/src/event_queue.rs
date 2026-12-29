@@ -141,7 +141,13 @@ impl EventQueue {
         // The queue stores the bytes the pin's builder family produces: an
         // `Integer(0)` element is `<integer />` (to_xml_builder's rule,
         // measured at UtopiaSkye.OpenMetaverse.StructuredData 1.2.9), not
-        // the serializer family's `<integer>0</integer>`.
+        // the serializer family's `<integer>0</integer>`. The pin's queue
+        // carries a second encode path — `BuildEvent`
+        // (`EventQueueGetHandlers.cs` 583-590) and the legacy
+        // `Enqueue(OSD, UUID)` overload (`EventQueueGetModule.cs` 205-229)
+        // serialize with `SerializeLLSDInnerXmlString` — which a module
+        // reaches by encoding the element itself and handing the bytes to
+        // `CapsRegistry::enqueue_raw_for`.
         let encoded = to_xml_builder(&event);
         if encoded.len() > MAX_EVENT_BYTES {
             ferroan_diag::refuse(

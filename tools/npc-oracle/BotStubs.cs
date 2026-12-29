@@ -214,9 +214,26 @@ namespace OpenSim.Framework
 
     /// <summary>
     /// The instant message `SendInstantMessageForBot` builds (1457-1463).
-    /// Source/OpenSim.Framework/GridInstantMessage.cs 74 onward takes an
-    /// `IScene` and fills a dozen fields; the stub keeps the eleven arguments
-    /// the call passes, so a recording can read the bot's name and target.
+    /// Source/OpenSim.Framework/GridInstantMessage.cs 74-103 is the
+    /// twelve-argument constructor: it takes an `IScene` and fills a dozen
+    /// fields. The stub keeps the eleven arguments the call passes, under the
+    /// pin's own parameter names, so a recording can read the bot's name, the
+    /// target, the dialog byte the pinned cast wrote and the position.
+    ///
+    /// Three of the constructor's writes are not recorded, each for a reason
+    /// the doubled scene cannot answer: `ParentEstateID` and `RegionID` (97-98)
+    /// are read off `scene.RegionInfo`, and the doubled `IScene` carries no
+    /// region info at all; `timestamp` (101-102) is
+    /// `(uint)Util.UnixTimeSinceEpoch()`, and `Util` is not among the pin's
+    /// single files this oracle compiles. `AddTimestamp` records the flag the
+    /// call passed, which is what decides whether the stamp exists.
+    ///
+    /// The parameter names matter here. Before Q636 this double called the
+    /// sixth argument `offline` and the ninth `parentEstate`, which are the
+    /// pin's seventh and tenth positions' neighbours: the pin's sixth is
+    /// `_fromGroup` and its ninth `_offline`. Both are `false` at 1461, so no
+    /// recorded value was ever wrong, but a double that names an argument after
+    /// a field it does not fill cannot witness which field a scenario read.
     /// </summary>
     public class GridInstantMessage
     {
@@ -226,34 +243,49 @@ namespace OpenSim.Framework
             string fromAgentName,
             UUID toAgentID,
             byte dialog,
-            bool offline,
+            bool fromGroup,
             string message,
             UUID imSessionID,
-            bool parentEstate,
+            bool offline,
             Vector3 position,
             byte[] binaryBucket,
-            bool regionAware)
+            bool addTimestamp)
         {
             FromAgentID = fromAgentID;
             FromAgentName = fromAgentName;
             ToAgentID = toAgentID;
             Dialog = dialog;
-            Offline = offline;
+            FromGroup = fromGroup;
             Message = message;
             ImSessionID = imSessionID;
+            Offline = offline;
             Position = position;
             BinaryBucket = binaryBucket;
+            AddTimestamp = addTimestamp;
         }
 
         public UUID FromAgentID { get; }
         public string FromAgentName { get; }
         public UUID ToAgentID { get; }
         public byte Dialog { get; }
-        public bool Offline { get; }
+
+        /// <summary>`fromGroup` (84): the pin's sixth argument.</summary>
+        public bool FromGroup { get; }
+
         public string Message { get; }
         public UUID ImSessionID { get; }
+
+        /// <summary>
+        /// `_offline` (88-91): the pin's ninth argument, which the constructor
+        /// maps to a byte. Both pinned callers pass `false`, so the byte is 0.
+        /// </summary>
+        public bool Offline { get; }
+
         public Vector3 Position { get; }
         public byte[] BinaryBucket { get; }
+
+        /// <summary>`addTimestamp` (102): the pin's twelfth argument.</summary>
+        public bool AddTimestamp { get; }
     }
 
     /// <summary>
@@ -432,17 +464,57 @@ namespace OpenSim.Region.Framework.Scenes
     /// <summary>
     /// The animator a presence carries (ScenePresence.cs 286, Animation/
     /// ScenePresenceAnimator.cs 40). The stub carries the two calls the
-    /// animation doors make (BotManager.cs 1523, 1534).
+    /// animation doors make (BotManager.cs 1523, 1534) and the presence they
+    /// were made on, because the real animator's first statement is the child
+    /// guard (82-83 for the add, 123-124 for the remove) and a recording that
+    /// dropped it would say the door added an animation to a child presence
+    /// where the pin adds nothing.
+    ///
+    /// Q637 (P5.47a) widens the stub from the two ids to the four arguments the
+    /// doors pass: the pin's <c>AddAnimation</c> takes the object the animation
+    /// belongs to under the name <c>objectID</c> (81) and
+    /// <c>BotManager</c> hands it the door's <c>hostID</c> (1523), and its
+    /// <c>RemoveAnimation</c> takes <c>allowNoDefault</c> (122), which
+    /// <c>BotManager</c> passes as the literal <c>false</c> (1534). Both are
+    /// recorded as relations beside the id, so a port that swapped the two
+    /// arguments, dropped the host, or passed <c>true</c> at the stop fails a
+    /// line instead of matching one. The rest of the real animator — the
+    /// sequence number, the default-animation reset, the pack and the presence
+    /// update (92-97, 137-138) — is cited in the tests and not recorded:
+    /// Animation/ScenePresenceAnimator.cs is not compiled here.
     /// </summary>
     public class ScenePresenceAnimator
     {
+        public ScenePresenceAnimator(ScenePresence presence) => Presence = presence;
+
+        /// <summary>The presence this animator applies to (ScenePresenceAnimator.cs 73).</summary>
+        public ScenePresence Presence { get; }
+
         public List<UUID> Added { get; } = new();
 
         public List<UUID> Removed { get; } = new();
 
-        public void AddAnimation(UUID animID, UUID hostID) => Added.Add(animID);
+        /// <summary>The <c>objectID</c> each add carried (81, 92).</summary>
+        public List<UUID> AddHosts { get; } = new();
 
-        public void RemoveAnimation(UUID animID, bool reset) => Removed.Add(animID);
+        /// <summary>The <c>allowNoDefault</c> flag each remove carried (122, 137).</summary>
+        public List<bool> RemoveResetFlags { get; } = new();
+
+        public void AddAnimation(UUID animID, UUID hostID)
+        {
+            if (Presence.IsChildAgent)
+                return;
+            Added.Add(animID);
+            AddHosts.Add(hostID);
+        }
+
+        public void RemoveAnimation(UUID animID, bool reset)
+        {
+            if (Presence.IsChildAgent)
+                return;
+            Removed.Add(animID);
+            RemoveResetFlags.Add(reset);
+        }
     }
 
     /// <summary>
@@ -694,7 +766,9 @@ namespace OpenSim.Region.Framework.Scenes
         public bool SetAlwaysRun { get; set; }
 
         /// <summary>`sp.Animator` — the animation doors reach through (286).</summary>
-        public ScenePresenceAnimator Animator { get; } = new();
+        public ScenePresenceAnimator Animator => animator ??= new ScenePresenceAnimator(this);
+
+        private ScenePresenceAnimator animator;
 
         /// <summary>`sp.PhysicsActor` — the collision bridge's actor (856).</summary>
         public PhysicsActor PhysicsActor { get; set; }

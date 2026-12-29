@@ -21,6 +21,9 @@ scenario parcel-paused
 source default { state_entry() { llSay(0, "entered"); } changed(integer change) { llSay(1, (string)change); } }
 paused yes
 local-disable Parcel
+parcel-enabled False
+parcel-running yes
+parcel-terminated -
 said
 queued-events 1
 lifetime interpreter=created all-scripts=1 general-enable=True run-state=Running
@@ -40,3 +43,80 @@ source default { state_entry() { integer i; integer n; for (i = 0; i < 200000; i
 said 0:done
 said 1:1024
 finished yes
+scenario sibling-stopped
+source default { state_entry() { llSay(0, "entered"); } touch_start(integer num) { llSay(0, "touched"); } }
+stopped-running no
+stopped-general-enable False
+stopped-on-run-queue no
+stopped-interpreter yes
+stopped-item-flag yes
+stopped-stimulus-ran no
+sibling-running yes
+sibling-on-run-queue no
+sibling-item-flag yes
+sibling-stimulus-ran yes
+said 0:touched
+scenario reset-while-running
+source integer n; default { state_entry() { n = n + 1; llSay(0, "up " + (string)n); } touch_start(integer num) { n = n + 10; llSay(0, "n " + (string)n); } }
+said 0:up 1
+runs 1
+running yes
+on-run-queue no
+general-enable True
+item-flag yes
+scenario reset-while-stopped
+source integer n; default { state_entry() { n = n + 1; llSay(0, "up " + (string)n); } touch_start(integer num) { n = n + 10; llSay(0, "n " + (string)n); } }
+stopped-general-enable False
+stopped-item-flag yes
+stopped-on-run-queue no
+reset-runs 0
+said 0:up 1
+started-runs 1
+started-running yes
+started-general-enable True
+started-item-flag yes
+scenario crashed-then-reset
+source default { state_entry() { llSay(0, "crasher up"); } touch_start(integer num) { llSay(0, "touching"); llModPow(1, 1, 0); llSay(0, "after"); } }
+killed-run-state Killed
+killed-terminated yes
+killed-running no
+killed-general-enable False
+killed-interpreter yes
+killed-on-run-queue no
+killed-item-flag no
+killed-shout yes
+killed-line-after no
+restart-runs 1
+restart-running yes
+restart-terminated no
+restart-general-enable True
+restart-item-flag yes
+said 0:crasher up
+scenario pending-enable
+source default { state_entry() { llSay(0, "entered"); } }
+pending-running no
+pending-general-enable True
+applied-running no
+applied-general-enable False
+applied-item-flag yes
+scenario stopped-changed
+source default { state_entry() { llSay(0, "entered"); } changed(integer change) { llSay(0, "changed:" + (string)change); } }
+said
+lifetime interpreter=created all-scripts=1 general-enable=False run-state=Waiting
+tick-runs 1
+tick-changed-runs 0
+tick-running yes
+tick-general-enable True
+scenario crashed-in-entry
+source default { state_entry() { llSay(0, "crasher up"); llModPow(1, 1, 0); llSay(0, "after"); } }
+entry-item-flag-before yes
+entry-line-ran yes
+killed-run-state Killed
+killed-terminated yes
+killed-running no
+killed-general-enable False
+killed-interpreter yes
+killed-on-run-queue no
+killed-item-flag no
+killed-shout yes
+killed-line-after no

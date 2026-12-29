@@ -12,14 +12,24 @@
 //! source, and the comparison is the actual event order, the item's lifetime
 //! after the start and the parcel-paused outcome.
 //!
-//! The `stopped` scenario is pin-side evidence: the pin loads the item and
-//! holds it fresh (the interpreter is registered, `GeneralEnable` off, no
-//! `state_entry`). Ferroan's counterpart is the frame's `Stopped` outcome,
-//! which fetches and starts nothing
-//! (`crates/ferroan-scene/src/frame.rs`); the fetch deviation is recorded in
-//! `docs/found/Q235.md`.
+//! The `stopped` scenario is no longer pin-side evidence. The pin loads the item
+//! and holds it fresh (the interpreter is registered, `GeneralEnable` off, no
+//! `state_entry`), and Q878 (P4.G12.12a1) gave Ferroan that hold: the frame's
+//! region-start path reads the item's stored Running flag and passes it down as
+//! the start's `hold`, and the load keeps the instance with its drive refused.
+//! `script_lifecycle.rs` compares this scenario's lifetime against a held start
+//! from there, so nothing is compared here. What Q878 left is the fetch
+//! deviation `docs/found/Q235.md` records on the rez side: a copy that lands
+//! through `llRemoteLoadScriptPin` with the flag off gets no session at all.
+//!
+//! The capture is read through `tests/trace_fixture`, which `script_lifecycle.rs`
+//! and `thread_save.rs` also declare, so the three binaries cannot disagree about
+//! what a scenario recorded — and the fixture's own `pin` line is checked against
+//! Pin10 there rather than skipped.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod trace_fixture;
 
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -28,6 +38,7 @@ use ferroan_scripting::{
     CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, RegionStart, ScriptThread,
     StartRouting,
 };
+use trace_fixture::{TRACE, scenario};
 use uuid::Uuid;
 
 /// The routing these starts carry: no stored choice, on a region with the
@@ -39,80 +50,6 @@ fn routing() -> StartRouting {
         flags: 0,
         layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
     }
-}
-
-const TRACE: &str = include_str!("../../../fixtures/region-trace/trace.txt");
-const DIGEST: &str = include_str!("../../../fixtures/region-trace/trace.sha256");
-
-/// One captured scenario: its name, the source the pin ran, the says in
-/// order (`channel`, `message bytes`) and the fact lines beside them.
-struct Scenario {
-    name: String,
-    source: Vec<u8>,
-    said: Vec<(i32, Vec<u8>)>,
-    facts: Vec<(String, String)>,
-}
-
-impl Scenario {
-    fn fact(&self, key: &str) -> Option<&str> {
-        self.facts
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
-    }
-
-    fn says(&self) -> Vec<HostSay> {
-        self.said
-            .iter()
-            .map(|(channel, message)| HostSay {
-                channel: *channel,
-                message: message.clone(),
-            })
-            .collect()
-    }
-}
-
-fn scenarios() -> Vec<Scenario> {
-    let mut out = Vec::new();
-    let mut current: Option<Scenario> = None;
-    for line in TRACE.lines() {
-        if line.starts_with('#') || line.starts_with("pin ") || line.is_empty() {
-            continue;
-        }
-        if let Some(name) = line.strip_prefix("scenario ") {
-            if let Some(done) = current.take() {
-                out.push(done);
-            }
-            current = Some(Scenario {
-                name: name.to_owned(),
-                source: Vec::new(),
-                said: Vec::new(),
-                facts: Vec::new(),
-            });
-            continue;
-        }
-        let Some(scenario) = current.as_mut() else {
-            continue;
-        };
-        if let Some(source) = line.strip_prefix("source ") {
-            scenario.source = source.as_bytes().to_vec();
-        } else if let Some(rest) = line.strip_prefix("said ") {
-            let (channel, message) = rest
-                .split_once(':')
-                .expect("a said line is channel:message");
-            scenario.said.push((
-                channel.parse().expect("a said channel is a number"),
-                message.as_bytes().to_vec(),
-            ));
-        } else if line != "said" {
-            let (key, value) = line.split_once(' ').expect("a fact line is key value");
-            scenario.facts.push((key.to_owned(), value.to_owned()));
-        }
-    }
-    if let Some(done) = current {
-        out.push(done);
-    }
-    out
 }
 
 /// The longest a test waits for the script thread's scheduler loop.
@@ -177,12 +114,11 @@ fn wait_finished(thread: &ScriptThread, item: Uuid) -> RegionStart {
     }
 }
 
-fn scenario(name: &str) -> Scenario {
-    scenarios()
-        .into_iter()
-        .find(|scenario| scenario.name == name)
-        .unwrap_or_else(|| panic!("the fixture records no {name} scenario"))
-}
+/// The capture's own digest, the file's hash as the tool wrote it. Only this
+/// binary reads it — `script_lifecycle.rs` compares scenarios and not the file's
+/// hash — so it lives here and not in the shared module, where an item one of
+/// the two binaries never reads would be dead code in the other.
+const DIGEST: &str = include_str!("../../../fixtures/region-trace/trace.sha256");
 
 /// The capture is the pin's: the digest covers the whole file.
 #[test]

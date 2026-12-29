@@ -60,6 +60,7 @@ use crate::payloads::{
     dyn_attrs_from_llsd, parse_animations, parse_keyframe, parse_linkset, parse_materials,
     parse_media, read_inertia, read_vehicle,
 };
+use crate::shape_floats::ShapeFloats;
 
 const PERM_ALL: u32 = 0x8_e000;
 const PERM_EXPORT: u32 = 0x1_0000;
@@ -131,7 +132,7 @@ pub(crate) fn unix_now() -> u32 {
     .unwrap_or(u32::MAX)
 }
 
-fn read_xml2(root: &Element, now: u32) -> Option<ObjectGroup> {
+pub(crate) fn read_xml2(root: &Element, now: u32) -> Option<ObjectGroup> {
     let mut part_els = Vec::new();
     gather(root, "SceneObjectPart", &mut part_els);
     if part_els.is_empty() {
@@ -197,6 +198,36 @@ pub(crate) fn read_original(root: &Element, now: u32) -> Option<ObjectGroup> {
         rez_parameter: rez,
         parts,
     })
+}
+
+/// The pin's `FromOriginalXmlFormat` opens with a forward scan
+/// (`SceneObjectSerializer.cs` 116–118): `ReadToFollowing("RootPart")` stops
+/// at the first `RootPart` element in document order, wherever it sits, so a
+/// coalesced document the single-object branch takes whole lands on the first
+/// member's own root. The innermost `SceneObjectGroup` enclosing that element
+/// is the member `read_original` reads — its `RootPart`, its `OtherParts` and
+/// its `StartStr`, which the serializer writes in that order for every member
+/// (232–249). `None` is a document that carries no `RootPart`, or one that
+/// carries a `RootPart` no `SceneObjectGroup` encloses.
+pub(crate) fn read_original_at_first_root_part(root: &Element, now: u32) -> Option<ObjectGroup> {
+    read_original(first_root_part_group(root, None)?, now)
+}
+
+fn first_root_part_group<'a>(
+    element: &'a Element,
+    innermost: Option<&'a Element>,
+) -> Option<&'a Element> {
+    if element.name == "RootPart" {
+        return innermost;
+    }
+    let group = if element.name == "SceneObjectGroup" {
+        Some(element)
+    } else {
+        innermost
+    };
+    element
+        .elements()
+        .find_map(|child| first_root_part_group(child, group))
 }
 
 fn gather<'a>(el: &'a Element, name: &str, out: &mut Vec<&'a Element>) {
@@ -374,7 +405,15 @@ fn apply_part(
             part.flags = flags;
             part.volume_detect = flags & FLAG_VOLUME != 0;
         }
-        "CollisionSound" => part.collision_sound = uuid_of(child),
+        // SceneObjectSerializer.cs 1128 assigns the saved uuid through the
+        // property, and the setter (SceneObjectPart.cs 1693-1712) derives the
+        // type from it: the XML and OAR readers are the pin's only path to a
+        // restored part's `CollisionSoundType`.
+        "CollisionSound" => {
+            let sound = uuid_of(child);
+            part.collision_sound = sound;
+            part.collision_sound_type = crate::collision_sounds::saved_collision_sound_type(sound);
+        }
         "CollisionSoundVolume" => part.collision_sound_volume = need_f32(child)?,
         "MediaUrl" => part.media_url = child.text(),
         "AttachedPos" => part.attached_pos = vec3_of(child)?,
@@ -958,6 +997,7 @@ fn blank_shape() -> ObjectShape {
         last_attach_point: 0,
         texture: DEFAULT_BOX_TEXTURE.to_vec(),
         extra_params: vec![0],
+        shape_floats: ShapeFloats::default(),
         media_entries: None,
         materials: None,
     }
@@ -1024,7 +1064,7 @@ pub fn blank_part() -> ObjectPart {
         acceleration: [0.0; 3],
         rotation: [0.0, 0.0, 0.0, 1.0],
         sit_target_position: [0.0; 3],
-        sit_target_rotation: [0.0; 4],
+        sit_target_rotation: [0.0, 0.0, 0.0, 1.0], // Quaternion.Identity at SceneObjectPart.cs 370
         sit_target_active: false,
         stand_offset: [0.0; 3],
         sit_active_range: 0.0,

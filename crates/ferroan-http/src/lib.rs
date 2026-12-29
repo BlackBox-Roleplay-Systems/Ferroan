@@ -16,14 +16,15 @@ mod error;
 mod llsd_http;
 mod nodelay;
 mod query;
+pub mod serve;
 mod service;
 mod value;
 mod xml;
 pub mod xmlrpc;
 
 pub use client::{
-    FormOptions, FormStatusPolicy, post_form, post_form_with, post_form_with_client,
-    post_form_with_client_text, post_llsd_xml,
+    FormOptions, FormStatusPolicy, post_form, post_form_text, post_form_with,
+    post_form_with_client, post_form_with_client_text, post_llsd_xml,
 };
 pub use error::HttpError;
 pub use llsd_http::{LlsdBody, llsd_from_http_body, llsd_response, llsd_response_status};
@@ -32,11 +33,15 @@ pub use query::{
     build_query_string, parse_query_string, parse_query_string_limited,
     parse_query_with_list_limit, url_decode,
 };
+pub use serve::{ConnectionBudget, Limits, served};
 pub use service::{BodyLimit, FormBody, XmlResponse, form_router, read_body, xml_response};
 pub use value::{Field, FieldMap};
-pub use xml::{build_xml_response, parse_xml_response, parse_xml_response_limited};
+pub use xml::{
+    build_xml_response, parse_xml_response, parse_xml_response_limited, parse_xml_response_stream,
+};
 pub use xmlrpc::{
-    Call, Int32Error, ReplyBody, XmlRpcError, XmlValue, parse_call, parse_int32, serialize_reply,
+    Call, Int32Error, ReplyBody, XmlRpcError, XmlValue, parse_call, parse_int32, parse_response,
+    serialize_call, serialize_reply,
 };
 
 /// Tranquillity revision of the committed `fixtures/http` documents.

@@ -17,6 +17,7 @@ use ferroan_http::{Field, FieldMap, MAX_QUERY_BYTES, build_xml_response, parse_q
 use uuid::Uuid;
 
 use super::service::AliasService;
+use crate::storelog::{NO_PRINCIPAL, log_store_error};
 
 const FAILURE: &[u8] =
     b"<?xml version =\"1.0\"?><ServerResponse><result>Failure</result></ServerResponse>";
@@ -83,7 +84,11 @@ async fn dispatch(service: &AliasService, fields: &FieldMap) -> Result<Vec<u8>, 
 async fn get_user_for_alias(service: &AliasService, fields: &FieldMap) -> Result<Vec<u8>, ()> {
     if let Some(text) = text_field(fields, "AliasID")
         && let Ok(alias_id) = Uuid::parse_str(&text)
-        && let Some(alias) = service.get_user_for_alias(alias_id).await.map_err(|_| ())?
+        && let Some(alias) = service
+            .get_user_for_alias(alias_id)
+            .await
+            .inspect_err(|error| log_store_error(error, "alias", "getuserforalias", NO_PRINCIPAL))
+            .map_err(|_| ())?
     {
         let mut result = FieldMap::new();
         result.insert("result".to_string(), Field::Map(alias.to_fields()));
@@ -95,7 +100,11 @@ async fn get_user_for_alias(service: &AliasService, fields: &FieldMap) -> Result
 async fn get_user_aliases(service: &AliasService, fields: &FieldMap) -> Result<Vec<u8>, ()> {
     if let Some(text) = text_field(fields, "UserID")
         && let Ok(user_id) = Uuid::parse_str(&text)
-        && let Some(aliases) = service.get_user_aliases(user_id).await.map_err(|_| ())?
+        && let Some(aliases) = service
+            .get_user_aliases(user_id)
+            .await
+            .inspect_err(|error| log_store_error(error, "alias", "getuseraliases", user_id))
+            .map_err(|_| ())?
     {
         let mut result = FieldMap::new();
         for (index, alias) in aliases.iter().enumerate() {

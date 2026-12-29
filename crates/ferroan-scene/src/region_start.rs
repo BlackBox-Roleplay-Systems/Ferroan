@@ -128,9 +128,11 @@
 //! Phase 5 supplies parcel script rules, the caller passes the parcel
 //! answer; the region's default is that the parcel allows the script.
 
+use std::sync::Arc;
+
 use ferroan_scripting::{
     CHANGED_REGION_START, EngineLayout, GateFacts, HostSay, ItemFacts, Refusal, RegionSink,
-    RegionStart, ScheduleError, ScriptThread, StartRouting,
+    RegionStart, ScheduleError, ScriptThread, StartRouting, UrlHost,
 };
 use uuid::Uuid;
 
@@ -279,6 +281,21 @@ pub enum RegionScriptOutcome {
         /// and the scheduler's own loop drives it on.
         finished: bool,
     },
+    /// The item's saved script came back (Q802, P4.27c): the script thread
+    /// rebuilt the instance from the payload the stop's save wrote — the
+    /// registers as they were, a handler in flight resuming where it stopped,
+    /// a pending state change still pending, a script asleep inside a handler
+    /// parked on the sleep heap until its wake passes
+    /// (`StateManager.LoadState`'s own restore, `StateManager.cs` 518-530).
+    /// The instance stays held on the script thread by the item id, keeping
+    /// the part as its scene-call owner and the service bodies a fresh start
+    /// seats, as the pin's restored script keeps its host for its life.
+    /// Nothing ran at the restore itself: `sleep` is the seconds the engine
+    /// holds a script the payload left asleep, and `finished` says the
+    /// payload's script had run to its end. A restore the engine refuses is
+    /// [`Self::Refused`], and an item only YEngine can compile is started
+    /// fresh, which answers as a fresh start does.
+    Restored { sleep: f32, finished: bool },
     /// The parcel does not allow the script here. The script is paused,
     /// never stopped or reset, with those events queued: `queued_state_entry`,
     /// when the state has `changed()` and the start brings an arrival change,
@@ -291,9 +308,23 @@ pub enum RegionScriptOutcome {
         queued_changed: bool,
         queued_on_rez: bool,
     },
-    /// The item's `ScriptRunning` flag is off, or the item is no longer
-    /// stored. The item is not started and no event is queued, as the pin
-    /// holds a stopped item fresh without posting its events.
+    /// The item's script did not start: its stored `ScriptRunning` flag is
+    /// off, or the item is no longer stored.
+    ///
+    /// The flag's case is the pin's loaded-and-held branch
+    /// (`PhloxExecutionScheduler.cs` 395-405 at Pin10): the session is
+    /// loaded with `GeneralEnable` false and marked held fresh, no event is
+    /// posted, and the owner's first start posts the `state_entry` the load
+    /// owed (`ApplyEnableDisable` 2051-2056). Ferroan's owed event is not a
+    /// post but a pending bit in the session
+    /// (`executor.cpp` 16337), so the start asks for the hold with
+    /// `ScriptThread::region_start_async`'s `hold` argument and the owner's
+    /// first enable spends it (Q878, P4.G12.12a1). The item's stored flag
+    /// stays off across all of it: nothing here writes it, and the three
+    /// acts that do are the script thread's.
+    ///
+    /// The absent-item case holds nothing and answers the same, as the
+    /// start of an item the scene no longer stores has no session to hold.
     Stopped,
     /// The item's asset could not be fetched or was empty. The pin skips
     /// the item with `StoreScriptError("asset ID ... could not be found")`
@@ -319,10 +350,29 @@ pub enum RegionScriptOutcome {
 }
 
 impl RegionScriptOutcome {
-    /// Map one region-start record. A record run with the parcel's answer
-    /// false is the paused form: the events were queued, nothing ran.
-    fn from_start(start: RegionStart, parcel_allows: bool) -> Self {
-        if parcel_allows {
+    /// Map one region-restore record (Q802). A restored session ran nothing at
+    /// the restore — the payload carries the executor state and the scheduler
+    /// drives the session from where it left it — so only the two facts the
+    /// engine's restore reports carry: the sleep a script the payload left
+    /// asleep is held for, and whether that script had run to its end.
+    pub(crate) fn from_restore(start: RegionStart) -> Self {
+        RegionScriptOutcome::Restored {
+            sleep: start.sleep,
+            finished: start.finished,
+        }
+    }
+
+    /// Map one region-start record. A record the item's stored Running flag
+    /// held is [`Self::Stopped`], whatever the parcel answered: the pin reads
+    /// the flag at 397, evaluates the parcel rule at 404 so a later start on
+    /// disallowed land leaves it paused, and returns at 405 without posting —
+    /// so a held script ran nothing and posted nothing on either parcel. A
+    /// record run with the parcel's answer false is the paused form: the
+    /// events were queued, nothing ran.
+    fn from_start(start: RegionStart, hold: bool, parcel_allows: bool) -> Self {
+        if hold {
+            RegionScriptOutcome::Stopped
+        } else if parcel_allows {
             RegionScriptOutcome::Started {
                 ran_state_entry: start.ran_state_entry,
                 ran_changed: start.ran_changed,
@@ -368,18 +418,37 @@ impl RegionScriptOutcome {
 /// `facts` are the OSSL gate's host and item facts for the session
 /// ([`gate_facts_from`], Q347), which the script thread holds for every
 /// drive.
-/// Eleven arguments: the arrival is the fourth, the gate facts the ninth,
-/// the part local the tenth and the completion callback the eleventh, and
-/// every one of them names a different part of the frame's view of one
-/// item's start.
+/// Thirteen arguments: the arrival is the fourth, the parcel's answer the
+/// fifth, the hold the sixth, the gate facts the tenth, the part local the
+/// eleventh, the URL bridge the twelfth and the completion callback the
+/// thirteenth, and every one of them names a different part of the frame's
+/// view of one item's start.
+///
+/// `hold` is Q878's (P4.G12.12a1) loaded-and-held start: `true` is the item
+/// whose stored `ScriptRunning` flag is off, which the frame reads off the
+/// stored row it re-reads at the admission. It is a second figure and not
+/// `parcel_allows`'s, because the pin reads the two separately — the flag at
+/// `PhloxExecutionScheduler.cs` 397 and the parcel rule at 404 — and answers
+/// a held record [`RegionScriptOutcome::Stopped`] whatever the parcel said.
 ///
 /// `local` is the part's local id the frame resolved at the admission
 /// (Q372's review FIX), which the session carries for its reset's HTTP
 /// release; `None` when the scene no longer holds the part.
 ///
-/// The URL module is `None` until the region opens one with the
-/// session (P4.F3.9, Q373): the frame's starts answer the pin's no-module
-/// returns until the listener integration hands a bridge down.
+/// `url` is the session's URL bridge, which the frame boxes from the region's
+/// source over the seat the pin's `RequestURL` reads off the
+/// script's host (Q844a). Only two answers are `None`, and both are the
+/// region's: one that installed no source — `UrlModule::new` refusing the
+/// configured host, shard or user-agent text, or the total, against its bounds
+/// — and one whose source refused the seat. Neither is a session with no root,
+/// which carries the nil group and still gets its bridge, as
+/// `frame::scene_url_source`'s `url_bridge` says why; and neither is a module
+/// the `[Network]` gate left off, which installs and denies every grant with
+/// the pin's own error text (`UrlModule.cs` 227-231) rather than being absent.
+/// Where `url` is `None` the session answers the pin's missing-module returns
+/// — `UUID.Zero` from `llRequestURL` and `llRequestSecureURL` and 0 from
+/// `llGetFreeURLs` (`LSLSystemAPI.cs` 15396, 15405, 15420), and a
+/// `llReleaseURL` that removes nothing, the null-conditional at 15414.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decide_async(
     thread: &ScriptThread,
@@ -387,11 +456,13 @@ pub(crate) fn decide_async(
     source: &[u8],
     arrival: StartArrival,
     parcel_allows: bool,
+    hold: bool,
     sink: RegionSink,
     flags: u32,
     layout: EngineLayout,
     facts: Option<GateFacts>,
     local: Option<u32>,
+    url: Option<Arc<dyn UrlHost>>,
     done: Box<dyn FnOnce(RegionScriptOutcome) + Send>,
 ) -> Result<(), ScheduleError> {
     let routing = StartRouting {
@@ -407,14 +478,15 @@ pub(crate) fn decide_async(
         arrival.post_on_rez,
         arrival.start_parameter,
         parcel_allows,
+        hold,
         sink,
         routing,
         facts,
         local,
-        None,
+        url,
         Box::new(move |start| {
             let outcome = match start {
-                Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),
+                Ok(start) => RegionScriptOutcome::from_start(start, hold, parcel_allows),
                 Err(ScheduleError::Refused(refusal)) => RegionScriptOutcome::YEngineOnly(refusal),
                 Err(error) => RegionScriptOutcome::Refused(error.to_string()),
             };
@@ -518,13 +590,58 @@ mod tests {
             timer_request: None,
         };
         assert_eq!(
-            RegionScriptOutcome::from_start(start, false),
+            RegionScriptOutcome::from_start(start, false, false),
             RegionScriptOutcome::Paused {
                 queued_state_entry: true,
                 queued_changed: true,
                 queued_on_rez: true,
             }
         );
+    }
+
+    /// A record the item's stored Running flag held answers [`Stopped`] on
+    /// both parcels, and says nothing about the events: the pin returns at
+    /// 405 without posting, so nothing ran however the parcel ruled
+    /// (Q878, P4.G12.12a1).
+    #[test]
+    fn a_held_record_answers_stopped_on_either_parcel() {
+        // A held start's own record and its real figures: the load owes its
+        // `state_entry` alone, the held-fresh arm clearing both arrival debts
+        // (`executor.cpp`'s `on_rez_owed` and `changed_owed` under
+        // `held_fresh`, standing for the pin's 405 return before the posts at
+        // 542-549 and 563-583), which
+        // `crates/ferroan-scripting/tests/script_lifecycle.rs` asserts off the
+        // capture's `stopped-changed` scenario. `from_start` reads nothing
+        // from the record when `hold` is set — that is the property under
+        // test — and the figures are the real ones so that the fixture is a
+        // record the code can produce.
+        let record = || RegionStart {
+            queued_state_entry: true,
+            queued_changed: false,
+            queued_on_rez: false,
+            ran_state_entry: false,
+            ran_changed: false,
+            ran_on_rez: false,
+            says: Vec::new(),
+            says_truncated: false,
+            sleep: 0.0,
+            finished: false,
+            paused: false,
+            lane_parked: false,
+            ran: Vec::new(),
+            reset: false,
+            timer_carried: false,
+            listens: 0,
+            head_outcome: ferroan_scripting::HeadOutcome::Stays,
+            timer_request: None,
+        };
+        for parcel_allows in [true, false] {
+            assert_eq!(
+                RegionScriptOutcome::from_start(record(), true, parcel_allows),
+                RegionScriptOutcome::Stopped,
+                "the held record answers Stopped with the parcel {parcel_allows}"
+            );
+        }
     }
 
     /// The gate's facts are read off the part and its group's root together
@@ -656,10 +773,12 @@ mod tests {
             source,
             REGION_START_ARRIVAL,
             true,
+            false,
             sink(),
             0,
             layout(),
             Some(facts),
+            None,
             None,
             Box::new(move |outcome| {
                 let _ = tx.send(outcome);
@@ -688,10 +807,14 @@ mod tests {
             source,
             REGION_START_ARRIVAL,
             true,
+            false,
             sink(),
             0,
             layout(),
             None,
+            None,
+            // No URL bridge: these starts are about the gate, and the pin's
+            // no-module returns are what a session with no bridge answers.
             None,
             Box::new(move |outcome| {
                 let _ = tx.send(outcome);

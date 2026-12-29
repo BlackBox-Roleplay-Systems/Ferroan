@@ -14,7 +14,7 @@
 //! at Pin10 `7dbaf74dd6` is this module's lower half —
 //! `DetachSingleAttachmentToGround` (818–824 and 826–903) and
 //! `ClearScriptedCamera` (911–914) — and the port of
-//! `Source/OpenSim.Framework/AvatarAppearance.cs` (566–773) is its
+//! `Source/OpenSim.Framework/AvatarAppearance.cs` (562–774) is its
 //! [`AppearanceAttachments`], which P2.13c reuses for `SetAttachment` as this
 //! row's text asks. The inventory form, `DetachSingleAttachmentToInv` (916),
 //! its two helpers (`UpdateKnownItem` 1028, `UpdateDetachedObject` 1242) and
@@ -39,17 +39,17 @@ use super::*;
 /// copies and not references; the asset is the baked id the inventory form
 /// rewrites (`UpdateKnownItem` 1096) and the ground form drops with the
 /// record, and it is carried here because [`AppearanceAttachments::set_attachment`]'s
-/// already-attached refusal (654–668) reads it.
+/// already-attached refusal (661–665) reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct AttachmentRecord {
     /// The point the record was appended or replaced at: the stripped point
-    /// on an append (676–680) and the point as given on a replace (682),
+    /// on an append (678–679) and the point as given on a replace (683),
     /// which carries no `0x80` bit, so both are the map's key.
     pub(super) point: i32,
     /// `AvatarAttachment.ItemID`, the inventory item the attachment is.
     pub(super) item: Uuid,
     /// `AvatarAttachment.AssetID`, the baked asset id. Zero on a record the
-    /// service's stored row produced, which is why the refusal at 660 tests
+    /// service's stored row produced, which is why the refusal at 661 tests
     /// it and not the record alone.
     pub(super) asset: Uuid,
 }
@@ -61,7 +61,7 @@ impl AttachmentRecord {
 }
 
 /// `AvatarAppearance.m_attachments` (`Source/OpenSim.Framework/AvatarAppearance.cs`
-/// 566–773 at Pin10): the worn attachments, by point, each point a list in
+/// 562–774 at Pin10): the worn attachments, by point, each point a list in
 /// insertion order. The pin's dictionary is a `Dictionary<int,
 /// List<AvatarAttachment>>` whose enumeration order is its insertion order,
 /// and every lookup below — [`Self::get_attachment_for_item`],
@@ -71,8 +71,8 @@ impl AttachmentRecord {
 /// the state the pin's own writers reach, and disagree only where the same
 /// item was appended at two points (docs/found/Q571d.md).
 ///
-/// The pin locks `m_attachments` around every method (570, 592, 614, 646,
-/// 697, 712, 726, 749, 771); the frame loop owns the scene, so the lock is
+/// The pin locks `m_attachments` around every method (570, 588, 613, 643,
+/// 697, 712, 726, 749, 772); the frame loop owns the scene, so the lock is
 /// structural here and the methods take `&mut self` instead, the way
 /// [`super::inbound::AttachmentList`] does for the presence-side list.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -83,14 +83,14 @@ pub(super) struct AppearanceAttachments {
 impl AppearanceAttachments {
     /// `AvatarAppearance.GetAttachments` (568–580): a copy of every record,
     /// point by point in key order and insertion order inside a point. The
-    /// pin's own doc remark ("There may be duplicate attachpoints", 564) is
+    /// pin's own doc remark ("There may be duplicate attachpoints", 566) is
     /// the append path's, and the copy keeps it.
     ///
-    /// No caller reaches it at this part — the ground detach reads the model
-    /// through [`Self::detach_attachment`] alone — and P2.13c's attach form
-    /// and the region's `attachments show` walk over it, so the gate keeps a
-    /// non-test build quiet (docs/found/Q571d.md).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// [`TerrainFrame::stored_attachment_rows`] projects a presence's model
+    /// through it, which is the region's read-back of the rows its arrival
+    /// drained (Q571e). The ground detach still reads the model through
+    /// [`Self::detach_attachment`] alone, and P2.13c's attach form and the
+    /// region's `attachments show` walk over it are owed (docs/found/Q571d.md).
     pub(super) fn get_attachments(&self) -> Vec<AttachmentRecord> {
         self.points.values().flatten().copied().collect()
     }
@@ -98,7 +98,7 @@ impl AppearanceAttachments {
     /// `AvatarAppearance.AppendAttachment` (582–605): add the record at its
     /// own point, or skip it when that point already carries the same item.
     /// A point with no entry is created with the record alone, which is the
-    /// `GetValueRefOrAddDefault` branch's `new List { attach }` (594–598).
+    /// `GetValueRefOrAddDefault` branch's `new List { attach }` (590–594).
     fn append(&mut self, record: AttachmentRecord) {
         let list = self.points.entry(record.point).or_default();
         if list.iter().any(|prev| prev.item == record.item) {
@@ -107,32 +107,30 @@ impl AppearanceAttachments {
         list.push(record);
     }
 
-    /// `AvatarAppearance.ReplaceAttachment` (607–618): the record alone at
+    /// `AvatarAppearance.ReplaceAttachment` (607–617): the record alone at
     /// its own point, whatever the point carried before. The pin's
     /// `m_attachments[attach.AttachPoint] = new List<AvatarAttachment>() {
-    /// attach }` (616) is an indexer store, so an existing list is dropped
+    /// attach }` (615) is an indexer store, so an existing list is dropped
     /// and not appended to.
     fn replace(&mut self, record: AttachmentRecord) {
         self.points.insert(record.point, vec![record]);
     }
 
-    /// `AvatarAppearance.SetAttachment` (634–690): the wear write, and the
+    /// `AvatarAppearance.SetAttachment` (634–688): the wear write, and the
     /// answer is whether anything changed. The pin's three refusals are here
-    /// in its order — point 0 (642–643), a nil item (648–649), and an item
+    /// in its order — point 0 (640–641), a nil item (645–646), and an item
     /// already attached with a non-zero asset at the stripped point
-    /// (654–668) — and the append bit `0x80` picks the append or the replace
-    /// branch (676–683).
+    /// (661–665) — and the append bit `0x80` picks the append or the replace
+    /// branch (675–684).
     ///
-    /// The nil-item branch removes the map key AS GIVEN (649), not the
+    /// The nil-item branch removes the map key AS GIVEN (645–646), not the
     /// stripped point, so a caller that passes `0x80 | point` lifts nothing
     /// and answers false; that is the pin's behaviour and this part keeps
     /// it, because P2.13c's login replay reads the stored rows' points and
     /// the two forms must agree there.
     ///
-    /// P2.13c (Q571c) is this method's caller — the attach form and the
-    /// login replay — and nothing reaches it at this part, so the gate below
-    /// keeps a non-test build quiet (docs/found/Q571d.md).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Q571e's login replay is this method's caller, through
+    /// [`Self::load`]; the wear write is the pin's other one (Q571d).
     pub(super) fn set_attachment(&mut self, point: i32, item: Uuid, asset: Uuid) -> bool {
         if point == 0 {
             return false;
@@ -140,16 +138,16 @@ impl AppearanceAttachments {
         if item.is_nil() {
             return self.points.remove(&point).is_some();
         }
-        // The comment at 650–653 is the login replay's reason: the asset ids
+        // The comment at 648–653 is the login replay's reason: the asset ids
         // are not stored, so an existing record with none is carried on with
         // rather than refused.
         if let Some(existing) = self.get_attachment_for_item(item) {
             if !existing.asset.is_nil() && existing.point == point & 0x7F {
-                // 660–667: `LogDebug` "Ignoring attach of an already attached
+                // 663–664: `LogDebug` "Ignoring attach of an already attached
                 // item {item} at point {attachpoint}" and the false answer.
                 return false;
             }
-            // 669–673: the record leaves so the append below cannot add a
+            // 668–670: the record leaves so the append below cannot add a
             // second one, and the asset id is still written.
             self.detach_attachment(existing.item);
         }
@@ -159,6 +157,38 @@ impl AppearanceAttachments {
             self.replace(AttachmentRecord::new(point, item, asset));
         }
         true
+    }
+
+    /// `IAvatarService.ToAvatarAppearance`'s `_ap_` read (397–413), the login
+    /// replay Q571e lands: the rows the region parsed off the `getavatar`
+    /// reply go in through [`Self::set_attachment`] in the order they were
+    /// read, so the model keeps the one write path the pin's own reader goes
+    /// through and the ordering divergence [`AppearanceAttachments`] documents
+    /// is the only one a replay can meet. An append row goes in at the append
+    /// bit; a clear row (`item: None`) goes in at the raw point, the nil item
+    /// removing the map key as given (645–646).
+    ///
+    /// The pin clears the raw point before each key's appends (406,
+    /// `SetAttachment(point, UUID.Zero, UUID.Zero)`), and the removal lifts
+    /// the appends an earlier key left at the same raw point: the "empty and
+    /// extended slots" fixture keeps `…0032` alone at point 5, and the clear
+    /// lands on a presence that already holds rows too, because
+    /// `Request::Arrive` replays onto the existing model. The rows carry the
+    /// clear so the replay lifts what the pin lifts, and the answers are
+    /// dropped as the pin's reader drops them; a repeated replay lands the
+    /// same model, because each key's clear lifts the pass before it before
+    /// its own appends land again.
+    pub(super) fn load(&mut self, rows: &[crate::attachments::StoredAttachment]) {
+        for row in rows {
+            match row.item {
+                None => {
+                    let _ = self.set_attachment(row.point, Uuid::nil(), Uuid::nil());
+                }
+                Some(item) => {
+                    let _ = self.set_attachment(row.point | 0x80, item, Uuid::nil());
+                }
+            }
+        }
     }
 
     /// `AvatarAppearance.GetAttachmentForItem` (695–708): the record whose
@@ -191,7 +221,7 @@ impl AppearanceAttachments {
 
     /// `AvatarAppearance.DetachAttachment` (724–745): lift the record whose
     /// item matches — the first in key order — and the point's entry with it
-    /// once the list runs empty (735–738). The answer is whether a record
+    /// once the list runs empty (736–738). The answer is whether a record
     /// was there, and it is the `changed` the ground form's save queue reads
     /// (`AttachmentsModule.cs` 859–861).
     pub(super) fn detach_attachment(&mut self, item: Uuid) -> bool {
@@ -223,10 +253,10 @@ impl AppearanceAttachments {
     /// `AvatarAppearance.RemoveAttachment` (747–768): the same lift at one
     /// EXACT point, which the pin reads with `TryGetValue` (751) and not by
     /// search — so a record appended at the stripped point is not lifted by
-    /// a call that names the raw one. No caller reaches it at this part;
-    /// the pin's own is `AvatarFactoryModule`'s outfit rebuild, a row of its
-    /// own, and the gate keeps a non-test build quiet.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// a call that names the raw one. Q571e1 gives it the two callers the
+    /// arrival walk has at `AttachmentsModule.cs` 505 and 511, beside the pin's
+    /// own in `AvatarFactoryModule`'s outfit rebuild, which stays a row of its
+    /// own; the no-caller gate is gone.
     pub(super) fn remove_attachment(&mut self, point: i32, item: Uuid) -> bool {
         let Some(list) = self.points.get_mut(&point) else {
             return false;
@@ -241,7 +271,7 @@ impl AppearanceAttachments {
         true
     }
 
-    /// `AvatarAppearance.ClearAttachments` (770–773): every record leaves.
+    /// `AvatarAppearance.ClearAttachments` (770–774): every record leaves.
     ///
     /// The pin's one caller is `UserAccountService.cs` 1146, the account
     /// service's wearable and attachment transfer, and not the region. In
@@ -444,12 +474,22 @@ impl Scene {
         // the rezzed object from the detach.
         self.objects.stamp_rezzed(root);
         // 891: `m_scene.InventoryService.DeleteItems(sp.UUID, uuids)` — the
-        // worn item leaves the wearer's inventory.
-        self.post_item_delete(agent, from_item);
-        // 892: `sp.ControllingClient.SendRemoveInventoryItem(inventoryID)`,
-        // which the pin writes without a null check, unlike the camera clear
-        // at 913.
-        self.send_remove_inventory_item(agent, from_item);
+        // worn item leaves the wearer's inventory — and 892:
+        // `sp.ControllingClient.SendRemoveInventoryItem(inventoryID)`, which the
+        // pin writes without a null check, unlike the camera clear at 913.
+        //
+        // Q512: the pin's 891 always runs after the wear's own copy finished,
+        // because 1198–1205 takes the item out of `CopyToInventory`'s returned
+        // list before it writes the id 842 reads. Ferroan's copy rides to the
+        // region's worker, so a drop the same script raises can reach the delete
+        // worker first and leave the wearer holding the copy and the object on
+        // the ground; while that copy is unanswered both halves wait on its
+        // reply, and the wearer's packet stays behind the delete as the pin's
+        // two calls are ordered.
+        if !self.park_worn_item_delete(from_item) {
+            self.post_item_delete(agent, from_item);
+            self.send_remove_inventory_item(agent, from_item);
+        }
         // 898: `so.RemoveScriptsPermissions(4 | 2048)`, past the lock as the
         // pin runs it, over every part of the group.
         self.objects
@@ -485,6 +525,43 @@ impl Scene {
             save: None,
         });
         timing.save = Some(now + APPEARANCE_SAVE_DELAY);
+    }
+
+    /// Hold a ground drop's 891–892 while the wearer's copy of the item is still
+    /// in flight (Q512), and answer whether the drop is held so the caller posts
+    /// nothing. The frame arms one entry per scripted wear it named an item for
+    /// (`scene_attachments.rs`), and the pin needs no hold because its wear copy
+    /// is synchronous (`AttachmentsModule.cs` 1198–1205), so 891's row is always
+    /// already added when a drop reads 842. False — no entry for this item — is
+    /// every drop the frame is not holding: a viewer's `ObjectDrop` of a group
+    /// that arrived with an id, and a wear whose copy was refused.
+    ///
+    /// A second drop of one item cannot reach here: 866's `FromItemID` clear
+    /// leaves the group reading nil at 844–846, so the entry's flag is this
+    /// drop's alone.
+    fn park_worn_item_delete(&mut self, item: Uuid) -> bool {
+        let Some(wait) = self.attach_copy_waits.get_mut(&item) else {
+            return false;
+        };
+        wait.drop_asked = true;
+        true
+    }
+
+    /// One attachment copy's answer (Q512): the item is in the wearer's
+    /// inventory, so a ground drop this frame held its 891–892 for now posts
+    /// both, in the pin's order — the service delete and then the viewer's
+    /// packet. An id the frame never armed is every other copy's reply, which
+    /// posts its own packet through [`Self::deliver_create_update`] and holds no
+    /// delete.
+    pub(super) fn attach_copy_answered(&mut self, item: Uuid) {
+        let Some(wait) = self.attach_copy_waits.remove(&item) else {
+            return;
+        };
+        if !wait.drop_asked {
+            return;
+        }
+        self.post_item_delete(wait.agent, item);
+        self.send_remove_inventory_item(wait.agent, item);
     }
 
     /// `InventoryService.DeleteItems` (891) as one job to the region's delete
@@ -625,8 +702,172 @@ mod tests {
         Uuid::from_u128(0x1_0000u128 + seed)
     }
 
+    /// Q571e's login replay writes the append rows at the append bit and in
+    /// the order they were read, so the model holds one record per row and
+    /// each point keeps its value's own id order (`IAvatarService.cs`
+    /// 397–413).
+    #[test]
+    fn the_login_replay_writes_the_rows_in_order() {
+        use crate::attachments::StoredAttachment;
+        let mut worn = AppearanceAttachments::default();
+        worn.load(&[
+            StoredAttachment {
+                point: 4,
+                item: Some(item(7)),
+            },
+            StoredAttachment {
+                point: 4,
+                item: Some(item(8)),
+            },
+            StoredAttachment {
+                point: 6,
+                item: Some(item(9)),
+            },
+        ]);
+        assert_eq!(
+            worn.get_attachments(),
+            vec![
+                AttachmentRecord {
+                    point: 4,
+                    item: item(7),
+                    asset: Uuid::nil(),
+                },
+                AttachmentRecord {
+                    point: 4,
+                    item: item(8),
+                    asset: Uuid::nil(),
+                },
+                AttachmentRecord {
+                    point: 6,
+                    item: item(9),
+                    asset: Uuid::nil(),
+                },
+            ]
+        );
+    }
+
+    /// A row whose point the key leaves past 127 still lands at the stripped
+    /// point, as the pin's `SetAttachment(point | 0x80, ...)` (411) does, and
+    /// the key's clear row (406) goes in at the raw point 200, which is not
+    /// the stripped point 72 the append lands at. A replay of rows the model
+    /// already holds moves a record to the end of its point instead of
+    /// refusing it, because the rows carry no asset id.
+    #[test]
+    fn the_login_replay_masks_the_point_and_moves_a_repeated_row() {
+        use crate::attachments::StoredAttachment;
+        let mut worn = AppearanceAttachments::default();
+        worn.load(&[
+            StoredAttachment {
+                point: 200,
+                item: None,
+            },
+            StoredAttachment {
+                point: 200,
+                item: Some(item(7)),
+            },
+        ]);
+        assert_eq!(worn.get_attachpoint(item(7)), 72);
+
+        worn.load(&[
+            StoredAttachment {
+                point: 4,
+                item: Some(item(8)),
+            },
+            StoredAttachment {
+                point: 4,
+                item: Some(item(7)),
+            },
+        ]);
+        assert_eq!(
+            worn.get_attachments(),
+            vec![
+                AttachmentRecord {
+                    point: 4,
+                    item: item(8),
+                    asset: Uuid::nil(),
+                },
+                AttachmentRecord {
+                    point: 4,
+                    item: item(7),
+                    asset: Uuid::nil(),
+                },
+            ],
+            "the repeated row moved to the end of its point and left 72"
+        );
+    }
+
+    /// The "empty and extended slots" fixture's rows at the model
+    /// (`fixtures/avatar/appearance.json`): two keys that parse to the same
+    /// point, each carrying its clear (406), leave the last key's item alone
+    /// at the point — the fixture records `…0032` as the whole appearance.
+    #[test]
+    fn a_replay_of_two_keys_at_one_point_keeps_the_last() {
+        use crate::attachments::StoredAttachment;
+        let mut worn = AppearanceAttachments::default();
+        worn.load(&[
+            StoredAttachment {
+                point: 5,
+                item: None,
+            },
+            StoredAttachment {
+                point: 5,
+                item: Some(item(5)),
+            },
+            StoredAttachment {
+                point: 5,
+                item: Some(item(6)),
+            },
+            StoredAttachment {
+                point: 5,
+                item: None,
+            },
+            StoredAttachment {
+                point: 5,
+                item: Some(item(32)),
+            },
+        ]);
+        assert_eq!(
+            worn.get_attachments(),
+            vec![AttachmentRecord {
+                point: 5,
+                item: item(32),
+                asset: Uuid::nil(),
+            }],
+            "the second key's clear lifted the first's appends"
+        );
+    }
+
+    /// A clear row on its own lifts what a first replay left: `Request::Arrive`
+    /// replays onto the existing model, so a point the new reply clears does
+    /// not stay populated.
+    #[test]
+    fn a_clear_row_lifts_the_rows_a_first_replay_left() {
+        use crate::attachments::StoredAttachment;
+        let mut worn = AppearanceAttachments::default();
+        worn.load(&[
+            StoredAttachment {
+                point: 5,
+                item: None,
+            },
+            StoredAttachment {
+                point: 5,
+                item: Some(item(5)),
+            },
+        ]);
+        assert_eq!(worn.get_attachments().len(), 1);
+
+        worn.load(&[StoredAttachment {
+            point: 5,
+            item: None,
+        }]);
+        assert!(
+            worn.get_attachments().is_empty(),
+            "the second replay's clear lifted the first's record"
+        );
+    }
+
     /// `SetAttachment` at a point nothing wears creates the record and
-    /// answers true (634, 682–689).
+    /// answers true (634, 687).
     #[test]
     fn a_set_at_a_free_point_writes_the_record() {
         let mut worn = AppearanceAttachments::default();
@@ -642,9 +883,9 @@ mod tests {
         assert_eq!(worn.get_attachpoint(item(7)), 4);
     }
 
-    /// `SetAttachment` answers false at point 0 (642–643) and at a nil item
+    /// `SetAttachment` answers false at point 0 (640–641) and at a nil item
     /// writes nothing, while a nil item at a worn point removes the whole
-    /// point and answers whether it was there (648–649).
+    /// point and answers whether it was there (645–646).
     #[test]
     fn the_nil_item_and_zero_point_refusals() {
         let mut worn = AppearanceAttachments::default();
@@ -653,7 +894,7 @@ mod tests {
         assert!(!worn.set_attachment(4, Uuid::nil(), asset(7)));
 
         assert!(worn.set_attachment(4, item(7), asset(7)));
-        // 648–649 answers the dictionary's own `Remove`, so a point that is
+        // 645–646 answers the dictionary's own `Remove`, so a point that is
         // there answers true and takes the whole list with it — the item that
         // was under the key is not the item the call names.
         assert!(worn.set_attachment(4, Uuid::nil(), asset(7)));
@@ -670,7 +911,7 @@ mod tests {
     #[test]
     fn the_nil_item_branch_reads_the_raw_point() {
         let mut worn = AppearanceAttachments::default();
-        // 0x80 | 4 appends at the stripped point 4 (676–680).
+        // 0x80 | 4 appends at the stripped point 4 (675–680).
         assert!(worn.set_attachment(4 | 0x80, item(7), asset(7)));
         assert_eq!(worn.get_attachpoint(item(7)), 4);
         assert!(!worn.set_attachment(4 | 0x80, Uuid::nil(), asset(7)));
@@ -680,7 +921,7 @@ mod tests {
     }
 
     /// An item already attached with a non-zero asset at the same stripped
-    /// point is refused and answers false (654–668), which is the login
+    /// point is refused and answers false (661–665), which is the login
     /// replay's second pass and the viewer's double attach.
     #[test]
     fn an_attached_item_with_an_asset_is_refused() {
@@ -697,13 +938,13 @@ mod tests {
             "the refusal changed nothing"
         );
         // The append bit does not lift the refusal: 0x80 | 4 strips to the
-        // same point the record sits under (660–662).
+        // same point the record sits under (661).
         assert!(!worn.set_attachment(4 | 0x80, item(7), asset(9)));
     }
 
     /// A record with no asset is carried on with rather than refused (the
-    /// comment at 650–653), and a record at another point moves: it is
-    /// detached first (669–673) so the append below cannot add a second one.
+    /// comment at 648–653), and a record at another point moves: it is
+    /// detached first (668–670) so the append below cannot add a second one.
     #[test]
     fn an_assetless_record_is_carried_and_a_moved_one_detaches_first() {
         let mut worn = AppearanceAttachments::default();
@@ -721,15 +962,15 @@ mod tests {
     /// `AppendAttachment` skips a duplicate item at the same point (597–601)
     /// and appends a second record beside a different item's (603). The skip
     /// is reached over `append` itself and not through `SetAttachment`, which
-    /// cannot get there: 654–668 refuses the same item at the same stripped
-    /// point while its record carries an asset, and 669–673 lifts the record
+    /// cannot get there: 661–665 refuses the same item at the same stripped
+    /// point while its record carries an asset, and 668–670 lifts the record
     /// before the append when it does not, so the list never holds the item a
     /// later append would skip.
     #[test]
     fn an_append_skips_a_duplicate_item_at_its_point() {
         let mut worn = AppearanceAttachments::default();
         assert!(worn.set_attachment(4 | 0x80, item(7), asset(7)));
-        // 660–667: the record already carries an asset at the stripped point,
+        // 663–664: the record already carries an asset at the stripped point,
         // so the second set is refused and answers false, and the record's
         // asset is untouched.
         assert!(!worn.set_attachment(4 | 0x80, item(7), asset(8)));
@@ -794,7 +1035,7 @@ mod tests {
         assert!(worn.get_attachments().is_empty());
     }
 
-    /// `ClearAttachments` (770–773) empties the model and every point goes.
+    /// `ClearAttachments` (770–774) empties the model and every point goes.
     #[test]
     fn a_clear_empties_every_point() {
         let mut worn = AppearanceAttachments::default();

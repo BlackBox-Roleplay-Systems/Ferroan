@@ -1,0 +1,98 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+platform linux-x86_64
+section physical
+engine InWorldz.Phlox
+script aa869a095c3c589371fdeb0fb0d6fbdedfe55367d76dd4663c84668b17a504ca
+said 0 6d31
+said 0 6d32
+said 0 6d33
+said 0 6d34
+said 0 6d35
+said 0 6d36
+said 0 7331
+said 0 6d37
+said 0 6831
+said 0 6832
+said 0 6731
+said 0 6833
+said 0 7332
+said 0 6732
+said 0 6834
+said 0 6231
+said 0 6232
+said 0 6233
+write PIDTarget 42c80000 42c80000 41a00000
+write PIDTau 40000000
+write PIDActive true
+write PIDTarget 43020000 43000000 42200000
+write PIDTau 3fc00000
+write PIDActive true
+write PIDTarget 00000000 437ffd71 c0400000
+write PIDTau 3f800000
+write PIDActive true
+write PIDTarget 42480000 42700000 428c0000
+write PIDTau 3f000000
+write PIDActive true
+write PIDActive false
+write PIDTarget 43480000 42c80000 41f00000
+write PIDTau 3fa00000
+write PIDActive true
+write PIDHoverHeight 40400000
+write PIDHoverType 0
+write PIDHoverTau 3f800000
+write PIDHoverRepel false
+write PIDHoverActive true
+write PIDHoverHeight 40a00000
+write PIDHoverType 1
+write PIDHoverTau 40000000
+write PIDHoverRepel false
+write PIDHoverActive true
+write PIDHoverHeight 40c00000
+write PIDHoverType 1
+write PIDHoverTau 3f333333
+write PIDHoverRepel true
+write PIDHoverActive true
+write PIDHoverHeight 40800000
+write PIDHoverType 0
+write PIDHoverTau 3f000000
+write PIDHoverRepel false
+write PIDHoverActive true
+write PIDHoverActive false
+write PIDHoverActive false
+write PIDHoverHeight 40200000
+write PIDHoverType 1
+write PIDHoverTau 3f666666
+write PIDHoverRepel false
+write PIDHoverActive true
+write Buoyancy 3f000000
+write Buoyancy c0000000
+write Buoyancy ffc00000
+state move true 43480000 42c80000 41f00000 3fa00000
+state hover true 40200000 1 3f666666 false
+state buoyancy ffc00000
+queue 0
+section nonphys
+engine InWorldz.Phlox
+script aa869a095c3c589371fdeb0fb0d6fbdedfe55367d76dd4663c84668b17a504ca
+said 0 6d31
+said 0 6d32
+said 0 6d33
+said 0 6d34
+said 0 6d35
+said 0 6d36
+said 0 7331
+said 0 6d37
+said 0 6831
+said 0 6832
+said 0 6731
+said 0 6833
+said 0 7332
+said 0 6732
+said 0 6834
+said 0 6231
+said 0 6232
+said 0 6233
+state move false 00000000 00000000 00000000 00000000
+state hover false 00000000 0 00000000 false
+state buoyancy ffc00000
+queue 0

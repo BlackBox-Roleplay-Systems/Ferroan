@@ -68,6 +68,22 @@ use crate::experience::{ExperienceClient, ExperienceClientError};
 /// the module is clock-agnostic and the fixtures drive it with an explicit one.
 pub type Now = Arc<dyn Fn() -> f64 + Send + Sync>;
 
+/// The production [`Now`]: monotonic seconds since this process's first
+/// reading, the shape `Util.GetTimeStamp` answers (`Stopwatch.GetTimestamp() *
+/// TimeStampClockPeriod`, `Util.cs` 3678-3682 with the period at 154).
+///
+/// A monotonic counter and not a wall clock, because that is what the pin's is:
+/// the module reads only differences between two of its readings and `now + cap`
+/// offsets from one, so a host clock step neither expires a throttle early nor
+/// holds one past its window. The epoch is this process's, as the pin's is
+/// whatever `Stopwatch.GetTimestamp` counts from.
+pub fn region_clock() -> Now {
+    use std::sync::OnceLock;
+    static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+    let epoch = EPOCH.get_or_init(std::time::Instant::now);
+    Arc::new(move || epoch.elapsed().as_secs_f64())
+}
+
 /// The account lookup the two `llTargetedEmail` forms read the recipient's
 /// address from (`LSLSystemAPI.cs` 21598-21599:
 /// `World.UserAccountService.GetUserAccount(World.RegionInfo.ScopeID, recipient).Email`).
@@ -229,13 +245,13 @@ impl ServiceDoor for ScriptServiceDoor {
         let facts = &request.facts;
         // The pin reads two clocks and this door has one of them: `now` is
         // `Util.GetTimeStamp()`, a `Stopwatch` reading the throttles and the
-        // queue expiry run on (`EmailModule.cs` 384), while a queued
+        // queue expiry run on (`EmailModule.cs` 385), while a queued
         // inter-object mail's `time` text is `Util.UnixTimeSinceEpoch()`
         // (`Util.cs` 1143-1148, read at `EmailModule.cs` 549), the wall clock.
-        // `RegionServices` supplies the first and no production path supplies
-        // either yet, so the second is read here; a fixed-value proof of that
-        // text is Q370b's, which supplies the module and its config
-        // (`docs/found/Q273a.md` records the gap).
+        // `RegionServices` supplies the first — Q370b installs it beside the
+        // module — and the second is read here, as the pin reads its own wall
+        // clock inside `SendEmail`. `docs/found/Q273a.md` records the gap this
+        // closes; `docs/found/Q370b.md` records the two clocks' difference.
         let unix_time = i64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -661,7 +677,7 @@ mod tests {
     /// reading, the three text decodes, the membership set and the `SendRequest`
     /// the door assembles are all executed and their result is read back out of
     /// the module's queue: `send_inter` builds the mail's text from the request's
-    /// name, region and position (`object_body`, `EmailModule.cs` 556-566) and
+    /// name, region and position (`object_body`, `EmailModule.cs` 552-554) and
     /// queues it to the address's local-part id only when the membership set the
     /// door built holds it.
     #[test]

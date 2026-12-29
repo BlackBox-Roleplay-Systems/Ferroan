@@ -115,7 +115,40 @@ pub struct LinksetPermissions {
 }
 
 impl LinksetPermissions {
+    /// The fold over an owned slice of members, the shape every caller outside
+    /// the permission gates passes. [`Self::from_part_refs`] is the same fold
+    /// over members held by reference.
     pub fn from_parts(root: &ObjectPart, children: &[ObjectPart]) -> Self {
+        Self::fold(root, children.iter())
+    }
+
+    /// [`Self::from_parts`] over members the caller already holds behind a
+    /// reference — a store's own entries, or runtime parts under the store's
+    /// lock.
+    ///
+    /// The fold reads three permission columns off every inventory item of
+    /// every member (`current_permissions`, `group_permissions`,
+    /// `everyone_permissions`, behind the item type that says whether they
+    /// apply) and six scalars off the root, and no other field of any of them.
+    /// A member's name, description, sale fields and inventory text are not
+    /// permission fields, so a caller that holds its members by reference has
+    /// no reason to deep-copy their inventories — every `String` in every item
+    /// of every member — in order to be counted. That copy is what Q856's
+    /// review measured on the frame thread: one viewer opening the contents of
+    /// a two-part object allocating the whole of its child's inventory to
+    /// answer a gate the child never contributes a word to.
+    pub fn from_part_refs<'a>(
+        root: &'a ObjectPart,
+        children: impl IntoIterator<Item = &'a ObjectPart>,
+    ) -> Self {
+        Self::fold(root, children.into_iter())
+    }
+
+    /// The fold both entry points share: the root's own scalars and items, then
+    /// every member's items, then the mask rules the pin applies to what they
+    /// leave.  The root carries the same `'a` as the members so the two can be
+    /// chained: it contributes its own items and no reference out of the fold.
+    fn fold<'a>(root: &'a ObjectPart, children: impl Iterator<Item = &'a ObjectPart>) -> Self {
         let mut owner = root.owner_mask;
         let mut group = root.group_mask;
         let mut everyone = root.everyone_mask;
@@ -156,6 +189,79 @@ impl LinksetPermissions {
     }
 }
 
+/// The four scalars a permission gate reads off one part.
+///
+/// [`crate::object_permissions::ActionTarget`] carries this and not an
+/// [`ObjectPart`], because the contents door resolves its target **before** the
+/// file's byte bound runs: a gate that held the part would copy every inventory
+/// name and description in it — up to the 16 MiB that bound allows, and more on
+/// the request that reaches it a byte over — on every viewer's open, admitted or
+/// refused (Q856).
+///
+/// What the gates read is the whole of this: [`LinksetPermissions::from_part_refs`]
+/// folds three permission columns off the inventory items and nothing else,
+/// [`PartPermissions::new`] reads `owner_id`, `group_id` and `owner_mask`,
+/// [`crate::object_owner::can_deed_object`] reads `group_id` and `owner_id`, and
+/// the frame's own doors read `uuid`, `owner_id` and `group_id`. No gate reads a
+/// part's text, its sale fields or its inventory, and that is what lets the
+/// target be four scalars rather than a part. A field added here that owns heap
+/// would put the copy back, and the const bound under this type fails the build
+/// when one is; `the_permission_target_reads_the_four_words_the_gates_read`
+/// holds the wiring beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetPart {
+    pub uuid: Uuid,
+    pub owner_id: Uuid,
+    pub group_id: Uuid,
+    pub owner_mask: u32,
+}
+
+/// The bound the doc above promises, held at compile time so that it is held in
+/// every profile and not only where a test runs. Three uuids and a mask are the
+/// whole of the four words a gate reads; a `String`, a `Vec`, an `Arc` or a box
+/// cannot fit beside them, so this fails the build the moment one is added. The
+/// allocation the review measured is not countable from this crate — the workspace
+/// forbids unsafe code, so there is no `#[global_allocator]` to count through, and
+/// a process-wide counter would race the test bodies `cargo test` runs in parallel
+/// — so the shape is witnesses and not one, and a copy of a part answers
+/// the same four words at a fresh allocation, which no bound on this type can see.
+///
+/// Two witnesses hold that copy, and each stops where the other starts.
+/// `StoredScene::with_linkset_gate_target` hands its body the two parts by
+/// reference, so a copy inserted between the walk and the body answers a fresh
+/// allocation the body can name, and
+/// `the_gate_target_shares_the_snapshot_a_viewer_opened` holds it. A copy taken
+/// *inside* the body is past that channel: the body is handed the store's borrows
+/// either way, so reading the addresses delivered to it witnesses the hand-off and
+/// nothing downstream of it — not even a copy taken in the argument expression to
+/// [`TargetPart::from`] itself: a witness set on that expression records the
+/// allocation the copy is made *from*, one expression before the four words are
+/// read, so it still points at the store's part while the conversion reads the
+/// copy. What holds that copy is the row rather than the address: a clone of a part
+/// carries its `items` with it, and `crate::objects::item_copies` counts every copy
+/// of one under `cfg(test)`; the case that reads the count is
+/// `a_refused_contents_request_copies_no_inventory_row`, across a request the
+/// contents door's gate refuses.
+///
+/// [`crate::object_permissions::ActionTarget`] naming this type instead of
+/// [`ObjectPart`] stays the witness the compiler already holds.
+const _: () = assert!(
+    std::mem::size_of::<TargetPart>()
+        <= 3 * std::mem::size_of::<Uuid>() + std::mem::size_of::<u32>(),
+    "TargetPart must stay the four scalars a permission gate reads"
+);
+
+impl From<&ObjectPart> for TargetPart {
+    fn from(part: &ObjectPart) -> Self {
+        Self {
+            uuid: part.uuid,
+            owner_id: part.owner_id,
+            group_id: part.group_id,
+            owner_mask: part.owner_mask,
+        }
+    }
+}
+
 /// Permission inputs retained with the common update block.
 #[derive(Clone, Copy, Debug)]
 pub struct PartPermissions {
@@ -167,7 +273,7 @@ pub struct PartPermissions {
 }
 
 impl PartPermissions {
-    pub fn new(part: &ObjectPart, linkset: LinksetPermissions, attachment: bool) -> Self {
+    pub fn new(part: TargetPart, linkset: LinksetPermissions, attachment: bool) -> Self {
         Self {
             owner: part.owner_id,
             group: part.group_id,
@@ -324,6 +430,11 @@ mod tests {
         nil_group: bool,
         creation_date: Option<i32>,
         child: Option<ChildPart>,
+        /// The inputs `Scene.Permissions.CanDeedObject` (`Scene.Permissions.cs`
+        /// 1017–1033) takes beyond the object and the presence. Absent on every
+        /// case that does not ask the gate, which is what `deedCanDeed` being
+        /// `null` in `expected` marks.
+        deed: Option<actions::DeedProbe>,
     }
 
     impl Input {
@@ -375,6 +486,10 @@ mod tests {
         client_flag_input: u32,
         module_client_flags: u32,
         generate_client_flags: u32,
+        /// `Scene.Permissions.CanDeedObject`'s own answer, recorded by the
+        /// oracle's facade and not restated from the module. `null` where the
+        /// case asks no deed question.
+        deed_can_deed: Option<bool>,
     }
 
     // XML2 provides the same part and inventory types used by every region store.
@@ -411,12 +526,42 @@ mod tests {
     #[test]
     fn without_a_module_the_scene_keeps_the_seeded_word() {
         let part = part_with_item();
-        let perms = PartPermissions::new(&part, LinksetPermissions::from_parts(&part, &[]), false);
+        let perms = PartPermissions::new(
+            (&part).into(),
+            LinksetPermissions::from_parts(&part, &[]),
+            false,
+        );
         let viewer = ViewerPermissions {
             mode: PermissionMode::NoModule,
             ..Default::default()
         };
         assert_eq!(perms.viewer_flags(0x400, viewer), 0x1002_053c);
+    }
+
+    /// The four words a gate reads, and the four only.
+    ///
+    /// [`TargetPart`]'s const bound holds the shape; this holds the wiring. Every
+    /// gate answer in this crate and in [`crate::object_permissions`] is computed
+    /// from these four, so a conversion that read the wrong field of the part — or
+    /// read the root's where the addressed part belongs — moves every answer and is
+    /// caught here before any fixture is. The part carries an inventory item, and it
+    /// does not reach the target: that is the whole of Q856's remedy, that the copy
+    /// the review measured had nothing to copy.
+    #[test]
+    fn the_permission_target_reads_the_four_words_the_gates_read() {
+        let mut part = part_with_item();
+        part.owner_id = Uuid::from_u128(7);
+        part.group_id = Uuid::from_u128(8);
+        part.owner_mask = PERM_ALL_EFFECTIVE;
+        let target = TargetPart::from(&part);
+        assert_eq!(target.uuid, part.uuid);
+        assert_eq!(target.owner_id, part.owner_id);
+        assert_eq!(target.group_id, part.group_id);
+        assert_eq!(target.owner_mask, part.owner_mask);
+        // The four words are read at the time of the call and not held: the part
+        // keeps changing under the gate, and the gate answers what it was given.
+        part.owner_mask = 0;
+        assert_eq!(target.owner_mask, PERM_ALL_EFFECTIVE);
     }
 
     fn set_inventory(part: &mut ObjectPart, item: Option<&Item>) {
@@ -431,11 +576,13 @@ mod tests {
         }
     }
 
-    fn replay_cases(mut check: impl FnMut(&Case, &ActionTarget, ViewerPermissions, bool)) {
+    fn replay_cases(
+        mut check: impl FnMut(&Case, &ActionTarget, ViewerPermissions, bool, &ObjectPart),
+    ) {
         let fixture: Fixture =
             serde_json::from_str(include_str!("../../../fixtures/permissions/objects.json"))
                 .unwrap();
-        assert_eq!(fixture.cases.len(), 88);
+        assert_eq!(fixture.cases.len(), 97);
         let template = part_with_item();
         let (agent, owner, group) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
         for case in &fixture.cases {
@@ -501,23 +648,22 @@ mod tests {
             };
             assert_eq!(viewer.is_god, expected.is_god, "{name}: god state");
             let target = ActionTarget {
-                root: &root,
-                part,
+                root: TargetPart::from(&root),
+                part: part.into(),
                 masks: linkset,
                 attachment: input.attachment,
                 deleted: input.actions.deleted_object,
             };
-            check(case, &target, viewer, grid_god || estate_god);
+            check(case, &target, viewer, grid_god || estate_god, part);
         }
     }
 
     #[test]
     fn every_module_and_viewer_flag_word_matches_pin8() {
-        replay_cases(|case, target, viewer, _| {
+        replay_cases(|case, target, viewer, _, part| {
             let input = &case.input;
             let expected = &case.expected;
             let name = &input.name;
-            let part = target.part;
             let linkset = target.masks;
             assert_eq!(
                 linkset.effective_owner, expected.effective_owner_mask,
@@ -531,7 +677,7 @@ mod tests {
                 linkset.group_or_everyone, expected.effective_group_or_everyone_mask,
                 "{name}: group or everyone"
             );
-            let perms = PartPermissions::new(part, linkset, input.attachment);
+            let perms = PartPermissions::new(part.into(), linkset, input.attachment);
             let effective = input.flags | if part.items.is_empty() { 0x800 } else { 0 };
             let dispatcher_input = effective | DEFAULT_FLAGS;
             assert_eq!(

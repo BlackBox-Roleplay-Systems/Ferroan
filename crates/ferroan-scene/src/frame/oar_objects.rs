@@ -537,9 +537,11 @@ impl Scene {
             }
             // The telehub fix-up's `RegionSettings.Save()` (775). The row is the
             // region's write worker's and not this thread's, and the admit is
-            // fire-and-forget for the reason its own comment gives.
+            // fire-and-forget for the reason its own comment gives: a refused
+            // queue reaches the operator through `region.settings-saves` and the
+            // line the admit warns, and there is no caller here to answer.
             ObjectEvent::SaveSettings { telehub } => {
-                self.admit_settings_save(SettingsSave::Telehub(telehub), None);
+                let _ = self.admit_settings_save(SettingsSave::Telehub(telehub), None);
             }
         }
     }
@@ -671,12 +673,12 @@ impl Scene {
         // `AddSceneObject`'s `m_clampPrimSize` loop (`SceneGraph.cs` 474-487) and
         // the scale clamp `AttachToScene` reaches through `ApplyPhysics`
         // (`SceneObjectGroup.cs` 2408, the method at 3150) into
-        // `SceneObjectPart.AddToPhysics` → `ClampScale`
-        // (`SceneObjectPart.cs` 5039 and 5042); `clamp_new_part` is that pair.
+        // `ApplyPhysicsToParts` (3163) and `SceneObjectPart.ApplyPhysics` →
+        // `AddToPhysics` → `ClampScale` (`SceneObjectPart.cs` 5039 and 5042);
+        // `clamp_new_group` is that pair, and it clamps the parts that receive
+        // an actor from the root's effective flags.
         // `AttachToScene` holds no clamp of its own.
-        for part in parts.iter_mut() {
-            self.objects.clamp_new_part(part);
-        }
+        self.objects.clamp_new_group(&mut parts, None);
 
         // `AttachToScene` (`SceneObjectGroup.cs` 2378-2413) allocates fresh local
         // ids: the root first, then the children in `PartsInLinkOrder`'s stable
@@ -729,7 +731,9 @@ impl Scene {
         // divergence from the pin, which is why `docs/found/Q219b.md` carries no
         // bullet for it.
         let meta = (group.from_item_id, group.rez_parameter);
-        self.commit_new_group(&parts, &schedules, meta);
+        // No `CreateSelected`: an archive row is restored, not rezzed, and only
+        // `RezObject`'s `RezSelected` arm asks for the flag.
+        self.commit_new_group(&parts, &schedules, meta, false);
 
         // No `CanObjectEntry` gate and no script start: the pin's restored path
         // checks neither, and every other add path that starts scripts is Phase

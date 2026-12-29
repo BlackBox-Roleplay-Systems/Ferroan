@@ -14,9 +14,12 @@ mod arrival;
 mod caps;
 mod chat;
 mod circuit;
+mod cross_attachment;
 mod datagram_log;
 mod entity_feed;
 mod estate_owner_message;
+mod group_chat;
+mod map_items;
 mod material;
 mod task_batch;
 pub use material::{Face, packet as material_packet};
@@ -51,38 +54,46 @@ pub use chat::{
 pub use circuit::{
     AddedPrim, AgentMotionUpdate, AppearanceUpdate, CircuitError, CircuitExpect, CircuitServer,
     CircuitStop, CircuitTiming, ExtraPhysicsUpdate, FlagUpdate, InventoryRez, LoginPose,
-    LoginReservation, LoginScene, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, PENDING_LOGINS,
-    ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer, SceneCall,
-    SceneDeparture, SceneMove, SceneRefused, SceneReply, SceneResult, ShapeUpdate, TeleportRequest,
-    UdpCounters,
+    LoginReservation, LoginScene, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, ObjectSurface,
+    PENDING_LOGINS, ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer,
+    SceneCall, SceneDeparture, SceneGroupMembership, SceneGroupProfile, SceneGroupTitle,
+    SceneGroupUpdate, SceneMove, ScenePickInfo, ScenePresenceNotifications, SceneRefused,
+    SceneReply, SceneResult, ShapeUpdate, TeleportRequest, UdpCounters, ViewerAddresses,
 };
+pub use cross_attachment::CrossAttachment;
 pub use entity_feed::{
     AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert,
     agent_alert_message, alert_message, attached_sound, attached_sound_gain_change,
-    avatar_animation, blue_box_message, coarse_update, kill_packets, preload_sound,
+    avatar_animation, blue_box_message, coarse_update, kill_packets, preload_sound, restart_notice,
     triggered_sound,
 };
 pub use estate_owner_message::{
-    EstateAccessDeltaMessage, EstateBlueBoxMessage, EstateChangeInfoMessage, RegionDebugMessage,
-    RegionTerrainMessage, SetRegionInfoMessage, SimulatorBlueBoxMessage, TerrainHeightsMessage,
-    TerrainTextureMessage,
+    EstateAccessDeltaMessage, EstateBlueBoxMessage, EstateChangeInfoMessage,
+    EstateExperienceDeltaMessage, RegionDebugMessage, RegionTerrainMessage, SetRegionInfoMessage,
+    SimulatorBlueBoxMessage, TelehubMessage, TerrainHeightsMessage, TerrainTextureMessage,
 };
 pub use event_queue::{EventQueueError, windlight_refresh_event};
+pub use group_chat::{
+    DIALOG_SESSION_ADD, DIALOG_SESSION_DROP, DIALOG_SESSION_GROUP_START, DIALOG_SESSION_SEND,
+    Packet as GroupChatPacket, is_session_dialog,
+};
 pub use handshake::{HandshakeConfig, StoredHandshake};
+pub use map_items::{MapItem, item_replies, item_type};
 pub use names::{
     MAX_CIRCUIT_LOOKUPS, MAX_NAME_CACHE, MAX_NAME_LOOKUPS, NameFuture, NameSource, RegionNames,
     UserName,
 };
 pub use return_hop::{ROOT_WAIT, ReturnPose, ReturnSlot, UPDATE_WAIT};
 pub use server_teleport::{
-    HomeInfo, HomeOutcome, HomeSource, SERVER_TELEPORT_QUEUE, ServerTeleportCommand,
-    ServerTeleportHub, TeleportNameDestination, TeleportNameOutcome, TeleportNameSource,
+    HomeInfo, HomeOutcome, HomeSource, LandmarkRegionOutcome, LandmarkRegionSource,
+    SERVER_TELEPORT_QUEUE, ServerTeleportCommand, ServerTeleportHub, TeleportLandmarkDestination,
+    TeleportNameDestination, TeleportNameOutcome, TeleportNameSource,
 };
 pub use source_hop::{
     CONNECT_INNER, FinishEvent, HopOut, HopPose, HopRequest, INTERNAL, NOT_FOUND, RESOLVE_FAILED,
     SourceHop, caps_seed, connect_reason, offline_map_block, teleport_finish_event,
 };
-pub use teleport::{IS_FLYING, TeleportRegion, VIA_LOCATION};
+pub use teleport::{IS_FLYING, TeleportRegion, VIA_LOCATION, compare_region_handles};
 pub use throttle::{
     CLIENT_MAX_BPS, CLIENT_MAX_BPS_RANGE, CircuitThrottle, LEGACY_REGION_SIZE, SCENE_MAX_BPS,
     ThrottleShare, child_throttle_factor,

@@ -50,21 +50,26 @@
 // 156-183, gzipCompress/gzipDecompress 712-724 and the 15-bit bodies 799-875);
 // the gzip compressor is the port of FrameworkGzip.cs and ZlibDeflate.cs in
 // framework_gzip.rs and zlib_deflate.rs, each with its own notice file, and the
-// two arms do not share a compressor. The aes arms belong to P4.F1.14d, which
-// depends on this row's alphabet encode and decode; until it lands that name
-// reaches the default arm here.
+// two arms do not share a compressor. Q352 (P4.F1.14d) added the aes-key and aes
+// arms (HalcyonStringCodec.cs 225-370, with AesEncrypt/AesDecrypt/CreateTransform
+// 727-775): the key derivation is PBKDF2-HMAC-SHA1 over the password's UTF-8, built
+// on the `sha1` above, and the cipher is AES-CBC under PKCS#7 on the `aes` and `cbc`
+// this crate already carries for `os*`'s AES functions. `functions/ossl_aes.rs` shares
+// the cbc pattern and nothing else — that port is Aes256-only and answers a failed
+// padding with a kill message, while this one dispatches the key size the reference
+// accepts and answers a failed decrypt with the empty string.
 // Ferroan changes: UTF-16 code units stand in for C# chars, the
 // throws are CodecError variants whose Display carries the Framework text, and the
 // three script.codec bounds are Ferroan refusals the reference does not make.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
 // SPDX-License-Identifier: MIT
 
-//! Phlox's `iwStringCodec` alphabets, validate, gzip, ascii-zip and hashes (P4.F1.14,
-//! P4.F1.14b and P4.F1.14c, Q349, Q350 and Q351).
+//! Phlox's `iwStringCodec` alphabets, validate, gzip, ascii-zip, hashes and AES (P4.F1.14
+//! through P4.F1.14d, Q349, Q350, Q351 and Q352).
 //!
 //! [`iw_string_codec`] is Halcyon's codec entry point (HalcyonStringCodec.cs 93): a
 //! length sleep, an optional `input codec` that decodes the string to bytes first, then
-//! the `ascii`, gzip, ascii-zip, empty, hash and default arms. The default arm's alphabets are `base16`,
+//! the `ascii`, gzip, ascii-zip, aes-key, aes, empty, hash and default arms. The default arm's alphabets are `base16`,
 //! `uuid`, `base64`, `base64-safe`, `base4096` and `base4k`; an unknown name shouts and
 //! returns the empty string. The hash arm (`md5` and the `sha` names, 184-224) runs for
 //! every operation, reads an `output codec` (default `base16`) and a `nonce`
@@ -81,7 +86,18 @@
 //! value verbatim and returns empty, and a null alphabet decode is the
 //! `ArgumentNullException` golden 714 records. The ascii-zip arm (179-183) shares no
 //! compressor: [`ascii_compress`] and [`ascii_decompress`] are the 15-bit packing of
-//! Halcyon's own, the plan's sentence for the row. A throw that leaves the call is a
+//! Halcyon's own, the plan's sentence for the row. The aes-key arm (225-285) derives a
+//! key from the password: a `salt` (default none), an `output codec` (default `base16`)
+//! and `rounds` (default 8, refused outside 1..=1024), then PBKDF2-HMAC-SHA1 over the
+//! password's UTF-8 and [`pbkdf2_sha1`]'s own answer, sleeping `max(100, rounds)`. A
+//! blank password, a blank salt, a bad output codec and an out-of-range `rounds` shout
+//! and return empty; a missing salt, a salt under eight bytes and a `rounds` text
+//! `Convert.ToInt32` cannot read leave the call. The aes arm (286-370) encrypts and
+//! decrypts under a `key`, a `key codec` (default `base16`), a 32-character hex `vector`
+//! and an `output codec` (default `base4096`); a blank key, vector or output codec, a
+//! short vector and a bad codec name shout and return empty. A null or wrongly sized key
+//! leaves the call on encrypt and answers the empty string on decrypt, the reference's asymmetry;
+//! a non-hex vector leaves the call in both directions, its decode outside every catch ([`aes_encrypt`], [`aes_decrypt`]). A throw that leaves the call is a
 //! [`CodecError`] whose
 //! `Display` is the .NET Framework message the script owner saw when the script stopped;
 //! the caught `ascii` decode error instead shouts and returns empty. [`CodecHost`] is
@@ -90,9 +106,10 @@
 //! sleep replaces.
 //!
 //! The golden vectors (Tests/InWorldz.Phlox.Tests/Golden/iwStringCodec-vectors.jsonl,
-//! Halcyon's own code on .NET Framework 4.8.1) are the proof; the cases this row carries
-//! are embedded in the tests below and the recording comparison runs against
-//! `fixtures/script-oracle/stringcodec.txt`.
+//! Halcyon's own code on .NET Framework 4.8.1) are the proof: the five the recording does
+//! not reach are in `fixtures/codec-golden/cases.txt`, Q351's 272 in `gzip-cases.txt` and
+//! Q352's 248 in `aes-cases.txt`, each in the recording's own line format, and the
+//! recording comparison runs against `fixtures/script-oracle/stringcodec.txt`.
 
 use std::cell::Cell;
 
@@ -104,6 +121,13 @@ use std::cell::Cell;
 use md5::Md5;
 use sha1::Sha1;
 use sha2::{Digest as _, Sha256, Sha384, Sha512};
+
+// The cipher `CodecUtil.AesEncrypt` and `AesDecrypt` (HalcyonStringCodec.cs 727-766)
+// run: CBC under PKCS#7, on the `aes` and `cbc` this crate already carries for `os*`'s
+// AES functions. `functions/ossl_aes.rs` 372 and 430 use the same two constructors for
+// the one key size Aes256 gives; the codec arm dispatches the three the reference
+// accepts (771-773).
+use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 
 use ferroan_diag::{
     Kind, SCRIPT_CODEC_DECODE_UNITS, SCRIPT_CODEC_INFLATE_BYTES, SCRIPT_CODEC_LIST_ENTRIES,
@@ -315,6 +339,27 @@ pub enum CodecError {
     /// `Convert.ToByte` past 255; unreachable from the two-character pairs
     /// `DecodeBase16` reads, carried for the reference's completeness.
     OverflowByte,
+    /// `Convert.ToInt32` on the `aes-key` arm's `rounds` past `Int32`'s range
+    /// (HalcyonStringCodec.cs 261); golden 1007's `2147483648`.
+    Int32Overflow,
+    /// Halcyon's `ArgumentNullException("value")` when the `aes-key` arm reaches the
+    /// derivation with no salt (277). The pin's own comment there (274-276) records
+    /// that Framework checked the salt in `Rfc2898DeriveBytes`'s constructor and named
+    /// the parameter `value`, which is the text golden 1016 holds.
+    SaltMissing,
+    /// Halcyon's `ArgumentException("Salt is not at least eight bytes.")` (279-280), the
+    /// other half of that Framework check, and the one throw here with no parameter
+    /// name; golden 1017's three-byte and 1018's seven-byte salts.
+    SaltTooShort,
+    /// `CreateTransform`'s `ArgumentNullException("key")` (769-770), which
+    /// [`aes_encrypt`] leaves the call with when the key decode answered null
+    /// (golden 1219). [`aes_decrypt`] catches the same throw into the empty string, so
+    /// the variant never reaches a decrypt.
+    KeyNull,
+    /// `CreateTransform`'s `ArgumentException` on a key that is not 16, 24 or 32 bytes
+    /// (771-773), which [`aes_encrypt`] leaves the call with (golden 1208) and
+    /// [`aes_decrypt`] catches into the empty string.
+    KeySizeInvalid,
     /// `pad_dashes` slicing a decoded string shorter than 32 characters.
     IndexOrLengthOutOfRange,
     /// A `StringBuilder.Length` set below zero, the base4096 decode trimming past its
@@ -361,6 +406,16 @@ impl std::fmt::Display for CodecError {
                     "Value was either too large or too small for an unsigned byte."
                 )
             }
+            Self::Int32Overflow => {
+                write!(f, "Value was either too large or too small for an Int32.")
+            }
+            Self::SaltMissing => write!(f, "Value cannot be null.{CRLF}Parameter name: value"),
+            Self::SaltTooShort => write!(f, "Salt is not at least eight bytes."),
+            Self::KeyNull => write!(f, "Value cannot be null.{CRLF}Parameter name: key"),
+            Self::KeySizeInvalid => write!(
+                f,
+                "The specified key is not a valid size for this algorithm.{CRLF}Parameter name: key"
+            ),
             Self::IndexOrLengthOutOfRange => write!(
                 f,
                 "Index and length must refer to a location within the string.{CRLF}Parameter name: length"
@@ -1373,10 +1428,9 @@ fn guid_group_ok(group: &[u16]) -> bool {
 /// The length sleeps come first (99-101): at least 16000 characters sleeps
 /// `(len / 100) * 20`, at least 8000 `(len / 100) * 10`, at least 1000 `(len / 100) * 5`.
 /// Then an `input codec` parameter decodes the string to bytes for the encode arm. Then
-/// the arm for the lowered codec name: `ascii`, the hash names, the empty codec, or the
-/// default arm's alphabets. The named arms for gzip, ascii-zip and aes belong to
-/// P4.F1.14c/d and are not carried here; until they land those names reach the default
-/// arm. A throw that leaves the call is a [`CodecError`]; the caught `ascii` decode error
+/// the arm for the lowered codec name: `ascii`, gzip, ascii-zip, the hash names, aes-key,
+/// aes, the empty codec, or the default arm's alphabets. A throw that leaves the call is a
+/// [`CodecError`]; the caught `ascii` decode error
 /// shouts instead and returns the empty string (138-141, 397).
 ///
 /// The `Option` of the answer is the reference's null (75-76): the hash arm with an
@@ -1451,9 +1505,9 @@ pub fn iw_string_codec(
         i += 2;
     }
 
-    // 124-396: the switch on the lowered codec name. The aes-key and aes cases
-    // (225-370) belong to P4.F1.14d and are not carried here; until it lands that name
-    // reaches the default arm, as it did in Q349's port.
+    // 124-396: the switch on the lowered codec name. The eight cases are the pin's own,
+    // in the order its source carries them; the names are distinct, so the order decides
+    // nothing and the arm bodies below read in the switch's line order.
     if eq_ascii(&codec, b"ascii") {
         // 126-155
         if input.is_empty() {
@@ -1590,6 +1644,182 @@ pub fn iw_string_codec(
         // it: [`string_codec_entry`] turns it into the engine's kill, after this
         // arm's shout has gone out.
         hash(input, &nonce, &codec, &out_codec)
+    } else if eq_ascii(&codec, b"aes-key") {
+        // 225-285: the key derivation. A blank password is refused before anything else
+        // and takes no PBKDF sleep (226-230). The scan runs on every list — its own
+        // `extraParams.Length >= 0` test (233) is true of every list, an odd length
+        // included — with the key lowered and the value not, the last matching pair
+        // winning because the loop does not break, and an index past the end reading the
+        // empty string (`LSLList.cs` 437-441), which is golden 1023's `rounds` with no
+        // value and golden 1026's integer salt rendered by its own `ToString`.
+        if input.is_empty() {
+            host.ls_error(&ascii_units(
+                "Error: using a blank password to generate an AES encryption key is not allowed.",
+            ));
+            return Ok(Some(Vec::new()));
+        }
+        let mut salt: Option<Vec<u8>> = None;
+        let mut out_codec = ascii_units("base16");
+        let mut rounds: i32 = 8;
+        let mut j = 0;
+        while j < extra.len() {
+            // The key and the value are script-supplied and the value is echoed verbatim
+            // into the bad-codec shout below, so both are bounded before the copy — the
+            // same charge the input-codec scan made for every item of this list before the
+            // switch ran, which is why this re-read needs no bound of its own: it copies
+            // items already charged.
+            let key = get_lsl_string_item(extra, j);
+            let value = get_lsl_string_item(extra, j + 1);
+            let k = lower(&key);
+            if eq_ascii(&k, b"salt") {
+                if value.is_empty() {
+                    host.ls_error(&ascii_units("Salt for AES encryption key cannot be blank."));
+                    return Ok(Some(Vec::new()));
+                }
+                // 249: `Encoding.UTF8.GetBytes`, the replacement fallback
+                // [`framework_text::utf8_encode`] carries — golden 1021's lone surrogate
+                // is the three replacement bytes .NET writes for it, and golden 1019's
+                // four `é` are the eight bytes that clear the length check below.
+                salt = Some(framework_text::utf8_encode(&value));
+            } else if eq_ascii(&k, b"output codec") {
+                if !has_codec(&value) {
+                    // 254-258: the shout names the value verbatim, not lowered, and the
+                    // arm returns before any derivation.
+                    let mut message = ascii_units("Error: invalid codec for AES encryption key: ");
+                    message.extend_from_slice(&value);
+                    host.ls_error(&message);
+                    return Ok(Some(Vec::new()));
+                }
+                out_codec = value;
+            } else if eq_ascii(&k, b"rounds") {
+                // 261-267: `Convert.ToInt32`, then the range the arm refuses. A text it
+                // cannot read leaves the call, and a refusal here parks no sleep.
+                let parsed = convert_to_int32(&value)?;
+                if !(1..=1024).contains(&parsed) {
+                    host.ls_error(&ascii_units(
+                        "Rounds for AES encryption key cannot be more than 1024 or less than 1",
+                    ));
+                    return Ok(Some(Vec::new()));
+                }
+                rounds = parsed;
+            }
+            j += 2;
+        }
+        // 277-280: the salt check Framework ran in `Rfc2898DeriveBytes`'s constructor and
+        // Halcyon raises here instead. Both throws leave the call, and the pin's own
+        // comment (274-276) records that .NET 10's constructor would name the parameter
+        // `salt` and accept a short one; the port follows the Framework text.
+        let Some(salt) = salt else {
+            return Err(CodecError::SaltMissing);
+        };
+        if salt.len() < 8 {
+            return Err(CodecError::SaltTooShort);
+        }
+        // 281-282: PBKDF2-HMAC-SHA1 over the password's UTF-8, 32 bytes.
+        let derived = pbkdf2_sha1(&framework_text::utf8_encode(input), &salt, rounds, 32);
+        // 283: `CodecUtil.Encode`'s text. The arm has proved the name one `HasCodec`
+        // knows (253-259) and `Encode`'s switch answers all six (446-480), so its null is
+        // unreachable here and the `Option` is carried as the port's structure, as
+        // [`gzip_compress`]'s is.
+        let text = encode_bytes(Some(&derived), &out_codec)?;
+        // 284: `Math.Max(100, _aesKeyIter)`, the wake the plan's oracle cases carry. It
+        // follows the encode, so a refusal above parks no sleep at all.
+        host.script_sleep(rounds.max(100));
+        Ok(text)
+    } else if eq_ascii(&codec, b"aes") {
+        // 286-370: the cipher. An empty string returns as it is before the scan runs
+        // (287), so an empty input with a blank key answers empty with no shout. The scan
+        // has the aes-key arm's shape and reads a `key` (default empty), a `vector` whose
+        // dashes are removed when the value is not empty (307-310, so a later blank pair
+        // does not clear an earlier one), a `key codec` (default `base16`) and an
+        // `output codec` (default `base4096`).
+        if input.is_empty() {
+            return Ok(Some(input.to_vec()));
+        }
+        let mut out_codec = ascii_units("base4096");
+        let mut key_codec = ascii_units("base16");
+        let mut key: Vec<u16> = Vec::new();
+        let mut vector: Vec<u16> = Vec::new();
+        let mut j = 0;
+        while j < extra.len() {
+            // Under the same charge as above: the input-codec scan charged every item of
+            // this list before the switch ran, and the two codec shouts below echo a value
+            // verbatim.
+            let k = lower(&get_lsl_string_item(extra, j));
+            let value = get_lsl_string_item(extra, j + 1);
+            if eq_ascii(&k, b"key") {
+                key = value;
+            } else if eq_ascii(&k, b"vector") {
+                if !value.is_empty() {
+                    vector = value
+                        .iter()
+                        .copied()
+                        .filter(|&u| u != b'-' as u16)
+                        .collect();
+                }
+            } else if eq_ascii(&k, b"key codec") {
+                key_codec = value;
+            } else if eq_ascii(&k, b"output codec") {
+                out_codec = value;
+            }
+            j += 2;
+        }
+        // 319-338: the four refusals that shout and return empty, in the pin's order.
+        if key.is_empty() || vector.is_empty() || out_codec.is_empty() {
+            host.ls_error(&ascii_units(
+                "Error: some parameters for AES encryption are blank or missing!",
+            ));
+            return Ok(Some(Vec::new()));
+        }
+        if vector.len() != 32 {
+            host.ls_error(&ascii_units(
+                "AES vectors require a 32-character hexadecimal string.",
+            ));
+            return Ok(Some(Vec::new()));
+        }
+        if !has_codec(&out_codec) {
+            // 329-333: the shout names the value verbatim, not lowered.
+            let mut message = ascii_units("Error: invalid codec for AES encryption: ");
+            message.extend_from_slice(&out_codec);
+            host.ls_error(&message);
+            return Ok(Some(Vec::new()));
+        }
+        if !has_codec(&key_codec) {
+            let mut message = ascii_units("Error: invalid input codec for AES encryption key: ");
+            message.extend_from_slice(&key_codec);
+            host.ls_error(&message);
+            return Ok(Some(Vec::new()));
+        }
+        // 339: the key's bytes. A null the alphabet answers is `CreateTransform`'s
+        // `ArgumentNullException` on encrypt and the empty string on decrypt, and a text
+        // it cannot read throws out of here in both directions.
+        let key_bytes = decode(&key, &key_codec)?;
+        if operation == OP_ENCODE {
+            // 341-357: `Encoding.Unicode`'s bytes, or the `input codec`'s. A null the scan
+            // left is `valueBytes.Length` on a null, which leaves the call.
+            let plain = if use_bytes {
+                c_bytes.clone().ok_or(CodecError::NullReference)?
+            } else {
+                unicode_get_bytes(input)
+            };
+            let cipher = aes_encrypt(&plain, key_bytes.as_deref(), &vector)?;
+            return encode_bytes(Some(&cipher), &out_codec);
+        } else if operation == OP_DECODE {
+            // 358-369: the payload's bytes first, so a decode that throws leaves the call
+            // as it does in the pin's own argument, then the decrypt, whose answer is the
+            // text and never the reference's null.
+            let cipher_text = if use_bytes {
+                c_bytes.clone()
+            } else {
+                decode(input, &out_codec)?
+            };
+            let text = aes_decrypt(cipher_text.as_deref(), key_bytes.as_deref(), &vector)?;
+            return Ok(Some(text));
+        }
+        // 370: `break` out of the switch. Any other operation — validate (golden 1221)
+        // and an operation the entry point does not name (1222) included — falls to the
+        // empty return at 397 with no shout and no sleep.
+        Ok(Some(Vec::new()))
     } else if codec.is_empty() {
         // 371-373: the empty codec always shouts, even for an empty string.
         host.ls_error(&ascii_units("Error: No codec specified for iwStringCodec!"));
@@ -1703,6 +1933,254 @@ fn hash(
         return Ok(Some(Vec::new()));
     };
     encode_bytes(Some(&digest), out_codec)
+}
+
+/// `Char.IsWhiteSpace`, which `Number.ParseString` reads for `Convert.ToInt32`'s
+/// `AllowLeadingWhite` and `AllowTrailingWhite` (HalcyonStringCodec.cs 261). Only
+/// `U+0020` is witnessed, by golden 1002's `' 16'`; the rest of the White_Space property
+/// is carried so a script-supplied tab trims the way .NET trims it. Rust's
+/// `char::is_whitespace` and .NET's own table answer alike at all nineteen code points
+/// `docs/found/Q352.md` probed, including the three — `U+180E`, `U+200B`, `U+200C` —
+/// where .NET says false and a Unicode-category reading would say true. No vector and no
+/// recording case reaches a white beyond `U+0020`.
+fn is_dotnet_white(unit: u16) -> bool {
+    match char::from_u32(unit as u32) {
+        Some(c) => c.is_whitespace(),
+        // A lone surrogate is not a character, so .NET's `Char.IsWhiteSpace` on one is
+        // false and this port answers the same.
+        None => false,
+    }
+}
+
+/// `Convert.ToInt32(string)` as .NET Framework ran it: `Int32.Parse(s,
+/// NumberStyles.Integer, NumberFormatInfo.CurrentInfo)` under the process culture
+/// en-US (`OpenSim/Framework/Culture.cs` 36, the pin's own note at 400-401). So leading
+/// and trailing white, an optional `+` or `-`, then ASCII digits — and no decimal point,
+/// no thousands separator, no exponent and no `0x`, each of which `NumberStyles.Integer`
+/// leaves out. A text with no digit, or with a character that is none of those, is the
+/// `FormatException` golden 1001 (`abc`), 1004 (`16.5`), 1005 (empty), 1006 (`0x10`) and
+/// 1023 (a `rounds` whose value the list rendered empty) hold; a magnitude past `Int32`
+/// is the `OverflowException` golden 1007's `2147483648` holds.
+///
+/// The accumulator is a `u64` that refuses one past the largest magnitude `Int32`
+/// carries, so a run of digits neither wraps nor grows: `saturating_mul` keeps a
+/// script-supplied thousand-digit text inside the same refusal the first ten digits
+/// reach. Only ASCII digits are read, and that is what .NET does rather than a narrowing
+/// of it: measured on net10.0, the runtime the oracle harness itself runs on, every
+/// non-ASCII decimal digit probed throws `FormatException` through both
+/// `Convert.ToInt32` and `int.Parse` under the invariant culture. The samples and the
+/// measurement are in `docs/found/Q352.md`.
+fn convert_to_int32(text: &[u16]) -> Result<i32, CodecError> {
+    let mut start = 0;
+    let mut end = text.len();
+    while start < end && is_dotnet_white(text[start]) {
+        start += 1;
+    }
+    while end > start && is_dotnet_white(text[end - 1]) {
+        end -= 1;
+    }
+    let body = &text[start..end];
+    let (negative, digits) = match body.first() {
+        Some(&unit) if unit == b'-' as u16 => (true, &body[1..]),
+        Some(&unit) if unit == b'+' as u16 => (false, &body[1..]),
+        _ => (false, body),
+    };
+    if digits.is_empty() {
+        return Err(CodecError::InputNotCorrectFormat);
+    }
+    // 2147483648 is the largest magnitude `Int32` carries, negative or not; the loop
+    // refuses one past it, so the accumulator never grows past eleven digits.
+    let mut magnitude: u64 = 0;
+    for &unit in digits {
+        if !matches!(unit, U_0..=U_9) {
+            return Err(CodecError::InputNotCorrectFormat);
+        }
+        magnitude = magnitude
+            .saturating_mul(10)
+            .saturating_add((unit - U_0) as u64);
+        if magnitude > 2_147_483_649 {
+            return Err(CodecError::Int32Overflow);
+        }
+    }
+    if !negative && magnitude > i32::MAX as u64 {
+        return Err(CodecError::Int32Overflow);
+    }
+    // The negative end carries one more unit than the positive: `-2147483648` is
+    // `Int32.MinValue` and `-2147483649` throws, as `2147483648` does on the other side
+    // (golden 1007). `Int32.Parse` refuses a magnitude past the range either way.
+    if negative && magnitude > (i32::MAX as u64) + 1 {
+        return Err(CodecError::Int32Overflow);
+    }
+    let signed = if negative {
+        -(magnitude as i64)
+    } else {
+        magnitude as i64
+    };
+    // The two checks above bounded the magnitude to the range, so this cannot fail;
+    // `try_from` states that bound instead of casting, which would wrap in silence.
+    i32::try_from(signed).map_err(|_| CodecError::Int32Overflow)
+}
+
+/// SHA-1's block size in bytes, the length RFC 2104 §2 pads a key to.
+const HMAC_BLOCK: usize = 64;
+/// SHA-1's digest length in bytes, PBKDF2's `hLen` (RFC 2898 §5.2 step 1).
+const HMAC_DIGEST: usize = 20;
+/// RFC 2104 §2's inner and outer pad bytes.
+const IPAD: u8 = 0x36;
+const OPAD: u8 = 0x5c;
+
+/// RFC 2104's HMAC over SHA-1 — `H(K ⊕ opad || H(K ⊕ ipad || m))`, the key zero-padded
+/// to one block and hashed first when it is longer than the block.
+///
+/// The port builds this on the `sha1` already in the manifest rather than adding a
+/// crate: PBKDF2's own loop is hand-written either way, since no `pbkdf2` crate is a
+/// `[[package]]` entry of the workspace lock, and HMAC is the only other piece of the
+/// construction. `hmac` 0.12.1 is in the lock, MIT OR Apache-2.0 and would have fitted,
+/// but its `KeyInit::new_from_slice` answers a `Result` its `SimpleHmac` never returns an
+/// error from — one this enum carries no Framework message for — and RFC 2104 is twenty
+/// lines over a digest already here. `the_hmac_and_pbkdf2_vectors_match_the_rfc` below
+/// checks both against RFC 2202 and RFC 6070, and the pin's forty-three `aes-key` golden
+/// vectors carry PBKDF2's own outputs.
+fn hmac_sha1(key: &[u8], message: &[u8]) -> [u8; HMAC_DIGEST] {
+    // The padded key is built once and each pad block is taken from it, so the outer one
+    // is `K' ⊕ opad` and not `K' ⊕ ipad ⊕ opad`.
+    let mut padded = [0u8; HMAC_BLOCK];
+    if key.len() > HMAC_BLOCK {
+        let hashed = Sha1::digest(key);
+        padded[..HMAC_DIGEST].copy_from_slice(&hashed[..]);
+    } else {
+        padded[..key.len()].copy_from_slice(key);
+    }
+    let mut inner_key = padded;
+    for byte in inner_key.iter_mut() {
+        *byte ^= IPAD;
+    }
+    let mut inner = Sha1::new();
+    inner.update(inner_key);
+    inner.update(message);
+    let inside = inner.finalize();
+    let mut outer_key = padded;
+    for byte in outer_key.iter_mut() {
+        *byte ^= OPAD;
+    }
+    let mut outer = Sha1::new();
+    outer.update(outer_key);
+    outer.update(inside);
+    let mut out = [0u8; HMAC_DIGEST];
+    out.copy_from_slice(&outer.finalize()[..]);
+    out
+}
+
+/// RFC 2898 §5.2's PBKDF2 over [`hmac_sha1`]: `out_len` bytes from `password` and `salt`
+/// over `rounds` iterations. For each block `i`, `T_i` is `U_1` XORed through `U_c`,
+/// where `U_1` is the HMAC of `salt || BE32(i)` and every later `U` is the HMAC of the
+/// one before it. `Rfc2898DeriveBytes.Pbkdf2` (HalcyonStringCodec.cs 281-282) asks for
+/// 32 bytes with `HashAlgorithmName.SHA1`, so two blocks: the first is all twenty bytes
+/// of `T_1` and the second's twelve are the `truncate` below.
+///
+/// `rounds` is the arm's own, already refused outside 1..=1024 (263-267), and the work
+/// needs no bound of its own: the password is the HMAC key, so the rounds re-hash each
+/// other's twenty bytes and never the password or the salt — one pass over the salt for
+/// `U_1`, then `rounds - 1` HMACs of a block. The entry's bounds cap the salt at
+/// [`CODEC_NAME_UNITS`] and the password at [`CODEC_SOURCE_UNITS`] UTF-16 units, so one
+/// call compresses the salt's UTF-8, three bytes a unit, plus about a thousand
+/// eighty-four-byte blocks: a few megabytes of SHA-1 on the script thread, the same
+/// order as [`hash`]'s single pass over its source and nonce.
+fn pbkdf2_sha1(password: &[u8], salt: &[u8], rounds: i32, out_len: usize) -> Vec<u8> {
+    let blocks = out_len.div_ceil(HMAC_DIGEST);
+    let mut out = Vec::with_capacity(out_len);
+    for index in 1..=blocks as u32 {
+        let mut seed = Vec::with_capacity(salt.len() + 4);
+        seed.extend_from_slice(salt);
+        seed.extend_from_slice(&index.to_be_bytes());
+        let mut block = hmac_sha1(password, &seed);
+        let mut block_sum = block;
+        for _ in 2..=rounds {
+            block = hmac_sha1(password, &block);
+            for (summed, next) in block_sum.iter_mut().zip(block) {
+                *summed ^= next;
+            }
+        }
+        out.extend_from_slice(&block_sum);
+    }
+    out.truncate(out_len);
+    out
+}
+
+/// `CodecUtil.AesEncrypt` (HalcyonStringCodec.cs 727-739): the vector's base16 decode
+/// first, then CBC under PKCS#7. The reference has no catch here, so every failure
+/// leaves the call and kills the script with the Framework text — a vector that is not
+/// base16 (`Could not find any recognizable digits.`, golden 1212), a key decode that
+/// answered null (`Value cannot be null.`, 1219) and a key that is not 16, 24 or 32 bytes
+/// (`The specified key is not a valid size for this algorithm.`, 1208). A null payload is
+/// the same — `valueBytes.Length` on a null — and the arm answers it before the call.
+fn aes_encrypt(plain: &[u8], key: Option<&[u8]>, vector: &[u16]) -> Result<Vec<u8>, CodecError> {
+    let iv = decode_base16(vector)?;
+    let key = key.ok_or(CodecError::KeyNull)?;
+    // The three key sizes `CreateTransform` accepts (771-773), each giving the cipher
+    // `Aes.Create()`'s `CreateEncryptor` runs (774). The vector is sixteen bytes by the
+    // arm's own 32-character check (329-333), so the `_` arm is the key's and
+    // `new_from_slices`'s own length check cannot fire; the `None` it would answer is
+    // folded into that refusal, as `functions/ossl_aes.rs` 373 folds it into
+    // `AesFailure::Internal` for the same impossible length.
+    let cipher = match (key.len(), iv.len()) {
+        (16, 16) => cbc::Encryptor::<aes::Aes128>::new_from_slices(key, &iv)
+            .ok()
+            .map(|encryptor| encryptor.encrypt_padded_vec::<Pkcs7>(plain)),
+        (24, 16) => cbc::Encryptor::<aes::Aes192>::new_from_slices(key, &iv)
+            .ok()
+            .map(|encryptor| encryptor.encrypt_padded_vec::<Pkcs7>(plain)),
+        (32, 16) => cbc::Encryptor::<aes::Aes256>::new_from_slices(key, &iv)
+            .ok()
+            .map(|encryptor| encryptor.encrypt_padded_vec::<Pkcs7>(plain)),
+        _ => None,
+    };
+    cipher.ok_or(CodecError::KeySizeInvalid)
+}
+
+/// `CodecUtil.AesDecrypt` (743-766): the same vector decode, outside the try, and then
+/// the whole transform inside it. The reference's own comment there records the answer:
+/// "Any failure (bad key size, bad padding, no input bytes) gives "" as in Halcyon." So
+/// a null or wrongly sized key, a payload that is not a whole number of blocks and
+/// padding that is not padding all answer the empty string, and only the vector's base16
+/// decode escapes — which is why golden 1212 and 1213 kill the script on a non-hex vector
+/// in both directions. The plaintext is `Encoding.Unicode.GetString` (765).
+fn aes_decrypt(
+    cipher_text: Option<&[u8]>,
+    key: Option<&[u8]>,
+    vector: &[u16],
+) -> Result<Vec<u16>, CodecError> {
+    let iv = decode_base16(vector)?;
+    let Some(bytes) = cipher_text else {
+        // 748: `ArgumentNullException("buffer")`, inside the try and so caught.
+        return Ok(Vec::new());
+    };
+    if bytes.is_empty() {
+        // 749: `Read(buffer, 0, 0)` decrypted nothing.
+        return Ok(Vec::new());
+    }
+    let Some(key) = key else {
+        return Ok(Vec::new());
+    };
+    let plain = match (key.len(), iv.len()) {
+        (16, 16) => cbc::Decryptor::<aes::Aes128>::new_from_slices(key, &iv)
+            .ok()
+            .and_then(|decryptor| decryptor.decrypt_padded_vec::<Pkcs7>(bytes).ok()),
+        (24, 16) => cbc::Decryptor::<aes::Aes192>::new_from_slices(key, &iv)
+            .ok()
+            .and_then(|decryptor| decryptor.decrypt_padded_vec::<Pkcs7>(bytes).ok()),
+        (32, 16) => cbc::Decryptor::<aes::Aes256>::new_from_slices(key, &iv)
+            .ok()
+            .and_then(|decryptor| decryptor.decrypt_padded_vec::<Pkcs7>(bytes).ok()),
+        _ => None,
+    };
+    match plain {
+        Some(plain) => Ok(unicode_get_string(&plain)),
+        // A null or wrongly sized key, an impossible cipher length, a payload that is not
+        // a whole number of blocks and padding that is not padding all land here, which
+        // is where the reference's own catch puts them (761-764).
+        None => Ok(Vec::new()),
+    }
 }
 
 /// `CodecUtil.gzipCompress` (HalcyonStringCodec.cs 713-717): the source's
@@ -2350,17 +2828,21 @@ mod tests {
     /// The Framework exception type each throw answers; the recording holds that name.
     fn framework_type(err: &CodecError) -> &'static str {
         match err {
-            CodecError::MinusSignNotBase10 => "System.ArgumentException",
+            CodecError::MinusSignNotBase10
+            | CodecError::SaltTooShort
+            | CodecError::KeySizeInvalid => "System.ArgumentException",
             CodecError::NoRecognizableDigits
             | CodecError::NonParsableAtEnd
             | CodecError::InputNotCorrectFormat => "System.FormatException",
-            CodecError::OverflowByte => "System.OverflowException",
+            CodecError::OverflowByte | CodecError::Int32Overflow => "System.OverflowException",
             CodecError::IndexOrLengthOutOfRange | CodecError::LengthNegative => {
                 "System.ArgumentOutOfRangeException"
             }
             CodecError::NullReference => "System.NullReferenceException",
             CodecError::InvalidData(_) => "System.IO.InvalidDataException",
-            CodecError::BufferNull => "System.ArgumentNullException",
+            CodecError::BufferNull | CodecError::SaltMissing | CodecError::KeyNull => {
+                "System.ArgumentNullException"
+            }
             CodecError::UriTooLong | CodecError::UriBadString => "System.UriFormatException",
             CodecError::OverBudget { .. } | CodecError::Untranscodable => "Ferroan refusal",
         }
@@ -2434,16 +2916,37 @@ mod tests {
                             }
                             "params" => {
                                 let count: usize = t.next().unwrap().parse().unwrap();
-                                for _ in 0..count {
+                                for slot in 0..count {
                                     // A string param is its UTF-16LE hex; an integer param is
                                     // marked "int" and carries its decimal text, as the pin's
-                                    // GetLSLStringItem renders it (.ToString()).
-                                    match t.next().unwrap() {
-                                        "int" => {
+                                    // GetLSLStringItem renders it (.ToString()); and a float
+                                    // param is marked "float" and carries its own repr, which
+                                    // `CodecParam::Float` renders through the wrapper the
+                                    // pin's list walk uses. `fixtures/codec-golden/aes-cases.txt`'s
+                                    // header names the two golden vectors that carry one.
+                                    // The recorder writes a string param with its own hex and
+                                    // dashes no field, so an empty one leaves the line ending
+                                    // with an empty field: the line then carries fewer fields
+                                    // than its own count says, and the last slot is that empty
+                                    // string. Only the last slot may be one — a field missing
+                                    // before the end would shift every param after it.
+                                    match t.next() {
+                                        None if slot + 1 == count => {
+                                            case.params.push(CodecParam::Str(Vec::new()));
+                                        }
+                                        None => panic!(
+                                            "case {} owes {count} params and its line carries fewer",
+                                            case.n
+                                        ),
+                                        Some("int") => {
                                             let n: i64 = t.next().unwrap().parse().unwrap();
                                             case.params.push(CodecParam::Int(n));
                                         }
-                                        hex => case.params.push(CodecParam::Str(units(hex))),
+                                        Some("float") => {
+                                            let value: f32 = t.next().unwrap().parse().unwrap();
+                                            case.params.push(CodecParam::Float(value));
+                                        }
+                                        Some(hex) => case.params.push(CodecParam::Str(units(hex))),
                                     }
                                 }
                             }
@@ -2484,10 +2987,11 @@ mod tests {
         cases
     }
 
-    /// P4.F1.14's, P4.F1.14b's and P4.F1.14c's recording against the Phlox engine (Q349, Q350,
-    /// Q351). Every `in` line is the call the tool made; the `ret` (or `retlen`/`retsha`, or
-    /// Q350's `ret null`), `exc`, `err` and `sleep` lines are what the engine answered. The Rust
-    /// walk must reproduce all of it for all one hundred three cases.
+    /// P4.F1.14's, P4.F1.14b's, P4.F1.14c's and P4.F1.14d's recording against the Phlox
+    /// engine (Q349, Q350, Q351, Q352). Every `in` line is the call the tool made; the
+    /// `ret` (or `retlen`/`retsha`, or Q350's `ret null`), `exc`, `err` and `sleep` lines are
+    /// what the engine answered. The Rust walk must reproduce all of it, and the case count is
+    /// asserted below so a dropped or extra line cannot thin the walk silently.
     #[test]
     fn the_codec_cases_match_the_phlox_recording() {
         let text = fixture_text();
@@ -2515,7 +3019,7 @@ mod tests {
             "the recording was captured on the Phlox engine"
         );
         let cases = parse_recording(&text);
-        assert_eq!(cases.len(), 103, "the recording carries the row's cases");
+        assert_eq!(cases.len(), 126, "the recording carries the row's cases");
         for case in &cases {
             let mut host = RecordingHost::default();
             let result =
@@ -3191,6 +3695,283 @@ mod tests {
             );
             let sleep = host.sleeps.last().copied().unwrap_or(0);
             assert_eq!(sleep, case.sleep, "golden {} {} sleep", case.n, case.name);
+        }
+    }
+
+    /// Q352: the pin's own golden vectors for this row's two arms — every vector of the
+    /// `aeskey` and `aes` groups, which is all 248 of them, neither holding a generated
+    /// input — committed as `fixtures/codec-golden/aes-cases.txt` in the recording's own
+    /// line format. Each expected answer is Halcyon's code on .NET Framework 4.8.1's,
+    /// not this port's. What the fixture carries: the PBKDF2-HMAC-SHA1 key twenty-six
+    /// successful derivations answer, twenty-three at the default eight rounds and one each
+    /// at 101, 500 and 1024, whose sleeps are `Math.Max(100, rounds)`; a password holding a
+    /// lone surrogate (1021) and a salt that is a float rendered to six fractional digits
+    /// (1027); the seven `rounds` throws, six `FormatException` and the `OverflowException`
+    /// of 1007; the three salt throws, a missing salt (1016) and a three- and a seven-byte
+    /// one (1017, 1018); the sixteen shout-and-empty refusals with their 15 ms and no
+    /// derivation, in both arms' own order; the three key sizes the cipher accepts,
+    /// thirty-two bytes in 193 cases and twenty-four and sixteen in three; the six `aes`
+    /// throws, a bad key size (1208), a vector that is not base16 on encode and on validate
+    /// (1212, 1213), and a null or unreadable key (1219, 1220, 1237); the two operations
+    /// the arm does not name (1221, 1222); the lowered codec, key and vector names (1225);
+    /// the `input codec` path (1233, 1234, 1236); and the decrypt answers, the empty string
+    /// where the key, the padding or the payload refused (1224, 1227, 1229-1232) and the
+    /// two the reference answered as text instead (1228, 1234). A derivation over the wrong
+    /// encoding, an outer pad taken from the inner block, a key size the port refused, a
+    /// decrypt that let a failure escape, a scan that checked the salt after the rounds, or
+    /// a refusal that parked the sleep answers differently and goes red here. The count is
+    /// asserted so a dropped or extra line cannot thin the coverage silently.
+    #[test]
+    fn the_aes_golden_vectors_match_the_pin() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/codec-golden/aes-cases.txt");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let cases = parse_recording(&text);
+        assert_eq!(
+            cases.len(),
+            248,
+            "the fixture read {} cases, the aes-key and aes groups hold 248",
+            cases.len()
+        );
+        for case in &cases {
+            let mut host = RecordingHost::default();
+            let result =
+                iw_string_codec(&mut host, &case.input, &case.codec, case.op, &case.params);
+            match &case.exception {
+                Some((ty, message)) => {
+                    let err = match result {
+                        Ok(ret) => panic!(
+                            "golden {} {} returned {ret:?}, the pin threw {ty}",
+                            case.n, case.name
+                        ),
+                        Err(err) => err,
+                    };
+                    assert_eq!(
+                        framework_type(&err),
+                        ty.as_str(),
+                        "golden {} {} type",
+                        case.n,
+                        case.name
+                    );
+                    let got: Vec<u16> = err.to_string().encode_utf16().collect();
+                    assert_eq!(got, *message, "golden {} {} message", case.n, case.name);
+                }
+                None => {
+                    let ret = match result {
+                        Ok(Some(ret)) => ret,
+                        Ok(None) => panic!(
+                            "golden {} {} answered null, the pin answered a string",
+                            case.n, case.name
+                        ),
+                        Err(err) => panic!(
+                            "golden {} {} threw {err}, the pin answered a string",
+                            case.n, case.name
+                        ),
+                    };
+                    let want = case
+                        .ret
+                        .as_ref()
+                        .unwrap_or_else(|| panic!("golden {} has no result", case.n));
+                    assert_eq!(ret, *want, "golden {} {}", case.n, case.name);
+                }
+            }
+            assert_eq!(
+                host.errors, case.errors,
+                "golden {} {} errors",
+                case.n, case.name
+            );
+            let sleep = host.sleeps.last().copied().unwrap_or(0);
+            assert_eq!(sleep, case.sleep, "golden {} {} sleep", case.n, case.name);
+        }
+    }
+
+    /// The hand-rolled HMAC and PBKDF2 against RFC 2202's and RFC 6070's own vectors,
+    /// because the fixture above derives every one of its keys from a short ASCII password
+    /// and from eight rounds up: RFC 2202's eighty-byte-key case, whose key is hashed
+    /// before it is used, reaches an arm no golden case does, and RFC 6070's iteration
+    /// counts reach the chain at lengths no golden case does. A pad byte, a block size, an
+    /// endianness or an off-by-one in the chain goes red here. The last case is the port's
+    /// own derivation of golden 988's key at the length the arm asks for — thirty-two
+    /// bytes, two blocks — which the RFCs do not carry.
+    ///
+    /// The eight digests below are the ones two implementations on this host produce and
+    /// agree on — Python's stdlib `hmac` and `hashlib`, and OpenSSL 4.1.1's `dgst -mac
+    /// HMAC` and `kdf` — and not a recollection of the RFC text. The first draft carried
+    /// five digests written from memory and the test went red against a correct port: one
+    /// was HMAC-SHA256 of its own key and message, one was that same digest with three of
+    /// its sixty-four characters missing, two were neither the SHA-1, the SHA-256 nor the
+    /// MD5 of their own pair, and the RFC 6070 `c=4096` value held the correct fourteen
+    /// bytes and then six that were not. `docs/found/Q352.md` carries the measurement.
+    #[test]
+    fn the_hmac_and_pbkdf2_vectors_match_the_rfc() {
+        fn hex(bytes: &[u8]) -> String {
+            bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+        }
+        let filled = |byte: u8, len: usize| vec![byte; len];
+        let hmac_cases: &[(&[u8], &[u8], &str)] = &[
+            (
+                &filled(0x0b, 20),
+                b"Hi There",
+                "b617318655057264e28bc0b6fb378c8ef146be00",
+            ),
+            (
+                b"Jefe",
+                b"what do ya want for nothing?",
+                "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79",
+            ),
+            (
+                &filled(0xaa, 20),
+                &filled(0xdd, 50),
+                "125d7342b9ac11cd91a39af48aa17b4f63f175d3",
+            ),
+            (
+                &filled(0xaa, 80),
+                b"Test Using Larger Than Block-Size Key - Hash Key First",
+                "aa4ae5e15272d00e95705637ce8a3b55ed402112",
+            ),
+            (
+                &filled(0xaa, 80),
+                b"This is a test using a larger than block-size key and a larger than block-size \
+data. The key needs to be hashed before being used by the HMAC algorithm.",
+                "ee8089bab17872f013f572dba60ef38e32573f15",
+            ),
+        ];
+        for (key, message, want) in hmac_cases {
+            assert_eq!(
+                hex(&hmac_sha1(key, message)),
+                *want,
+                "HMAC-SHA1 of a {}-byte key over {} bytes",
+                key.len(),
+                message.len()
+            );
+        }
+        // RFC 6070's PBKDF2-HMAC-SHA1 cases, over "password" and "salt" at twenty bytes.
+        let rfc6070: &[(i32, &str)] = &[
+            (1, "0c60c80f961f0e71f3a9b524af6012062fe037a6"),
+            (2, "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957"),
+            (4096, "4b007901b765489abead49d926f721d065a429c1"),
+        ];
+        for (rounds, want) in rfc6070 {
+            assert_eq!(
+                hex(&pbkdf2_sha1(b"password", b"salt", *rounds, 20)),
+                *want,
+                "PBKDF2-HMAC-SHA1 over {rounds} rounds"
+            );
+        }
+        // The arm's own call: golden 988 derives "password" with the salt "saltsalt" over
+        // eight rounds to the key the pin's AES vectors then encrypt with.
+        assert_eq!(
+            hex(&pbkdf2_sha1(b"password", b"saltsalt", 8, 32)),
+            "465a78ac43f54af013fbb9a7f6bd150a402367233e65d4df971ffbf93a4bd125",
+            "PBKDF2 over thirty-two bytes, the two-block path"
+        );
+    }
+
+    /// `Convert.ToInt32`'s spellings the golden fixture does not reach: the negative
+    /// bound, the largest positive one, a tab and a trailing white, a sign with no digit
+    /// and a run of digits past `Int32`. The fixture's own eight (1001-1007, 1023) are
+    /// the pin's; these are the port's reading of .NET's rule for the edges, and
+    /// `docs/found/Q352.md` records the measurement behind the two groups no vector and
+    /// no recording case witnesses at all — a white beyond `U+0020`, and a non-ASCII
+    /// decimal digit, which .NET 10 refuses exactly as this port does.
+    #[test]
+    fn the_int32_conversion_edges_match_the_framework_rule() {
+        let accepted: &[(&str, i32)] = &[
+            ("2147483647", i32::MAX),
+            ("-2147483648", i32::MIN),
+            ("0", 0),
+            ("-0", 0),
+            ("\t16\n", 16),
+            ("  16  ", 16),
+            ("+1024", 1024),
+            ("00016", 16),
+            // Measured on net10.0: each of these trims and then parses, so the port's
+            // white must be .NET's table and not the ASCII space alone.
+            ("\u{a0}16", 16),
+            ("\u{2007}16", 16),
+            ("\u{202f}16", 16),
+            ("\u{85}16", 16),
+            ("\u{2028}16", 16),
+            ("\u{2029}16", 16),
+            ("\u{3000}16", 16),
+            ("\u{1680}16", 16),
+        ];
+        for (text, want) in accepted {
+            assert_eq!(
+                convert_to_int32(&text.encode_utf16().collect::<Vec<u16>>()),
+                Ok(*want),
+                "Convert.ToInt32({text:?})"
+            );
+        }
+        let refused: &[(&str, CodecError)] = &[
+            ("2147483648", CodecError::Int32Overflow),
+            ("-2147483649", CodecError::Int32Overflow),
+            ("99999999999999999999", CodecError::Int32Overflow),
+            ("", CodecError::InputNotCorrectFormat),
+            ("   ", CodecError::InputNotCorrectFormat),
+            ("-", CodecError::InputNotCorrectFormat),
+            ("+16.5", CodecError::InputNotCorrectFormat),
+            ("1_000", CodecError::InputNotCorrectFormat),
+            ("1e3", CodecError::InputNotCorrectFormat),
+            ("(16)", CodecError::InputNotCorrectFormat),
+            // Measured on net10.0: `Char.IsDigit` is true for these and
+            // `Convert.ToInt32` still throws, so a port that read the digit property
+            // instead of the ASCII range goes red here and nowhere else.
+            ("\u{661}\u{662}", CodecError::InputNotCorrectFormat),
+            ("\u{6f1}\u{6f2}", CodecError::InputNotCorrectFormat),
+            ("\u{967}\u{968}", CodecError::InputNotCorrectFormat),
+            ("\u{ff11}\u{ff12}", CodecError::InputNotCorrectFormat),
+            ("\u{660}", CodecError::InputNotCorrectFormat),
+            ("\u{bd}", CodecError::InputNotCorrectFormat),
+            // Where .NET's own white table says false, the port must say false too.
+            ("\u{200b}16", CodecError::InputNotCorrectFormat),
+            ("\u{200c}16", CodecError::InputNotCorrectFormat),
+            ("\u{180e}16", CodecError::InputNotCorrectFormat),
+        ];
+        for (text, want) in refused {
+            assert_eq!(
+                convert_to_int32(&text.encode_utf16().collect::<Vec<u16>>()),
+                Err(want.clone()),
+                "Convert.ToInt32({text:?})"
+            );
+        }
+    }
+
+    /// The `aes` arm's empty-input return (`HalcyonStringCodec.cs` 287), the one face of
+    /// the arm no recorded case and no golden vector reaches: every aes case in the
+    /// recording and every aes vector in the pin's golden file carries a non-empty
+    /// input, so the return the pin makes before its parameter scan runs would have no
+    /// witness. Driven through the arm rather than through a new recording case, as
+    /// `the_answer_crossing_writes_surrogates_the_way_the_pin_holds_them` drives the
+    /// binding for vectors the recording's fixture cannot hold. Both operations are tried,
+    /// because the return precedes the operation branch: without it the scan runs, the
+    /// blank `key` it then reads trips the arm's own blank-key shout, and the call answers
+    /// empty with a shout and that shout's 15 ms pause the pin does not make.
+    #[test]
+    fn an_empty_input_answers_itself_before_the_aes_arm_scans_its_parameters() {
+        let params = [
+            CodecParam::Str(ascii_units("key")),
+            CodecParam::Str(ascii_units("")),
+        ];
+        for (op, name) in [(1, "encode"), (0, "decode")] {
+            let mut host = RecordingHost::default();
+            let result = iw_string_codec(&mut host, &[], &ascii_units("aes"), op, &params);
+            assert_eq!(
+                result,
+                Ok(Some(Vec::new())),
+                "the {name} operation did not answer the empty input as it is"
+            );
+            assert!(
+                host.errors.is_empty(),
+                "the {name} operation shouted for an empty input: {:?}",
+                host.errors
+            );
+            assert!(
+                host.sleeps.is_empty(),
+                "the {name} operation slept for an empty input: {:?}",
+                host.sleeps
+            );
         }
     }
 

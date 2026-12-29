@@ -21,6 +21,13 @@
 //! rides (`crates/ferroan-client/src/circuit.rs` `local_teleport` and
 //! `begin_hop`).
 //!
+//! A fourth entry does not fit that split, and Q511c added its own variant
+//! rather than stretch it: `osLocalTeleportAgent` (`LSLSystemAPI.cs`
+//! 13123-13130) ends at `World.RequestLocalTeleport` (`Scene.cs` 5365-5369),
+//! one line into `ScenePresence.LocalTeleport`, which is a presence move with
+//! no entity-transfer module behind it. The frame owns that move whole and the
+//! circuit owns only the packet it sends — [`ServerTeleport::RequestLocalTeleport`].
+//!
 //! The LSL bodies' own legs — the `IsTeleportAuthorized` and `SlTeleportTarget`
 //! gates, the throttle, the `SendTeleportStart(DisableCancel)` the body sends
 //! before `World.TeleportClientHome`, and the sleeps — belong to the binding
@@ -89,6 +96,78 @@ pub enum ServerTeleport {
         /// (`Scene.cs` 5407). The frame holds it as its simulator geometry
         /// carries it, so the region's source needs no second reading.
         scope: Uuid,
+        position: [f32; 3],
+        look_at: [f32; 3],
+        flags: u32,
+    },
+    /// `World.RequestTeleportLandmark` (Q482e): the destination a landmark
+    /// asset names, which `EntityTransferModule.RequestTeleportLandmark`
+    /// (`Source/OpenSim.Region.CoreModules/Framework/EntityTransfer/
+    /// EntityTransferModule.cs` 1638-1668 at Pin10 `7dbaf74dd6`) reduces to
+    /// `RequestTeleportLocation` with `SetLastToTarget | ViaLandmark`. Those
+    /// two are the module's flags and not the caller's, so this variant carries
+    /// no `flags` field and the circuit adds them, as it does for
+    /// [`ServerTeleport::Home`]; the other three variants carry the flags their
+    /// pin caller passes. The
+    /// landmark's own region identifier goes to the grid the way the pin's
+    /// `GridService.GetRegionByUUID(UUID.Zero, lm.RegionID)` takes it — with
+    /// the null scope, not `RegionInfo.ScopeID`, which is what the
+    /// [`ServerTeleport::RegionName`] leg passes — and the lookup leaves the
+    /// loop as `Home` and `RegionName` do, so the frame never blocks on it
+    /// (D6). The landmark's position may be replaced on the way: the pin
+    /// reduces it through `Util.CompareRegionHandles` against the row the grid
+    /// answers, and keeps the landmark's own position when the reduction fails.
+    /// A grid miss is not a refusal of this spec but the pin's
+    /// `SendTeleportFailed("Landmark region not found")`, which the circuit
+    /// sends; [`ServerTeleportRefusal`] has no variant for it.
+    Landmark {
+        /// `AssetLandmark.RegionID` — the destination's universal identifier,
+        /// as the asset's `region_id` line named it. The decode refuses a
+        /// landmark whose `region_id` is absent, unparsable or nil, so this is
+        /// never nil here.
+        region_id: Uuid,
+        /// `AssetLandmark.RegionHandle` — the handle the landmark itself
+        /// carries, and the first argument the pin's `CompareRegionHandles`
+        /// takes. It is **not** the destination: that is the handle the grid's
+        /// row carries, and the two differ for a landmark whose region has
+        /// moved since it was written.
+        region_handle: u64,
+        /// `AssetLandmark.Position`, the position inside the destination the
+        /// landmark names, and the second argument to the same compare. The
+        /// reduction may replace it; when the compare fails the pin keeps this
+        /// one, so it is carried either way.
+        position: [f32; 3],
+        look_at: [f32; 3],
+    },
+    /// `World.RequestLocalTeleport` (Q511c, P4.G14.1c): the script door, and
+    /// the one variant whose presence move has **already happened**. The frame
+    /// ran `ScenePresence.LocalTeleport` (`ScenePresence.cs` 1909-2000 at
+    /// Pin10 `7dbaf74dd6`) — the clamp, the land-restriction refusal, the stand
+    /// up, the Z raise, the flying and momentum legs — and this spec carries
+    /// only what that method sends at 1988, `SendLocalTeleport(newpos, lookat,
+    /// tpflags)`.
+    ///
+    /// So the circuit's work here is one packet and not the run the other
+    /// variants ride. There is no `SendTeleportStart`: `LocalTeleport` never
+    /// sends one, and the `TeleportStart` the circuit puts in front of every
+    /// other local move (`EntityTransferModule.TeleportAgentWithinRegion` 752)
+    /// belongs to the viewer's door. Nor is there a check — the handle compare,
+    /// the in-transit and child refusals, the movement freeze and the pending
+    /// bound are `teleport_to`'s, and the pin runs none of them on this path:
+    /// `osLocalTeleportAgent` (`LSLSystemAPI.cs` 13123-13130) tests its own
+    /// presence and its own permission, and `LocalTeleport` moves the presence
+    /// with no entity-transfer module behind it. The pending-teleport bound the
+    /// circuit keeps for the other door is applied here too, because a script
+    /// can call this in a loop and the counter would otherwise grow without
+    /// limit; the pin sets no bound and the refusal is silent, as the pin's
+    /// every refusal on this path is.
+    ///
+    /// The flags are the pin's `tpflags` (1962-1964): `ViaLocation`, plus
+    /// `IsFlying` when the avatar flies after the 1957-1960 legs. This variant
+    /// is sent only when `(flags & 0x1e) != 0` admitted the 1955 gate; the
+    /// `else` at 1990-1991 moves the presence and sends nothing, and no spec
+    /// goes to the circuit for it.
+    RequestLocalTeleport {
         position: [f32; 3],
         look_at: [f32; 3],
         flags: u32,

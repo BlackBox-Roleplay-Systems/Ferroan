@@ -3654,10 +3654,10 @@ mod tests {
 ///
 /// Each test skips with a printed reason when its URL variable is unset, as the
 /// repository's other server-backed tests do. CI's `checks-linux` job sets both
-/// (`.github/workflows/ci.yml` 114–115) after loading
+/// (`.github/workflows/ci.yml` 119–120) after loading
 /// `fixtures/db/mysql/schema.sql` and `fixtures/db/postgres/schema.sql` into its
-/// service containers (161, 170–171) and before the `cargo xtask check` that
-/// runs this crate's tests (182), so they run there and not only on a host that
+/// service containers (166, 175–176) and before the `cargo xtask check` that
+/// runs this crate's tests (193), so they run there and not only on a host that
 /// provisioned a server by hand. **The citation is by line because the diff that
 /// adds these tests names no workflow**, and a reader of this file alone cannot
 /// check the claim: without it the two arms look like guards that skip forever,

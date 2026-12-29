@@ -88,6 +88,13 @@ const SPAWN: [f32; 3] = [128.0, 128.0, 25.960001];
 /// once the presence has one (1.9 for the default appearance, so
 /// 25 + 0.01 + 0.95). The gap is [docs/found/Q82.md](../../../docs/found/Q82.md)'s,
 /// recorded before this item, and the Ferroan run asserts its own value.
+///
+/// Q829 does not move this constant. The leg runs without `--physics`, so the
+/// region's ini carries no `physics` key and its pose owner is D38's stand-in,
+/// where the frame answers the arrival centre with the pose it was asked about
+/// and the spawn is the seat. A run with `--physics jolt` spawns the character
+/// at the centre [fixtures/arrival-centre/](../../fixtures/arrival-centre/README.md)
+/// commits, and the constant would have to be that one instead.
 const FERROAN_SPAWN: [f32; 3] = [128.0, 128.0, 25.81];
 const LEG_TARGET: [f32; 3] = [40.0, 200.0, 30.0];
 const LOOK: [f32; 3] = [1.0, 0.0, 0.0];

@@ -1,0 +1,112 @@
+format 1
+source JoltScene.cs 921-954
+dispatch JoltScene.cs 665-687
+dispatch JoltScene.cs 762-766
+source ScenePresence.cs 563-585 784-822 1001 1006 1019 1027
+source JoltCharacter.cs 93-110 180-194
+step 91
+region North
+native not_called
+clock none
+case no-backend 24
+[JOLT SCENE] no backend.
+case no-scene 58
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] no scene.
+case empty-region 147
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] sit status (step 91, 0 physics character(s) live):
+  no root avatars in the region - log in first.
+case standing 469
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] sit status (step 91, 1 physics character(s) live):
+  id=7      'WalkRoot' seated=N parentId=0 pos=(128.50,256.25,30.000) hasCharacter=Y
+        character: Z=29.000 supported=Y sliding=N vZ=-0.250
+        [PASS: WALKING -> character present (walking model live)]
+  SEATED avatars have no physics body, so they CANNOT fall/slide - position is driven by the prim (scene-graph). Stand -> character re-created at release pos.
+case seated 427
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] sit status (step 91, 0 physics character(s) live):
+  id=8      'SitRoot' seated=Y parentId=42 pos=(10.50,20.25,3.000) hasCharacter=N
+        [PASS: SEATED -> character removed (no gravity / ground-detection / movement)]
+  SEATED avatars have no physics body, so they CANNOT fall/slide - position is driven by the prim (scene-graph). Stand -> character re-created at release pos.
+case seated-fail 484
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] sit status (step 91, 1 physics character(s) live):
+  id=8      'SitRoot' seated=Y parentId=42 pos=(10.50,20.25,3.000) hasCharacter=Y
+        character: Z=2.750 supported=N sliding=Y vZ=-0.500
+        [FAIL: SEATED but a physics character is still alive (suspend did not take)]
+  SEATED avatars have no physics body, so they CANNOT fall/slide - position is driven by the prim (scene-graph). Stand -> character re-created at release pos.
+case no-character 422
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] sit status (step 91, 0 physics character(s) live):
+  id=9      'AloneRoot' seated=N parentId=0 pos=(64.25,32.50,12.000) hasCharacter=N
+        [note: not seated and no character (not yet physical / mid-transition)]
+  SEATED avatars have no physics body, so they CANNOT fall/slide - position is driven by the prim (scene-graph). Stand -> character re-created at release pos.
+case mixed 1028
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] sit status (step 91, 3 physics character(s) live):
+  id=7      'WalkRoot' seated=N parentId=0 pos=(128.50,256.25,30.000) hasCharacter=Y
+        character: Z=29.000 supported=Y sliding=N vZ=-0.250
+        [PASS: WALKING -> character present (walking model live)]
+  id=8      'SitRoot' seated=Y parentId=42 pos=(10.50,20.25,3.000) hasCharacter=N
+        [PASS: SEATED -> character removed (no gravity / ground-detection / movement)]
+  id=11     'BadRoot' seated=Y parentId=42 pos=(70.13,80.50,4.000) hasCharacter=Y
+        character: Z=3.500 supported=N sliding=N vZ=-1.250
+        [FAIL: SEATED but a physics character is still alive (suspend did not take)]
+  id=9      'AloneRoot' seated=N parentId=0 pos=(64.25,32.50,12.000) hasCharacter=N
+        [note: not seated and no character (not yet physical / mid-transition)]
+  SEATED avatars have no physics body, so they CANNOT fall/slide - position is driven by the prim (scene-graph). Stand -> character re-created at release pos.
+case child-only 147
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] sit status (step 91, 1 physics character(s) live):
+  no root avatars in the region - log in first.
+case child-first 469
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] sit status (step 91, 1 physics character(s) live):
+  id=7      'WalkRoot' seated=N parentId=0 pos=(128.50,256.25,30.000) hasCharacter=Y
+        character: Z=29.000 supported=Y sliding=N vZ=-0.250
+        [PASS: WALKING -> character present (walking model live)]
+  SEATED avatars have no physics body, so they CANNOT fall/slide - position is driven by the prim (scene-graph). Stand -> character re-created at release pos.
+case duplicate-id 469
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] sit status (step 91, 1 physics character(s) live):
+  id=7      'WalkRoot' seated=N parentId=0 pos=(128.50,256.25,30.000) hasCharacter=Y
+        character: Z=11.500 supported=N sliding=Y vZ=-0.250
+        [PASS: WALKING -> character present (walking model live)]
+  SEATED avatars have no physics body, so they CANNOT fall/slide - position is driven by the prim (scene-graph). Stand -> character re-created at release pos.
+case id-widths 1067
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] sit status (step 91, 0 physics character(s) live):
+  id=1      'W1' seated=N parentId=0 pos=(128.50,256.25,30.000) hasCharacter=N
+        [note: not seated and no character (not yet physical / mid-transition)]
+  id=12     'W12' seated=N parentId=0 pos=(128.50,256.25,30.000) hasCharacter=N
+        [note: not seated and no character (not yet physical / mid-transition)]
+  id=345    'W345' seated=N parentId=0 pos=(128.50,256.25,30.000) hasCharacter=N
+        [note: not seated and no character (not yet physical / mid-transition)]
+  id=67890  'W67890' seated=N parentId=0 pos=(128.50,256.25,30.000) hasCharacter=N
+        [note: not seated and no character (not yet physical / mid-transition)]
+  id=1234567 'W1234567' seated=N parentId=0 pos=(128.50,256.25,30.000) hasCharacter=N
+        [note: not seated and no character (not yet physical / mid-transition)]
+  SEATED avatars have no physics body, so they CANNOT fall/slide - position is driven by the prim (scene-graph). Stand -> character re-created at release pos.
+case odd-name 484
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] sit status (step 91, 1 physics character(s) live):
+  id=13     'O'Brien {root} ÜnicDé' seated=N parentId=0 pos=(128.50,256.25,30.000) hasCharacter=Y
+        character: Z=29.000 supported=Y sliding=N vZ=-0.250
+        [PASS: WALKING -> character present (walking model live)]
+  SEATED avatars have no physics body, so they CANNOT fall/slide - position is driven by the prim (scene-graph). Stand -> character re-created at release pos.
+case region-scoped 433
+[JOLT SCENE] sit status (step 91, 1 physics character(s) live):
+  id=7      'WalkRoot' seated=N parentId=0 pos=(128.50,256.25,30.000) hasCharacter=Y
+        character: Z=29.000 supported=Y sliding=N vZ=-0.250
+        [PASS: WALKING -> character present (walking model live)]
+  SEATED avatars have no physics body, so they CANNOT fall/slide - position is driven by the prim (scene-graph). Stand -> character re-created at release pos.
+case rounding 467
+[JOLT SCENE] --- region 'North' ---
+[JOLT SCENE] sit status (step 91, 1 physics character(s) live):
+  id=5      'RoundRoot' seated=N parentId=0 pos=(1.01,2.68,29.001) hasCharacter=Y
+        character: Z=100.001 supported=N sliding=Y vZ=-0.001
+        [PASS: WALKING -> character present (walking model live)]
+  SEATED avatars have no physics body, so they CANNOT fall/slide - position is driven by the prim (scene-graph). Stand -> character re-created at release pos.
+digest FEEA2DB6F7C19489A1A241AEB8AA97B79E6089CB4F8449A36E4828AA85A4F108

@@ -102,20 +102,21 @@ use ferroan_types::{
 use uuid::Uuid;
 
 use crate::objects::{ObjectPart, ObjectShape};
+use crate::shape_floats::ShapeFloats;
 use crate::xml::apply_extra_param;
 
 /// `Util.BLANK_TEXTURE_UUID`.
 const BLANK_TEXTURE: Uuid = Uuid::from_u128(0x5748_decc_f629_461c_9a36_a35a_221f_e21f);
 
-const PROFILE_CIRCLE: u8 = 0;
-const PROFILE_SQUARE: u8 = 1;
-const PROFILE_EQUILATERAL: u8 = 3;
-const PROFILE_HALF: u8 = 5;
+pub(crate) const PROFILE_CIRCLE: u8 = 0;
+pub(crate) const PROFILE_SQUARE: u8 = 1;
+pub(crate) const PROFILE_EQUILATERAL: u8 = 3;
+pub(crate) const PROFILE_HALF: u8 = 5;
 const HOLLOW_TRIANGLE: u8 = 48;
-const PATH_STRAIGHT: u8 = 16;
-const PATH_CURVE1: u8 = 32;
-const PATH_CURVE2: u8 = 48;
-const PATH_FLEXIBLE: u8 = 128;
+pub(crate) const PATH_STRAIGHT: u8 = 16;
+pub(crate) const PATH_CURVE1: u8 = 32;
+pub(crate) const PATH_CURVE2: u8 = 48;
+pub(crate) const PATH_FLEXIBLE: u8 = 128;
 const SCULPT_MESH: u8 = 5;
 const MAX_MATERIAL: u8 = 7;
 
@@ -165,11 +166,57 @@ pub enum AppearanceEdit {
         local_id: u32,
         fields: ShapeFields,
     },
+    /// `UpdateSlice` (`SceneObjectPart.cs` 5244-5289), the write `PRIM_SLICE`
+    /// reaches through `PrimSetSlice` (7665-7669): the same eighteen fields as
+    /// [`AppearanceEdit::Shape`], of which the two slice fields are the only
+    /// ones that moved, and the same `ScheduleFullUpdate` — but neither of the
+    /// two side effects `UpdateShape` carries. It sets no `Rezzed` on the root
+    /// (5236-5237) and fires no `Changed.SHAPE` (5240), so a child's slice does
+    /// not restart the root's autoreturn clock the way a `PRIM_TYPE` on that
+    /// child does.
+    Slice {
+        local_id: u32,
+        fields: ShapeFields,
+    },
+    /// `part.Shape.PathCurve = …` on its own: the one shape field the pin moves
+    /// without `UpdateShape`, in two places. The flexible branch
+    /// (`LSLSystemAPI.cs` 8127, which 8130's `part.Shape = shape` writes back)
+    /// and `PRIM_TYPE` case 7's curve at 8481, which survives the sculpt
+    /// helper's 8942 `return` on a nil map id and so leaves the prim a box
+    /// whose path curve says tube.
+    ///
+    /// `UpdateShape` is what stamps a child's root rez clock (5237), sets
+    /// `HasGroupChanged` (5239) and fires `Changed.SHAPE` (5240), and neither
+    /// of the two runs it, so this edit stores the byte and carries none of the
+    /// three. The flexible branch's own `ScheduleFullUpdate` (8133) belongs to
+    /// the caller's extra-parameters write and not to this one, and the
+    /// sculpt's miss schedules nothing at all.
+    PathCurve {
+        local_id: u32,
+        path_curve: u8,
+        /// Whether the write marks the group, which is where the two sites
+        /// part. The flexible branch's 8127 assignment sits inside a branch
+        /// whose 8132 sets `sog.HasGroupChanged = true`, so its curve marks the
+        /// group like every other stored write here. `PRIM_TYPE` case 7's 8481
+        /// is not: the helper it calls returns at 8942 before its
+        /// `UpdateShape` (8961), and `UpdateShape` is the only thing that sets
+        /// the flag (5239), so that curve leaves the group unmarked and the
+        /// root out of the dirty set and out of the backup the next
+        /// `collect_backup` would take. `PrimitiveBaseShape.cs` 518-522 is the
+        /// write itself — the backing byte and nothing else.
+        marks_group: bool,
+    },
     Extra {
         local_id: u32,
         kind: u16,
         in_use: bool,
         data: Vec<u8>,
+        /// The fifteen values a script write computed beside the blob, because
+        /// the blob quantises eight of the floats, keeps two bits of the
+        /// softness and drops the lot when its entry goes away. `None` is a
+        /// viewer's update, whose values are read back out of the payload it
+        /// carried by `xml::refresh_shape_floats`.
+        floats: Option<ShapeFloats>,
     },
     Click {
         local_id: u32,
@@ -179,6 +226,22 @@ pub enum AppearanceEdit {
         local_id: u32,
         material: u8,
     },
+}
+
+impl AppearanceEdit {
+    /// Whether the pin's write sets `HasGroupChanged` on the group root.
+    ///
+    /// Every edit here reaches a part setter that does — `UpdateShape` (5239),
+    /// `UpdateSlice`'s caller's own schedule, the texture, extra-parameters,
+    /// click and material setters — except `PRIM_TYPE` case 7's curve on the
+    /// sculpt helper's 8942 `return`, which reaches no setter at all. That is
+    /// the one `false`, and `StoredScene::apply_appearance` is the one reader.
+    pub(crate) fn marks_group(&self) -> bool {
+        match self {
+            Self::PathCurve { marks_group, .. } => *marks_group,
+            _ => true,
+        }
+    }
 }
 
 /// What applying one edit did to the stored part.
@@ -194,6 +257,12 @@ pub(crate) struct AppearanceEffect {
     pub physics: bool,
     /// A non-root shape edit. The caller stamps the root rez clock.
     pub child_shape: bool,
+    /// The `changed` mask the pin fires beside this write, and zero where it
+    /// fires none — an edit that stored nothing, the click action, and the
+    /// legacy `Material` property (`SceneObjectPart.cs` 1806), which the pin's
+    /// setter leaves untriggered. The caller posts it to the part's scripts;
+    /// see [`crate::changed`] for the flag each write raises.
+    pub changed: i32,
 }
 
 impl AppearanceEffect {
@@ -204,6 +273,7 @@ impl AppearanceEffect {
             anim: false,
             physics: false,
             child_shape: false,
+            changed: 0,
         }
     }
 }
@@ -372,12 +442,15 @@ fn prim_type(shape: &ObjectShape) -> PrimKind {
     PrimKind::Box
 }
 
-/// `UpdateTextureEntry(byte[])`. `None` means the stored bytes stay.
-/// A payload past `texture.bytes` is refused and the part is unchanged.
+/// `UpdateTextureEntry(byte[])`. `None` means the stored bytes stay and the pin
+/// returns before it fires (`SceneObjectPart.cs` 5369–5370), so nothing is
+/// stored and no `changed` rides. `Some` carries the stored bytes beside the
+/// mask the pin fires with them. A payload past `texture.bytes` is refused and
+/// the part is unchanged.
 pub(crate) fn update_texture(
     shape: &ObjectShape,
     incoming: &[u8],
-) -> Result<Option<Vec<u8>>, WireError> {
+) -> Result<Option<(Vec<u8>, i32)>, WireError> {
     if incoming.len() > MAX_TEXTURE_BYTES {
         return Err(too_big(TEXTURE_BYTES, MAX_TEXTURE_BYTES, incoming.len()));
     }
@@ -386,7 +459,8 @@ pub(crate) fn update_texture(
     ensure_default(&mut new_tex);
     ensure_default(&mut old_tex);
     let sides = number_of_sides(shape);
-    if !texture_changed(&old_tex, &new_tex, sides) {
+    let mask = texture_change_mask(&old_tex, &new_tex, sides);
+    if mask == 0 {
         return Ok(None);
     }
     let stored = if sides == 1 && new_tex.has_face(0) {
@@ -395,7 +469,7 @@ pub(crate) fn update_texture(
         new_tex
     };
     let limit = if sides <= 0 { 0 } else { sides as usize };
-    Ok(Some(stored.to_bytes_max(limit)))
+    Ok(Some((stored.to_bytes_max(limit), mask)))
 }
 
 pub(crate) fn parsed_entry(data: &[u8]) -> TextureEntry {
@@ -418,12 +492,17 @@ fn ensure_default(entry: &mut TextureEntry) {
     }
 }
 
-fn texture_changed(old_tex: &TextureEntry, new_tex: &TextureEntry, sides: i32) -> bool {
+/// `UpdateTextureEntry`'s `changeFlags` local (`SceneObjectPart.cs` 5300): the
+/// mask the pin fires for this entry, and zero where the pin returns without
+/// firing. The texture id and the ten other per-face fields fold into
+/// [`crate::changed::CHANGED_TEXTURE`] and the RGBA comparison into
+/// [`crate::changed::CHANGED_COLOR`], OR-ed across every side the prim has, so
+/// one write that recolours and retextures fires one event carrying both.
+fn texture_change_mask(old_tex: &TextureEntry, new_tex: &TextureEntry, sides: i32) -> i32 {
     if sides <= 0 {
-        return false;
+        return 0;
     }
-    let mut texture = false;
-    let mut color = false;
+    let mut mask = 0;
     for index in 0..sides as usize {
         let Some(old_face) = effective_face(old_tex, index) else {
             continue;
@@ -432,22 +511,33 @@ fn texture_changed(old_tex: &TextureEntry, new_tex: &TextureEntry, sides: i32) -
             continue;
         };
         if old_face.texture_id != new_face.texture_id {
-            texture = true;
+            mask |= crate::changed::CHANGED_TEXTURE;
         }
         if old_face.rgba != new_face.rgba {
-            color = true;
+            mask |= crate::changed::CHANGED_COLOR;
         }
-        if texture && color {
-            return true;
-        }
+        // The pin latches this comparison behind `!otherFieldsChanged`
+        // (`SceneObjectPart.cs` 5351), which reads the same as OR-ing it per
+        // face: once a face trips it the flag is set for good, and when no face
+        // does it stays clear.
         if other_face_field(&old_face, &new_face) {
-            texture = true;
+            mask |= crate::changed::CHANGED_TEXTURE;
+        }
+        // `SceneObjectPart.cs` 5348's break. Both bits are already in the mask,
+        // and these are the only two the compare can set, so the remaining
+        // faces could add nothing.
+        if mask == crate::changed::CHANGED_TEXTURE | crate::changed::CHANGED_COLOR {
+            break;
         }
     }
-    texture || color
+    mask
 }
 
-fn effective_face(entry: &TextureEntry, index: usize) -> Option<TextureFaceView> {
+/// The face a read answers: the face itself when the wire created it, else the
+/// default face's. `pub(crate)` for Q503's face rules
+/// ([`crate::prim_params_faces`]), which compare a write against what the face
+/// shows and so read the same effective face the pin's properties do.
+pub(crate) fn effective_face(entry: &TextureEntry, index: usize) -> Option<TextureFaceView> {
     entry.face_view(index).or_else(|| entry.default_view())
 }
 
@@ -776,14 +866,14 @@ pub(crate) fn texture_id_at(entry: &TextureEntry, sides: i32, face: i32) -> Uuid
 /// [`TextureEntry::apply_face`]'s limit readout and drops only the value: every
 /// caller bounds the index by the part's side count and [`number_of_sides`]
 /// answers at most nine.
-fn write_face_set(entry: &mut TextureEntry, index: usize, set: &TextureFaceSet) {
+pub(crate) fn write_face_set(entry: &mut TextureEntry, index: usize, set: &TextureFaceSet) {
     let _ = entry.apply_face(index, set);
 }
 
 /// The default texture's field set written back through its own setter, when
 /// the entry carries a default face to write — the pin's `DefaultTexture !=
 /// null` test in all four bodies.
-fn write_default_set(entry: &mut TextureEntry, set: &TextureFaceSet) {
+pub(crate) fn write_default_set(entry: &mut TextureEntry, set: &TextureFaceSet) {
     if entry.default_view().is_some() {
         entry.apply_default(set);
     }
@@ -963,10 +1053,17 @@ pub(crate) fn apply_material(
 }
 
 /// Apply one edit to a part already checked for `CanEditObject`.
+///
+/// The `changed` field carries the mask the pin fires beside this write, read
+/// off the setter the write belongs to: `UpdateTextureEntry`'s accumulated
+/// flags for a texture entry, `UpdateShape`'s unconditional `Changed.SHAPE` for
+/// a shape block, and zero for the three edits whose pin setter triggers
+/// nothing — `UpdateExtraParam` (`SceneObjectPart.cs` 4768–4777), the click
+/// action, and the legacy `Material` property (`SceneObjectPart.cs` 1806).
 pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> AppearanceEffect {
     match edit {
         AppearanceEdit::Texture { bytes, .. } => match update_texture(&part.shape, bytes) {
-            Ok(Some(next)) => {
+            Ok(Some((next, mask))) => {
                 part.shape.texture = next;
                 AppearanceEffect {
                     stored: true,
@@ -974,6 +1071,7 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
                     anim: false,
                     physics: false,
                     child_shape: false,
+                    changed: mask,
                 }
             }
             _ => AppearanceEffect::untouched(),
@@ -986,13 +1084,72 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
                 anim: false,
                 physics: false,
                 child_shape: true,
+                // `UpdateShape` fires without comparing (`SceneObjectPart.cs`
+                // 5240), so a shape edit that stores the fields it already held
+                // still raises SHAPE.
+                changed: crate::changed::CHANGED_SHAPE,
+            }
+        }
+        // The same eighteen fields, the same `ScheduleFullUpdate` — which
+        // `UpdateSlice` (`SceneObjectPart.cs` 5244-5289) offers only where the
+        // pair moved, and `set_prim_slice` answers `None` where it did not, so
+        // an edit that reaches this arm is always one that moved and `full` is
+        // never an offer the pin would not make — and neither of the two side
+        // effects: `UpdateSlice` sets no `Rezzed` and fires no changed event,
+        // and the two fields it moves are already the only ones the block
+        // differs in, so `apply_shape` writes them and nothing else moved.
+        AppearanceEdit::Slice { fields, .. } => {
+            apply_shape(&mut part.shape, fields);
+            AppearanceEffect {
+                stored: true,
+                full: true,
+                anim: false,
+                physics: false,
+                child_shape: false,
+                changed: 0,
+            }
+        }
+        // One byte, and no side effect at all: the pin's two `PathCurve`
+        // assignments outside `UpdateShape` (`LSLSystemAPI.cs` 8127 and 8481)
+        // mark the group nothing, schedule nothing and fire nothing.
+        AppearanceEdit::PathCurve { path_curve, .. } => {
+            part.shape.path_curve = *path_curve;
+            AppearanceEffect {
+                stored: true,
+                full: false,
+                anim: false,
+                physics: false,
+                child_shape: false,
+                changed: 0,
             }
         }
         AppearanceEdit::Extra {
-            kind, in_use, data, ..
+            kind,
+            in_use,
+            data,
+            floats,
+            ..
         } => match apply_extra(&part.shape.extra_params, *kind, *in_use, data) {
             Ok(next) => {
                 part.shape.extra_params = next;
+                // The blob the rule just wrote and the fifteen the store holds
+                // are one write in the pin: the flexi rule assigns
+                // `shape.FlexiEntry` and the eight fields beside it (8112-8120)
+                // and the light rule `shape.LightEntry` and the six beside it
+                // (8149-8155), every one of the same object's, and
+                // `ExtraParamsToBytes` renders the fields into the blob. So
+                // the store takes the rule's own values when it carried them,
+                // and a viewer's update reads its values back out of the
+                // payload it carried (`ReadInUpdateExtraParam`, 1084-1158).
+                match floats {
+                    Some(values) => part.shape.shape_floats = *values,
+                    None => crate::xml::refresh_shape_floats(
+                        &mut part.shape.shape_floats,
+                        *kind,
+                        *in_use,
+                        data,
+                    ),
+                }
                 // The caller sets `anim` from the root mesh-flags entry.
                 AppearanceEffect {
                     stored: true,
@@ -1000,6 +1157,7 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
                     anim: false,
                     physics: false,
                     child_shape: false,
+                    changed: 0,
                 }
             }
             Err(_) => AppearanceEffect::untouched(),
@@ -1012,6 +1170,7 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
                 anim: false,
                 physics: false,
                 child_shape: false,
+                changed: 0,
             }
         }
         AppearanceEdit::Material { material, .. } => {
@@ -1024,9 +1183,10 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
                     anim: false,
                     physics: true,
                     child_shape: false,
+                    changed: 0,
                 };
             };
-            let changed = part.material != next
+            let differs = part.material != next
                 || part.friction != friction
                 || part.restitution != restitution;
             part.material = next;
@@ -1034,10 +1194,15 @@ pub(crate) fn apply_edit(part: &mut ObjectPart, edit: &AppearanceEdit) -> Appear
             part.restitution = restitution;
             AppearanceEffect {
                 stored: true,
-                full: changed,
+                full: differs,
                 anim: false,
                 physics: true,
                 child_shape: false,
+                // The pin's MATERIAL raisers are the two script-engine
+                // `SetPartRenderMaterial` calls, not this property setter
+                // (`SceneObjectPart.cs` 1806); `frame/scene_render_material.rs`
+                // raises it where the glTF override is written.
+                changed: 0,
             }
         }
     }
@@ -1057,6 +1222,7 @@ fn too_big(id: &'static str, limit: usize, got: usize) -> WireError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shape_floats::ShapeFloats;
 
     fn box_shape() -> ObjectShape {
         ObjectShape {
@@ -1085,6 +1251,7 @@ mod tests {
             last_attach_point: 0,
             texture: Vec::new(),
             extra_params: vec![0],
+            shape_floats: ShapeFloats::default(),
             media_entries: None,
             materials: None,
         }
@@ -1658,7 +1825,7 @@ mod tests {
             panic!("{name}: {error}");
         });
         let expect = case["after"].as_str().map(decode_hex);
-        assert_eq!(got, expect, "{name}");
+        assert_eq!(got.map(|(bytes, _)| bytes), expect, "{name}");
     }
 
     fn check_shape(name: &str, case: &serde_json::Value) {
@@ -1808,5 +1975,333 @@ mod tests {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(bytes);
         digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// `apply_edit`'s extra-parameters arm and the two ways its values reach the
+    /// store. A script write carries the fifteen it computed beside the blob and
+    /// the store takes them verbatim, even where the entry quantises them; a
+    /// viewer's update carries none, so the store reads the six fields the
+    /// `0x10` entry carries back out of the payload and leaves the other five
+    /// standing.
+    #[test]
+    fn an_extra_write_stores_the_values_it_carries_and_a_viewer_update_reads_them_back() {
+        // The wire's own sixteen bytes: softness bit 0 set, so the entry keeps
+        // one of the nine it was given, and a force the entry carries exactly.
+        let mut payload = [0u8; 16];
+        payload[1] = 0x80;
+        payload[4..8].copy_from_slice(&1.25f32.to_le_bytes());
+        let carried = ShapeFloats {
+            softness: 9,
+            force: [7.0, -8.0, 9.0],
+            radius: 4.5,
+            ..ShapeFloats::default()
+        };
+
+        // A script write: the fifteen it computed ride the edit.
+        let mut part = bare_part();
+        let effect = apply_edit(
+            &mut part,
+            &AppearanceEdit::Extra {
+                local_id: 1,
+                kind: 0x10,
+                in_use: true,
+                data: payload.to_vec(),
+                floats: Some(carried),
+            },
+        );
+        assert!(effect.stored, "the edit did not land: {effect:?}");
+        assert_eq!(part.shape.shape_floats, carried, "the fifteen are verbatim");
+        let blob = crate::xml::decode_shape_floats(&part.shape.extra_params);
+        assert_eq!(blob.softness, 1, "the entry kept two bits of the nine");
+        assert_eq!(blob.force, [1.25, 0.0, 0.0]);
+        assert_ne!(
+            blob.softness, part.shape.shape_floats.softness,
+            "the store holds the nine the script asked for and the entry one"
+        );
+
+        // A viewer's update: no values of its own, so the entry's six are read
+        // back and the other five stand.
+        let mut part = bare_part();
+        part.shape.shape_floats = ShapeFloats {
+            radius: 4.5,
+            falloff: 0.25,
+            ..ShapeFloats::default()
+        };
+        let effect = apply_edit(
+            &mut part,
+            &AppearanceEdit::Extra {
+                local_id: 1,
+                kind: 0x10,
+                in_use: true,
+                data: payload.to_vec(),
+                floats: None,
+            },
+        );
+        assert!(effect.stored, "the edit did not land: {effect:?}");
+        assert_eq!(
+            part.shape.shape_floats.softness, 1,
+            "read back off the entry"
+        );
+        assert_eq!(part.shape.shape_floats.tension, 0.0);
+        assert_eq!(part.shape.shape_floats.drag, 0.0);
+        assert_eq!(
+            part.shape.shape_floats.gravity, -10.0,
+            "the entry's grid, shifted up by ten"
+        );
+        assert_eq!(part.shape.shape_floats.wind, 0.0);
+        assert_eq!(part.shape.shape_floats.force, [1.25, 0.0, 0.0]);
+        assert_eq!(
+            part.shape.shape_floats.radius, 4.5,
+            "a flexi entry carries no light field"
+        );
+        assert_eq!(part.shape.shape_floats.falloff, 0.25);
+    }
+
+    /// One entry whose face zero and whose default face carry the same `texture_id`
+    /// and `rgba`, so the effective read answers that value at every side and the
+    /// compare below turns on exactly the field each case names.
+    fn entry_with(texture_id: Uuid, rgba: (f32, f32, f32, f32)) -> TextureEntry {
+        let mut entry = TextureEntry::new(texture_id);
+        entry
+            .apply_face(
+                0,
+                &TextureFaceSet {
+                    texture_id: Some(texture_id),
+                    rgba: Some(Color4::from_floats(rgba.0, rgba.1, rgba.2, rgba.3)),
+                    ..TextureFaceSet::default()
+                },
+            )
+            .expect("an index below MAX_FACES");
+        entry
+    }
+
+    /// [`update_texture`] answers the mask beside the stored bytes, and one write
+    /// that recolours and retextures fires one event carrying both flags rather
+    /// than two events: the pin accumulates across every side and its setter
+    /// fires once (`SceneObjectPart.cs` 5336, 5345, 5381). The fourth case is the
+    /// pin's early return at 5369–5370, where nothing is stored and no mask
+    /// rides, so the region posts nothing for a write that changed nothing.
+    ///
+    /// The expected masks are the pin's own enum literals — `Changed.COLOR` 2 and
+    /// `Changed.TEXTURE` 16 at `SceneObjectPart.cs` 51 and 54, OR-ed to 18 — and
+    /// not [`crate::changed`]'s constants, so a constant edited away from the pin
+    /// goes red here rather than being read back as its own value.
+    #[test]
+    fn the_texture_compare_folds_colour_and_texture_into_one_mask() {
+        let shape = box_shape();
+        let written = Uuid::from_u128(7);
+        let white = (1.0f32, 1.0, 1.0, 1.0);
+        let cases = [
+            (
+                "a colour write",
+                entry_with(Uuid::nil(), (1.0, 0.0, 0.0, 1.0)),
+                Some(2),
+            ),
+            ("a texture write", entry_with(written, white), Some(16)),
+            (
+                "a write that changes both",
+                entry_with(written, (1.0, 0.0, 0.0, 1.0)),
+                Some(18),
+            ),
+            (
+                "a write that changes neither",
+                entry_with(Uuid::nil(), white),
+                None,
+            ),
+        ];
+        for (name, next, expect) in cases {
+            let got = update_texture(&shape, &next.to_bytes()).unwrap_or_else(|error| {
+                panic!("{name}: {error}");
+            });
+            assert_eq!(
+                got.as_ref().map(|(_, mask)| *mask),
+                expect,
+                "{name}: the pin fires {expect:?} for this write"
+            );
+        }
+    }
+
+    /// A shape edit raises SHAPE without comparing, as `UpdateShape` does
+    /// (`SceneObjectPart.cs` 5240): the fields below are the ones the part
+    /// already held, and the pin still fires. An edit that compared first would
+    /// answer zero here. The expected mask is the pin's `Changed.SHAPE` literal 4
+    /// (`SceneObjectPart.cs` 52) and not [`crate::changed::CHANGED_SHAPE`], so a
+    /// constant edited away from the pin goes red here.
+    #[test]
+    fn a_shape_edit_raises_changed_shape_even_when_it_stores_nothing_new() {
+        let mut part = bare_part();
+        let fields = shape_fields(&part.shape);
+        let effect = apply_edit(
+            &mut part,
+            &AppearanceEdit::Shape {
+                local_id: 1,
+                fields,
+            },
+        );
+        assert!(
+            effect.stored && effect.child_shape,
+            "the shape block stored"
+        );
+        assert_eq!(
+            effect.changed, 4,
+            "a shape edit that compares first fires no SHAPE"
+        );
+    }
+
+    /// The three edits whose pin setter triggers nothing carry zero: the click
+    /// action, `UpdateExtraParam` (`SceneObjectPart.cs` 4768–4777, which sets
+    /// `HasGroupChanged` and schedules the anim update and fires no flag), and
+    /// the legacy `Material` property (1806), whose MATERIAL raisers are the two
+    /// script-engine calls `frame/scene_render_material.rs` covers. The fourth is
+    /// a texture edit that stores nothing, which answers `untouched`.
+    #[test]
+    fn the_edits_whose_setter_fires_no_flag_carry_zero() {
+        let mut part = bare_part();
+        let click = apply_edit(
+            &mut part,
+            &AppearanceEdit::Click {
+                local_id: 1,
+                action: 3,
+            },
+        );
+        assert!(click.stored, "the click action stored");
+        assert_eq!(click.changed, 0, "the pin's click setter fires nothing");
+
+        let mut payload = [0u8; 17];
+        payload[16] = 1;
+        let mut part = bare_part();
+        let extra = apply_edit(
+            &mut part,
+            &AppearanceEdit::Extra {
+                local_id: 1,
+                kind: 0x30,
+                in_use: true,
+                data: payload.to_vec(),
+                floats: None,
+            },
+        );
+        assert!(extra.stored, "the sculpt block stored");
+        assert_eq!(extra.changed, 0, "UpdateExtraParam fires no flag");
+
+        let mut part = bare_part();
+        let material = apply_edit(
+            &mut part,
+            &AppearanceEdit::Material {
+                local_id: 1,
+                material: 1,
+            },
+        );
+        assert!(material.stored, "the material property stored");
+        assert_eq!(
+            material.changed, 0,
+            "the legacy Material setter fires nothing"
+        );
+
+        let mut part = bare_part();
+        let own = part.shape.texture.clone();
+        let again = apply_edit(
+            &mut part,
+            &AppearanceEdit::Texture {
+                local_id: 1,
+                bytes: own,
+            },
+        );
+        assert!(!again.stored, "re-sending the stored bytes stores nothing");
+        assert_eq!(
+            again.changed, 0,
+            "a write that stores nothing fires nothing"
+        );
+    }
+
+    /// The two writes the review round split off the `UpdateShape` path, and the
+    /// reason each is its own edit rather than a `Shape`: the caller stamps the
+    /// root's rez clock on `child_shape` alone (`stored_scene.rs` 6784-6786) and
+    /// posts `changed` to the part's scripts, so a `Shape` edit on a child
+    /// restarts the autoreturn clock and fires SHAPE, and neither is the pin's.
+    /// `UpdateSlice` (`SceneObjectPart.cs` 5244-5289) sets no `Rezzed` and fires
+    /// no changed event, and the pin's two `PathCurve` assignments outside
+    /// `UpdateShape` (`LSLSystemAPI.cs` 8127 and 8481) mark the group nothing,
+    /// schedule nothing and fire nothing — `PathCurve` is the one edit here
+    /// carrying `full` false, because the flexible rule's offer is its own
+    /// `ScheduleFullUpdate` at 8133, made by the `Extra` edit beside it.
+    #[test]
+    fn the_slice_and_path_curve_edits_stamp_nothing_and_fire_no_flag() {
+        let mut part = bare_part();
+        let fields = shape_fields(&part.shape);
+        let slice = apply_edit(
+            &mut part,
+            &AppearanceEdit::Slice {
+                local_id: 2,
+                fields,
+            },
+        );
+        assert!(slice.stored, "the slice fields stored");
+        assert!(
+            !slice.child_shape,
+            "UpdateSlice is not UpdateShape, so a child's slice must not restart \
+             the root's rez clock"
+        );
+        assert_eq!(slice.changed, 0, "UpdateSlice fires no changed event");
+
+        let mut part = bare_part();
+        part.shape.path_curve = PATH_STRAIGHT;
+        let curve = apply_edit(
+            &mut part,
+            &AppearanceEdit::PathCurve {
+                local_id: 2,
+                path_curve: PATH_FLEXIBLE,
+                marks_group: true,
+            },
+        );
+        assert!(curve.stored, "the curve stored");
+        assert_eq!(
+            part.shape.path_curve, PATH_FLEXIBLE,
+            "the pin writes the byte at 8127, not a scratch it drops"
+        );
+        assert!(
+            !curve.child_shape,
+            "neither curve site stamps the root's rez clock (5237)"
+        );
+        assert!(!curve.full, "8124-8128 schedules nothing of its own");
+        assert_eq!(curve.changed, 0, "8124-8128 fires no changed event");
+
+        // The two curve sites differ only in whether the pin marks the group:
+        // 8132's `HasGroupChanged` for the flexible branch, and nothing at all
+        // for 8481's curve on the sculpt helper's 8942 `return`, whose
+        // `UpdateShape` never runs. Both store the byte, so a port that folded
+        // the two into one stamp would save a curve no viewer was offered.
+        let quiet = AppearanceEdit::PathCurve {
+            local_id: 2,
+            path_curve: PATH_CURVE1,
+            marks_group: false,
+        };
+        let mut part = bare_part();
+        part.shape.path_curve = PATH_STRAIGHT;
+        assert!(apply_edit(&mut part, &quiet).stored, "8481's curve stores");
+        assert_eq!(
+            part.shape.path_curve, PATH_CURVE1,
+            "8481's curve is the live shape's, not a scratch"
+        );
+        assert!(
+            !quiet.marks_group(),
+            "8942's return sets no HasGroupChanged"
+        );
+        assert!(
+            AppearanceEdit::PathCurve {
+                local_id: 2,
+                path_curve: PATH_CURVE1,
+                marks_group: true,
+            }
+            .marks_group(),
+            "8132 sets HasGroupChanged"
+        );
+        // Every other edit marks the group, so the guard reads only the curve.
+        assert!(
+            AppearanceEdit::Click {
+                local_id: 2,
+                action: 0,
+            }
+            .marks_group()
+        );
     }
 }

@@ -122,7 +122,10 @@ sections are the evidence of the read. The endpoint the reply's region
 fields carry is recorded beside the region rows that resolve one —
 Util.getEndPoint (Util.cs 1835-1883) over a registered literal address,
 the host name the pin's DNS lookup and its 300 s cache would serve for
-anything else, which no Ferroan code performs (docs/found/Q36e.md).
+anything else. Q825 ports that lookup into Ferroan's own login
+(crates/ferroan-services/src/login/endpoint.rs), and no recorded
+row registers a host name, so no recorded answer moved
+(docs/found/Q825.md, docs/found/Q36e.md).
 
 A loopback port is replaced by the token <port> wherever one appears. The
 operating system hands the listener its port out and it differs on every run,

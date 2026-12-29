@@ -296,7 +296,7 @@ fn nr_seat(frame: &TerrainFrame, agent: u128, first: &str, last: &str, child: bo
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     login(frame, agent, pose_at([14.5, 40.0, 23.0]));

@@ -28,9 +28,9 @@ static class Program
     {
         if (args.Length != 4
             || args[2] != "--revision"
-            || (args[0] != "generate" && args[0] != "verify" && args[0] != "status-generate" && args[0] != "status-verify" && args[0] != "auth-generate" && args[0] != "auth-verify" && args[0] != "estate-generate" && args[0] != "estate-verify"))
+            || (args[0] != "generate" && args[0] != "verify" && args[0] != "status-generate" && args[0] != "status-verify" && args[0] != "auth-generate" && args[0] != "auth-verify" && args[0] != "estate-generate" && args[0] != "estate-verify" && args[0] != "map-generate" && args[0] != "map-verify" && args[0] != "move-reply-generate" && args[0] != "move-reply-verify"))
         {
-            Console.Error.WriteLine("usage: HttpOracle generate|verify|status-generate|status-verify|auth-generate|auth-verify|estate-generate|estate-verify <directory> --revision <40 hex>");
+            Console.Error.WriteLine("usage: HttpOracle generate|verify|status-generate|status-verify|auth-generate|auth-verify|estate-generate|estate-verify|map-generate|map-verify|move-reply-generate|move-reply-verify <directory> --revision <40 hex>");
             return 2;
         }
         string directory = Path.GetFullPath(args[1]);
@@ -56,9 +56,31 @@ static class Program
                 TeleportFlagValues.Run(directory, revision, args[0] == "estate-generate");
                 return 0;
             }
+            if (args[0].StartsWith("map-", StringComparison.Ordinal))
+            {
+                // The region's map upload (Q675, P5.59): what the pin's real
+                // MapImageServicesConnector posts to <uri>/map and what it makes
+                // of the answer.
+                MapCases.Run(directory, revision, args[0] == "map-generate");
+                // And the row's acceptance fetch: the pin's own map image
+                // service taking a tile Ferroan's production worker drew and
+                // posting it, and handing it back.
+                MapServiceCases.Run(directory, revision, args[0] == "map-generate");
+                return 0;
+            }
             if (args[0].StartsWith("status-", StringComparison.Ordinal))
             {
                 StatusCases.Run(directory, revision, args[0] == "status-generate");
+                return 0;
+            }
+            if (args[0].StartsWith("move-reply-", StringComparison.Ordinal))
+            {
+                // The region's move and its read-backs through the pin's own
+                // inventory connector, over a responder that injects one reply
+                // (Q854): what `MoveItems` does when the service answers a
+                // document the reader cannot parse, beside what `GetItem` does
+                // with the same document.
+                MoveReplyCases.Run(directory, revision, args[0] == "move-reply-generate");
                 return 0;
             }
             if (args[0] == "generate")
@@ -145,6 +167,24 @@ static class Program
                 string xml = ServerUtils.BuildXmlResponse(item.Value);
                 doc["built"] = xml;
                 doc["parsed"] = DescribeMap(ServerUtils.ParseXmlResponse(xml));
+            }
+            else if (item.Kind == "xml-stream-parse")
+            {
+                // Q854. Both overloads over the same bytes. The `string` one
+                // (509-526) catches at 520 and returns `[]` at 525; the `Stream`
+                // one (537-545) has nothing to catch with, so its reading is
+                // recorded beside the other's rather than folded into it.
+                doc["input"] = item.Raw;
+                doc["string_parsed"] = DescribeMap(ServerUtils.ParseXmlResponse(item.Raw));
+                try
+                {
+                    using MemoryStream stream = new(Encoding.UTF8.GetBytes(item.Raw));
+                    doc["stream_parsed"] = DescribeMap(ServerUtils.ParseXmlResponse(stream));
+                }
+                catch (Exception exception)
+                {
+                    doc["stream_error"] = exception.GetType().Name;
+                }
             }
             else
             {

@@ -77,19 +77,42 @@
 //! reports; the region's script-rez worker owns the one read the frame thread
 //! cannot make, the object asset (D39).
 //!
-//! One seam is left open on purpose and is named in docs/found/Q450d.md and in
-//! that row's READY block: **the scripts of a rezzed object do not start.** The
-//! pin's `group.CreateScriptInstances(param, true, DefaultScriptEngine, 3)`
-//! (3472) is Q450b's. [`RezScriptItem`] is what it would start and
-//! [`ScriptRezAnswer::start_parameter`] the parameter it would hand them.
+//! Two seams this module used to name are closed.
 //!
-//! The second seam this module used to name is closed: the `object_rez` post
-//! Q450c owns is made. `TerrainFrame::script_rez` offers one to every script of
-//! the calling prim per rezzed group, in the order the call rezzed them, each
-//! carrying that group's root key — the pin's `PostObjectRez` (6418–6423) and
-//! its `OfferToOtherEngines` call inside it (3101–3127), the second of which
-//! has no counterpart here because Ferroan starts no YEngine script (D125).
-//! [`ScriptRezAnswer::roots`] carries the keys those posts hold.
+//! The `object_rez` post Q450c owns is made. `TerrainFrame::script_rez` offers
+//! one to every script of the calling prim per rezzed group, in the order the
+//! call rezzed them, each carrying that group's root key — the pin's
+//! `PostObjectRez` (6418–6423) and its `OfferToOtherEngines` call inside it
+//! (3101–3127), the second of which has no counterpart here because Ferroan
+//! starts no YEngine script (D125). [`ScriptRezAnswer::roots`] carries the keys
+//! those posts hold.
+//!
+//! The scripts of a rezzed object start (Q450e). The pin's
+//! `group.CreateScriptInstances(param, true, DefaultScriptEngine, 3)` (3472) is
+//! Q450b's door, and [`RezScriptItem`] with
+//! [`ScriptRezAnswer::start_parameter`] is what that door receives:
+//! [`crate::TerrainFrame::script_rez_asset`] hands both to the region's
+//! script-rez worker once it has answered the caller, and the worker starts them
+//! through the door.
+//!
+//! The pin *creates* the instances before it posts `object_rez` — 3472 sits
+//! inside `RezObject`, and the post is `LSLSystemAPI.cs` 6443, after
+//! `RezChecked` returns — but creation is not delivery, and the recording shows
+//! the two in reverse. The post leaves through `PhloxEngine.PostObjectEvent`,
+//! which hops to a thread-pool work item per prim before it reaches a script
+//! queue (`PhloxEngine.cs` 1979–2014), while the rezzed script's load is queued
+//! straight to the scheduler (`PhloxEngine.OnRezScript` → `PostLoadRequest`,
+//! 789–831). So `fixtures/script-oracle/script-rez.txt`'s `scripted` section
+//! delivers the rezzed object's `state_entry` and `on_rez` first and the caller's
+//! `object_rez` last. This row does not reproduce it: the post is made inside
+//! the placement and the scripts are started by the region worker once the
+//! caller is answered, which fixes that no load begins before the caller woke
+//! and not the two deliveries' order. The frame thread does no I/O (D39) and
+//! cannot take the pin's shape either; the divergence is named in
+//! docs/found/Q450e.md.
+//!
+//! One seam is left open and is named in docs/found/Q450e.md: **the velocity of
+//! the call is not applied.** See [`plan`]'s own note on it.
 //!
 //! The LSL functions are not bound here: Q450 binds `llRezObject`,
 //! `llRezAtRoot`, `llRezObjectWithParams` and `llGodLikeRezObject` onto this
@@ -294,9 +317,9 @@ impl RezSourceItem {
 }
 
 /// One script item of a rezzed group, as `CreateScriptInstances`
-/// (`SceneObjectPartInventory.cs` 369–387) would start it: every item the
-/// inventory holds in its script map, each handed the same start parameter.
-/// **Q450b owns starting them.** This row names what it would start.
+/// (`SceneObjectPartInventory.cs` 369–387) starts it: every item the inventory
+/// holds in its script map, each handed the same start parameter. Q450b owns the
+/// door; Q450e owns carrying this list to the worker that walks it.
 #[derive(Clone, Debug)]
 pub struct RezScriptItem {
     /// The part that stores it.
@@ -309,6 +332,37 @@ pub struct RezScriptItem {
     pub asset_id: Uuid,
     /// `TaskInventoryItem.ScriptRunning`, the running flag a start reads.
     pub running: bool,
+}
+
+/// What the frame hands the region's script-rez worker once it has answered the
+/// caller (Q450e): the placed group's script items and the start parameter the
+/// pin's `group.CreateScriptInstances(param, true, DefaultScriptEngine, 3)`
+/// (`Scene.Inventory.cs` 3472) receives.
+///
+/// The worker walks it through [`crate::TerrainFrame::start_rez_script`], the
+/// door Q450b built for the estate owner's rez. The hand-off exists because the
+/// frame thread must not do I/O (D39) and must not start a script either: the
+/// worker fetches each item's asset, and answering before handing over is what
+/// stops that worker beginning a load before the caller has been answered. It
+/// does not fix the two deliveries' order: the pin's post hops to a pool work
+/// item while its load goes straight to the scheduler, and the `scripted`
+/// recording delivers the rezzed object's own events first. Empty `scripts` is
+/// the common case — an object item whose stored group carries no LSL item —
+/// and the worker does nothing then.
+#[derive(Clone, Debug)]
+pub struct RezScriptStart {
+    /// Every script item of every placed group, group order then inventory
+    /// order.
+    pub scripts: Vec<RezScriptItem>,
+    /// The call's parameter, which every item in `scripts` is handed.
+    pub start_parameter: i32,
+}
+
+impl RezScriptStart {
+    /// Whether there is anything to start.
+    pub fn is_empty(&self) -> bool {
+        self.scripts.is_empty()
+    }
 }
 
 /// What one call answered. `roots` is the pin's `result`:
@@ -332,12 +386,13 @@ pub struct ScriptRezAnswer {
     pub consumed: bool,
     /// The no-copy item's id, when [`ScriptRezAnswer::consumed`] is true.
     pub consumed_id: Option<Uuid>,
-    /// **Q450b's seam**: every script item of every placed group, group
-    /// order then inventory order. Nothing starts them on this row.
+    /// Every script item of every placed group, group order then inventory
+    /// order — what Q450b's door starts (Q450e). Empty on a refusal, where
+    /// nothing was placed.
     pub scripts: Vec<RezScriptItem>,
-    /// **Q450b's seam**: the start parameter `CreateScriptInstances(param, …)`
-    /// receives (3472), the integer Q508's `llGetStartParameter` would read
-    /// back.
+    /// The start parameter `CreateScriptInstances(param, …)` receives (3472),
+    /// the integer Q508's `llGetStartParameter` reads back. Q450e hands it to
+    /// the worker beside [`ScriptRezAnswer::scripts`].
     pub start_parameter: i32,
 }
 
@@ -678,11 +733,20 @@ pub struct Plan {
 /// one-part group is the root's own rotation (`SceneObjectPart.cs`
 /// 5188–5199).
 ///
-/// The velocity is **not** stored. The pin applies it as an impulse to a
-/// physical root actor and never writes `RootPart.Velocity` (415–420), and
-/// this path has no actor, so a non-zero velocity on a physical rezzed object
-/// is a seam the frame logs. A non-physical one takes no velocity at the pin
-/// either, and the recording's cases are non-physical.
+/// The velocity is **not** stored, and the reason is not the one this note used
+/// to give. The pin applies it as an impulse to a physical root actor and never
+/// writes `RootPart.Velocity` (`SceneGraph.cs` 415–420), and the actor is there
+/// by the time that line runs: `AddNewSceneObject` attaches the group and
+/// applies its physics synchronously (489 → `AttachToScene` 2408 →
+/// `AddToPhysics` 5102). A post-startup object here gets a body too —
+/// `sync_prim_bodies` (`frame/run.rs`) places every root
+/// `take_physics_dirty` hands it on the next beat — so what is missing is the
+/// carry, not the actor: `ferroan_physics::ScenePrim` has no velocity field and
+/// no impulse behind one. Applying it is therefore a physics change, and Q450f
+/// owns it; this path is not the wall it used to be described as. A
+/// non-physical part takes no velocity at the pin either (`pa.IsPhysical` is the
+/// `PrimFlags.Physics` bit, `SceneObjectPart.cs` 2350), and the recording's
+/// cases are non-physical.
 pub fn plan(job: &RezJob, asset: &RezAsset, scene: &mut impl ScriptRezScene) -> Option<Plan> {
     let data = match asset {
         RezAsset::Missing => return None,

@@ -21,6 +21,15 @@
 // llToUpper and llToLower read. --yengine stands YEngine up first, as a region
 // running both engines does; the files must not change. verify also fails on a
 // file in the directory that no set writes, other than README.md.
+//
+// Q853 records those sets through child processes rather than through this one.
+// The parent starts several children, each of which takes a share of the sets
+// from a work queue under the run root, and this process keeps what decides the
+// run: the digests, the check for a file no set writes and the one verdict.
+// RunPlan.cs reads the arguments and the environment; SideBySide.cs holds the
+// queue, the parent and the children. `--jobs` and FERROAN_SCRIPT_ORACLE_JOBS
+// say how many children, `--only` takes a part of a run, and
+// FERROAN_SCRIPT_ORACLE_SET_TIMEOUT bounds one set.
 
 using System.Runtime.InteropServices;
 
@@ -52,16 +61,36 @@ internal static partial class Program
         // their files do not move with it (regenerating every set and
         // diffing proves that).
         Environment.SetEnvironmentVariable("TZ", "Europe/Berlin");
-        bool yengine = args.Contains("--yengine");
         string[] rest = args.Where(a => a != "--yengine").ToArray();
-        if (rest.Length != 4 || (rest[0] != "generate" && rest[0] != "verify") || rest[2] != "--revision")
+        // `hostlock` is the tool's own witness for the whole-host lock two runs
+        // on one computer take turns with (Q840): probe says who holds it, hold
+        // keeps it for a while so a kill witnesses the system's release, and
+        // wait proves a second run queues instead of colliding. It is dispatched
+        // before the generate/verify validation because it takes a different
+        // shape of argument.
+        if (rest.Length > 0 && rest[0] == "hostlock") return HostLock.RunTool(rest);
+        // `tapwitness` is the tool's own witness for the loss test in EventTap
+        // (Q853): it holds the work-arrived hook over a dataserver answer posted from
+        // another thread, lets a short handler finish inside one pass, and answers on
+        // whether the pass declared the event lost or returned normally with nothing
+        // recorded. Dispatched before the plan for the reason `hostlock` is — it takes
+        // a different shape of argument — and it sets its own working directory.
+        if (rest.Length > 0 && rest[0] == "tapwitness") return TapWitness.Run(rest);
+        // Everything else is one run's plan (Q853): the action, the fixture
+        // directory and the revision as before, and the children the run starts,
+        // the sets `--only` takes and the per-set bound. A child is this same
+        // executable started again with `--child` and `--run-root`.
+        RunPlan plan;
+        try
         {
-            Console.Error.WriteLine("usage: ScriptOracle generate|verify <directory> --revision <sha> [--yengine]");
+            plan = RunPlan.Parse(args);
+        }
+        catch (UsageProblem e)
+        {
+            Console.Error.WriteLine("script oracle: " + e.Message);
+            Console.Error.WriteLine(RunPlan.Usage);
             return 2;
         }
-        string action = rest[0];
-        string directory = Path.GetFullPath(rest[1]);
-        string revision = rest[3];
         // The server's culture: Culture.cs 84 and 99-107 set
         // CultureInfo("en-US", false) on the thread and as
         // DefaultThreadCurrentCulture, and llToUpper and llToLower read it
@@ -69,72 +98,63 @@ internal static partial class Program
         // the harness culture is en-US (PHASE4-FUNCTIONS-PURE.md, question 5).
         CultureInfo.DefaultThreadCurrentCulture = ServerCulture;
         CultureInfo.CurrentCulture = ServerCulture;
-        // SceneHelpers loads the simulator service assemblies relative to the working directory.
+        // The assembly folder is this run's working directory, parent and children
+        // alike: the pin's SceneHelpers loads its service assemblies by bare dll
+        // name from there (SceneHelpers.cs 102 and 220, through ServerUtils.LoadPlugin's
+        // Assembly.LoadFrom, 240), and a bare name is resolved against the working
+        // directory. Measured in Q853's first side-by-side probe: a child started in
+        // a folder of its own got no inventory service and the scene would not build
+        // ("Unable to proceed. Please make sure your ini files in config-include are
+        // updated according to .example's"). Here the child sets the directory
+        // itself, so it does not depend on where its parent started it, and the
+        // parent starts every child in the same folder in any case.
+        //
+        // The working directory being the assembly folder no longer decides where
+        // the saved state goes (Q853's review): the tool's harness wrapper points
+        // every engine the child builds at a folder of the child's own under its
+        // work folder (WorkerState.cs), and the shared file the folder's default
+        // used to name is never opened and never deleted. The old shared database
+        // outlived the run that wrote it — a row is keyed by the item id and the
+        // asset id, so a set that rez's under ids of its own restored the script a
+        // previous run left where it stopped instead of starting it fresh — and
+        // emptying it before a child started destroyed another run's live database
+        // under it (WorkerState.cs carries both measurements). The sets that need a
+        // folder of their own still take one, their hook running after the
+        // wrapper's (Sets/OsslLinkInventory.cs).
         Directory.SetCurrentDirectory(AppContext.BaseDirectory);
+        if (plan.IsChild) return ChildRun.Run(plan);
 
-        var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-        List<RecordingSet> sets;
-        var files = new List<(string Name, byte[] Bytes)>();
-        var kept = new HashSet<string>(StringComparer.Ordinal);
-        // The files of the sets whose recording carries the clock's own words
-        // (`ClockRecorded`). Their comparison is masked, not skipped: see
-        // SameClockMasked and CommittedDigest.
-        var clocked = new HashSet<string>(StringComparer.Ordinal);
+        Collected collected;
         try
         {
-            sets = RecordingSet.Discover();
-            foreach (RecordingSet set in sets)
-            {
-                string stem = set.Name;
-                // A recording that names its platform belongs to that host: on any
-                // other one the committed pair stays as it is for both actions, and
-                // the stray check below must not report it. A recording that names
-                // the arithmetic path it was taken on (Q338's rot-first-bits) belongs
-                // to the path the host answers, and is kept the same way on a host
-                // that answers the other path.
-                string recorded = set.PlatformRecorded
-                    ? RecordedPlatform(Path.Combine(directory, stem + ".txt")) ?? ""
-                    : "";
-                string recordedArithmetic = set.ArithmeticRecorded
-                    ? RecordedArithmetic(Path.Combine(directory, stem + ".txt")) ?? ""
-                    : "";
-                string keptBecause = recorded.Length != 0 && recorded != HostPlatform()
-                    ? $"recorded on {recorded}; this host is {HostPlatform()}"
-                    : recordedArithmetic.Length != 0 && recordedArithmetic != HostArithmetic()
-                        ? $"recorded on the {recordedArithmetic} path; this host answers {HostArithmetic()}"
-                        : null;
-                if (keptBecause != null)
-                {
-                    Console.WriteLine(action == "generate"
-                        ? $"script oracle: {stem}.txt was {keptBecause} — keeping the committed file"
-                        : $"script oracle: {stem}.txt was {keptBecause} — skipping the bits comparison");
-                    kept.Add(stem + ".txt");
-                    kept.Add(stem + ".sha256");
-                    // The set's own input files are kept with it: on this host
-                    // the set is skipped whole, so nothing else lists them and
-                    // the stray check below would report every one.
-                    foreach (var (name, _) in set.Inputs) kept.Add(name);
-                    continue;
-                }
-                byte[] recording = utf8.GetBytes(set.Record(revision, yengine));
-                files.Add((stem + ".txt", recording));
-                foreach (var (name, text) in set.Inputs) files.Add((name, utf8.GetBytes(text)));
-                files.Add((stem + ".sha256", utf8.GetBytes(Hex(SHA256.HashData(recording)) + "\n")));
-                // Both halves of the pair are clock-borne: the recording carries
-                // the instants, and its digest is the digest of a recording this
-                // run cannot reproduce.
-                if (set.ClockRecorded)
-                {
-                    clocked.Add(stem + ".txt");
-                    clocked.Add(stem + ".sha256");
-                }
-            }
+            collected = ParentRun.Collect(plan);
+        }
+        catch (HostContentionException e)
+        {
+            // A fixed port or the host lock is held by another program on this
+            // host. The run recorded nothing, so the stop is not a difference to
+            // the recording; the code is the one the Rust runner names (Q840).
+            Console.Error.WriteLine("script oracle: " + e.Message);
+            return HostLock.ContentionExitCode;
         }
         catch (Exception e)
         {
             Console.Error.WriteLine("script oracle: " + e);
             return 1;
         }
+        // A child that failed, or one that hung past its bound and was stopped
+        // through the pid the parent recorded, is named by the parent and answered
+        // for here. The run stops, and `generate` writes nothing for it (Q853).
+        if (collected.ExitCode != 0) return collected.ExitCode;
+        string action = plan.Action;
+        string directory = plan.Directory;
+        List<RecordingSet> sets = collected.Selected;
+        var files = collected.Files;
+        var kept = collected.Kept;
+        // The files of the sets whose recording carries the clock's own words
+        // (`ClockRecorded`). Their comparison is masked, not skipped: see
+        // SameClockMasked and CommittedDigest.
+        var clocked = collected.Clocked;
         var written = new HashSet<string>(StringComparer.Ordinal) { "README.md" };
         foreach (string name in kept) written.Add(name);
         foreach (var (name, _) in files)
@@ -145,10 +165,24 @@ internal static partial class Program
                 return 1;
             }
         }
-        string[] strays = Directory.Exists(directory)
-            ? Directory.GetFiles(directory).Select(Path.GetFileName).Where(n => !written.Contains(n))
-                .OrderBy(n => n, StringComparer.Ordinal).ToArray()
-            : Array.Empty<string>();
+        // The check for files no set writes is a whole run's, and a part of a run
+        // cannot make it (Q853). It compares the folder against every set's files,
+        // and a part knows the files of the sets it took and nothing of the
+        // others' — not even their inputs, which a set does not all list before it
+        // records: `RegionSayOwnerSay.cs` yields as its `Inputs` (260) the list its
+        // own sections fill one by one (246 declares it, 857-858 add to it), so the
+        // list is empty until `Record` has run.
+        // Naming the committed files of the sets a part did not take as strays
+        // would be a fault of this run and not of the folder. So a part reports no
+        // stray, and says it did not look.
+        string[] strays = collected.Partial || !Directory.Exists(directory)
+            ? Array.Empty<string>()
+            : Directory.GetFiles(directory).Select(Path.GetFileName).Where(n => !written.Contains(n))
+                .OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        if (collected.Partial)
+            Console.WriteLine(
+                "script oracle: a part of a run does not check the folder for files no recording set writes; "
+                + "that check is a whole run's.");
 
         if (action == "generate")
         {
@@ -156,7 +190,9 @@ internal static partial class Program
             foreach (var (name, bytes) in files) File.WriteAllBytes(Path.Combine(directory, name), bytes);
             foreach (string stray in strays)
                 Console.Error.WriteLine($"script oracle: {stray} is not written by any recording set; remove it");
-            Console.WriteLine($"script oracle: wrote {directory} ({sets.Count} recording sets)");
+            Console.WriteLine(collected.Partial
+                ? $"script oracle: wrote {directory} ({sets.Count} of {collected.All.Count} recording sets — a part of a run, and no evidence for a whole run)"
+                : $"script oracle: wrote {directory} ({sets.Count} recording sets)");
             return 0;
         }
         int failures = 0;
@@ -196,7 +232,9 @@ internal static partial class Program
             failures++;
         }
         if (failures != 0) return 1;
-        Console.WriteLine($"script oracle: {directory} matches ({sets.Count} recording sets)");
+        Console.WriteLine(collected.Partial
+            ? $"script oracle: {directory} matches ({sets.Count} of {collected.All.Count} recording sets — a part of a run, and no evidence for a whole run)"
+            : $"script oracle: {directory} matches ({sets.Count} recording sets)");
         return 0;
     }
 
@@ -460,7 +498,7 @@ internal static partial class Program
 
     private static string F(float f) => f.ToString("R", CultureInfo.InvariantCulture);
 
-    private static string Hex(byte[] bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
+    internal static string Hex(byte[] bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
 
     // ── The platform a recording names (Q335) ────────────────────────────────
 
@@ -470,7 +508,7 @@ internal static partial class Program
     /// domain check — so `expr-bits.txt` records where it was taken and the tool
     /// guards that file on any other platform.
     /// </summary>
-    private static string HostPlatform()
+    internal static string HostPlatform()
     {
         string os = RuntimeInformation.IsOSPlatform(OSPlatform.Linux)
             ? "linux"
@@ -507,7 +545,7 @@ internal static partial class Program
     /// skipped, and the bounded compare reports the file as a mismatch, which is the
     /// behaviour the bound exists for.
     /// </summary>
-    private static string RecordedPlatform(string path)
+    internal static string RecordedPlatform(string path)
     {
         try
         {
@@ -550,7 +588,7 @@ internal static partial class Program
     /// the branch it answers. <c>IsSupported</c> is false off x86, where the scalar
     /// path is the only one, so a host that answers scalar records the scalar path.
     /// </summary>
-    private static string HostArithmetic()
+    internal static string HostArithmetic()
         => System.Runtime.Intrinsics.X86.Sse41.IsSupported ? "sse41" : "scalar";
 
     /// <summary>
@@ -562,7 +600,7 @@ internal static partial class Program
     /// runs before the compare, on the one file the tool branches on, so the bound
     /// is the bound there too and an oversized file is never buffered whole.
     /// </summary>
-    private static string RecordedArithmetic(string path)
+    internal static string RecordedArithmetic(string path)
     {
         try
         {

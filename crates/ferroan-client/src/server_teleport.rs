@@ -30,6 +30,16 @@
 //! (1722-1753) before it calls `Teleport`. [`HomeSource`] is that read; the
 //! circuit runs it off the loop — as `begin_hop` runs the transfer — and
 //! pushes the answer back onto the same seat.
+//!
+//! `RegionName` (Q511) and `Landmark` (Q482e) need the same leg for the same
+//! reason: the pin's `Scene.RequestTeleportLocation` name overload reads
+//! `GridService.GetRegionByName` before it reaches the module (`Scene.cs`
+//! 5402-5419), and `EntityTransferModule.RequestTeleportLandmark` reads
+//! `GridService.GetRegionByUUID` before it reduces the landmark's position
+//! (1643-1668). [`TeleportNameSource`] and [`LandmarkRegionSource`] are those
+//! two reads; each runs off the loop and pushes its answer back onto the same
+//! seat, and each carries the spec's own destination with it so the resolved
+//! teleport is the one the frame queued.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -149,6 +159,138 @@ pub struct TeleportNameDestination {
     pub flags: u32,
 }
 
+/// What the region's landmark source answered for a `Landmark` spec (Q482e).
+/// The pin's `EntityTransferModule.RequestTeleportLandmark`
+/// (`EntityTransferModule.cs` 1643-1668 at Pin10 `7dbaf74dd6`) reads the
+/// destination row before it reduces the landmark's position, so the answer
+/// carries the whole row the reduction needs and not the handle alone: a row
+/// the grid answers supplies the handle *and* the rectangle
+/// (`GridRegion.RegionLocX`/`RegionLocY`/`RegionSizeX`/`RegionSizeY`,
+/// `IGridService.cs` 229-248) that `Util.CompareRegionHandles` (1660) reduces
+/// against, and the two branches at 1660-1667 differ only in which position
+/// they then pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LandmarkRegionOutcome {
+    /// `GetRegionByUUID` answered a row: `GridRegion.RegionHandle`, which
+    /// `Util.UIntsToLong(RegionLocX, RegionLocY)` packs from the reply's world
+    /// location (`IGridService.cs` 496-499), beside that row's world location
+    /// and size — the rectangle the landmark's own position is reduced
+    /// against, and the destination the reduced teleport addresses.
+    Found {
+        /// `GridRegion.RegionHandle`: the teleport's destination.
+        handle: u64,
+        /// `GridRegion.RegionLocX`, packed into `handle`'s high word.
+        world_x: u32,
+        /// `GridRegion.RegionLocY`, packed into `handle`'s low word.
+        world_y: u32,
+        /// `GridRegion.RegionSizeX`, the rectangle's exclusive x edge.
+        size_x: f32,
+        /// `GridRegion.RegionSizeY`, the rectangle's exclusive y edge.
+        size_y: f32,
+    },
+    /// No such region on the grid — `info == null` (1653), which is also what a
+    /// row whose cells cannot be read answers — so the pin's
+    /// `SendTeleportFailed("Landmark region not found")` (1656), which the
+    /// circuit sends as `crate::teleport::LANDMARK_NO_REGION`. The sentence
+    /// carries no interpolation, unlike the name leg's.
+    ///
+    /// A row that answers at world location (0, 0) is **not** this: it packs to
+    /// the zero handle and is a destination, because the pin's landmark leg
+    /// tests the null row and not the handle (1653 against the name overload's
+    /// `regionHandle == 0` at `Scene.cs` 5412). See
+    /// `GridLandmarkSource` in `ferroan-region`.
+    NotFound,
+    /// The lookup itself failed, and this leg sends nothing — which is *not*
+    /// what the pin does, so the divergence is stated here rather than
+    /// inherited from a sibling. Ferroan's transport failure is the leg the
+    /// pin's connector catches and answers null for
+    /// (`GridServicesConnector.cs` 229-248, the catch at 243), and in the pin
+    /// a null is the miss at 1653: `GetRegionByUUID` never lets an exception
+    /// out, so the pin sends
+    /// `SendTeleportFailed("Landmark region not found")` where this leg drops
+    /// the command and logs the read. [`TeleportNameOutcome::Failed`] and
+    /// [`HomeOutcome::Failed`] carry the same split, and this leg matches them
+    /// so the three doors answer alike; whether the pin's null-equals-miss
+    /// reading should be carried instead is the siblings' question to settle,
+    /// not this leg's to decide alone.
+    Failed,
+}
+
+/// The region's read of one landmark's destination row:
+/// `GridServicesConnector.GetRegionByUUID` (219-249), the read
+/// `EntityTransferModule.RequestTeleportLandmark` makes (1652).
+///
+/// [`LandmarkRegionSource`] is the same split as [`TeleportNameSource`] and
+/// [`HomeSource`], and for the same reason: the pin runs the lookup
+/// synchronously on the caller's thread — here the viewer's own packet thread,
+/// since the module subscribes `RequestTeleportLandmark` to
+/// `OnTeleportLandmarkRequest` (`EntityTransferModule.cs` 539) and
+/// `HandleTeleportLandmarkRequest` invokes it (`LLClientView.cs` 10754) — and
+/// Ferroan's frame loop and circuit loop must not block on HTTP (D6), so the
+/// read leaves the circuit's loop and its answer comes back on the same seat.
+pub trait LandmarkRegionSource: Send + Sync {
+    /// Resolve the destination row of one landmark, named by `region_id`. Runs
+    /// on the task the circuit spawns for the command; the boxed future is the
+    /// shape the workspace's dyn-friendly async traits keep.
+    ///
+    /// No `scope` parameter, unlike [`TeleportNameSource::region_handle_by_name`]:
+    /// the pin's landmark call passes `UUID.Zero` (1652) rather than
+    /// `RegionInfo.ScopeID` as the name leg does (`Scene.cs` 5407), and a zero
+    /// scope is "any scope" in the grid store (`MySQLRegionData.cs` 147-151
+    /// drops the filter), so the landmark's destination is found on any grid the
+    /// region can reach. The implementation passes the null UUID; the client
+    /// method underneath takes the scope as a parameter because the grid reads
+    /// it.
+    fn region_by_uuid(
+        &self,
+        region_id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = LandmarkRegionOutcome> + Send + '_>>;
+}
+
+/// The destination a `ServerTeleport::Landmark` spec names beside the region
+/// identifier it resolves (Q482e). The read answers the row and the row's
+/// rectangle, but the reduction at `EntityTransferModule.cs` 1660 takes the
+/// *landmark's* own handle and position, not the row's: a landmark whose
+/// region has moved since it was written carries a handle the grid no longer
+/// answers, and the compare is what decides between the reduced offset (1662)
+/// and the landmark's own position (1666). So both ride back on the seat with
+/// the answer, and the resolved teleport is then the one the frame queued — a
+/// second frame call for the same agent cannot substitute its own destination
+/// between the command and the answer, the reason
+/// [`TeleportNameDestination`] carries its own three fields.
+///
+/// `region_id` rides back for the same reason the name leg's does not: nothing
+/// on the resolved path reads it, the grid row's handle being the destination.
+/// It names the identifier the answer was resolved for, so the seat's own
+/// command is self-describing and a future log line or sentence can name the
+/// landmark's destination without a second queue.
+///
+/// No `flags` field, unlike [`TeleportNameDestination`]'s: the spec carries
+/// none either, because the pin's two flag bits are the module's and not the
+/// caller's — `RequestTeleportLandmark` builds
+/// `SetLastToTarget | ViaLandmark` itself at `EntityTransferModule.cs` 1663
+/// and 1667 and hands it to `RequestTeleportLocation`, whatever the script
+/// that asked for the landmark passed. The circuit adds the pair on the
+/// resolved path, the way it adds `SetLastToTarget | ViaHome` for
+/// [`ServerTeleportCommand::Resolved`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TeleportLandmarkDestination {
+    /// `AssetLandmark.RegionID`, the identifier the read resolved.
+    pub region_id: Uuid,
+    /// `AssetLandmark.RegionHandle`, the first argument to the pin's
+    /// `CompareRegionHandles` and **not** the destination.
+    pub region_handle: u64,
+    /// `AssetLandmark.Position`, the second argument to the same compare and
+    /// the position the pin keeps when the compare fails (1666).
+    pub position: [f32; 3],
+    /// The pin's own `lookAt` parameter (1643), passed to both
+    /// `RequestTeleportLocation` calls unchanged (1663, 1667). It is not a
+    /// field of the landmark asset: the module's viewer-side caller hands it
+    /// `Vector3.Zero` (1640), and the script path hands it the look-at the LSL
+    /// call carried (`LSL_Api.cs` 5704 through `Scene.cs` 5472).
+    pub look_at: [f32; 3],
+}
+
 /// One command on a seat's queue.
 #[derive(Clone, Debug)]
 pub enum ServerTeleportCommand {
@@ -166,6 +308,19 @@ pub enum ServerTeleportCommand {
         destination: TeleportNameDestination,
         /// What the grid answered.
         outcome: TeleportNameOutcome,
+    },
+    /// The landmark resolution the circuit's task pushed back (Q482e): the
+    /// destination the spec named — its own handle and position beside the
+    /// region identifier — and the answer. The two ride together because the
+    /// reduction at `EntityTransferModule.cs` 1660 reads the landmark's own
+    /// handle and position against the row the answer carries.
+    LandmarkResolved {
+        /// The region identifier and the landmark's own handle, position and
+        /// look the spec carried. The flags are not among them: the pin's two
+        /// are the module's, added on the resolved path (1663, 1667).
+        destination: TeleportLandmarkDestination,
+        /// What the grid answered.
+        outcome: LandmarkRegionOutcome,
     },
     /// A caller's pre-start `TeleportStart` (Q663): the packet the pin's
     /// estate handler sends to the prey's own client **before**

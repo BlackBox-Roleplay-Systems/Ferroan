@@ -12,7 +12,8 @@
 //! busy-file rule the dispatcher set for this item, the way
 //! [`super::scene_parcel_join`] does for Q650's. The port of the three pin
 //! handlers and their gates is [`crate::parcels::ownership`]; the frame's part
-//! is the store swap and the two sends.
+//! is the store swap, the `StoreLandObject` each of the pin's three handlers
+//! stores through (Q702) and the two sends.
 
 use super::*;
 
@@ -79,7 +80,17 @@ impl Scene {
         let Some(next) = map.replaced(local_id, updated) else {
             return;
         };
+        // Q702: 1768's `UpdateLandObject` is the store and runs before the two
+        // sends at 1769-1770, so the write is queued here. `Scene.cs` 953 is
+        // the handler; the door is the parcel edit's (Q648) and the divide's
+        // (Q224), so the frame thread runs no SQL (D6). P5.6 assigns this
+        // reopen — "the parcel reopen is P5.4d for a second parcel" — and the
+        // pin has no gate on which parcel is stored.
+        let queued = Self::stored_land_write(&next, local_id);
         self.parcels = Some(Arc::new(next));
+        if let Some(land) = queued {
+            self.queue_land_write(land);
+        }
         self.send_ownership_update(local_id);
     }
 
@@ -114,7 +125,14 @@ impl Scene {
         let Some(next) = map.replaced(local_id, updated) else {
             return;
         };
+        // Q702: 1795's `UpdateLandObject` before the sends at 1796-1797, the
+        // claim time it wrote at 1786 included. The door and the order are
+        // [`Self::apply_parcel_release`]'s, two lines above.
+        let queued = Self::stored_land_write(&next, local_id);
         self.parcels = Some(Arc::new(next));
+        if let Some(land) = queued {
+            self.queue_land_write(land);
+        }
         self.send_ownership_update(local_id);
     }
 
@@ -146,7 +164,16 @@ impl Scene {
         let Some(next) = map.replaced(local_id, updated) else {
             return;
         };
+        // Q702: `DeedToGroup` (LandObject.cs 772-784) stores at 782 and then
+        // triggers the prim count at 783, which stays unwired (no prim-count
+        // module, as `apply_parcel_buy` records); 1898's call runs before the
+        // wrapper's two sends at 1899-1900, so the write is queued here. The
+        // deed's own row is P5.6's; this row owns its reopen.
+        let queued = Self::stored_land_write(&next, local_id);
         self.parcels = Some(Arc::new(next));
+        if let Some(land) = queued {
+            self.queue_land_write(land);
+        }
         self.send_ownership_update(local_id);
     }
 

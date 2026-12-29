@@ -24,9 +24,11 @@
 //! - **The recorded pin reads** (`the_fuzz_harness_anchors_on_the_recorded_
 //!   pin_reads`): the read-only prefix of `fixtures/inventory/service.json`
 //!   — every sql seed and every recorded reply the pin's own handler answered
-//!   over SQLite before the first write step — replayed byte for byte, so
-//!   the harness's database, router and seed pipeline are proved against C#
-//!   before any junk runs, and a broken fixture or dead pool fails the suite
+//!   over SQLite before the first write step — replayed byte for byte, every
+//!   read but the one whose row the pin's handler refuses and this store
+//!   answers, which is declared by name and judged against the recording's own
+//!   row, so the harness's database, router and seed pipeline are proved against
+//!   C# before any junk runs, and a broken fixture or dead pool fails the suite
 //!   instead of passing silently.
 //! - **The HTTP surface** (`the_xinventory_surface_answers_a_structured_
 //!   document_to_every_body`): a hand-built edge corpus — every method with
@@ -571,6 +573,85 @@ fn fixture_steps() -> serde_json::Value {
     value
 }
 
+/// The one read in the fixture's prefix whose recorded answer is the pin's
+/// refusal of a row this store reads: the step's label, the seed step that wrote
+/// the row, and the column whose text the answer must carry. That seed writes a
+/// NULL `creatorID`; the pin's SQLite handler hands `SetValue` the `DBNull` with
+/// no guard (`SQLiteGenericTableHandler.cs` 208), so the connector answers the
+/// Failure document, while this store reads the cell as the empty string and
+/// answers the item (`docs/found/Q826.md`). One step and one column, and what
+/// the rule expects is read out of the recording and never written here, so the
+/// expectation cannot drift with the handler.
+const DECLARED_READINGS: &[(&str, &str, &str)] = &[(
+    "item with a NULL creator",
+    "seed the NULL creatorID item",
+    "inventoryName",
+)];
+
+/// The text one recorded row carries in one column: the seed step's own table
+/// snapshot, matched on the id the request names. Neither the text nor the id is
+/// written here, so a declared reading is judged against the recording's row.
+fn recorded_cell(fixture: &serde_json::Value, request: &str, seed: &str, column: &str) -> String {
+    let id = request
+        .split('&')
+        .find_map(|term| term.strip_prefix("ID="))
+        .unwrap_or_else(|| panic!("the request names no id: {request}"));
+    let step = fixture["steps"]
+        .as_array()
+        .expect("the fixture's steps")
+        .iter()
+        .find(|step| step["label"].as_str() == Some(seed))
+        .unwrap_or_else(|| panic!("the fixture has no step labelled {seed}"));
+    let rows = step["table"]["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the step {seed} carries no table snapshot"));
+    let row = rows
+        .iter()
+        .find(|row| row["inventoryID"].as_str() == Some(id))
+        .unwrap_or_else(|| panic!("the recording's {seed} carries no row with id {id}"));
+    row[column]
+        .as_str()
+        .unwrap_or_else(|| panic!("the recording's row carries no {column}"))
+        .to_string()
+}
+
+/// Judge one prefix step against a declared reading, and true when the step has
+/// a rule and the store answered past the pin's refusal. The answer must carry
+/// the text the recording's own row holds in the named column, so a rule cannot
+/// be satisfied by another document. The caller asks only where the run answered
+/// differently, which is what makes a rule the store never exercises a waiver the
+/// firing count below refuses; a step with no rule answers false and is compared
+/// byte for byte.
+fn declared_reading(
+    fixture: &serde_json::Value,
+    step: &serde_json::Value,
+    label: &str,
+    body: &[u8],
+) -> bool {
+    let Some((_, seed, column)) = DECLARED_READINGS.iter().find(|(own, _, _)| *own == label) else {
+        return false;
+    };
+    let carried = recorded_cell(
+        fixture,
+        step["body"].as_str().expect("the body"),
+        seed,
+        column,
+    );
+    let answered = String::from_utf8_lossy(body);
+    assert!(
+        answered.contains(&carried),
+        "{label}: the answer carries no {column} {carried:?} the recording's {seed} wrote: \
+         {answered}"
+    );
+    // The NULL cell read as the empty string, in the wire element the pin's own
+    // encoder writes for the `creatorID` column.
+    assert!(
+        answered.contains("<CreatorId></CreatorId>"),
+        "{label}: the row's NULL text cell did not read as the empty string: {answered}"
+    );
+    true
+}
+
 // ------------------------------------------------------------- HTTP plumbing
 
 /// One request's reply, as the fuzz judges it.
@@ -762,10 +843,12 @@ fn enc(value: &str) -> String {
 
 /// Replay the fixture's read-only prefix — every sql seed and every recorded
 /// reply the pin's handler answered before its first write step — and compare
-/// each reply byte for byte. This is the harness's proof against C#: if the
-/// fixture, the schema copy, the router or the pool are wrong, this fails and
-/// the junk phases below prove nothing. The table snapshot a step carries is
-/// not re-judged here; `sqlite_inventory_http_matches_the_pin` compares it.
+/// each reply byte for byte, except the one read declared in
+/// [`DECLARED_READINGS`], whose row the pin's handler refuses and this store
+/// answers. This is the harness's proof against C#: if the fixture, the schema
+/// copy, the router or the pool are wrong, this fails and the junk phases below
+/// prove nothing. The table snapshot a step carries is not re-judged here;
+/// `sqlite_inventory_http_matches_the_pin` compares it.
 #[tokio::test]
 async fn the_fuzz_harness_anchors_on_the_recorded_pin_reads() {
     let (path, dir) = seeded_fixture("ferroan-q576-anchor");
@@ -808,6 +891,7 @@ async fn the_fuzz_harness_anchors_on_the_recorded_pin_reads() {
         })
         .expect("the fixture carries a write");
     let mut reads = 0usize;
+    let mut declared: Vec<&str> = Vec::new();
     for step in &steps[..first_write] {
         let label = step["label"].as_str().unwrap_or("a step with no label");
         match step["kind"].as_str().expect("the step kind") {
@@ -848,16 +932,36 @@ async fn the_fuzz_harness_anchors_on_the_recorded_pin_reads() {
                     .await
                     .expect("the reply is readable");
                 let expected = unhex(step["reply"].as_str().expect("the recorded reply"));
-                assert_eq!(body, expected, "{label}");
+                // Only where the run answered differently: a rule the store
+                // never exercises has to reach the firing count below as a
+                // waiver, and not be swallowed by a comparison it passes.
+                if body != expected && declared_reading(&fixture, step, label, &body) {
+                    declared.push(label);
+                } else {
+                    assert_eq!(body, expected, "{label}");
+                }
                 reads += 1;
             }
             other => panic!("{label}: unknown step kind {other}"),
         }
     }
+    // The firing guard of the declared readings: a rule naming a step the prefix
+    // does not carry, or one the store answers the recording's way, waives a
+    // difference nothing observed, so it fails here rather than passing silently.
+    for (own, _, _) in DECLARED_READINGS {
+        assert!(
+            declared.contains(own),
+            "the step {own} was declared a reading and the prefix never answered it differently"
+        );
+    }
     // The non-vacuity guard of the anchor itself: a prefix that replayed
     // nothing would pass, so the read count is held to what the fixture
     // carries before its first write.
-    eprintln!("the recorded pin's reads: {reads} replies anchored byte for byte");
+    eprintln!(
+        "the recorded pin's reads: {reads} replies anchored, {} of them answered past the pin's \
+         refusal",
+        declared.len()
+    );
     assert!(reads >= 80, "the prefix replayed only {reads} reads");
     pool.close().await;
     http.closer().close().await;

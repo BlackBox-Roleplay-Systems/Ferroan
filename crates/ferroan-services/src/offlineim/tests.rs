@@ -39,6 +39,7 @@ use super::open::reset_delete_old;
 use super::service::{AT_CAP, OfflineImService, ServiceError};
 use super::store::{MAX_GET_BYTES, MAX_ROWS, OfflineImStore, OfflineRow, StoreError};
 use super::{OfflineImHttp, uuid_text};
+use crate::connector::Selection;
 
 /// The largest reply a test reads back. The fixture's own largest is twenty-five
 /// stored messages; `the_widest_admitted_body_is_stored_and_read_back` asks for
@@ -1856,6 +1857,38 @@ fn only_a_connector_list_naming_the_connector_publishes_the_route() {
     const BARE: &str = "OpenSim.Addons.OfflineIM.dll:OfflineIMServiceRobustConnector";
     const OTHER_CONNECTOR: &str = "OpenSim.Server.Handlers.dll:AssetServiceConnector";
 
+    /// The listener `[Network] port` names in every ini below, which is where
+    /// an entry with no port of its own — and an entry on port `0` — is served.
+    const LISTEN_PORT: u16 = 9000;
+
+    /// Where the route is served and the section it reads, or `None` when the
+    /// connector is not served at all.
+    fn route(config: &Config) -> Option<(u16, String)> {
+        let selection = OfflineImHttp::selected(config, LISTEN_PORT)
+            .expect("every ini here names a module the connector reads");
+        match selection {
+            Selection::Serve { port, section } => Some((port, section)),
+            Selection::Off => None,
+        }
+    }
+
+    /// The shape every entry that names the connector has: the listener
+    /// `[Network] port` names, and the section the connector reads. The section
+    /// is written out here and not read back from the implementation.
+    fn here() -> Option<(u16, String)> {
+        Some((LISTEN_PORT, "Messaging".to_owned()))
+    }
+
+    /// Resolve the `${Const|...}` tokens the shipped file writes its port
+    /// prefixes with, the way [`ferroan_config::GridLoad`] does before a
+    /// service reads the config. The pin's loader sees the resolved number and
+    /// hands `Convert.ToUInt32` that, not the token.
+    fn expanded(ini: &str) -> Config {
+        let mut config = Config::parse(ini).expect("ini");
+        config.expand().expect("the tokens resolve");
+        config
+    }
+
     // A list that names it, however it is written: alone, behind the port prefix
     // the stock file puts in front of every entry, quoted, among other
     // connectors, or separated by a comma, a space or a tab.
@@ -1867,51 +1900,66 @@ fn only_a_connector_list_naming_the_connector_publishes_the_route() {
         &format!("${{Const|PrivatePort}}/{OTHER_CONNECTOR} {BARE}"),
         &format!("{OTHER_CONNECTOR}\t{BARE}"),
     ] {
-        let ini =
-            format!("[Startup]\nServiceConnectors = {list}\n[Messaging]\nRealm = im_offline\n");
-        let config = Config::parse(&ini).expect("ini");
-        assert!(
-            OfflineImHttp::selected(&config),
+        let config = expanded(&format!(
+            "[Const]\nPrivatePort = {LISTEN_PORT}\n\
+             [Startup]\nServiceConnectors = {list}\n[Messaging]\nRealm = im_offline\n"
+        ));
+        assert_eq!(
+            route(&config),
+            here(),
             "{list:?} names the connector and the route was refused"
         );
     }
 
     // `[ServiceList]` is appended to `[Startup] ServiceConnectors` by the pin's
     // loader, so it names the connector on its own or beside a list that does
-    // not. This is the case a rule that reads `[Startup]` alone gets wrong.
-    for ini in [
-        format!(
-            "[Startup]\nServiceConnectors = {OTHER_CONNECTOR}\n\
-             [ServiceList]\nOfflineIMServiceConnector = ${{Const|PrivatePort}}/{BARE}\n"
+    // not. This is the case a rule that reads `[Startup]` alone gets wrong. Each
+    // ini carries `[Messaging]` too: a listed connector whose section is absent
+    // is refused, as the pin refuses one it cannot load.
+    for (ini, expected) in [
+        (
+            format!(
+                "[Const]\nPrivatePort = {LISTEN_PORT}\n\
+                 [Startup]\nServiceConnectors = {OTHER_CONNECTOR}\n\
+                 [ServiceList]\nOfflineIMServiceConnector = ${{Const|PrivatePort}}/{BARE}\n\
+                 [Messaging]\nRealm = im_offline\n"
+            ),
+            here(),
         ),
-        format!("[ServiceList]\nOfflineIMServiceConnector = {BARE}\n"),
+        (
+            format!(
+                "[ServiceList]\nOfflineIMServiceConnector = {BARE}\n\
+                 [Messaging]\nRealm = im_offline\n"
+            ),
+            here(),
+        ),
         // The third names a different connector, so the route is not served.
-        "[ServiceList]\nVoiceConnector = 8004/OpenSim.Server.Handlers.dll:FreeswitchServerConnector\n".to_string(),
+        (
+            "[ServiceList]\nVoiceConnector = 8004/OpenSim.Server.Handlers.dll:FreeswitchServerConnector\n"
+                .to_string(),
+            None,
+        ),
     ] {
-        let config = Config::parse(&ini).expect("ini");
-        let expected = ini.contains(BARE);
-        assert_eq!(
-            OfflineImHttp::selected(&config),
-            expected,
-            "{ini:?} was answered with the wrong verdict"
-        );
+        let config = expanded(&ini);
+        assert_eq!(route(&config), expected, "{ini:?} was answered with the wrong verdict");
     }
 
     // The stock grid file: two lists, the offline IM connector commented out in
     // the second, and `[Messaging]` present. The section alone does not publish
     // the route, and the comment is not a list entry.
-    let stock = Config::parse(
-        "[Startup]\nServiceConnectors = ${Const|PrivatePort}/OpenSim.Server.Handlers.dll:GridServiceConnector\n\
+    let stock = expanded(
+        "[Const]\nPrivatePort = 9000\n\
+         [Startup]\nServiceConnectors = ${Const|PrivatePort}/OpenSim.Server.Handlers.dll:GridServiceConnector\n\
          [ServiceList]\n\
          ;; Uncomment this if you want offline IM to work\n\
          ; OfflineIMServiceConnector = \"${Const|PrivatePort}/OpenSim.Addons.OfflineIM.dll:OfflineIMServiceRobustConnector\"\n\
          AssetServiceConnector = \"${Const|PrivatePort}/OpenSim.Server.Handlers.dll:AssetServiceConnector\"\n\
          [Messaging]\nOfflineIMService = \"OpenSim.Addons.OfflineIM.dll:OfflineIMService\"\n\
          [Network]\nport = 9000\n",
-    )
-    .expect("ini");
-    assert!(
-        !OfflineImHttp::selected(&stock),
+    );
+    assert_eq!(
+        route(&stock),
+        None,
         "the commented connector published the route"
     );
 
@@ -1919,13 +1967,13 @@ fn only_a_connector_list_naming_the_connector_publishes_the_route() {
     // it does for the appearance and XBakes connectors, and with no section and
     // no list it publishes nothing.
     for (ini, expected) in [
-        ("[Messaging]\nRealm = im_offline\n".to_string(), true),
-        ("[Network]\nport = 9000\n".to_string(), false),
-        ("[Messaging]\nMaxOfflineIMs = many\n".to_string(), true),
+        ("[Messaging]\nRealm = im_offline\n".to_string(), here()),
+        ("[Network]\nport = 9000\n".to_string(), None),
+        ("[Messaging]\nMaxOfflineIMs = many\n".to_string(), here()),
     ] {
-        let config = Config::parse(&ini).expect("ini");
+        let config = expanded(&ini);
         assert_eq!(
-            OfflineImHttp::selected(&config),
+            route(&config),
             expected,
             "{ini:?} was answered with the wrong verdict"
         );

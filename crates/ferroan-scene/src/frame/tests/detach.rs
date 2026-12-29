@@ -205,7 +205,7 @@ fn seat_detach_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     let (reply, done) = pending();
     assert!(answer(
@@ -275,6 +275,17 @@ fn a_ground_drop_rezzes_the_worn_group_and_answers_the_viewer() {
     let _ = update_kinds(&feed);
 
     drop_post(&mut scene, agent, 1);
+
+    // 882's `so.ApplyPhysics()` is the pin's one live route that passes
+    // `applyDynamics` true, so the real packet-114 drop leaves the mark carrying
+    // that reason and not the flag update's `false`. The frame's sync reads it to
+    // give a root the wear took its body away from the stored pair back, which
+    // `frame.rs`'s `a_dropped_attachment_body_receives_the_stored_pair` witnesses
+    // against a real worker (Q464).
+    assert_eq!(
+        scene.objects.take_physics_dirty(),
+        vec![(1, crate::stored_scene::PhysicsDirty::ApplyPhysics)]
+    );
 
     // 874: the drop point is the offset turned by the wearer's rotation added
     // to their position. The pose is identity, so the expectation is the

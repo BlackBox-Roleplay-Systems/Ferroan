@@ -81,8 +81,9 @@
 //! only. `TriggerEstateInfoChange` (2275, 2304) raises `OnEstateInfoChange`,
 //! whose one subscriber in the pin is `EstateModule.OnEstateInfoChange`
 //! (`EstateModule.cs` 206-214) handing the estate to
-//! `m_EstateConnector.SendUpdateEstate` — the estate connector, P5.17c, which
-//! is not merged. There is no arm for it here and
+//! `m_EstateConnector.SendUpdateEstate` — the estate connector, P5.17c
+//! (Q725), which the region layer drives from the cap's completion rather
+//! than the scene. There is no arm for it here and
 //! [docs/found/Q716.md](../../../docs/found/Q716.md) records that.
 
 use crate::region_info::EstateInfo;

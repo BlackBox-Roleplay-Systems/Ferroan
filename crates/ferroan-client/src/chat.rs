@@ -41,8 +41,10 @@
 // 267–279 that `publish_agent` does not run, and `TrySendChatMessage`
 // 418–461 with its type switch 429–443 — the
 // `default: maxDistSQ = -1f` that leaves a broadcast outside every range — and
-// its range refusal 451. The four type bytes follow
-// Source/OpenSim.Framework/ChatTypeEnum.cs 30–43 at the same revision. The C#
+// its range refusal 451. The type bytes follow
+// Source/OpenSim.Framework/ChatTypeEnum.cs 30–43 at the same revision, Q368
+// adding `Region` (39), the byte `LLClientView.HandlerScriptDialogReply`
+// (9107–9124, registered at 8545) types every script dialog reply with. The C#
 // source is not copied.
 // The seat map and the outbound queue are new Rust. Parcel hide, the god
 // prefix and instant messages are not ported. An object say on channel 0
@@ -82,6 +84,13 @@ const START_TYPING: u8 = 4;
 const STOP_TYPING: u8 = 5;
 pub(crate) const DEBUG_CHANNEL: i32 = i32::MAX;
 const DEBUG_CHAT_TYPE: u8 = 6;
+/// `ChatTypeEnum.Region` (`ChatTypeEnum.cs` 39): the byte a script dialog
+/// reply's line carries. `LLClientView.HandlerScriptDialogReply`
+/// (9107–9124) types every reply `Region` — "Behaviour in SL is that the
+/// response can be heard from any distance" — and `TrySendChatMessage`'s type
+/// switch (429–443) leaves `Region` on its `default: maxDistSQ = -1f` arm, so
+/// the line carries no distance cap.
+pub(crate) const REGION_CHAT_TYPE: u8 = 7;
 const SOURCE_AGENT: u8 = 1;
 const AUDIBLE_FULLY: u8 = 1;
 const WHISPER_SQ: f32 = 10.0 * 10.0;
@@ -254,6 +263,17 @@ impl ChatAudience {
     /// The agents seated in this audience, for the caller's pose lookup.
     pub fn seated_ids(&self) -> Vec<Uuid> {
         self.0.keys().copied().collect()
+    }
+
+    /// The name one seated agent carries, for a line the frame runs through the
+    /// region's listens (Q836). The pin's `DeliverSceneChat` reads the speaker's
+    /// name off `chat.Sender.Name` when the message carries none
+    /// (`PhloxEngine.cs` 1057-1072 at Pin10), and a viewer chat's message
+    /// carries none: `HandleChatFromViewer` sets the sender and leaves `From`
+    /// unset (`LLClientView.cs` 9073-9082 at Pin10). The seat's name is that
+    /// name — the arrival's first and last, which `attach_chat` recorded.
+    pub fn name(&self, agent: Uuid) -> Option<&str> {
+        self.0.get(&agent).map(|seat| seat.name.as_str())
     }
 
     /// Deliver one viewer chat line. The caller has already checked the circuit identity.
@@ -468,22 +488,21 @@ impl ChatListener {
     }
 }
 
-/// Take one object say from the scene and deliver it to the viewers and the
-/// region's listens (Q364 extended this from the channel-0 say).
+/// Take one object say from the scene and deliver it to the viewers (Q364
+/// extended this from the channel-0 say; Q836 moved the listen half out).
 ///
 /// The frame computes the chat line — the part's pose, name and owner, and
-/// the `CapChatBytes` cut of the message — for any channel. The viewer packet
-/// is queued for channel 0 and `DEBUG_CHANNEL` alone, and the say reaches the
-/// region's listens through `router` on every channel: the listener does not
-/// hear its own prim, a speaker exactly at the spoken type's range is not
-/// heard, and a viewer at that distance still is (the P4.19c recording
-/// carries both). A missing part returns `Ok(None)` and delivers nothing, as
-/// the pin's `HostSimChat` returns on a null host.
+/// the `CapChatBytes` cut of the message — for any channel, and runs the
+/// region's listens over it on the frame thread before it answers (Q836):
+/// the listener does not hear its own prim, a speaker exactly at the spoken
+/// type's range is not heard, and a viewer at that distance still is (the
+/// P4.19c recording carries both). The viewer packet is queued for channel 0
+/// and `DEBUG_CHANNEL` alone. A missing part returns `Ok(None)` and delivers
+/// nothing, as the pin's `HostSimChat` returns on a null host.
 pub fn deliver_script_say(
     frame: &ferroan_scene::TerrainFrame,
     audience: &ChatAudience,
     places: &HashMap<Uuid, [f32; 3]>,
-    router: &mut ferroan_scripting::ListenRouter,
     source: Uuid,
     channel: i32,
     message: &str,
@@ -492,18 +511,23 @@ pub fn deliver_script_say(
     else {
         return Ok(None);
     };
-    Ok(deliver_object_chat(audience, places, router, &chat))
+    Ok(deliver_object_chat(audience, places, &chat))
 }
 
-/// Deliver one computed script chat line (Q364): the viewer packet on channel
-/// 0 and `DEBUG_CHANNEL`, and the say to the region's listens on every
-/// channel. Returns the viewer packet when the line is viewer-bound, and
-/// `None` otherwise — the say still reaches the listens.
+/// Deliver one computed script chat line to the viewers (Q364): the packet on
+/// channel 0 and `DEBUG_CHANNEL`. Returns it when the line is viewer-bound,
+/// and `None` otherwise.
+///
+/// The listen half is not here. Q836 gave the region's one registration store
+/// to the frame thread, which runs the match where the line is computed and
+/// posts a matched event to the script thread, so a say that reaches this
+/// function has already reached every listen that matches it — on every
+/// channel, with the spoken kind, the speaker's own prim excluded and the
+/// exact range outside it.
 ///
 /// The packet's chat type and owner id carry the `DEBUG_CHANNEL` rewrite to
-/// `ChatTypeEnum.DebugChannel` and the owner-only rule; the listen delivery
-/// carries the spoken kind, so the manager applies the whisper, say or shout
-/// range. Past the wire fields the two forms carry the pin's own asymmetry:
+/// `ChatTypeEnum.DebugChannel` and the owner-only rule. Past the wire fields
+/// the two forms carry the pin's own asymmetry:
 /// the listener hears the part's raw name and the API-cut message — the pin's
 /// `HostSimChat` passes `m_host.Name` to `Scene.SimChat` uncapped
 /// (`LSLSystemAPI.cs` 670-683) and its listen path bounds no name
@@ -528,10 +552,9 @@ pub fn deliver_script_say(
 pub fn deliver_object_chat(
     audience: &ChatAudience,
     places: &HashMap<Uuid, [f32; 3]>,
-    router: &mut ferroan_scripting::ListenRouter,
     chat: &ferroan_scene::chat::ScriptChat,
 ) -> Option<ChatFromSimulator> {
-    let packet = match chat.viewers {
+    match chat.viewers {
         // The chat module's broadcast: channel 0 and DEBUG_CHANNEL alone, under
         // its range caps and its owner-only rule.
         ferroan_scene::chat::ChatViewers::Audience
@@ -549,59 +572,40 @@ pub fn deliver_object_chat(
             Some(packet)
         }
         // An audience line on any other channel, and a line whose avatar the
-        // pin resolved absent or a child: no packet, and the listens below hear
-        // the line all the same.
+        // pin resolved absent or a child: no packet, and the listens hear the
+        // line all the same, on the frame's side of the call.
         ferroan_scene::chat::ChatViewers::Audience | ferroan_scene::chat::ChatViewers::Nobody => {
             None
         }
-    };
-    // The hosts resolver stays closed (D-Q365-the-addressed-chat-host-resolver):
-    // the pin's own `DestIdMatches` refuses a listen whose host it cannot
-    // resolve (`PhloxListenManager.cs` 553), so an unresolvable host hears
-    // nothing, and no production `llListen` registration exists until Q366.
-    router.deliver_object_chat(
-        chat.kind,
-        chat.speaker,
-        chat.channel,
-        &chat.name,
-        &chat.message,
-        chat.position,
-        chat.destination,
-        &|key| places.get(&key).copied(),
-        &|_| None,
-    );
-    packet
+    }
 }
 
-/// Deliver one NPC chat line to the viewers and to the listens (Q630).
+/// Deliver one NPC chat line to the viewers (Q630; Q836 moved the listen half
+/// out).
 ///
-/// The two halves are the pin's two subscribers of
-/// `EventManager.OnChatFromClient`, which `ChatModule.OnChatFromClient` raises
-/// for every line an NPC speaks (`ChatModule.cs` 160–164):
+/// The pin's `NPCAvatar.SendOnChatFromClient` raises
+/// `EventManager.OnChatFromClient`, which `ChatModule.OnChatFromClient` gives
+/// the script engine first and the avatars after (`ChatModule.cs` 160–187).
+/// The viewer half is here — channel 0 or the debug channel only (167), and
+/// the say, shout or whisper range by type (429–451). The listen half is the
+/// frame's: the request the five NPC doors send runs the region's one
+/// registration store over the line on the frame's thread before the
+/// verdict answers, with the NPC's name as the speaker name and its agent
+/// id as the speaker key, unaddressed and with the range the type carries.
+/// `ChatTypeEnum.Broadcast` reaches no listen, as
+/// `PhloxListenManager.DeliverChat`'s `default: return` (508) does.
 ///
-/// - the viewer half, `ChatAudience::publish_agent` — channel 0 or the debug
-///   channel only (167), and the say, shout or whisper range by type (429–451);
-/// - the listen half, [`ListenRouter::deliver_object_chat`] (`ferroan_scripting`)
-///   — every channel, the NPC's name as the speaker name and its agent id as
-///   the speaker key, with the range the type carries, unaddressed and with
-///   the host resolver closed as `deliver_object_chat`'s own callers do.
-///   `ChatTypeEnum.Broadcast` reaches no listen, as
-///   `PhloxListenManager.DeliverChat`'s `default: return` (508) does.
-///
-/// `places` answers where a key speaks and listens from. It need not hold the
-/// NPC: the line carries its own position, and the manager re-reads the
-/// speaker's only when the resolver answers one
-/// (`PhloxListenManager.cs` 511–521).
+/// `places` answers where a viewer stands, which is what the fan-out's own
+/// range test reads.
 ///
 /// The pin's `WorldCommModule.DeliverClientMessage` (`WorldCommModule.cs`
 /// 513–546) is the other listener, YEngine's beside Phlox's; it takes
 /// `e.Sender.Name` and `e.Sender.AgentId` for a non-null sender (545), the same
-/// two facts this passes, and its `default: return` (538–539) refuses
+/// two facts the frame passes, and its `default: return` (538–539) refuses
 /// `Broadcast` too. Ferroan holds one listen manager, so one call covers both.
 pub fn deliver_npc_chat(
     audience: &ChatAudience,
     places: &HashMap<Uuid, [f32; 3]>,
-    router: &mut ferroan_scripting::ListenRouter,
     chat: &ferroan_scene::npc::NpcChat,
 ) {
     let kind = chat.kind.chat_type();
@@ -613,17 +617,6 @@ pub fn deliver_npc_chat(
         chat.channel,
         &chat.message,
         places,
-    );
-    router.deliver_object_chat(
-        kind,
-        chat.agent,
-        chat.channel,
-        &chat.name,
-        &chat.message,
-        chat.position,
-        Uuid::nil(),
-        &|key| places.get(&key).copied(),
-        &|_| None,
     );
 }
 
@@ -815,7 +808,7 @@ mod tests {
         assert!(take(&mut listener.rx).is_empty());
     }
 
-    /// One line an NPC spoke, as [`TerrainFrame::npc_chat`] raises it (Q630).
+    /// One line an NPC spoke, as the frame's NPC doors raise it (Q630).
     fn npc_chat(
         kind: ferroan_scene::npc::NpcChatKind,
         channel: i32,
@@ -834,34 +827,36 @@ mod tests {
         }
     }
 
-    /// A listening prim on one channel, with no name, key or message filter.
-    fn listening_router(channel: i32) -> (ferroan_scripting::ListenRouter, Uuid, Uuid) {
-        let item = Uuid::from_u128(63102);
-        let host = Uuid::from_u128(63103);
-        let mut router =
-            ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits::default());
-        assert_ne!(
-            router.add(item, host, channel, "", Uuid::nil(), ""),
-            -1,
-            "the listen is registered"
-        );
-        (router, item, host)
+    /// The listening prim a chat line is spoken past. Q836 gave the region's
+    /// one registration store to the frame thread, so a registration is no
+    /// longer a value a client-side case holds: what is left here is the prim
+    /// the viewer's `places` map carries it at.
+    fn listening_prim() -> Uuid {
+        Uuid::from_u128(63103)
     }
 
-    /// Q630: an NPC's say on channel 0 reaches a viewer inside the say range and
-    /// a listen on the same channel, and the two carry the same trimmed text.
-    /// The viewer's packet names the NPC and carries its agent id as both the
-    /// source and the owner with the agent source type, as
-    /// `ChatModule.DeliverChatToAvatars`'s agent branch does (221–243); the
-    /// listen's four arguments are the channel, the NPC's name, its agent id and
-    /// the message (`PhloxListenManager.PostListenEvent`, 581).
+    /// Q630: an NPC's say on channel 0 reaches a viewer inside the say range,
+    /// and the packet carries the trimmed text. The viewer's packet names the
+    /// NPC and carries its agent id as both the source and the owner with the
+    /// agent source type, as `ChatModule.DeliverChatToAvatars`'s agent branch
+    /// does (221–243).
+    ///
+    /// Q836 moved the listen half of this line out of this function: the
+    /// region's one registration store is the frame's, and a say that reaches
+    /// here has already reached every listen that matches it. The four
+    /// arguments a match carries — the channel, the NPC's name, its agent id
+    /// and the message (`PhloxListenManager.PostListenEvent`, 581) — are
+    /// proved through the frame in `ferroan-scene`, by
+    /// `an_npcs_words_reach_a_listen_and_one_past_the_text_bound_reaches_none` in
+    /// `src/frame/tests/listen_delivery_replay.rs`, which creates an NPC, speaks
+    /// it through the frame's own door and reads all four back.
     #[test]
-    fn an_npc_say_reaches_a_viewer_in_range_and_a_listen_on_its_channel() {
+    fn an_npc_say_reaches_a_viewer_in_range() {
         let hub = RegionChat::new();
         let npc = Uuid::from_u128(63100);
         let viewer = Uuid::from_u128(63101);
         let mut seat = hub.seat(viewer, "Test User".to_string());
-        let (mut router, item, host) = listening_router(0);
+        let host = listening_prim();
 
         // Fifteen metres: inside the say range, outside the whisper one.
         let at = [15.0, 0.0, 0.0];
@@ -878,7 +873,7 @@ mod tests {
             [0.0; 3],
             "hello",
         );
-        deliver_npc_chat(&hub.audience(), &here, &mut router, &chat);
+        deliver_npc_chat(&hub.audience(), &here, &chat);
 
         let bound = seat.rx.try_recv().expect("the viewer heard it");
         let ViewerBound::Chat(packet) = bound else {
@@ -895,39 +890,42 @@ mod tests {
             "hello",
             "the packet carries the line's text"
         );
-
-        let event = router.take(item).expect("the listen heard it");
-        assert_eq!(event.channel, 0);
-        assert_eq!(event.name, "Speaker Npc", "the listen's speaker name");
-        assert_eq!(event.key, npc.to_string(), "the listen's speaker key");
-        assert_eq!(event.message, "hello", "the listen's message");
-        assert!(router.take(item).is_none(), "one line, one event");
     }
 
     /// Q630: an NPC's line is cut on the viewer's side exactly as a viewer's own
     /// is — `ChatModule.DeliverChatToAvatars` keeps the first 1000 UTF-16 code
     /// units past 1100 (260–261), and `publish_agent` reaches the same
-    /// `cut_message` — while a listen hears the line in full. The listen bound
-    /// `script.listen-text-bytes` is 3072 UTF-8 bytes now, the densest line
-    /// `llRegionSay`'s `CapCharacters` leaves (Q365), not the 1024-byte
-    /// object-chat cut it was when Q630 landed, so a 1101-byte line fits it
-    /// and `PhloxListenManager`'s `DeliverChat` — which cuts nothing, 485–583 —
-    /// delivers it whole. The seam is the split: a port that dropped the cut
-    /// from `publish_agent`, or that cut the listen's copy too, fails here.
-    /// A line past 3072 bytes still drops at the listen bound before its
+    /// `cut_message`. The seam is the cut: a port that dropped it from
+    /// `publish_agent` fails here.
+    ///
+    /// Q836 moved the listen half out, and the review's first fix closed the
+    /// gap between the two bounds on it. The pin cuts nothing on that path:
+    /// `DeliverChat` copies the message as the scene holds it (485–583) and
+    /// `PostListenEvent` bounds no message (751–778). Ferroan's store bound is
+    /// `script.listen-text-bytes` at 3072 UTF-8 bytes — the densest line
+    /// `llRegionSay`'s `CapCharacters` leaves (Q365) — and the posted event now
+    /// carries that same number, `POST_MESSAGE_BYTES` being `LISTEN_TEXT_BYTES`
+    /// and tied to it at compile time in `ferroan-scripting`'s `events.rs`, so a
+    /// 1101-byte line is admitted and posted whole and a listen hears it.
+    /// `script.chat-bytes`'s 1024 is `CapChatBytes`, the cut `llSay` takes on the
+    /// way out (`LSLSystemAPI.cs` 1570–1582), and it bounds no inbound delivery;
+    /// the post used to carry it beside the store's bound and dropped every line
+    /// between the two. The frame's own runs hold both sides:
+    /// `an_npcs_words_reach_a_listen_and_one_past_the_text_bound_reaches_none`
+    /// hears a short line and nothing for one byte past 3072, and
+    /// `a_wide_region_say_reaches_the_listen_through_the_post` hears the 1026-byte
+    /// line the pin's `regioncut` section delivers and the densest 3072-byte one.
+    /// A line past 3072 bytes still drops at the store's bound before its
     /// filters; its readout is pinned in `tests/npc_chat_drop_readout.rs`, a
-    /// separate test binary with one test inside it, where the delta across
-    /// the one call is exactly that call's.
+    /// separate test binary with one test inside it, where the delta across the
+    /// one call is exactly that call's.
     #[test]
-    fn an_npc_line_past_1100_utf16_units_is_cut_for_the_viewer_and_heard_in_full_by_a_listen() {
-        // The premise is arithmetic: this line is one unit past the viewer's
-        // cut trigger and still inside the listen bound.
-        const _: () = assert!(1101 <= ferroan_scripting::LISTEN_TEXT_BYTES);
+    fn an_npc_line_past_1100_utf16_units_is_cut_for_the_viewer() {
         let hub = RegionChat::new();
         let npc = Uuid::from_u128(63113);
         let viewer = Uuid::from_u128(63114);
         let mut seat = hub.seat(viewer, "Test User".to_string());
-        let (mut router, item, host) = listening_router(0);
+        let host = listening_prim();
 
         let here = places(&[
             (npc, [0.0, 0.0, 0.0]),
@@ -945,7 +943,7 @@ mod tests {
             [0.0; 3],
             &long,
         );
-        deliver_npc_chat(&hub.audience(), &here, &mut router, &chat);
+        deliver_npc_chat(&hub.audience(), &here, &chat);
 
         let bound = seat.rx.try_recv().expect("the viewer heard it");
         let ViewerBound::Chat(packet) = bound else {
@@ -956,10 +954,6 @@ mod tests {
             str_field(&"c".repeat(1000)),
             "the viewer's packet carries the cut line"
         );
-
-        let event = router.take(item).expect("the listen heard it in full");
-        assert_eq!(event.message, long, "the listen hears the uncut line");
-        assert!(router.take(item).is_none(), "one line, one event");
     }
 
     /// Q630: the NPC's whisper, say and shout each stop at their own squared
@@ -983,7 +977,7 @@ mod tests {
             let npc = Uuid::from_u128(63104);
             let viewer = Uuid::from_u128(63105);
             let mut seat = hub.seat(viewer, "Test User".to_string());
-            let (mut router, item, host) = listening_router(0);
+            let host = listening_prim();
             // The listening prim sits at the speaker, so it is inside every
             // range and the distances walked here are the viewer's.
             let near = places(&[
@@ -994,17 +988,12 @@ mod tests {
             deliver_npc_chat(
                 &hub.audience(),
                 &near,
-                &mut router,
                 &npc_chat(kind, 0, "Speaker Npc", npc, [0.0; 3], "near"),
             );
             assert_eq!(
                 chat_of(&take(&mut seat.rx)).len(),
                 1,
                 "{chat_type}: a viewer at {inside} m is inside the range"
-            );
-            assert!(
-                router.take(item).is_some(),
-                "{chat_type}: a listen at the speaker is inside the range"
             );
 
             let far = places(&[
@@ -1015,30 +1004,26 @@ mod tests {
             deliver_npc_chat(
                 &hub.audience(),
                 &far,
-                &mut router,
                 &npc_chat(kind, 0, "Speaker Npc", npc, [0.0; 3], "far"),
             );
             assert!(
                 take(&mut seat.rx).is_empty(),
                 "{chat_type}: a viewer at {outside} m is outside the range"
             );
-            assert!(
-                router.take(item).is_some(),
-                "{chat_type}: the listen at the speaker is inside every range"
-            );
         }
     }
 
     /// Q630: a channel other than 0 or the debug channel reaches no viewer
-    /// (`ChatModule.cs` 167) and does reach a listen on that channel, which is
-    /// the row's "every channel reaches a script listen".
+    /// (`ChatModule.cs` 167). Q836 moved the other half of this line out: a
+    /// listen on that channel does hear it, on every channel, and that is
+    /// proved through the frame in `ferroan-scene`.
     #[test]
-    fn an_npc_line_on_a_nonzero_channel_reaches_a_listen_and_no_viewer() {
+    fn an_npc_line_on_a_nonzero_channel_reaches_no_viewer() {
         let hub = RegionChat::new();
         let npc = Uuid::from_u128(63106);
         let viewer = Uuid::from_u128(63107);
         let mut seat = hub.seat(viewer, "Test User".to_string());
-        let (mut router, item, host) = listening_router(3);
+        let host = listening_prim();
         let here = places(&[
             (npc, [0.0; 3]),
             (viewer, [1.0, 0.0, 0.0]),
@@ -1053,55 +1038,29 @@ mod tests {
             deliver_npc_chat(
                 &hub.audience(),
                 &here,
-                &mut router,
                 &npc_chat(kind, 3, "Speaker Npc", npc, [0.0; 3], "private"),
             );
             assert!(
                 take(&mut seat.rx).is_empty(),
                 "{kind:?}: channel 3 reaches no viewer"
             );
-            let event = router
-                .take(item)
-                .unwrap_or_else(|| panic!("{kind:?}: the listen on channel 3 heard it"));
-            assert_eq!(event.channel, 3);
-            assert_eq!(event.message, "private");
-            assert_eq!(event.name, "Speaker Npc");
-            assert_eq!(event.key, npc.to_string());
         }
-
-        // A listen on another channel hears nothing, so the channel is the
-        // filter and not the type.
-        let (mut other, other_item, other_host) = listening_router(4);
-        let here = places(&[(npc, [0.0; 3]), (other_host, [0.0; 3])]);
-        deliver_npc_chat(
-            &hub.audience(),
-            &here,
-            &mut other,
-            &npc_chat(
-                ferroan_scene::npc::NpcChatKind::Say,
-                3,
-                "Speaker Npc",
-                npc,
-                [0.0; 3],
-                "x",
-            ),
-        );
-        assert!(other.take(other_item).is_none(), "channel 4 hears nothing");
     }
 
     /// Q630: a broadcast is `ChatTypeEnum.Broadcast` (0xFF) on channel 0.
     /// `ChatModule`'s distance switch has no case for it, so `maxDistSQ` stays
-    /// `-1f` (440–443) and every viewer hears it whatever the distance;
-    /// `PhloxListenManager`'s `default: return` (508) means no listen does.
+    /// `-1f` (440–443) and every viewer hears it whatever the distance.
+    /// `PhloxListenManager`'s `default: return` (508) means no listen does;
+    /// Q836 gave that half to the frame and it is proved there.
     #[test]
-    fn an_npc_broadcast_reaches_every_viewer_and_no_listen() {
+    fn an_npc_broadcast_reaches_every_viewer() {
         let hub = RegionChat::new();
         let npc = Uuid::from_u128(63108);
         let near = Uuid::from_u128(63109);
         let far = Uuid::from_u128(63110);
         let mut near_seat = hub.seat(near, "Near User".to_string());
         let mut far_seat = hub.seat(far, "Far User".to_string());
-        let (mut router, item, host) = listening_router(0);
+        let host = listening_prim();
         let here = places(&[
             (npc, [0.0; 3]),
             (near, [1.0, 0.0, 0.0]),
@@ -1112,7 +1071,6 @@ mod tests {
         deliver_npc_chat(
             &hub.audience(),
             &here,
-            &mut router,
             &npc_chat(
                 ferroan_scene::npc::NpcChatKind::Broadcast,
                 0,
@@ -1138,23 +1096,20 @@ mod tests {
             assert_eq!(field_str(&packet.chat_data.message), "region", "{name}");
             assert_eq!(packet.chat_data.source_id, npc, "{name}: the source");
         }
-        assert!(
-            router.take(item).is_none(),
-            "no listen hears a broadcast, as Phlox's default does"
-        );
     }
 
     /// Q630: the debug channel. `ChatModule` triggers the script engines first
     /// (164) and rewrites the type to `DebugChannel` only inside
     /// `DeliverChatToAvatars` (212), so a viewer's packet carries 6 with no
-    /// distance test while the listen still hears the type that was spoken.
+    /// distance test. The listen still hears the type that was spoken; Q836
+    /// gave that half to the frame and it is proved there.
     #[test]
-    fn a_debug_channel_npc_line_rewrites_the_viewers_type_and_keeps_the_listens() {
+    fn a_debug_channel_npc_line_rewrites_the_viewers_type() {
         let hub = RegionChat::new();
         let npc = Uuid::from_u128(63111);
         let far = Uuid::from_u128(63112);
         let mut far_seat = hub.seat(far, "Far User".to_string());
-        let (mut router, item, host) = listening_router(DEBUG_CHANNEL);
+        let host = listening_prim();
         // The viewer is far, outside every range; the listening prim sits
         // at the speaker, inside the whisper one.
         let here = places(&[(npc, [0.0; 3]), (far, [500.0, 0.0, 0.0]), (host, [0.0; 3])]);
@@ -1162,7 +1117,6 @@ mod tests {
         deliver_npc_chat(
             &hub.audience(),
             &here,
-            &mut router,
             &npc_chat(
                 ferroan_scene::npc::NpcChatKind::Whisper,
                 DEBUG_CHANNEL,
@@ -1182,12 +1136,6 @@ mod tests {
             "the packet carries the rewritten type"
         );
         assert_eq!(field_str(&packet.chat_data.message), "debug");
-
-        // The listen is on the debug channel too, and hears a whisper: the
-        // spoken type, not the rewritten one, because the engines ran first.
-        let event = router.take(item).expect("the listen heard it");
-        assert_eq!(event.channel, DEBUG_CHANNEL);
-        assert_eq!(event.message, "debug");
     }
 
     #[test]
@@ -1391,8 +1339,6 @@ mod tests {
         let seated = crate::circuit::SeatedSend::prepare(&hub, near_id, "Near");
         let places = HashMap::from([(near_id, near_at), (far_id, far_at)]);
         let audience = hub.audience();
-        let mut router =
-            ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits::default());
         let worker = ferroan_scripting::ScriptThread::start().unwrap();
         let script_thread = worker.id();
         let (delivered_tx, delivered_rx) = std::sync::mpsc::channel();
@@ -1400,20 +1346,12 @@ mod tests {
             .run_script_with(lsl, true, move |said| {
                 let here = std::thread::current().id();
                 let message = std::str::from_utf8(&said.message).unwrap_or("");
-                let packet = deliver_script_say(
-                    &frame,
-                    &audience,
-                    &places,
-                    &mut router,
-                    source,
-                    said.channel,
-                    message,
-                );
+                let packet =
+                    deliver_script_say(&frame, &audience, &places, source, said.channel, message);
                 let skipped = deliver_script_say(
                     &frame,
                     &audience,
                     &places,
-                    &mut router,
                     source,
                     said.channel.saturating_add(1),
                     message,
@@ -1447,15 +1385,18 @@ mod tests {
         assert!(take(&mut far.rx).is_empty());
     }
 
-    /// P4.7's channel-0 delivery into the listener: the default script's say
-    /// reaches an in-range listener's queue and the viewer's circuit alike,
-    /// the listener hears the same name and API-cut text the packet carries,
-    /// and a listener exactly at the 20 m say range hears nothing. The
-    /// event carries the four arguments the P4.19c recording's listen lines
-    /// carry: channel, speaker name, speaker key and message. The say runs
-    /// and the delivery crosses on the script thread (D6).
+    /// P4.7's channel-0 delivery: the packet `deliver_script_say` answers with
+    /// is the packet the viewer's circuit queues, and the say runs on the
+    /// script thread and not on the caller's (D6).
+    ///
+    /// Q836 moved the listener half of this case out. The default script's say
+    /// reaches an in-range listener's queue and a listener exactly at the 20 m
+    /// say range hears nothing, with the event carrying the four arguments the
+    /// P4.19c recording's listen lines carry — channel, speaker name, speaker
+    /// key and message — and all three are proved through the frame in
+    /// `ferroan-scene`, where the one registration store now lives.
     #[tokio::test]
-    async fn the_channel_zero_say_reaches_the_listener_and_the_viewer() {
+    async fn the_channel_zero_say_reaches_the_viewer_circuit_as_the_say_answers() {
         let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
         let source = Uuid::from_u128(0x1111);
         let owner = Uuid::from_u128(0x2222);
@@ -1475,54 +1416,26 @@ mod tests {
             None,
         )
         .unwrap();
-        // The viewer 5 m away, a listener prim 10 m away and a listener prim
-        // exactly at the 20 m say range.
+        // The viewer 5 m away from the speaking prim.
         let near_id = Uuid::from_u128(0x3333);
         let near_at = [12.5, 45.0, 23.0];
-        let inside_prim = Uuid::from_u128(0x7771);
-        let inside_at = [12.5, 50.0, 23.0];
-        let edge_prim = Uuid::from_u128(0x7772);
-        let edge_at = [12.5, 60.0, 23.0];
         let hub = RegionChat::new();
         let mut near = hub.seat(near_id, "Near".to_owned());
-        let places = HashMap::from([
-            (near_id, near_at),
-            (inside_prim, inside_at),
-            (edge_prim, edge_at),
-            (source, prim_at),
-        ]);
+        let places = HashMap::from([(near_id, near_at), (source, prim_at)]);
         let audience = hub.audience();
-        // The shipped settings: 64 per script and 1000 per region
-        // (RegionServerDefaults.ini 2180 and 2184), the rate default and
-        // the 10, 20, 100 ranges.
-        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
-            max_listens_per_script: 64,
-            ..Default::default()
-        });
-        let inside_item = Uuid::from_u128(0x8801);
-        let edge_item = Uuid::from_u128(0x8802);
-        assert!(router.add(inside_item, inside_prim, 0, "", Uuid::nil(), "") > 0);
-        assert!(router.add(edge_item, edge_prim, 0, "", Uuid::nil(), "") > 0);
         let worker = ferroan_scripting::ScriptThread::start().unwrap();
         let script_thread = worker.id();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let (_, ran_on) = worker
             .run_script_with(lsl, true, move |said| {
                 let message = std::str::from_utf8(&said.message).unwrap_or("");
-                let packet = deliver_script_say(
-                    &frame,
-                    &audience,
-                    &places,
-                    &mut router,
-                    source,
-                    said.channel,
-                    message,
-                );
-                let _ = done_tx.send((std::thread::current().id(), packet, router));
+                let packet =
+                    deliver_script_say(&frame, &audience, &places, source, said.channel, message);
+                let _ = done_tx.send((std::thread::current().id(), packet));
             })
             .unwrap();
         assert_eq!(ran_on, script_thread);
-        let (delivered_on, packet, mut router) = done_rx.recv().unwrap();
+        let (delivered_on, packet) = done_rx.recv().unwrap();
         assert_eq!(
             delivered_on, script_thread,
             "the say did not cross on the script thread"
@@ -1533,20 +1446,6 @@ mod tests {
         let heard = chat_of(&near_items);
         assert_eq!(heard.len(), 1);
         assert_eq!(heard[0], &packet);
-        // The in-range listener's queue holds the say as a listen event.
-        assert_eq!(router.queue_len(inside_item), 1);
-        let event = router
-            .take(inside_item)
-            .expect("the listener queued nothing");
-        assert_eq!(event.item, inside_item);
-        assert_eq!(event.channel, 0);
-        assert_eq!(event.name, "Prim");
-        assert_eq!(event.key, source.to_string());
-        assert_eq!(event.message, "Script running");
-        assert!(router.take(inside_item).is_none());
-        // The listener exactly at the say range heard nothing.
-        assert_eq!(router.queue_len(edge_item), 0);
-        assert!(router.take(edge_item).is_none());
     }
 
     /// Q364: the viewer packet is built on channel 0 and `DEBUG_CHANNEL` alone.
@@ -1554,7 +1453,8 @@ mod tests {
     /// non-zero, non-debug channel builds no packet and reaches no viewer; and
     /// object chat on `DEBUG_CHANNEL` is the speaking part's owner's alone, at
     /// type 6 (`ChatModule.cs` 189-195, 289-301). The line still reaches the
-    /// listens on every channel — tested beside the ranges.
+    /// listens on every channel; Q836 gave that half to the frame and it is
+    /// proved there.
     #[tokio::test]
     async fn typed_chat_reaches_the_viewer_on_zero_and_debug_and_not_other_channels() {
         let source = Uuid::from_u128(0x1111);
@@ -1567,10 +1467,6 @@ mod tests {
         let mut near_seat = hub.seat(near_id, "Near".to_owned());
         let here = places(&[(owner, at), (near_id, at), (source, prim_at)]);
         let audience = hub.audience();
-        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
-            max_listens_per_script: 64,
-            ..Default::default()
-        });
         let chat = |kind: u8, channel: i32, message: &str| ferroan_scene::chat::ScriptChat {
             kind,
             channel,
@@ -1587,7 +1483,6 @@ mod tests {
         let packet = deliver_object_chat(
             &audience,
             &here,
-            &mut router,
             &chat(ferroan_scripting::CHAT_WHISPER, 0, "w"),
         )
         .expect("channel 0 builds a viewer packet");
@@ -1603,13 +1498,8 @@ mod tests {
 
         // A non-zero, non-debug channel: no packet, no viewer.
         assert!(
-            deliver_object_chat(
-                &audience,
-                &here,
-                &mut router,
-                &chat(ferroan_scripting::CHAT_SAY, 5, "s"),
-            )
-            .is_none()
+            deliver_object_chat(&audience, &here, &chat(ferroan_scripting::CHAT_SAY, 5, "s"),)
+                .is_none()
         );
         assert!(chat_of(&take(&mut owner_seat.rx)).is_empty());
         assert!(chat_of(&take(&mut near_seat.rx)).is_empty());
@@ -1618,7 +1508,6 @@ mod tests {
         let debug = deliver_object_chat(
             &audience,
             &here,
-            &mut router,
             &chat(
                 ferroan_scripting::CHAT_SAY,
                 ferroan_scene::chat::DEBUG_CHANNEL,
@@ -1648,8 +1537,8 @@ mod tests {
     /// packet goes to that one seat whatever its distance and whatever the
     /// channel, and to no other; and a line whose avatar the pin resolved
     /// absent, or a child it refuses at 1652, goes to no seat at all. The
-    /// listens still hear the line on every channel — `deliver_object_chat`'s
-    /// own router call — and the destination matching is pinned in
+    /// listens still hear the line on every channel; Q836 gave that half to
+    /// the frame, and the destination matching is pinned in
     /// `ferroan-scripting`'s listens tests beside it.
     #[tokio::test]
     async fn an_addressed_chat_reaches_its_one_seat_and_nobody_reaches_any() {
@@ -1676,10 +1565,6 @@ mod tests {
             (far_id, far_at),
         ]);
         let audience = hub.audience();
-        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
-            max_listens_per_script: 64,
-            ..Default::default()
-        });
         let chat = |kind: u8,
                     channel: i32,
                     message: &str,
@@ -1704,7 +1589,6 @@ mod tests {
         let sent = deliver_object_chat(
             &audience,
             &here,
-            &mut router,
             &chat(
                 8,
                 0,
@@ -1732,7 +1616,6 @@ mod tests {
             deliver_object_chat(
                 &audience,
                 &here,
-                &mut router,
                 &chat(
                     9,
                     7,
@@ -1752,7 +1635,6 @@ mod tests {
         let far = deliver_object_chat(
             &audience,
             &here,
-            &mut router,
             &chat(
                 9,
                 0,
@@ -1779,40 +1661,30 @@ mod tests {
     /// runs, clearing it at 681. A debug-channel line is therefore range-limited
     /// for a script by the range the type was **spoken** with, and carries no
     /// range for a viewer. The two forms must not be made to agree: type 6 has
-    /// no cap on either side and the pin's own switch never sees it, so handing
-    /// the router the packet's type would both drop every debug listen and, had
-    /// the router's default arm been a range, let a debug chat reach a listener
-    /// at any distance.
+    /// no cap on either side and the pin's own switch never sees it.
+    ///
+    /// Q836 moved the script half out. That a debug-channel line is range-limited
+    /// for a listener by the spoken type's range — 5 m hears a debug whisper,
+    /// exactly 10 m does not, and 200 m does not — is no run's evidence yet: the
+    /// frame's replay takes its channels from `listens.txt`, which carries no
+    /// debug row and no chat type at all, and the two debug-channel object chats
+    /// in `ferroan-scene` assert the computed line and the viewer's packet
+    /// respectively, and neither asserts a listen. What the frame does carry is
+    /// the spoken kind, `deliver_script_chat` passing it through unchanged, and
+    /// what `listens.rs`'s `a_whisper_and_a_shout_carry_their_own_ranges`
+    /// carries is the per-kind range arithmetic at the manager. The three
+    /// distances need a run of their own.
     #[tokio::test]
-    async fn a_debug_channel_line_is_spoken_range_for_a_listener_and_uncapped_for_its_owner() {
+    async fn a_debug_channel_line_is_uncapped_for_its_owner() {
         let source = Uuid::from_u128(0x9311);
         let owner = Uuid::from_u128(0x9322);
         let prim_at = [12.5, 40.0, 23.0];
         let owner_at = [12.5, 240.0, 23.0]; // 200 m out: past every range
-        let near_prim = Uuid::from_u128(0x9331); // the debug channel, 5 m
-        let edge_prim = Uuid::from_u128(0x9332); // the debug channel, exactly 10 m
-        let far_prim = Uuid::from_u128(0x9333); // the debug channel, 200 m
         let hub = RegionChat::new();
         let mut owner_seat = hub.seat(owner, "Owner".to_owned());
         let audience = hub.audience();
-        let here = places(&[
-            (source, prim_at),
-            (owner, owner_at),
-            (near_prim, [12.5, 45.0, 23.0]),
-            (edge_prim, [12.5, 50.0, 23.0]),
-            (far_prim, [12.5, 240.0, 23.0]),
-        ]);
-        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
-            max_listens_per_script: 64,
-            ..Default::default()
-        });
-        let near_item = Uuid::from_u128(0x9341);
-        let edge_item = Uuid::from_u128(0x9342);
-        let far_item = Uuid::from_u128(0x9343);
+        let here = places(&[(source, prim_at), (owner, owner_at)]);
         let channel = ferroan_scene::chat::DEBUG_CHANNEL;
-        assert!(router.add(near_item, near_prim, channel, "", Uuid::nil(), "") > 0);
-        assert!(router.add(edge_item, edge_prim, channel, "", Uuid::nil(), "") > 0);
-        assert!(router.add(far_item, far_prim, channel, "", Uuid::nil(), "") > 0);
         let chat = ferroan_scene::chat::ScriptChat {
             kind: ferroan_scripting::CHAT_WHISPER,
             channel,
@@ -1828,7 +1700,7 @@ mod tests {
         // The viewer side: the owner is served 200 m out, because the packet
         // carries type 6 and type 6 carries no range. The literal is the pin's
         // own (`ChatTypeEnum.cs` 30-42: DebugChannel 6), not this crate's.
-        let packet = deliver_object_chat(&audience, &here, &mut router, &chat)
+        let packet = deliver_object_chat(&audience, &here, &chat)
             .expect("DEBUG_CHANNEL builds a viewer packet");
         assert_eq!(packet.chat_data.chat_type, 6);
         assert_eq!(packet.chat_data.owner_id, owner);
@@ -1837,170 +1709,45 @@ mod tests {
             1,
             "the owner is served 200 m out"
         );
-
-        // The listen side: the spoken type's range, not the channel's and not
-        // the packet's. A router handed type 6 instead of the whisper delivers
-        // nothing at all, and one handed no range at all delivers to the far
-        // prim too.
-        assert_eq!(
-            router.queue_len(near_item),
-            1,
-            "5 m hears the debug whisper"
-        );
-        assert_eq!(router.queue_len(edge_item), 0, "exactly 10 m does not");
-        assert_eq!(
-            router.queue_len(far_item),
-            0,
-            "200 m does not: the router is given the spoken type, not the packet's 6"
-        );
-    }
-    /// Q364: the listens side. The spoken kind fixes the range — whisper 10,
-    /// say 20, shout 100 metres — and the exact range is outside it, so a
-    /// listener exactly at the range hears nothing while one just inside does.
-    /// A non-zero channel reaches the listener registered on it (the row's
-    /// "any other channel reaches listens"), and a prim does not hear its own.
-    #[tokio::test]
-    async fn the_listener_hears_the_spoken_type_at_its_range_on_every_channel() {
-        let source = Uuid::from_u128(0x1111);
-        let owner = Uuid::from_u128(0x2222);
-        let prim_at = [12.5, 40.0, 23.0];
-        // One channel per spoken type, so a wide range cannot reach another
-        // case's listener: the whisper and its edge on 0, the say-out on 1, the
-        // shout on 2, and the non-zero channel on 5.
-        let near_prim = Uuid::from_u128(0x7771); // ch0, 5 m: inside the whisper
-        let edge_prim = Uuid::from_u128(0x7772); // ch0, exactly 10 m: the whisper range
-        let say_out_prim = Uuid::from_u128(0x7774); // ch1, 25 m: outside the 20 m say
-        let shout_prim = Uuid::from_u128(0x7773); // ch2, 50 m: inside the 100 m shout
-        let five_prim = Uuid::from_u128(0x7775); // ch5, 5 m: a non-zero channel
-        let here = places(&[
-            (source, prim_at),
-            (near_prim, [12.5, 45.0, 23.0]),
-            (edge_prim, [12.5, 50.0, 23.0]),
-            (say_out_prim, [12.5, 65.0, 23.0]),
-            (shout_prim, [12.5, 90.0, 23.0]),
-            (five_prim, [12.5, 45.0, 23.0]),
-        ]);
-        let audience = ChatAudience::empty();
-        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
-            max_listens_per_script: 64,
-            ..Default::default()
-        });
-        let near_item = Uuid::from_u128(0x8801);
-        let edge_item = Uuid::from_u128(0x8802);
-        let say_out_item = Uuid::from_u128(0x8804);
-        let shout_item = Uuid::from_u128(0x8803);
-        let five_item = Uuid::from_u128(0x8805);
-        assert!(router.add(near_item, near_prim, 0, "", Uuid::nil(), "") > 0);
-        assert!(router.add(edge_item, edge_prim, 0, "", Uuid::nil(), "") > 0);
-        assert!(router.add(say_out_item, say_out_prim, 1, "", Uuid::nil(), "") > 0);
-        assert!(router.add(shout_item, shout_prim, 2, "", Uuid::nil(), "") > 0);
-        assert!(router.add(five_item, five_prim, 5, "", Uuid::nil(), "") > 0);
-        let chat = |kind: u8, channel: i32, message: &str| ferroan_scene::chat::ScriptChat {
-            kind,
-            channel,
-            message: message.to_owned(),
-            speaker: source,
-            name: "Prim".to_owned(),
-            position: prim_at,
-            owner,
-            viewers: ferroan_scene::chat::ChatViewers::Audience,
-            destination: Uuid::nil(),
-        };
-
-        // A whisper at 5 m is heard; one exactly at the 10 m range is not.
-        deliver_object_chat(
-            &audience,
-            &here,
-            &mut router,
-            &chat(ferroan_scripting::CHAT_WHISPER, 0, "w"),
-        );
-        assert_eq!(router.queue_len(near_item), 1, "5 m hears the whisper");
-        assert_eq!(router.queue_len(edge_item), 0, "exactly 10 m does not");
-
-        // A say at 25 m is outside the 20 m range, on its own channel.
-        deliver_object_chat(
-            &audience,
-            &here,
-            &mut router,
-            &chat(ferroan_scripting::CHAT_SAY, 1, "sa"),
-        );
-        assert_eq!(
-            router.queue_len(say_out_item),
-            0,
-            "25 m does not hear the say"
-        );
-
-        // A shout at 50 m is heard: the 100 m range.
-        deliver_object_chat(
-            &audience,
-            &here,
-            &mut router,
-            &chat(ferroan_scripting::CHAT_SHOUT, 2, "sh"),
-        );
-        assert_eq!(router.queue_len(shout_item), 1, "50 m hears the shout");
-
-        // A non-zero channel reaches the listener registered on it — the row's
-        // "any other channel reaches listens".
-        deliver_object_chat(
-            &audience,
-            &here,
-            &mut router,
-            &chat(ferroan_scripting::CHAT_SAY, 5, "s"),
-        );
-        assert_eq!(
-            router.queue_len(five_item),
-            1,
-            "channel 5 reaches its listener"
-        );
-
-        // The heard whisper carries the four arguments the handler takes.
-        let event = router.take(near_item).expect("the listener queued nothing");
-        assert_eq!(event.item, near_item);
-        assert_eq!(event.channel, 0);
-        assert_eq!(event.name, "Prim");
-        assert_eq!(event.key, source.to_string());
-        assert_eq!(event.message, "w");
     }
 
-    /// Q364: the two delivery forms past the wire fields. The pin's
-    /// `HostSimChat` passes `m_host.Name` to `Scene.SimChat` uncapped
-    /// (`LSLSystemAPI.cs` 670-683) and its listen path bounds no name
-    /// (`PhloxListenManager.cs` 751-778), so the listener hears the part's
-    /// raw name; the viewer packet's name field is `osUTF8Getbytes`' 255 bytes
-    /// (`Util.cs` 2993), 254 of content plus the terminator. The message
-    /// reaches the listener as the API cut — `CapChatBytes`, 1024,
-    /// `LSLSystemAPI.cs` 1570 — and the packet's field as `StringToBytes1024`
-    /// cuts it, 1023 of content plus the terminator. A wrong form on either
-    /// side reddens this test; the say path this row replaced fed the
-    /// listener the packet's cut forms on both.
+    /// Q364: the viewer's two wire fields past their limits. The viewer
+    /// packet's name field is `osUTF8Getbytes`' 255 bytes (`Util.cs` 2993),
+    /// 254 of content plus the terminator, and its message field is
+    /// `StringToBytes1024`'s cut, 1023 of content plus the terminator.
+    ///
+    /// Q836 moved the listener's half out. The pin's `HostSimChat` passes
+    /// `m_host.Name` to `Scene.SimChat` uncapped (`LSLSystemAPI.cs` 670-683)
+    /// and its listen path bounds no name (`PhloxListenManager.cs` 751-778),
+    /// so a listener hears the part's raw name and the message as the API cut
+    /// — `CapChatBytes`, 1024, `LSLSystemAPI.cs` 1570. The name half of that
+    /// asymmetry has a run of its own since:
+    /// `a_speaker_name_past_the_viewer_field_reaches_the_listen_whole` in
+    /// `crates/ferroan-scene/src/frame/tests/listen_delivery_replay.rs` speaks a
+    /// 300-byte part name to a real listen and reads it back whole. The message
+    /// half still has none: the frame's replay speaks its object-chat messages
+    /// from `listens.txt`'s own recorded rows, all of them short, and its wide
+    /// lines are region says, which the API cut does not reach. The say path
+    /// this row replaced fed the listener the packet's cut forms on both.
     #[tokio::test]
-    async fn a_part_name_past_the_wire_field_reaches_the_listener_uncut_and_the_viewer_cut() {
+    async fn a_part_name_past_the_wire_field_reaches_the_viewer_cut() {
         let source = Uuid::from_u128(0x1111);
         let owner = Uuid::from_u128(0x2222);
         let prim_at = [12.5, 40.0, 23.0];
         let near_prim = Uuid::from_u128(0x3333);
         let here = places(&[(source, prim_at), (near_prim, [12.5, 45.0, 23.0])]);
         let audience = ChatAudience::empty();
-        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
-            max_listens_per_script: 64,
-            ..Default::default()
-        });
-        let near_item = Uuid::from_u128(0x8801);
-        assert!(router.add(near_item, near_prim, 0, "", Uuid::nil(), "") > 0);
-        // 300 ASCII bytes: past the 255-byte name field and under the listen
-        // delivery's own 3,072-byte bound, which is Ferroan's and not the
-        // pin's (`script.listen-text-bytes`).
+        // 300 ASCII bytes: past the 255-byte name field.
         let long_name = "N".repeat(300);
         let packet = deliver_object_chat(
             &audience,
             &here,
-            &mut router,
             &ferroan_scene::chat::ScriptChat {
                 kind: ferroan_scripting::CHAT_WHISPER,
                 channel: 0,
                 message: "w".to_owned(),
                 speaker: source,
-                name: long_name.clone(),
+                name: long_name,
                 position: prim_at,
                 owner,
                 viewers: ferroan_scene::chat::ChatViewers::Audience,
@@ -2010,17 +1757,12 @@ mod tests {
         .expect("channel 0 builds a viewer packet");
         // The packet carries the field's cut: 254 bytes of content.
         assert_eq!(field_str(&packet.chat_data.from_name), "N".repeat(254));
-        // The listener hears the raw name the pin's listen path would copy.
-        let event = router.take(near_item).expect("the listener queued nothing");
-        assert_eq!(event.name, long_name);
-        assert_eq!(event.message, "w");
 
-        // The message at the API cut's full length: the listener hears all
-        // 1024 bytes, the packet's field carries 1023 of content.
+        // The message at the API cut's full length: the packet's field carries
+        // 1023 of content.
         let packet = deliver_object_chat(
             &audience,
             &here,
-            &mut router,
             &ferroan_scene::chat::ScriptChat {
                 kind: ferroan_scripting::CHAT_SAY,
                 channel: 0,
@@ -2035,8 +1777,6 @@ mod tests {
         )
         .expect("channel 0 builds a viewer packet");
         assert_eq!(field_str(&packet.chat_data.message), "m".repeat(1023));
-        let event = router.take(near_item).expect("the listener queued nothing");
-        assert_eq!(event.message, "m".repeat(1024));
     }
 
     /// Q364: the viewer-side range filter, the `TrySendChatMessage` cap the
@@ -2076,10 +1816,6 @@ mod tests {
             (s_out, [101.0, 0.0, 0.0]),
         ]);
         let audience = hub.audience();
-        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
-            max_listens_per_script: 64,
-            ..Default::default()
-        });
         let chat = |kind: u8, channel: i32, message: &str| ferroan_scene::chat::ScriptChat {
             kind,
             channel,
@@ -2098,7 +1834,6 @@ mod tests {
         deliver_object_chat(
             &audience,
             &here,
-            &mut router,
             &chat(ferroan_scripting::CHAT_WHISPER, 0, "w"),
         )
         .expect("channel 0 builds a viewer packet");
@@ -2122,7 +1857,6 @@ mod tests {
         deliver_object_chat(
             &audience,
             &here,
-            &mut router,
             &chat(ferroan_scripting::CHAT_SHOUT, 0, "sh"),
         )
         .expect("channel 0 builds a viewer packet");
@@ -2159,7 +1893,7 @@ mod tests {
     /// say path before it — the shape that built nothing for another channel —
     /// reddens the listener side here.
     #[tokio::test]
-    async fn a_non_zero_channel_say_reaches_its_listener_and_no_viewer() {
+    async fn a_non_zero_channel_say_reaches_no_viewer_and_channel_zero_does() {
         let source = Uuid::from_u128(0x1111);
         let owner = Uuid::from_u128(0x2222);
         let prim_at = [12.5, 40.0, 23.0];
@@ -2179,73 +1913,32 @@ mod tests {
         )
         .unwrap();
 
-        // A viewer and a listener prim both 5 m from the prim: inside the
-        // 20 m say range, so only the channel gate can silence either.
+        // A viewer 5 m from the prim: inside the 20 m say range, so only the
+        // channel gate can silence it.
         let viewer = Uuid::from_u128(0x3333);
-        let listener_prim = Uuid::from_u128(0x7771);
         let at = [12.5, 45.0, 23.0];
-        let here = places(&[(source, prim_at), (viewer, at), (listener_prim, at)]);
+        let here = places(&[(source, prim_at), (viewer, at)]);
         let hub = RegionChat::new();
         let mut viewer_seat = hub.seat(viewer, "Viewer".to_owned());
         let audience = hub.audience();
-        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
-            max_listens_per_script: 64,
-            ..Default::default()
-        });
-        let item = Uuid::from_u128(0x8801);
-        assert!(router.add(item, listener_prim, 5, "", Uuid::nil(), "") > 0);
 
-        // Channel 5: no packet, and the listener registered on it hears.
-        let packet =
-            deliver_script_say(&frame, &audience, &here, &mut router, source, 5, "s").unwrap();
+        // Channel 5: no packet, and no viewer.
+        let packet = deliver_script_say(&frame, &audience, &here, source, 5, "s").unwrap();
         assert!(
             packet.is_none(),
             "a non-zero, non-debug channel builds no viewer packet"
         );
         assert!(chat_of(&take(&mut viewer_seat.rx)).is_empty());
-        let event = router
-            .take(item)
-            .expect("the listener on channel 5 queued nothing");
-        assert_eq!(event.item, item);
-        assert_eq!(event.channel, 5);
-        assert_eq!(event.name, "Prim");
-        assert_eq!(event.key, source.to_string());
-        assert_eq!(event.message, "s");
 
         // Channel 0 through the same entry: the packet the viewer receives,
         // at the say's own type (`ChatTypeEnum.cs` 30-42: Say 1).
-        let packet = deliver_script_say(&frame, &audience, &here, &mut router, source, 0, "z")
+        let packet = deliver_script_say(&frame, &audience, &here, source, 0, "z")
             .unwrap()
             .expect("channel 0 builds a viewer packet");
         assert_eq!(packet.chat_data.chat_type, 1);
         assert_eq!(packet.chat_data.source_id, source);
         assert_eq!(packet.chat_data.owner_id, owner);
         assert_eq!(chat_of(&take(&mut viewer_seat.rx)).len(), 1);
-    }
-
-    /// The shipped settings refuse the 65th registration: 64 listens per
-    /// script as `RegionServerDefaults.ini` 2184 sets, and the 65th returns
-    /// -1 with the readout, as the recording's fill scripts met it.
-    #[test]
-    fn the_shipped_settings_refuse_the_65th_registration() {
-        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
-            max_listens_per_script: 64,
-            ..Default::default()
-        });
-        let item = Uuid::from_u128(0x8803);
-        let host = Uuid::from_u128(0x8804);
-        for channel in 1..=64 {
-            assert!(
-                router.add(item, host, channel, "", Uuid::nil(), "") > 0,
-                "channel {channel} was refused"
-            );
-        }
-        assert_eq!(router.add(item, host, 65, "", Uuid::nil(), ""), -1);
-        assert!(
-            ferroan_diag::metrics().lines().any(|line| line
-                .starts_with(r#"ferroan_limit_hits_total{limit="script.listen-per-script""#)),
-            "the refusal left no readout"
-        );
     }
 
     /// One `chat` line of `fixtures/script-oracle/default.txt`: what the
@@ -2444,21 +2137,12 @@ mod tests {
             .map(|(_, id, at)| (*id, *at))
             .collect();
         let audience = hub.audience();
-        let mut router =
-            ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits::default());
         let worker = ferroan_scripting::ScriptThread::start().unwrap();
         let (said, _) = worker
             .run_script_with(lsl, true, move |said| {
                 let message = std::str::from_utf8(&said.message).unwrap_or("");
-                let packet = deliver_script_say(
-                    &frame,
-                    &audience,
-                    &places,
-                    &mut router,
-                    source,
-                    said.channel,
-                    message,
-                );
+                let packet =
+                    deliver_script_say(&frame, &audience, &places, source, said.channel, message);
                 assert!(packet.unwrap().is_some());
             })
             .unwrap();
@@ -2509,15 +2193,10 @@ mod tests {
             None,
         )
         .unwrap();
-        // The listen router holds no registrations, so the channel-0 say
-        // reaches no listener and the viewer assertions below are unchanged.
-        let mut router =
-            ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits::default());
         let packet = deliver_script_say(
             &frame,
             &ChatAudience::empty(),
             &HashMap::new(),
-            &mut router,
             source,
             0,
             "entered",
@@ -2536,7 +2215,6 @@ mod tests {
                 &frame,
                 &ChatAudience::empty(),
                 &HashMap::new(),
-                &mut router,
                 source,
                 1,
                 "entered",
@@ -2832,6 +2510,64 @@ mod tests {
         assert_eq!(rec.sections.len(), 8, "the recording holds eight sections");
         assert_eq!(rec.queue, Some(0), "the listeners' queues are empty");
 
+        // The `heard` rows are the pin's answer for the listen half of these
+        // lines, and Q836 (P4.F3.3a) moved that half onto the frame thread, so
+        // nothing here delivers a listen any more. What is checked is the
+        // recording's own consistency, read off every field: each row names a
+        // listener the section declared and carries that section's speaker as
+        // its key, a speaker name and a posted text. Nothing else compares
+        // them. The chain they were the pin's answer for is
+        // `ferroan-scripting`'s and its own cases pin it, and the frame's
+        // production route is replayed against
+        // `fixtures/script-oracle/listens.txt`, a different recording, in
+        // `crates/ferroan-scene/src/frame/tests/listen_delivery_replay.rs`.
+        for section in &rec.sections {
+            for heard in &section.heard {
+                let declared = section
+                    .listeners
+                    .iter()
+                    .any(|(name, _, _)| *name == heard.listener);
+                assert!(
+                    declared,
+                    "the {} section's heard row names the {} listener, which the section does not declare",
+                    section.name, heard.listener
+                );
+                assert!(
+                    section
+                        .lines
+                        .iter()
+                        .any(|line| line.channel == heard.channel),
+                    "the {} listener's heard row carries a channel the {} section never spoke",
+                    heard.listener,
+                    section.name
+                );
+                // The pin renders the speaker's key as its text and the
+                // recording keeps that same text, so the key is the section's
+                // own speaker: not the listener that heard, not the owner, and
+                // not the region.
+                assert_eq!(
+                    String::from_utf8(heard.key.clone()).ok(),
+                    section
+                        .speaker
+                        .as_ref()
+                        .map(|(_, uuid, _)| uuid.to_string()),
+                    "the {} listener's heard row carries a key that is not the {} section's speaker",
+                    heard.listener,
+                    section.name
+                );
+                assert!(
+                    !heard.name.is_empty(),
+                    "the {} listener's heard row carries no speaker name",
+                    heard.listener
+                );
+                assert!(
+                    std::str::from_utf8(&heard.message).is_ok(),
+                    "the {} listener's heard row carries a message that is not text",
+                    heard.listener
+                );
+            }
+        }
+
         // The frame holds every speaking prim the recording names, under the
         // owner every one of its lines carries — one group per speaker. A group
         // answers a member's pose from its root (`stored_scene.rs`'s `speaker`),
@@ -2873,33 +2609,6 @@ mod tests {
             for (_, id, at) in &section.listeners {
                 places.insert(*id, *at);
             }
-        }
-
-        // The two listener scripts, registered on the channel the pin's section
-        // spoke, each under its own item.
-        let mut listeners: Vec<(String, Uuid, Uuid)> = Vec::new();
-        for section in &rec.sections {
-            for (name, prim, _) in &section.listeners {
-                let item = Uuid::from_u128(0x9900 + listeners.len() as u128);
-                listeners.push((name.clone(), *prim, item));
-            }
-        }
-        let listen_channel = rec
-            .sections
-            .iter()
-            .find(|section| section.name == "channel")
-            .and_then(|section| section.heard.first())
-            .map(|heard| heard.channel)
-            .expect("the channel section records what its listeners heard");
-        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
-            max_listens_per_script: 64,
-            ..Default::default()
-        });
-        for (name, prim, item) in &listeners {
-            assert!(
-                router.add(*item, *prim, listen_channel, "", Uuid::nil(), "") > 0,
-                "the {name} listen was refused"
-            );
         }
 
         // One section's lines, computed and delivered, compared to the file.
@@ -3016,7 +2725,7 @@ mod tests {
         for section in &rec.sections {
             for line in &section.lines {
                 let chat = index.next().expect("a computed line per recorded one");
-                let packet = deliver_object_chat(&audience, &places, &mut router, chat);
+                let packet = deliver_object_chat(&audience, &places, chat);
                 // The pin's channel gate, read off the recording's own channel:
                 // `ChatModule.OnChatFromWorld` returns before it delivers
                 // unless the channel is 0 or DEBUG_CHANNEL (189-195).
@@ -3079,47 +2788,8 @@ mod tests {
                     );
                 }
             }
-            for heard in &section.heard {
-                let (_, _, item) = listeners
-                    .iter()
-                    .find(|(name, _, _)| name == &heard.listener)
-                    .unwrap_or_else(|| panic!("no listener named {}", heard.listener));
-                let event = router
-                    .take(*item)
-                    .unwrap_or_else(|| panic!("{} heard nothing", heard.listener));
-                assert_eq!(
-                    event.channel, heard.channel,
-                    "{}: the channel",
-                    heard.listener
-                );
-                assert_eq!(
-                    event.name.as_bytes(),
-                    heard.name.as_slice(),
-                    "{}: the speaker's name",
-                    heard.listener
-                );
-                assert_eq!(
-                    Uuid::parse_str(&event.key).expect("the speaker's key"),
-                    Uuid::parse_str(std::str::from_utf8(&heard.key).expect("UTF-8 key"))
-                        .expect("the recorded key"),
-                    "{}: the speaker's key",
-                    heard.listener
-                );
-                assert_eq!(
-                    event.message.as_bytes(),
-                    heard.message.as_slice(),
-                    "{}: the message",
-                    heard.listener
-                );
-            }
         }
         assert!(index.next().is_none(), "every computed line was delivered");
-        for (name, _, item) in &listeners {
-            assert!(
-                router.take(*item).is_none(),
-                "{name} heard more than the recording carries"
-            );
-        }
 
         // Pass two: the wire bytes. The pin's recording builds every datagram
         // on a fresh circuit, so each one is that circuit's first reliable
@@ -3151,12 +2821,7 @@ mod tests {
                     let hub = RegionChat::new();
                     let send = crate::circuit::SeatedSend::prepare(&hub, *id, name);
                     let audience = hub.audience();
-                    let mut router =
-                        ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
-                            max_listens_per_script: 64,
-                            ..Default::default()
-                        });
-                    deliver_object_chat(&audience, &places, &mut router, chat);
+                    deliver_object_chat(&audience, &places, chat);
                     got.extend(send.datagrams().await);
                 }
                 assert_eq!(
@@ -3380,10 +3045,6 @@ mod tests {
         let mut near_seat = hub.seat(near_id, "Near".to_owned());
         let here = places(&[(near_id, at), (source, prim_at)]);
         let audience = hub.audience();
-        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
-            max_listens_per_script: 64,
-            ..Default::default()
-        });
 
         for (message, field) in [
             (text, vec![0xEF, 0xBF, 0xBD, 0x00]),
@@ -3400,7 +3061,7 @@ mod tests {
                 viewers: ferroan_scene::chat::ChatViewers::Audience,
                 destination: Uuid::nil(),
             };
-            let packet = deliver_object_chat(&audience, &here, &mut router, &chat)
+            let packet = deliver_object_chat(&audience, &here, &chat)
                 .expect("channel 0 builds a viewer packet");
             assert_eq!(
                 packet.chat_data.message.as_slice(),
@@ -3946,14 +3607,6 @@ mod tests {
         Uuid::from_u128(0x5151_0000_0000_0000_0000_0000_0000_0000 + index as u128)
     }
 
-    /// One listener's script item, from its own prim's uuid, so a listener's
-    /// registration is its own and two listeners never share a queue.
-    fn rso_listen_item(prim: Uuid) -> Uuid {
-        Uuid::from_u128(
-            u128::from_le_bytes(*prim.as_bytes()) ^ 0x7151_0000_0000_0000_0000_0000_0000_0000,
-        )
-    }
-
     /// The pose a seat is posted with: the recording's own position, the identity
     /// rotation and no velocity, as the scene crate's own Q365 rig posts one.
     fn rso_pose(at: [f32; 3]) -> ferroan_scene::Presence {
@@ -4159,14 +3812,18 @@ mod tests {
     /// parity between a section's `viewer` and `packet` rows, so neither family
     /// can be missing behind the other.
     ///
-    /// The `heard` rows go through a router this test hands the recording's own
-    /// hosts, because production's is closed until Q366 registers a listener:
-    /// `deliver_object_chat` passes `&|_| None`, which
-    /// [D-Q365-the-addressed-chat-host-resolver](../../../../../docs/decisions/D-Q365-the-addressed-chat-host-resolver.md)
-    /// records as the pin's own unresolvable-host `continue`
-    /// (`PhloxListenManager.cs` 553). The production router is driven beside it
-    /// and asserted to have heard nothing in the four addressed sections, so
-    /// that decision is witnessed here and not only cited.
+    /// The `heard` rows are not compared here. Q836 (P4.F3.3a) gave the region
+    /// one owner of the listen registrations and one route for every chat kind:
+    /// the frame owns them and runs the match on the frame thread, so the client
+    /// crate's three deliveries build the viewer packet and nothing else. What
+    /// these fourteen scripts answer is therefore the packet family alone, and
+    /// the `heard` family is checked here for the recording's own consistency —
+    /// the row names a listener the section declares, on that listener's channel,
+    /// carrying a uuid and a posted text — and by nothing else. The chain those
+    /// rows were the pin's answer for is `ferroan-scripting`'s and its own cases
+    /// pin it; the frame's production route is replayed against
+    /// `fixtures/script-oracle/listens.txt`, a different recording, in
+    /// `crates/ferroan-scene/src/frame/tests/listen_delivery_replay.rs`.
     #[test]
     fn the_region_say_owner_say_recording_matches_the_phlox_run() {
         let text = include_str!("../../../fixtures/script-oracle/region-say-owner-say.txt");
@@ -4276,59 +3933,20 @@ mod tests {
         // the pin holds it, so a section's audience is every listener declared by
         // then and no later one.
         let mut alive: Vec<RsoListener> = Vec::new();
-        let mut hosts: HashMap<Uuid, ferroan_scripting::ListenHost> = HashMap::new();
-        let limits = ferroan_scripting::ListenLimits {
-            max_listens_per_script: 64,
-            ..Default::default()
-        };
-        // Handed the recording's hosts, so the `heard` rows are comparable.
-        let mut router = ferroan_scripting::ListenRouter::new(limits);
-        // Fed only through `deliver_object_chat` and `deliver_script_say`, whose
-        // hosts resolver is closed, so what it hears is D-Q365's decision.
-        let mut production = ferroan_scripting::ListenRouter::new(limits);
 
         let mut lines_seen = 0usize;
         let mut cuts_seen = 0usize;
-        let mut heard_seen = 0usize;
         let mut viewers_seen = 0usize;
 
         for (index, section) in rec.sections.iter().enumerate() {
             let tag = section.name.clone();
             for listener in &section.listeners {
-                let item = rso_listen_item(listener.prim);
                 assert!(
                     !alive.iter().any(|held| held.prim == listener.prim),
                     "the {} listener is declared in two sections",
                     listener.name
                 );
-                assert!(
-                    router.add(item, listener.prim, listener.channel, "", Uuid::nil(), "") > 0,
-                    "the {} listener's listen was refused",
-                    listener.name
-                );
-                assert!(
-                    production.add(item, listener.prim, listener.channel, "", Uuid::nil(), "") > 0,
-                    "the {} listener's listen was refused on the production router",
-                    listener.name
-                );
-                hosts.insert(
-                    listener.prim,
-                    ferroan_scripting::ListenHost::Part {
-                        attachment: listener.worn.is_some(),
-                        owner: listener.owner,
-                    },
-                );
                 alive.push(listener.clone());
-            }
-
-            // `production` is one router for all fourteen sections and its only
-            // drain is the addressed-section silence check below, so an
-            // unaddressed line an earlier section delivered — a region chat,
-            // which asks neither resolver — would sit in a listener's queue and
-            // redden a later section's check. Drain it before this section runs,
-            // so what the check finds is what this section delivered.
-            for held in &alive {
-                while production.take(rso_listen_item(held.prim)).is_some() {}
             }
 
             let (chats, says) = match rig.run(&rec, index, rso_source(&section.name)) {
@@ -4529,22 +4147,11 @@ mod tests {
 
             // ── The delivery ─────────────────────────────────────────────────
             // Every computed line through the path the region installs for it:
-            // `deliver_object_chat` for a sink's line, which also builds the
-            // viewer packet, and the same line through the router handed the
-            // recording's hosts for the `heard` rows.
+            // `deliver_object_chat` for a sink's line, which builds the viewer
+            // packet. The listen half of each of these lines is the frame's own
+            // now (Q836) and is not driven here.
             for chat in &computed {
-                deliver_object_chat(&audience, &places, &mut production, chat);
-                router.deliver_object_chat(
-                    chat.kind,
-                    chat.speaker,
-                    chat.channel,
-                    &chat.name,
-                    &chat.message,
-                    chat.position,
-                    chat.destination,
-                    &|key: Uuid| places.get(&key).copied(),
-                    &|key: Uuid| hosts.get(&key).copied(),
-                );
+                deliver_object_chat(&audience, &places, chat);
             }
             // The refusals: the region's own say path, on the say the start's
             // outbox carried and not on a text this test wrote.
@@ -4554,7 +4161,6 @@ mod tests {
                     &rig.frame,
                     &audience,
                     &places,
-                    &mut production,
                     speaker,
                     say.channel,
                     &message,
@@ -4643,60 +4249,53 @@ mod tests {
             }
 
             // ── The listens ──────────────────────────────────────────────────
-            for listener in &alive {
-                let item = rso_listen_item(listener.prim);
-                let want: Vec<&RsoHeard> = section
-                    .heard
-                    .iter()
-                    .filter(|heard| heard.listener == listener.name)
-                    .collect();
-                let mut got: Vec<ferroan_scripting::ListenEvent> = Vec::new();
-                while let Some(event) = router.take(item) {
-                    got.push(event);
-                }
-                let name_tag = format!("the {} listener in the {tag} section", listener.name);
+            // The recording's `heard` rows are the pin's answer for the listen
+            // half of these lines, and Q836 moved that half out of this crate, so
+            // what is checked here is the recording's own consistency: every row
+            // names a listener this section declared, on that listener's channel,
+            // carrying that section's speaker as its key, a speaker name and a
+            // posted text. The cut section
+            // goes one step further and ties each of its rows to the cut beside
+            // it, for its length and its text. The frame's own production route
+            // is replayed against `fixtures/script-oracle/listens.txt` and not
+            // against this file.
+            for heard in &section.heard {
+                let declared = alive.iter().find(|held| held.name == heard.listener);
+                let Some(declared) = declared else {
+                    panic!(
+                        "the {tag} section's heard row names the {} listener, which the section does not declare",
+                        heard.listener
+                    );
+                };
                 assert_eq!(
-                    got.len(),
-                    want.len(),
-                    "{name_tag} heard {} listens, the {} section records {}",
-                    got.len(),
-                    tag,
-                    want.len()
+                    declared.channel, heard.channel,
+                    "the {} listener's heard row carries another channel",
+                    heard.listener
                 );
-                for (event, heard) in got.iter().zip(&want) {
-                    assert_eq!(event.channel, heard.channel, "{name_tag}: the channel");
-                    assert_eq!(
-                        event.name.as_bytes(),
-                        heard.name.as_slice(),
-                        "{name_tag}: the speaker's name"
-                    );
-                    assert_eq!(
-                        event.key.as_bytes(),
-                        heard.key.as_slice(),
-                        "{name_tag}: the speaker's key"
-                    );
-                    assert_eq!(
-                        event.message.as_bytes(),
-                        heard.message.as_slice(),
-                        "{name_tag}: the message"
-                    );
-                    heard_seen += 1;
-                }
-            }
-            // The four addressed sections, on the production router whose hosts
-            // resolver D-Q365 closes: an addressed line reaches no listen there,
-            // which is the pin's own unresolvable-host `continue` at 553.
-            if matches!(
-                tag.as_str(),
-                "saytoavatar" | "saytochild" | "saytoprim" | "saytoattachment"
-            ) {
-                for listener in &alive {
-                    assert!(
-                        production.take(rso_listen_item(listener.prim)).is_none(),
-                        "the {} listener heard an addressed listen through the production router, whose hosts resolver D-Q365 closes",
-                        listener.name
-                    );
-                }
+                // The pin renders the speaker's key as its text and the
+                // recording keeps that same text, so the key is this section's
+                // own speaker: not the listener that heard, not the owner, and
+                // not the region.
+                assert_eq!(
+                    String::from_utf8(heard.key.clone()).ok(),
+                    section
+                        .speaker
+                        .as_ref()
+                        .map(|(_, uuid, _, _)| uuid.to_string()),
+                    "the {} listener's heard row carries a key that is not the {} section's speaker",
+                    heard.listener,
+                    tag
+                );
+                assert!(
+                    !heard.name.is_empty(),
+                    "the {} listener's heard row carries no speaker name",
+                    heard.listener
+                );
+                assert!(
+                    std::str::from_utf8(&heard.message).is_ok(),
+                    "the {} listener's heard row carries a message that is not text",
+                    heard.listener
+                );
             }
 
             // ── The quiet sections, asserted rather than skipped ─────────────
@@ -4724,11 +4323,8 @@ mod tests {
                 );
                 // Quiet measures what left the region, not what was computed:
                 // the frame hands `llOwnerSay`'s line to the sink even when no
-                // presence carries the owner, with `Nobody` for its viewers, and
-                // the listen route refuses an owner's type at the pin's own
-                // `default: return`. So a computed line is allowed here only if
-                // it can reach no seat and no listen — and the `want`/`got`
-                // comparison above is what proves the router delivered nothing.
+                // presence carries the owner, with `Nobody` for its viewers. So
+                // a computed line is allowed here only if it can reach no seat.
                 for chat in &computed {
                     assert_eq!(
                         chat.viewers,
@@ -5083,11 +4679,9 @@ mod tests {
         // asserted where the section is walked.
         let recorded_lines: usize = rec.sections.iter().map(|s| s.lines.len()).sum();
         let recorded_cuts: usize = rec.sections.iter().map(|s| s.cuts.len()).sum();
-        let recorded_heard: usize = rec.sections.iter().map(|s| s.heard.len()).sum();
         let recorded_viewers: usize = rec.sections.iter().map(|s| s.viewers.len()).sum();
         assert_eq!(lines_seen, recorded_lines, "the recording's chat lines");
         assert_eq!(cuts_seen, recorded_cuts, "the recording's cut cases");
-        assert_eq!(heard_seen, recorded_heard, "the recording's heard rows");
         assert_eq!(
             viewers_seen, recorded_viewers,
             "the viewer calls Ferroan delivered are not the ones the pin recorded"

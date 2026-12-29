@@ -55,10 +55,14 @@
 //!    the state it is about to change;
 //! 2. assign the settings ([`EstateFlagWrite::apply`], the nine at 2220-2266
 //!    and the seven at 2289-2298);
-//! 3. `Scene.EstateDataService.StoreEstateSettings` (2268, 2300) — **not
-//!    here**: TASKS.md P5.13f puts the store swap on P2.0e4.w4, so the write
-//!    lands on the live model and nowhere else, exactly as Q741's
-//!    `setregiondebug` leaves its `Save()`;
+//! 3. `Scene.EstateDataService.StoreEstateSettings` (2268, 2300) — Q723 gives
+//!    this its writer. The store is still not *here*, because the frame loop
+//!    thread makes no database round trip (D39):
+//!    [`Scene::admit_estate_write`] queues the whole row the live model now
+//!    holds, over the base the region loaded, and the region's estate writer
+//!    stores it. Admission and storage are therefore two moments, and a queue
+//!    that is full leaves the model changed and the row not, reported under
+//!    `estate.write-queue`;
 //! 4. the parcel environments clear when the override went from allowed to
 //!    disallowed (2270-2273, 2301-2302);
 //! 5. `TriggerEstateInfoChange` (2275, 2304) — no arm, see below;
@@ -106,10 +110,10 @@
 //! - `TriggerEstateInfoChange` (210-213) raises `OnEstateInfoChange`, whose
 //!   one subscriber in the pin is `EstateModule.OnEstateInfoChange`
 //!   (`EstateModule.cs` 206-214) handing the estate to
-//!   `m_EstateConnector.SendUpdateEstate` — the estate connector, P5.17c,
-//!   which is not merged. Nothing else listens, so the trigger has no
-//!   observable effect on a region that has no connector, and this row adds
-//!   no seam for one.
+//!   `m_EstateConnector.SendUpdateEstate` — the estate connector, P5.17c
+//!   (Q725). Nothing else listens, so the trigger has no observable effect
+//!   inside this crate; the region layer's estate change cap runs it after the
+//!   write completes, and this row adds no seam for one.
 //!
 //! [`Request`]: crate::frame::Request
 
@@ -139,7 +143,10 @@ impl TerrainFrame {
     /// The write is the in-place mutation of the live model, as Q616's
     /// [`Self::write_region_info`] and Q724's [`Self::write_covenant`] are: the
     /// pin's two handlers assign `Scene.RegionInfo.EstateSettings` and nothing
-    /// else they hold, and the store swap waits on P2.0e4.w4.
+    /// else they hold. Q723 adds the store beside it — the pin's
+    /// `StoreEstateSettings` at 2268 and 2300 — as an admission onto the
+    /// region's estate writer, because the frame thread cannot make the round
+    /// trip itself.
     ///
     /// The answer carries what ran and not the nine settings: the live model is
     /// the record of them and [`Self::region_info_state`] reads it back.
@@ -175,9 +182,21 @@ impl Scene {
         };
         let last_allow_environment_override = self.region_info.estate.allow_environment_override;
 
-        // 2220-2266 and 2289-2298. The store at 2268 and 2300 is not this
-        // row's (P2.0e4.w4), so nothing is written to the estate row here.
+        // 2220-2266 and 2289-2298, then the store at 2268 and 2300 (Q723). The
+        // assignments land on the live model and the admitted write carries the
+        // whole row built from it, so the two agree by construction: the model
+        // is the overlay and the base row the region loaded supplies the three
+        // columns and three lists [`EstateInfo`] has no field for. The admit is
+        // here and not after the clear because the pin's store is at 2268 and
+        // 2300 and its clear at 2270-2273 and 2301-2302. The three columns and
+        // three lists `crate::region_info::EstateInfo` has no field for ride on
+        // the base row, which is why the region installs one.
         write.apply(&mut self.region_info.estate);
+        // No raiser on the job: the pin's 2275 and 2304 fire from the caller's
+        // side once the write has landed, and `estate_change_info.rs` already
+        // raises the connector there. A second raiser on the writer would post
+        // `update_estate` twice for one flag write.
+        self.admit_estate_write(false);
 
         // 2270-2273 and 2301-2302, through `ClearAllParcelEnvironments`
         // (`Scene.cs` 6334-6342) and `ClearAllEnvironments`
@@ -277,7 +296,14 @@ impl Scene {
     /// docs/found/Q713.md record both — and `TriggerParcelPrimCountUpdate`
     /// (1009) is the prim-count taint docs/found/Q716.md records unwired with
     /// the clear's event half.
-    fn send_land_update_over_me(&mut self, local_id: i32) {
+    ///
+    /// `pub(super)` and not private: Q569f's `DeleteExtEnvironmentSettings`
+    /// runs the same walk for the one parcel its delete names
+    /// (`EnvironmentModule.cs` 435, through `StoreEnvironment` 2166), and a
+    /// sibling module of `frame` cannot reach a method private to this one.
+    /// The body is unchanged and the second caller adds no bound of its own —
+    /// one parcel, one walk — which is why the budget below stays this row's.
+    pub(super) fn send_land_update_over_me(&mut self, local_id: i32) {
         for (agent, _) in self.viewer_order() {
             let Some(avatar) = self.presences.get(&agent) else {
                 continue;

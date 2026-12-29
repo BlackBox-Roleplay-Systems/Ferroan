@@ -7,6 +7,8 @@ using System.Text.Json.Serialization;
 using Nini.Config;
 using OpenMetaverse;
 using OpenSim.Framework;
+using OpenSim.Region.CoreModules.Avatar.Dialog;
+using OpenSim.Region.CoreModules.Avatar.Gods;
 using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
@@ -22,6 +24,15 @@ static class Program
     static readonly UUID Group = new("00000000-0000-4000-8000-000000000003");
     static readonly UUID OtherGroup = new("00000000-0000-4000-8000-000000000005");
     static readonly UUID LandOwner = new("00000000-0000-4000-8000-000000000004");
+    /// The session `GodsModule.RequestGodlikePowers` (164) compares with the
+    /// presence's own client. A mismatch returns before the toggle and before
+    /// the denial, so the fixture answers `get_SessionId` with this and passes
+    /// it to every request it records.
+    static readonly UUID Session = new("00000000-0000-4000-8000-000000000006");
+    static readonly UUID Stranger = new("00000000-0000-4000-8000-000000000006");
+    // A second asker, never the object's owner, whom the three estate-owner rows
+    // make the estate owner so that 1426's second clause has somebody to spare.
+    static readonly UUID Administrator = new("00000000-0000-4000-8000-000000000007");
     static readonly Vector3 Position = new(32, 40, 22);
 
     // These property names are the INI keys written to the fixture.
@@ -29,17 +40,106 @@ static class Program
         bool serverside_object_permissions = true, bool allow_grid_gods = true,
         bool region_owner_is_god = false, bool region_manager_is_god = false,
         bool force_grid_gods_only = false, bool automatic_gods = false,
-        bool implicit_gods = false, bool propagate_permissions = true)
+        bool implicit_gods = false, bool propagate_permissions = true,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        string allowed_script_editors = null)
     {
         public IConfigSource Config()
         {
             var config = new IniConfigSource();
             var startup = config.AddConfig("Startup");
             foreach (var setting in JsonSerializer.SerializeToElement(this).EnumerateObject())
+            {
+                // The one key this fixture writes to `[Permissions]` instead, so
+                // writing it here too would leave 587-588's later section to
+                // answer with the same text and record nothing about the split.
+                if (setting.Name == "allowed_script_editors")
+                    continue;
                 startup.Set(setting.Name, setting.Value.ToString());
+            }
+            if (allowed_script_editors is not null)
+                config.AddConfig("Permissions").Set("allowed_script_editors", allowed_script_editors);
             return config;
         }
     }
+
+    // One recorded text of `[Permissions] allowed_script_editors`, and the three
+    // askers `CanEditScript` (1421-1433) is put to about it. The object below is
+    // the one the Q846 checkbox test uses: an owner of a modifiable prim holding
+    // a script whose item grants Modify and Copy, so 1432's `CanViewScript`
+    // admits them and 1426-1427 is the only arm left that can refuse.
+    // `OwnerIsAdmin` is 1426's second clause: `region_owner_is_god` with a second
+    // UUID as the estate owner makes `IsAdministrator` (622-623) true for that
+    // UUID and for nobody else, so the same text that refuses the object's owner
+    // admits them. A null `Value` writes no key at all, which is the
+    // `defaultValue.ToString()` path at 587-588.
+    record ScriptEditorCase(string Name, string Value, bool OwnerIsAdmin = false);
+
+    static readonly ScriptEditorCase[] ScriptEditorCases = [
+        // The pin's initializer (102) and the enum's other value (70-74).
+        new("key-absent", null),
+        new("all", "All"),
+        new("all-lower", "all"),
+        new("all-padded", " all "),
+        // The alias 590-593 compares after `ToLower` on the text as read, so
+        // the two padded forms are not the alias and reach the parse instead,
+        // where `gods` is neither a name of the enum nor a number.
+        new("gods", "gods"),
+        new("gods-upper", "GODS"),
+        new("gods-padded", " gods "),
+        new("gods-padded-tab", "\tgods\t"),
+        // The names 598 matches case-insensitively after trimming both sides.
+        new("administrators", "Administrators"),
+        new("administrators-lower", "administrators"),
+        new("administrators-padded", " Administrators "),
+        new("administrators-trailing-nbsp", "Administrators\u00A0"),
+        // The numeric form the review names: `1` is `UserSet.Administrators`,
+        // and the parse takes it with a sign, with leading zeros, and behind
+        // leading whitespace of either set.
+        new("numeric-one", "1"),
+        new("numeric-one-padded", " 1 "),
+        new("numeric-one-signed", "+1"),
+        new("numeric-one-leading-zeros", "01"),
+        new("numeric-one-wide-zeros", "0000000000000000000001"),
+        new("numeric-one-leading-nbsp", "\u00A01"),
+        // Texts that parse to a value the two-value enum is not, throw outside
+        // `Int32`, or are not the enum at all: 596-604 keeps the default for
+        // every one of them, and the default is `UserSet.All`.
+        new("numeric-zero", "0"),
+        new("numeric-two", "2"),
+        new("numeric-negative-one", "-1"),
+        new("numeric-overflow", "2147483648"),
+        new("numeric-fraction", "1.0"),
+        new("numeric-exponent", "1e0"),
+        new("numeric-hex", "0x1"),
+        new("numeric-thousands-separator", "1_0"),
+        new("numeric-one-trailing-nbsp", "1\u00A0"),
+        new("word-maybe", "maybe"),
+        new("empty", ""),
+        // The comma-separated name list 598's `Enum.Parse` also accepts (Q846's
+        // fourth review): a text holding a ',' is read as a list of member names
+        // and their values combined, so `All, Administrators` reaches 1 and
+        // 1426-1427 refuses the ordinary owner exactly as `Administrators` does.
+        // Each part is matched as a name only — a number in the list throws, as
+        // does a part that is no member at all — and 596-604 keeps the default
+        // for both, so the gate stays open for those two.
+        new("comma-all-administrators", "All, Administrators"),
+        new("comma-administrators-all", "Administrators, All"),
+        new("comma-all-administrators-lower", "all, administrators"),
+        new("comma-all-administrators-padded", " All , Administrators "),
+        new("comma-administrators-twice", "Administrators, Administrators"),
+        new("comma-all-all", "All, All"),
+        // A part that is not a member of the two-value enum throws at 598, and
+        // 596-604 keeps `UserSet.All`, so neither list closes the gate.
+        new("comma-all-unknown", "All, Maybe"),
+        new("comma-numeric", "1, 1"),
+        new("comma-trailing", "All,"),
+        // 1426's second clause, recorded so the table cannot read as "the key
+        // refuses everybody" without showing the administrator it spares.
+        new("administrators-estate-owner-admin", "Administrators", OwnerIsAdmin: true),
+        new("numeric-one-estate-owner-admin", "1", OwnerIsAdmin: true),
+        new("all-estate-owner-admin", "All", OwnerIsAdmin: true),
+    ];
 
     record ItemMasks(Mask Current, Mask Group, Mask Everyone);
 
@@ -49,6 +149,16 @@ static class Program
         bool DeletedObject = false, bool DeletedPresence = false);
 
     record ChildPart(Mask OwnerMask, ItemMasks InventoryItem = null, bool Observe = false);
+
+    // The inputs `Scene.Permissions.CanDeedObject` (1017–1033) takes beyond the
+    // object and the presence, and the two refusals of its own it runs before
+    // any handler. `NilTarget` is the packet's `GroupID` zero, which a viewer
+    // can send; `OtherGroup` is a group the object does not name, which only the
+    // module's 1206–1208 compares and which a bypass therefore skips. The null
+    // `sog` and the null client come from `MissingObject` and `MissingPresence`
+    // above; `NullPresenceClient` is the third clause of 1022, a client whose
+    // `SceneAgent` is null while the client itself is not.
+    record DeedProbe(bool NilTarget = false, bool OtherGroup = false, bool NullPresenceClient = false);
 
     record Case(string Name, bool OwnsObject = false, bool Deeded = false, bool Member = false,
         GroupPowers Powers = 0, Mask OwnerMask = Mask.AllEffective, Mask GroupMask = 0,
@@ -70,6 +180,8 @@ static class Program
         public ChildPart Child { get; init; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public ActionProbe Actions { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public DeedProbe Deed { get; init; }
 
         [JsonIgnore]
         public Settings Settings { get; init; } = new();
@@ -183,6 +295,45 @@ static class Program
             { MemberOfOtherGroup = true },
         new("unregistered-handler-missing-object") { Actions = new(NoHandler: true, MissingObject: true) },
         new("unregistered-handler-missing-presence") { Actions = new(NoHandler: true, MissingPresence: true) },
+
+        // `CanDeedObject` (Q757, P5.6b): the facade's four refusals at
+        // `Scene.Permissions.cs` 1022–1023 run inside `if (handler is not null)`
+        // and before the handler loop, so `PermissionsModule.cs` 1201's bypass
+        // return is reached only after them, and the handler-less facade answers
+        // true at 1032 without running any of them. `deed-bypass-nil-target` is
+        // the case the order turns on: the packet's `GroupID` zero under a
+        // bypass region, which a viewer can send and which a module-first port
+        // admits and then writes nil over the owner.
+        new("deed-enforce-member-with-the-power", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective) { Deed = new() },
+        new("deed-enforce-nil-target", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Deed = new(NilTarget: true) },
+        new("deed-enforce-foreign-group", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Deed = new(OtherGroup: true) },
+        new("deed-bypass-nil-target", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Settings = new(serverside_object_permissions: false), Deed = new(NilTarget: true) },
+        new("deed-bypass-nil-target-no-handler", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Actions = new(NoHandler: true), Deed = new(NilTarget: true) },
+        new("deed-bypass-null-presence-client", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Settings = new(serverside_object_permissions: false), Deed = new(NullPresenceClient: true) },
+        new("deed-bypass-missing-presence", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Settings = new(serverside_object_permissions: false), Actions = new(MissingPresence: true),
+            Deed = new() },
+        new("deed-bypass-missing-object", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Settings = new(serverside_object_permissions: false), Actions = new(MissingObject: true),
+            Deed = new() },
+        // 1206–1208's group compare is inside the module, after 1201, so bypass
+        // admits a target the object does not name where enforce refuses it.
+        new("deed-bypass-foreign-group", OwnsObject: true, Member: true,
+            Powers: GroupPowers.DeedObject, GroupMask: Mask.AllEffective)
+        { Settings = new(serverside_object_permissions: false), Deed = new(OtherGroup: true) },
     ];
 
     static int Main(string[] args)
@@ -194,41 +345,64 @@ static class Program
             return 2;
         }
         string path = Path.GetFullPath(Path.Combine(args[1], "objects.json"));
+        string scriptPath = Path.GetFullPath(Path.Combine(args[1], "script-editors.json"));
         Directory.SetCurrentDirectory(AppContext.BaseDirectory); // ScenePresenceAnimator loads data/avataranimations.xml.
         var rows = Cases.Select(input => new { input, settings = input.Settings, expected = Observe(input) }).ToArray();
+        var scriptRows = ScriptEditorCases.Select(input => new
+        {
+            input = new { name = input.Name },
+            settings = new
+            {
+                allowed_script_editors = input.Value,
+                region_owner_is_god = input.OwnerIsAdmin
+            },
+            expected = ObserveScriptEditor(input)
+        }).ToArray();
         var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         string json = JsonSerializer.Serialize(new { revision = args[3], cases = rows }, options).ReplaceLineEndings("\n") + "\n";
-        if (args[0] == "generate")
+        string scriptJson = JsonSerializer.Serialize(new { revision = args[3], cases = scriptRows }, options).ReplaceLineEndings("\n") + "\n";
+        int outcome = Publish(args[0], path, json, "permissions")
+            | Publish(args[0], scriptPath, scriptJson, "permissions script editors");
+        if (outcome != 0)
+            return outcome;
+        Console.WriteLine($"permissions: {rows.Length} cases {args[0]} passed");
+        Console.WriteLine($"permissions: {scriptRows.Length} script-editor cases {args[0]} passed");
+        return 0;
+    }
+
+    /// <summary>
+    /// Writes one recording, or compares the fixture stored for it against a
+    /// fresh observation. Both files of a run go through here, so the two are
+    /// written and checked the same way and a mismatch names the file.
+    /// </summary>
+    static int Publish(string action, string path, string json, string label)
+    {
+        if (action == "generate")
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path, json);
+            return 0;
         }
-        else
+        if (!File.Exists(path))
         {
-            if (!File.Exists(path))
-            {
-                Console.Error.WriteLine($"permissions: missing fixture {path}");
-                return 1;
-            }
-            string stored = File.ReadAllText(path).ReplaceLineEndings("\n");
-            if (stored != json)
-            {
-                try
-                {
-                    using var observation = JsonDocument.Parse(json);
-                    using var fixture = JsonDocument.Parse(stored);
-                    string field = Difference(observation.RootElement, fixture.RootElement, "fixture");
-                    Console.Error.WriteLine($"permissions: fixture differs at {field ?? "formatting or property order"}");
-                }
-                catch (JsonException error)
-                {
-                    Console.Error.WriteLine($"permissions: invalid fixture JSON at line {error.LineNumber}, byte {error.BytePositionInLine}");
-                }
-                return 1;
-            }
+            Console.Error.WriteLine($"{label}: missing fixture {path}");
+            return 1;
         }
-        Console.WriteLine($"permissions: {rows.Length} cases {args[0]} passed");
-        return 0;
+        string stored = File.ReadAllText(path).ReplaceLineEndings("\n");
+        if (stored == json)
+            return 0;
+        try
+        {
+            using var observation = JsonDocument.Parse(json);
+            using var fixture = JsonDocument.Parse(stored);
+            string field = Difference(observation.RootElement, fixture.RootElement, "fixture");
+            Console.Error.WriteLine($"{label}: fixture differs at {field ?? "formatting or property order"}");
+        }
+        catch (JsonException error)
+        {
+            Console.Error.WriteLine($"{label}: invalid fixture JSON at line {error.LineNumber}, byte {error.BytePositionInLine}");
+        }
+        return 1;
     }
 
     static string Difference(JsonElement observed, JsonElement stored, string path)
@@ -305,21 +479,80 @@ static class Program
         if (scene.RequestModuleInterface<IPermissionsModule>() != module)
             throw new InvalidOperationException("DefaultPermissionsModule did not register");
 
+        // Q858: the two modules the viewer's own request runs through. The
+        // toggle below is `GodsModule.RequestGodlikePowers` (157-171) and not
+        // `ScenePresence.GrantGodlikePowers` called directly, because the
+        // denial at 169-170 lives in the module and a recording that calls the
+        // presence bypasses it. `DialogModule` is registered first so
+        // `GodsModule.RegionLoaded` (76-79) finds one, which is what makes
+        // 169's `m_dialogModule != null` true here as it is in a shipped
+        // region — `scene_god_mode.rs` records that test as always true.
+        var dialog = new DialogModule();
+        dialog.Initialise(config);
+        dialog.AddRegion(scene);
+        dialog.RegionLoaded(scene);
+        var gods = new GodsModule();
+        gods.Initialise(config);
+        gods.AddRegion(scene);
+        gods.RegionLoaded(scene);
+        if (scene.RequestModuleInterface<IGodsModule>() != gods)
+            throw new InvalidOperationException("GodsModule did not register");
+
         ScenePresence presence = null;
+        // Q858: what `SendAdminResponse` carries, in the order the pin sends
+        // it. `GodController` holds the only two callers in the tree —
+        // `RequestGodMode` (219) and `SyncViewerState` (210) — and both pass
+        // `UUID.Zero` and `(uint)m_viewergodlevel`. `SyncViewerState` is the
+        // arrival resend `CompleteMovement` makes (`ScenePresence.cs` 2478),
+        // which this fixture now runs as the first of the three steps
+        // `RecordGodToggle` records; `RequestGodMode` sends only when the level
+        // moved from the one the viewer was last told, so an empty list is the
+        // recording of a refusal and not of a missing observation.
+        var adminResponses = new List<(UUID Token, uint Level)>();
+        object RecordAdminResponse(UUID token, uint level)
+        {
+            adminResponses.Add((token, level));
+            return null;
+        }
+        // Q858: what the refusal carries. `GodsModule.cs` 169-170 hands the
+        // text at 170 to `DialogModule.SendAlertToUser`, and the UUID overload
+        // (94-98) resolves the presence again and gives it to
+        // `SendAgentAlertMessage` with `modal` false. Both are recorded: the
+        // text alone does not say which overload ran, and a port that sent the
+        // alert modally would match on the text.
+        var alerts = new List<(string Message, bool Modal)>();
+        object RecordAlert(string message, bool modal)
+        {
+            alerts.Add((message, modal));
+            return null;
+        }
         var client = InputProxy.For<IClientAPI>((m, a) => m switch
         {
             "get_AgentId" => Agent, "get_SceneAgent" => presence,
+            // 164's gate, which the requests below have to pass.
+            "get_SessionId" => Session,
             "IsGroupMember" => (UUID)a[0] == membershipGroup && c.Member,
             "GetGroupPowers" => (UUID)a[0] == membershipGroup && c.Member ? (ulong)c.Powers : 0ul,
             "get_FirstName" => "Fixture", "get_LastName" => "User",
             "get_StartPos" => Position, "get_StartFar" => 128f,
             "RefreshGroupMembership" => null,
+            "SendAdminResponse" => RecordAdminResponse((UUID)a[0], (uint)a[1]),
+            "SendAgentAlertMessage" => RecordAlert((string)a[0], (bool)a[1]),
             _ when m.StartsWith("add_", StringComparison.Ordinal) => null,
             _ => throw Unexpected(m)
         });
         // The graph's normal presence registration is protected internal in the pin.
         var add = typeof(SceneGraph).GetMethod("CreateAndAddChildScenePresence", BindingFlags.Instance | BindingFlags.NonPublic);
         presence = (ScenePresence)add.Invoke(scene.SceneGraph, [client, new AvatarAppearance(), PresenceType.User]);
+        // A second client whose `SceneAgent` is null while the client itself is
+        // not: the third clause of `Scene.Permissions.cs` 1022, which the
+        // presence-less proxy above cannot reach because it nulls the client.
+        // Nothing else is served, because 1022 refuses before 1025 casts it.
+        var orphan = InputProxy.For<IClientAPI>((m, a) => m switch
+        {
+            "get_AgentId" => Agent, "get_SceneAgent" => null,
+            _ => throw Unexpected(m)
+        });
 
         var group = new SceneObjectGroup(objectOwner, Position, PrimitiveBaseShape.CreateBox());
         var root = group.RootPart;
@@ -379,18 +612,197 @@ static class Program
             canLink = p.CanLinkObject(Agent, targetID), canTakeCopy = p.CanTakeCopyObject(target, actor),
             canDuplicate = p.CanDuplicateObject(target, probe.MissingPresence ? UUID.Random() : Agent),
             canEditById = p.CanEditObject(targetID, Agent), canDeleteById = p.CanDeleteObject(targetID, Agent),
-            canDelink = p.CanDelinkObject(Agent, targetID), canSelectObject = p.CanChangeSelectedState(targetPart, actor)
+            canDelink = p.CanDelinkObject(Agent, targetID), canSelectObject = p.CanChangeSelectedState(targetPart, actor),
+            // The deed gate, recorded only where a case asks for it. `p` is the
+            // facade itself (`Scene.Permissions.cs` 1017–1033) and the handler
+            // behind it is the `PermissionsModule.cs` this project compiles in,
+            // so the answer is the pin's own and not a restatement of it: the
+            // facade's 1022–1023 refusals run before the module's 1201 bypass
+            // return, and 1032's handler-less `true` runs before both.
+            deedCanDeed = c.Deed is { } deed
+                ? (bool?)p.CanDeedObject(deed.NullPresenceClient ? orphan : connection, target,
+                    deed.NilTarget ? UUID.Zero : deed.OtherGroup ? OtherGroup : objectGroup)
+                : null,
+            // Q858's god steps, recorded last and run last. Every probe above
+            // reads `sp.IsGod` — `PermissionsModule.cs` 776, 999, 1214, 1272,
+            // 1692, 1936, 1980, 2014 and 2380 — so the steps have to follow
+            // them all; and `isGod` and `isViewerUIGod` above are read before
+            // them, which is what makes those two the constructor's answer and
+            // this one the arrival's and the toggle's. C# evaluates an object
+            // initializer's members in source order, so the two reads and this
+            // call cannot swap places.
+            god = RecordGodToggle(presence, gods, adminResponses, alerts)
         };
     }
 
-    static void RestoreItem(SceneObjectPart part, ItemMasks masks)
+    /// Q858's three steps on one presence, in the order the pin takes them.
+    ///
+    /// The first is the arrival resend. `CompleteMovement` calls
+    /// `GodController.SyncViewerState` (`ScenePresence.cs` 2478) inside its
+    /// `!IsNPC` arm, after `MakeRootAgent` has cleared `IsChildAgent` (1484)
+    /// and before the layer data and the initial avatar sends (2482, 2492).
+    /// The presence this fixture builds is a child agent until that call — the
+    /// constructor sets the flag at 1185 and
+    /// `CreateAndAddChildScenePresence` (`SceneGraph.cs` 716-753) counts the
+    /// presence as a child agent at 734 — so the flag is cleared here as
+    /// `MakeRootAgent` clears it, which is what steps over `SyncViewerState`'s
+    /// own child-agent return (207-208). Recording a child agent instead would
+    /// show the level marked as sent and nothing sent, which is not the root
+    /// arrival this row ports.
+    ///
+    /// The other two are the viewer's own request, sent to
+    /// `GodsModule.RequestGodlikePowers` (157-171) and not to the presence
+    /// directly. The module is what a viewer's (257) reaches: 160-162 refuse a
+    /// stranger, a deleted or an NPC presence, 164 refuses a session that is
+    /// not the presence client's own, and 167 then calls
+    /// `ScenePresence.GrantGodlikePowers(token, godLike)` (5122-5131). 169-170
+    /// is the refusal's other half and it lives only in the module: a request
+    /// for god powers from a viewer who is still not a viewer god sends
+    /// `DialogModule.SendAlertToUser` the text at 170. Calling the presence
+    /// directly bypasses all of it, so both steps pass `Session`, which is what
+    /// 164 compares against, and the zero token the module drops on its way to
+    /// `GodController.RequestGodMode` (213-222), which sends `UUID.Zero`
+    /// whatever it was given. The order is on then off, the order a viewer
+    /// toggles: the second step is the one that proves the levels come back
+    /// down, and the pair is what tells a region whose `implicit_gods` key
+    /// keeps `m_godlevel` at the rights level from one that moves both
+    /// together.
+    ///
+    /// Every step records the alerts beside the levels, because an empty
+    /// `sent` is two different things and only the pair tells them apart: one
+    /// with an alert is 169-170's refusal, one without is 217's guard finding
+    /// the level the viewer was already told.
+    ///
+    /// The arrival step is what makes the pair read correctly, and it is why
+    /// this recording starts here rather than at the toggle. Under
+    /// `automatic_gods` the constructor has already filled `m_viewergodlevel`
+    /// with the rights level (122-126) while `m_lastLevelToViewer` is still
+    /// zero (60), so the arrival sends that level and moves the marker, and the
+    /// first "on" then finds `RequestGodMode`'s guard at 217 closed and sends
+    /// nothing. A recording that starts at the toggle assigns the level to "on"
+    /// instead, and a port that never syncs at arrival matches it — the two
+    /// shapes are indistinguishable until the arrival is recorded.
+    static object RecordGodToggle(
+        ScenePresence presence, IGodsModule gods,
+        List<(UUID Token, uint Level)> log, List<(string Message, bool Modal)> alerts)
+    {
+        object Step(Action act)
+        {
+            int mark = log.Count;
+            int alertMark = alerts.Count;
+            act();
+            return new
+            {
+                sent = log.Skip(mark)
+                    .Select(answer => new { token = answer.Token.ToString(), level = answer.Level })
+                    .ToArray(),
+                alerts = alerts.Skip(alertMark)
+                    .Select(alert => new { message = alert.Message, modal = alert.Modal })
+                    .ToArray(),
+                isGod = presence.IsGod,
+                isViewerUIGod = presence.IsViewerUIGod,
+            };
+        }
+        // `MakeRootAgent`'s own write (1484): the flag `CompleteMovement` has
+        // already cleared by the time it reaches 2478.
+        presence.IsChildAgent = false;
+        return new
+        {
+            arrival = Step(() => presence.GodController.SyncViewerState()),
+            on = Step(() => gods.RequestGodlikePowers(Agent, Session, UUID.Zero, true)),
+            off = Step(() => gods.RequestGodlikePowers(Agent, Session, UUID.Zero, false)),
+        };
+    }
+
+    static TaskInventoryItem RestoreItem(SceneObjectPart part, ItemMasks masks)
     {
         if (masks is not null)
-            part.Inventory.RestoreInventoryItems([new TaskInventoryItem {
+        {
+            var item = new TaskInventoryItem {
                 ItemID = UUID.Random(), OwnerID = part.OwnerID, InvType = (int)InventoryType.Notecard,
                 CurrentPermissions = (uint)masks.Current, GroupPermissions = (uint)masks.Group,
                 EveryonePermissions = (uint)masks.Everyone
-            }]);
+            };
+            part.Inventory.RestoreInventoryItems([item]);
+            return item;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The Q846 recording: what the pin's own `CanEditScript` (1421-1433)
+    /// answers for one text of `[Permissions] allowed_script_editors`. The
+    /// module here is the one this project compiles in, `Initialise` runs
+    /// `ParseUserSetConfigSetting` (583-608) over the config the case built, and
+    /// the verdicts come from the facade at `Scene.Permissions.cs` 675-687, so
+    /// the table is the pin's answer and not a restatement of it. The scene is
+    /// the smallest one that reaches 1426 through 1432: an owner present, owning
+    /// a modifiable prim, holding a script whose item grants Modify and Copy.
+    /// Three askers are put to it and each answers a different arm: `Agent`, the
+    /// object's owner and the one 1426-1427 may refuse; `Administrator`, a second
+    /// UUID the three estate-owner rows name as the estate owner so that 1426's
+    /// second clause has somebody to spare and 2089-2090 can answer for them; and
+    /// `Stranger`, whom the object names nowhere and whose refusal at 2137-2139
+    /// keeps the table from reading as a refusal of everything. The
+    /// administrator needs no presence of their own: 622-623 answers before
+    /// `IsGridAdministrator` looks for one at 650.
+    /// </summary>
+    static object ObserveScriptEditor(ScriptEditorCase c)
+    {
+        var config = new Settings(region_owner_is_god: c.OwnerIsAdmin, allowed_script_editors: c.Value).Config();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.EstateSettings.EstateOwner = c.OwnerIsAdmin ? Administrator : LandOwner;
+        var scene = new FixtureScene(info, config);
+        scene.RegisterModuleInterface<IUserAccountService>(InputProxy.For<IUserAccountService>((m, a) =>
+            // Any asker: 654's fetch runs for a user the scene holds no presence
+            // for, which is the stranger row below, and the level 0 it answers
+            // is what keeps 652 and 656 from making anybody a grid administrator.
+            m == "GetUserAccount" ? new UserAccount { UserLevel = 0 } : throw Unexpected(m)));
+        var module = new DefaultPermissionsModule();
+        module.Initialise(config);
+        module.AddRegion(scene);
+        if (scene.RequestModuleInterface<IPermissionsModule>() != module)
+            throw new InvalidOperationException("DefaultPermissionsModule did not register");
+
+        ScenePresence presence = null;
+        var client = InputProxy.For<IClientAPI>((m, a) => m switch
+        {
+            "get_AgentId" => Agent, "get_SceneAgent" => presence,
+            "IsGroupMember" => false, "GetGroupPowers" => 0ul,
+            "get_FirstName" => "Fixture", "get_LastName" => "User",
+            "get_StartPos" => Position, "get_StartFar" => 128f,
+            "RefreshGroupMembership" => null,
+            _ when m.StartsWith("add_", StringComparison.Ordinal) => null,
+            _ => throw Unexpected(m)
+        });
+        // The graph's normal presence registration is protected internal in the pin.
+        var add = typeof(SceneGraph).GetMethod("CreateAndAddChildScenePresence", BindingFlags.Instance | BindingFlags.NonPublic);
+        presence = (ScenePresence)add.Invoke(scene.SceneGraph, [client, new AvatarAppearance(), PresenceType.User]);
+
+        var group = new SceneObjectGroup(Agent, Position, PrimitiveBaseShape.CreateBox());
+        var root = group.RootPart;
+        root.BaseMask = (uint)Mask.AllEffective;
+        root.OwnerMask = (uint)(Mask.Modify | Mask.Copy | Mask.Transfer | Mask.Move);
+        group.InvalidateEffectivePerms();
+        if (!scene.AddNewSceneObject(group, false, false))
+            throw new InvalidOperationException("fixture object did not enter the graph");
+        var item = RestoreItem(root, new ItemMasks(Mask.Modify | Mask.Copy, 0, 0));
+        var permissions = scene.Permissions;
+        return new
+        {
+            // 1426-1427's subject: the ordinary owner the key may refuse, who is
+            // never the estate owner and so is never the asker 1426 spares.
+            owner = permissions.CanEditScript(item.ItemID, root.UUID, Agent),
+            // 1426's second clause, asked of a second UUID the three estate-owner
+            // rows make the estate owner, so `null` here is not an administrator's
+            // answer and the two fields are never one call over one asker.
+            administrator = c.OwnerIsAdmin
+                ? (bool?)permissions.CanEditScript(item.ItemID, root.UUID, Administrator)
+                : null,
+            // A user the object names nowhere: 2137-2139's masks refuse them
+            // whatever the key says, so the table cannot read as refusing all.
+            stranger = permissions.CanEditScript(item.ItemID, root.UUID, Stranger),
+        };
     }
 
     static Exception Unexpected(string method) => new InvalidOperationException("unexpected fixture input: " + method);

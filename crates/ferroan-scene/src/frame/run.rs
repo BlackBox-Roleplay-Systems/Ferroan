@@ -21,6 +21,7 @@
 use super::physics_sit::submit_sit_rays;
 use super::scene_state::FrameBridge;
 use super::*;
+use crate::stored_scene::PhysicsDirty;
 use ferroan_diag::SCRIPT_HTTP_RESPONSE_POST;
 use ferroan_scripting::{HttpResponsePost, POST_HTTP_BODY_BYTES, POST_KEY_BYTES};
 
@@ -43,8 +44,21 @@ pub(super) fn next_tick(due: Instant, started: Instant) -> Instant {
 /// parts changed only their size or shape re-cooks them where they are
 /// (`JoltPrim.cs` 1141–1168): a lone part keeps its body and its handle, a
 /// welded part keeps its place in its root's compound, and the old shape's
-/// contacts go with the swap. Any other changed root loses the bodies it had
-/// and gets the ones its parts make now.
+/// contacts go with the swap. A root whose parts changed only their
+/// buoyancy keeps the bodies and gives them the new value in place
+/// (`JoltPrim.cs` 1784–1808), as a `llSetBuoyancy`'s stored overlay
+/// reaching a later edit leaves it. Any other changed root loses the bodies
+/// it had and gets the ones its parts make now, and a root that qualifies gets
+/// the stored force pair pushed into the new bodies where the pin's hand-off
+/// would: `SceneObjectPart.AddToPhysics` 5136–5148 re-pushes `pa.Force` and
+/// `pa.Torque` on a new root actor only under its two guards, the route's
+/// `applyDynamics` and the part not being a vehicle, the pair surviving the
+/// recreate on the part (`SceneObjectPart.cs` 404-405) and not on the body. The
+/// first guard is read off the mark's reason and not off the record alone: a
+/// root the worker held a body for qualifies, and so does a root the ground
+/// detach marked, whose `ApplyPhysics` passes `isPhysical` for `applyDynamics`
+/// (2360) although the wear removed its actor; a root placed after any other
+/// route took its body away does not (Q464).
 ///
 /// The placement's own answer corrects the record (Q199a): `physics_placed`
 /// keeps only the parts the worker holds after a sync that placed fewer than
@@ -60,26 +74,55 @@ pub(super) fn next_tick(due: Instant, started: Instant) -> Instant {
 /// the bodies an earlier sync placed under those locals
 /// (docs/found/Q199a.md carries the choice).
 pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) {
-    let roots = if all {
-        scene.objects.physics_roots()
+    // Every live root on the startup sync, and the marks the frame's own doors
+    // raised since the last call otherwise. Each carries the reason it was
+    // raised ([`PhysicsDirty`]), which is the pin's `applyDynamics` and the
+    // second half of the re-push test below: a mark with no previous body to
+    // read is the ground detach's, and that one route does give the pair.
+    let marks = if all {
+        scene
+            .objects
+            .physics_roots()
+            .into_iter()
+            .map(|root| (root, PhysicsDirty::Flags))
+            .collect::<Vec<_>>()
     } else {
         scene.objects.take_physics_dirty()
     };
-    if roots.is_empty() {
+    if marks.is_empty() {
         return;
     }
     let mut remove = Vec::new();
     let mut place = Vec::new();
     let mut materials = Vec::new();
     let mut recook = Vec::new();
+    let mut buoyancies = Vec::new();
     // The roots whose record this call wrote from what it asked the worker to
-    // place. The sync's own answer corrects those records below; the three
+    // place. The sync's own answer corrects those records below; the
     // keep-the-bodies branches above do not need it, because the bodies they
     // keep were vouched for by an earlier sync and the worker still holds
     // them under the same locals.
     let mut placed_roots: Vec<u32> = Vec::new();
-    for root in roots {
+    // Of those, the roots the re-push below reads the stored pair for (Q464).
+    // Two qualify, and the pin's two `AddToPhysics` callers are why the test is
+    // not one: a root the worker already held a body for, and a root the ground
+    // detach marked, whose `so.ApplyPhysics()` (`AttachmentsModule.cs` 882)
+    // passes `isPhysical` for `applyDynamics` (`SceneObjectPart.cs` 2360) and so
+    // gives the pair at 5143–5146 even though `AttachToAgent` removed the actor
+    // at 1138–1142 left this root with none. A root whose body an earlier sync
+    // took away through any other route is the `pa == null` arm of
+    // `UpdatePrimFlags`, which passes `applyDynamics` false (4990–4992) and so
+    // gives nothing.
+    let mut repush_roots: Vec<u32> = Vec::new();
+    for (root, reason) in marks {
         let prims = scene.objects.physics_prims(root);
+        // Read before the record goes: whether the worker held this root's own
+        // body is the pin's `PhysActor` at the hand-off, and the record is the
+        // frame's answer to that question (`holds_actor`'s note).
+        let held_body = scene
+            .physics_placed
+            .get(&root)
+            .is_some_and(|old| old.iter().any(|prim| prim.local == root));
         if let Some(old) = scene.physics_placed.remove(&root) {
             if old == prims {
                 scene.physics_placed.insert(root, old);
@@ -111,11 +154,35 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 scene.physics_placed.insert(root, prims);
                 continue;
             }
+            if buoyancy_only(&old, &prims) {
+                // `JoltPrim.Buoyancy` (`JoltPrim.cs` 1784–1808) rewrites the
+                // body's stored value and its gravity factor in place, with a
+                // wake: the body stays where the fall left it, as a
+                // material-only edit leaves it where it is. The changed pairs
+                // go to the worker after the loop, the seam's own unchanged
+                // skip answering the roots a handler already forwarded.
+                buoyancies.extend(
+                    old.iter()
+                        .zip(&prims)
+                        .filter(|(was, now)| was != now)
+                        .map(|(_, now)| {
+                            (now.local, now.dynamics.map(|d| d.buoyancy).unwrap_or(0.0))
+                        }),
+                );
+                scene.physics_placed.insert(root, prims);
+                continue;
+            }
             remove.extend(old.iter().map(|prim| prim.local));
         }
         if !prims.is_empty() {
             scene.physics_placed.insert(root, prims.clone());
             placed_roots.push(root);
+            // The pin's `applyDynamics`, read off the mark the door raised: the
+            // record's own body is the first half of the test and the route the
+            // second half is.
+            if held_body || reason == PhysicsDirty::ApplyPhysics {
+                repush_roots.push(root);
+            }
         }
         place.extend(prims);
     }
@@ -140,11 +207,29 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
             Err(error) => log::error!("ferroan-scene: physics re-cook: {error}"),
         }
     }
+    if !buoyancies.is_empty() {
+        // One seam call per changed part: the buoyancy setter has no batch
+        // form, and the changed pairs of one root are its members, bounded
+        // by the region's part cap. A refusal is the worker's own
+        // `physics.prim-finite` report and note; the log line covers the
+        // answers that carry none.
+        for (local, value) in buoyancies {
+            if let Err(error) = physics.set_scene_prim_buoyancy(local, value) {
+                log::error!("ferroan-scene: physics buoyancy: {error}");
+            }
+        }
+    }
     if remove.is_empty() && place.is_empty() {
         return;
     }
     let wanted = place.len();
     let place_locals: Vec<u32> = place.iter().map(|prim| prim.local).collect();
+    // Whether the worker answered the placement, which is what the re-push
+    // below waits for: a body the sync placed starts with the worker's own
+    // zero vector, and the stored pair has to be pushed into it. An `Err`
+    // leaves it false — a sync the stopped worker did not answer vouches for
+    // no bodies, and the claims the error arm retracts go with them.
+    let mut placed_ok = false;
     match physics.sync_scene_prims(remove, place) {
         Ok(placed) if placed < wanted => {
             log::warn!("ferroan-scene: {placed} of {wanted} prims are in the physics scene");
@@ -153,8 +238,11 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
             // and the record above claims them all. Correct it to the
             // worker's own answer for the batch (Q199a).
             reconcile_placed(physics, scene, &placed_roots, &place_locals);
+            placed_ok = true;
         }
-        Ok(_) => {}
+        Ok(_) => {
+            placed_ok = true;
+        }
         Err(error) => {
             log::error!("ferroan-scene: physics prims: {error}");
             // Only an answer that means the worker is gone takes the batch's
@@ -175,6 +263,78 @@ pub(super) fn sync_prim_bodies(physics: &Physics, scene: &mut Scene, all: bool) 
                 for root in &placed_roots {
                     scene.physics_placed.remove(root);
                 }
+            }
+        }
+    }
+    if placed_ok {
+        // The re-push of the stored pair into the bodies just placed (Q464):
+        // `SceneObjectPart.AddToPhysics` 5136–5148 assigns `pa.Force = Force;`
+        // and `pa.Torque = Torque;` on a new root actor, and the vectors
+        // survive a body recreate because they live on the part (404–405) and
+        // not on the body. The pin makes that assignment inside two guards and
+        // the loop makes both of them.
+        //
+        // The first guard is the hand-off's own `applyDynamics`, which is *not*
+        // the part's physics flag and not the record on its own. The pin has two
+        // `AddToPhysics` callers and they disagree about a root with no actor
+        // before. `ApplyPhysics` passes `isPhysical` for it (2360), so that route
+        // gives the pair to a physical root whether or not the wear left it an
+        // actor, and the ground detach is exactly that route
+        // (`AttachmentsModule.cs` 882), running after `AttachToAgent` removed the
+        // actor at 1138–1142: the pair comes off the part again onto the body the
+        // detach places. `UpdatePrimFlags`' missing-actor arm passes `false`
+        // (4990–4992), so a root whose body an earlier sync took away through any
+        // other route is placed again with nothing pushed into it and its new body
+        // starts at the worker's zero vector while `llGetForce` goes on answering
+        // the part. The mark carries which of the two ran ([`PhysicsDirty`]) and
+        // `repush_roots` above reads it beside the record. The physics bit below
+        // is the hand-off's `isPhysical`, which both callers pass the part's
+        // physics flag to (2350, 4992) and so is one test either way.
+        //
+        // The second is the vehicle test at 5143: a root whose
+        // `m_vehicleParams` exists with a type other than `TYPE_NONE` keeps its
+        // own forces, and the pin's step returns while the vehicle is active
+        // (`JoltPrim.cs` 1916–1919). Ferroan's worker holds no vehicle
+        // controller for that body, so a pair pushed here would be the only
+        // thing moving it.
+        //
+        // The roots the keep, re-cook and buoyancy branches above left out are
+        // not re-pushed: those branches keep the worker's entry and its
+        // `ScriptState` together — `remove_prim` takes the state with the
+        // entry, and these branches remove nothing.
+        for root in &repush_roots {
+            let Some(prims) = scene.physics_placed.get(root) else {
+                continue;
+            };
+            let Some(root_prim) = prims.iter().find(|prim| prim.local == *root) else {
+                continue;
+            };
+            // `ApplyPhysics`'s `applyDynamics` is `isPhysical` (2360), so a root
+            // placed without dynamics is not given the pair either.
+            if !root_prim.physical {
+                continue;
+            }
+            if scene.objects.root_is_vehicle(*root) {
+                continue;
+            }
+            let force = scene.objects.root_script_force(*root);
+            let torque = scene.objects.root_script_torque(*root);
+            if force == [0.0; 3] && torque == [0.0; 3] {
+                // No overlay entry is nothing stored to re-push, and a new
+                // body's zero vector is that pair already.
+                continue;
+            }
+            // `local` false, as the pin's property route is. `pa.Force = Force`
+            // reaches `JoltPrim.Force`'s setter, which stores the region-axes
+            // vector and clears `_forceLocal` (`JoltPrim.cs` 1898, 1848), and
+            // the step then applies it in region axes (1930–1933). A local pair
+            // therefore stops turning with the body across a recreate on both
+            // servers: the overlay holds no flag to carry across it.
+            if let Err(error) = physics.set_scene_prim_script_force(*root, force, false) {
+                log::error!("ferroan-scene: the stored force did not reach the new body: {error}");
+            }
+            if let Err(error) = physics.set_scene_prim_script_torque(*root, torque, false) {
+                log::error!("ferroan-scene: the stored torque did not reach the new body: {error}");
             }
         }
     }
@@ -282,7 +442,7 @@ pub(super) fn run(
     throttles: EngineThrottles,
     bridge_tx: Sender<Request>,
 ) {
-    let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
+    let mut layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
     // `TerrainModule.UpdateBakedMap` (`TerrainModule.cs` 752-758, Q624): when
     // `Scene.Bakedmap` is null the pin copies the loaded channel into
     // `m_baked`. The region installs the store's `bakedterrain` row through
@@ -310,9 +470,10 @@ pub(super) fn run(
         return;
     };
     // Q153c: the region's extent, which `KeepInRegion` clamps an arrived pose to
-    // and the stand-in's border fail reads. The map this loop borrows is never
-    // replaced — a terrain edit mutates its cells — so one read at the start is
-    // the whole life of the fact.
+    // and the stand-in's border fail reads. A terrain edit mutates the map this
+    // loop borrows but never replaces it, so one read at the start is the whole
+    // life of the fact — except for the Q734 admin heightmap install, which the
+    // drain below applies and which re-reads the extent off the map it left.
     scene.character_extent = character::region_extent(map.as_ref());
     scene.camera_supported = physics.supports_camera_ray();
     // `[Jolt] PhysicsSit` (Q199a), read from the config the worker was started
@@ -562,11 +723,38 @@ pub(super) fn run(
         {
             mutation.apply(map);
         }
+        // The admin heightmap install the gated request queued (Q734):
+        // `XmlRpcLoadHeightmapMethod`'s replace or merge, standing in for
+        // `TerrainModule.LoadFromFile`'s channel assignment (355-400) and
+        // `LoadFromStream`'s merge (440-478). The drain runs after the height
+        // mutation above, so a load that follows a queued cell write lands on
+        // the map the cell write left, and after `answer` because `answer`
+        // holds this loop's map immutably (D39). The layers, the region's
+        // extent and the baked copy re-read off what the install left
+        // (`UpdateBakedMap`, 752-758); no physics field is resubmitted — the
+        // pin's `UpdateBakedMap` touches no physics, and this frame's startup
+        // terrain submission is one-time (Q217).
+        if let Some(install) = scene.pending_terrain_install.take() {
+            super::scene_admin_heightmap::apply_install(&mut map, &mut layers, &mut scene, install);
+        }
         // An edit, rez or delete the request made reaches the worker now.
         hand_to_physics(&physics, &mut scene);
         // A local teleport stands a sitter up (`StandUp`), which sends.
         scene.send_animation_packs();
     }
+    // Q802's stop save, before the reaping below: the request channel is
+    // dropped first, so the requests a script's parked scene call queued lose
+    // their receiver and the call answers its failure — the command loop
+    // frees for the save even with a script still inside a call. The hook
+    // then waits its bound for the answer and gives the wait up at the bound,
+    // reporting on `script.save-bound`; the store travels with the command as
+    // its writer, so a save the loop answers late is still written
+    // (`frame/script_save.rs` names the window). The wait is bounded so the
+    // reaping below runs whatever the script thread is doing: a script inside
+    // an execute call that never returns would hold this worker, and this
+    // worker is the thread `Drop` joins.
+    drop(rx);
+    script_save::save_at_stop(&scene.script_clock);
     // Q571d's reaping, on both exits: a row write still pending when the
     // region stops is dropped and reported, never kept. The pin's own
     // equivalent is `Close` (AvatarFactoryModule.cs 159–161), which is empty
@@ -713,6 +901,13 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // 101-144), for the `ParcelInfoRequest` reply cache (Q701b): the same
     // stand-in, each purge running at the first tick past its deadline.
     scene.parcel_info.purge(Instant::now());
+    // `execExpDeltaRequests`'s 500 ms `TryTake` timeout
+    // (`EstateManagementModule.cs` 1329 at Pin10, 1334-1356 for the flush it
+    // reaches): the pin's worker is a thread-pool task of its own and this frame
+    // is the task, so the same stand-in as the three above, and the estate
+    // Experience batch's stores and replies run at the first tick past the
+    // deadline the last recorded request set (Q720).
+    scene.experience_flush_due(Instant::now());
     // `Scene.Update` counts the frame first, then tests it.
     let frames = frames.saturating_add(1);
     // `Scene.MainTask`'s terrain wiring (`Scene.cs` 1769-1777 at Pin10,
@@ -743,6 +938,15 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // subscribes to: the rate gate, the prune, the generation and the packet
     // every open viewer gets.
     scene.send_wind();
+    // Q569e: the frame's second `OnFrame` subscriber, `EnvironmentModule.
+    // UpdateEnvTime` (`EnvironmentModule.cs` 931-939, attached at 208), which
+    // the 2.5 s gate lets through and which walks the viewers when it does.
+    // Its own gate is the whole cost on the frames it refuses — the empty-region
+    // return comes first, so a region with no viewer takes no guard and parses no
+    // cell at all. The wind packet and this one are independent: neither reads
+    // what the other wrote, and the pin's two subscribers are registered by two
+    // modules whose relative order no viewer can observe.
+    scene.update_env_time();
     scene.note_occupancy();
     // Q219b: one frame's share of an OAR object load the region admitted. The
     // pin has no counterpart here — `DearchiveRegion` runs its clear and its
@@ -752,6 +956,25 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // finished inside this tick has its dirty marks collected by the next one
     // rather than waiting a frame longer than it has to.
     scene.oar_objects_tick();
+    // Q221: one frame's share of an OAR load's parcel stores. The pin's adds and
+    // their stores are one run on the console thread; Ferroan's parcel bound and
+    // its four-deep backup channel are not, so the rest of a large load's stores
+    // wait on `Scene::oar_parcels` and go out here a bounded number at a time.
+    // Before the backup and the flush for the same reason Q219b's is: a load
+    // that finished inside this tick reaches the database in this tick.
+    scene.oar_parcels_tick();
+    // Q849: `Scene.Update`'s temporary-object sweep (`Scene.cs` 1856-1865 at
+    // Pin10), on `Frame % m_update_temp_cleaning == 0` and ahead of the backup
+    // block, which is where the pin puts it: after the presence legs, so a stand
+    // the sweep caused this frame has already happened, and before
+    // `Backup(false)`, so the group's row delete is queued and flushed by the
+    // sweep itself and the batch behind `maybe_backup` never prepares it. The
+    // candidate list is the deadline table's roots and not the region's objects,
+    // so a region with no temporary object takes one map read on the frames the
+    // gate lets through and nothing at all on the rest.
+    if frames.is_multiple_of(scene.update_temp_cleaning_every_n_frames) {
+        scene.clean_temp_objects();
+    }
     if !scene.backup_stopped {
         scene.maybe_backup(frames);
     }

@@ -29,6 +29,8 @@
 
 use super::*;
 
+use super::scene_state::AttachCopyWait;
+
 impl TerrainFrame {
     /// Install the region's attachments module from the resolved
     /// `[Attachments]` section and the gate's input (Q571b). The region calls
@@ -102,19 +104,29 @@ impl TerrainFrame {
     }
 
     /// `EventManager.OnStartScript` for one prim (Q571b): the frame runs
-    /// `AttachmentsModule.OnScriptStarted` (290–295) and marks the worn group.
-    /// The pin's handler takes the item id beside the local id and never reads
-    /// it; the trigger sites are later rows, and the local id is the whole of
-    /// the event.
-    pub fn script_started(&self, local_id: u32) -> Result<(), TerrainError> {
-        self.push(Inbound::ScriptStarted { local_id })
+    /// [`Scene::script_started`], the broadcast's two subscribers — the
+    /// engine's general enable and `AttachmentsModule.OnScriptStarted`
+    /// (290–295), which marks the worn group. The pin's attachments handler
+    /// takes the item id beside the local id and never reads it; Q846 supplies
+    /// the id from the trigger and the engine half reads it.
+    ///
+    /// This is the region's own route to the trigger, for the sites that are
+    /// not a viewer packet — Q509a's `llSetScriptState`
+    /// (`LSLSystemAPI.cs` 2954–2957) is one. The viewer's `SetScriptRunning`
+    /// (Q846) is not: its apply arm is already on the frame thread and runs
+    /// the same [`Scene::script_started`], because an arm has no queue of its
+    /// own to push a post back onto.
+    pub fn script_started(&self, local_id: u32, item_id: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::ScriptStarted { local_id, item_id })
     }
 
     /// `EventManager.OnStopScript` for one prim (Q571b): the frame runs
+    /// [`Scene::script_stopped`], whose attachments half is
     /// `AttachmentsModule.OnScriptStopped` (297–309) and marks behind the
-    /// wearer's active-client check.
-    pub fn script_stopped(&self, local_id: u32) -> Result<(), TerrainError> {
-        self.push(Inbound::ScriptStopped { local_id })
+    /// wearer's active-client check. As [`Self::script_started`], the item id
+    /// rides from the trigger and the engine half reads it.
+    pub fn script_stopped(&self, local_id: u32, item_id: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::ScriptStopped { local_id, item_id })
     }
 }
 
@@ -585,7 +597,10 @@ impl Scene {
     /// internal form, with `resumeScripts` false. P2.13f's crossing receiver is
     /// the other caller at the pin, and it arrives off the frame loop, which is
     /// why the bound's re-test sits at the append and not only at 703.
-    fn attach_object(
+    /// `pub(super)` for Q478's script attach forms — the pin's callers at
+    /// `LSLSystemAPI.cs` 3932 and 3968, which reach it through the sibling
+    /// module `scene_script_attach`.
+    pub(super) fn attach_object(
         &mut self,
         agent: Uuid,
         root: u32,
@@ -600,9 +615,275 @@ impl Scene {
         self.attach_object_internal(agent, root, point, silent, add_to_inventory, false, append)
     }
 
+    /// `AttachmentsModule.cs` 1368–1374's failure cleanup, which the rez path
+    /// reaches when [`Self::attach_object_internal`] answers false: 1371's
+    /// `RemoveAttachment` and 1372's `DeleteSceneObject`, then 1373's null.
+    /// Nothing is logged at either step — the `LogWarning` at 1315 and 1319 is
+    /// for the `RezObject` that answered null at 1311, not for a seat that
+    /// refused. The inventory item stays, because 1303–1305's call passes
+    /// `RemoveItem` false, so the wearer can be offered it again. (Q571e)
+    pub(super) fn lift_failed_attachment(&mut self, agent: Uuid, root: u32) {
+        // The parts' UUIDs read before the group leaves: the contents cache is
+        // keyed by them and `part_uuids_of_group` resolves through the runtime
+        // maps `remove_group` retires. A seat that refused still had a live
+        // group with a live inventory, so its entries can be in that cache.
+        let part_uuids = self.part_uuids_of_group(root);
+        self.remove_attachment(agent, root);
+        // 1372's delete is the two-argument form, so its `removeScripts` is true
+        // (`Scene.cs` 2923-2926) and the group's `Control` records end with it,
+        // by the one rule every removal door here follows. A group that never ran
+        // a script answers an empty list and this drops nothing.
+        let leaving = self.leaving_group_items(root);
+        self.objects.remove_group(root);
+        self.retire_task_inventory_files(&part_uuids);
+        self.retire_control_records(&leaving);
+    }
+
+    /// The sending half of `CopyAttachments` (`AttachmentsModule.cs` 315–345
+    /// at Pin10 `7dbaf74dd6`), reached from the frame's `Departure` arm: what
+    /// the presence wears answers as the hop's attachments. The pin clones
+    /// each worn group for the new scene (`CloneForNewScene`), writes the
+    /// attach offset into the clone root's `GroupPosition` (331–333 —
+    /// "Attachment module assumes that GroupPosition holds the offsets...!"),
+    /// leaves `IsAttachment` false in memory only (334 — the serializer does
+    /// not carry it, so nothing lands here) and snapshots the script state
+    /// (336 — Ferroan has none, P4.22, so `state` sends empty and the
+    /// receiver drops a non-empty one from a peer).
+    ///
+    /// The group's snapshot is the stored scene's `crossing_snapshot`,
+    /// `begin_crossing`'s read without the in-transit marking: a worn group
+    /// is not walking a border. `None` — a hidden root, a child id, a group
+    /// that cannot be snapshotted — skips the element; the pin's
+    /// `GetAttachments` list holds only seated roots, so this never fires for
+    /// a healthy presence.
+    pub(super) fn crossing_attachments(&self, agent: Uuid) -> Vec<CrossAttachment> {
+        self.attachments_of(agent)
+            .into_iter()
+            .filter_map(|attachment| {
+                let (mut group, modified) =
+                    self.objects.crossing_snapshot(attachment.root_local_id)?;
+                // 331–333: the clone root's `GroupPosition` takes the attach
+                // offset. `attached_pos` carries the same offset through the
+                // XML, and the receiver's attach reads it back there.
+                let root = group.parts.first_mut()?;
+                root.group_position = root.attached_pos;
+                Some(CrossAttachment {
+                    sog: crate::to_xml2(&group),
+                    extra: group.extra_to_xml_string(),
+                    modified,
+                    state: String::new(),
+                })
+            })
+            .collect()
+    }
+
+    /// The receiving half of `CopyAttachments` (`AttachmentsModule.cs`
+    /// 347–397 at Pin10 `7dbaf74dd6`), reached from the frame's `Complete`
+    /// arm after the returning pose is stored: the departing region's worn
+    /// attachments land here, one element at a time, before the `Arrive` that
+    /// follows.
+    ///
+    /// The pin's order, kept. The outer guard (351) is the caller's — the arm
+    /// answers only a non-empty list. `IsDeleted` (355) is a structural no-op
+    /// because the arm just created or took this presence.
+    /// `DeleteAttachmentsFromScene(isp, true)` (357) goes first, so a failed
+    /// hop's dress is replaced, never doubled. Each element then passes the
+    /// owner filter (371 — `sog is SceneObjectGroup &&
+    /// sog.OwnerID.Equals(sp.UUID)`; an object of another owner never lands
+    /// and the pin skips it silently), the extra read (902) and the state
+    /// (905). The pin decodes every element at the PUT (`AgentData.Unpack`
+    /// 892–908); Ferroan decodes here at frame time, the same observable
+    /// result because the decode is pure, and one bad element is refused
+    /// alone where the pin's `DeserializeObject` would take the whole
+    /// `Unpack` with it.
+    ///
+    /// Each admitted element lands through `Scene.AddSceneObject`'s
+    /// attachment branch (`Scene.cs` 3264–3309), reached at the pin through
+    /// `IncomingAttechments` (`Scene.cs` 3217–3230) and
+    /// `HandleIncomingAttachments` (`EntityTransferModule.cs` 3147–3172),
+    /// which adds one group at a time and skips a refusal alone (3161–3167):
+    /// the temporary flag first (3266), the add with no client update — the
+    /// pin's own reason at 3268–3269: "Don't sent a full update here because
+    /// this will cause full updates to be sent twice for attachments on
+    /// region crossings, resulting in viewer glitches." — then the one attach
+    /// door (3292: `AttachObject(sp, grp, 0, false, false, true,
+    /// UUID.Zero)`). A successful attach clears the flag for free
+    /// (`attach_root_writes`), which is the pin's `RemFlag` (3295); a refusal
+    /// keeps it and logs, the pin's "arrived but failed to attach, setting to
+    /// temp" (3297). The pin's `GetScenePresence` cannot answer null here —
+    /// the arm holds this presence — so its two failure logs (3297 and 3301)
+    /// collapse to the one below.
+    ///
+    /// Five divergences are recorded in
+    /// [docs/found/Q571i.md](../../../../docs/found/Q571i.md): the
+    /// estate-ban gate (`EntityTransferModule.cs` 3152) is not ported, as
+    /// every add path records (Q78); `GotAttachmentsData` (3170) is written
+    /// at the pin and read nowhere, so no gate lands here; the region's
+    /// object bound is spent per element where the pin checks no capacity
+    /// (D42); the wire `modified` mark is inert at the pin on both branches —
+    /// `attachToBackup=false` leaves it (`SceneGraph.cs` 355–359) and the
+    /// non-attachment branch overwrites it with true — so the receiver
+    /// parses it and carries it no further; and a duplicate refusal here
+    /// skips the element alone, where the pin ignores
+    /// `AddRestoredSceneObject`'s false (3270) and attaches a group the scene
+    /// graph refused.
+    pub(super) fn apply_crossed_attachments(
+        &mut self,
+        agent: Uuid,
+        attachments: Vec<CrossAttachment>,
+    ) {
+        use crate::arrival::{attachment_shaped, clamp_position};
+
+        // 357: the attachments the presence wore are deleted first.
+        self.delete_attachments_from_scene(agent);
+
+        for entry in &attachments {
+            // `Unpack`'s decode (901), at frame time. A group that does not
+            // decode is refused alone.
+            let Some(mut group) = crate::from_xml2(&entry.sog) else {
+                log::warn!(
+                    "ferroan-scene: refused a crossing attachment: its `sog` did not decode"
+                );
+                continue;
+            };
+            // 371: the owner filter. The reader refuses a group with no
+            // parts, so the root is here; the shape keeps the answer total.
+            match group.parts.first() {
+                Some(root) if root.owner_id == agent => {}
+                _ => continue,
+            }
+            // 902: `so.ExtraFromXmlString(info["extra"].AsString())`.
+            group.extra_from_xml_string(&entry.extra);
+            // 905: `so.SetState(state, m_scene)` — Ferroan has no script
+            // state to apply (P4.22). A sender here writes it empty; a
+            // non-empty one from a peer is dropped with a log.
+            if !entry.state.is_empty()
+                && let Some(root) = group.parts.first()
+            {
+                log::warn!(
+                    "ferroan-scene: dropped a crossing attachment's script state: {}({})",
+                    root.name,
+                    root.uuid
+                );
+            }
+
+            // 3264: `IsAttachmentCheckFull`'s shape half — an arriving group
+            // never carries the flag; the deserializer does not set it.
+            let shaped = attachment_shaped(&group);
+            let mut parts = group.parts.clone();
+            let Some((root_uuid, root_name)) =
+                parts.first().map(|root| (root.uuid, root.name.clone()))
+            else {
+                continue;
+            };
+
+            // `AddRestoredSceneObject`'s clamp (SceneGraph.cs 303–347): the
+            // attachment-shaped root skips it — its `GroupPosition` holds the
+            // attach offset, not a placement — and every other shape takes
+            // it, written to every part with the root's velocities zeroed
+            // when a bound moved it.
+            if !shaped {
+                let (placed, clamped) =
+                    clamp_position(parts[0].group_position, REGION_SIZE, MIN_HEIGHT);
+                parts[0].group_position = placed;
+                for part in parts[1..].iter_mut() {
+                    part.group_position = placed;
+                }
+                if clamped {
+                    parts[0].velocity = [0.0; 3];
+                    parts[0].angular_velocity = [0.0; 3];
+                    parts[0].acceleration = [0.0; 3];
+                }
+            }
+
+            // `SceneGraph.AddSceneObject`'s gates (452–465): a zero uuid and
+            // an uuid the scene graph already holds are refused, and the
+            // refusal skips this element alone, as
+            // `HandleIncomingAttachments` 3161–3167 logs and continues. The
+            // pin's own attachment branch ignores that false (3270);
+            // docs/found/Q571i.md records the divergence.
+            if root_uuid.is_nil()
+                || self.objects.root_of_uuid(root_uuid).is_some()
+                || self.presences.contains_key(&root_uuid)
+            {
+                log::warn!(
+                    "ferroan-scene: refused crossing attachment {}({}): uuid zero or already held",
+                    root_name,
+                    root_uuid
+                );
+                continue;
+            }
+
+            // The region's object bound, spent per element before the commit
+            // (D42 — the pin checks no capacity here; docs/found/Q571i.md).
+            if !self.objects.room_for(parts.len() as u64, "cross-attach") {
+                log::warn!(
+                    "ferroan-scene: refused crossing attachment {}({}): the region's prims are at their bound",
+                    root_name,
+                    root_uuid
+                );
+                continue;
+            }
+
+            // `AddSceneObject`'s scale clamp (SceneGraph.cs 470–487) and the
+            // attach clamp pair, as every runtime add path: the group's root
+            // flags and the group's own attachment state decide the bound of
+            // every member, not each part's.
+            self.objects.clamp_new_group(&mut parts, None);
+
+            // Local ids: 3260–3262 forces them to 0 and `AttachToScene`
+            // (SceneObjectGroup.cs 2377–2408) allocates — the root first,
+            // its `ParentID` taking 0 for every shape but the attachment's,
+            // which keeps the decoded value until the attach overwrites it
+            // with the wearer's (2383–2384, `AttachToAgent` 1144); then the
+            // children in link order, each the new root's.
+            let mut order: Vec<usize> = (1..parts.len()).collect();
+            order.sort_by_key(|&index| parts[index].link_num);
+            let root_id = self.local_ids.allocate();
+            parts[0].local_id = root_id;
+            if !shaped {
+                parts[0].parent_id = 0;
+            }
+            for &index in &order {
+                parts[index].local_id = self.local_ids.allocate();
+                parts[index].parent_id = root_id;
+            }
+
+            // 3266: the temporary flag before the add. A successful attach
+            // clears it through `attach_root_writes` — the pin's `RemFlag`
+            // (3295) — and a refusal leaves it, the pin's "setting to temp".
+            if shaped {
+                parts[0].flags |= crate::prim_flags::TEMPORARY_ON_REZ;
+            }
+
+            // 3270: `AddRestoredSceneObject(sceneObject, false, false,
+            // false)` — no client update, per the pin's own reason at
+            // 3268–3269. `plan_arrival` with no clients answers the empty
+            // schedule that skipped update would, and the receiver offers
+            // nothing, as the pin schedules no full update here.
+            let schedules = link::plan_arrival(&parts, false);
+            let meta = (group.from_item_id, group.rez_parameter.clone());
+            // No `CreateSelected`: `RezObject` sets it inside `if (!attachment)`
+            // (`InventoryAccessModule.cs` 1082–1088), so a worn group never
+            // carries it.
+            self.commit_new_group(&parts, &schedules, meta, false);
+
+            // 3290–3304: the attach through the one door. The point is 0 —
+            // "wear wherever the object says" — and the receiver's
+            // `resolve_point` reads the offset the XML carries back.
+            if shaped && !self.attach_object(agent, root_id, 0, false, false, true) {
+                log::warn!(
+                    "ferroan-scene: attachment {}({}) arrived but failed to attach; it stays temporary",
+                    root_name,
+                    root_uuid
+                );
+            }
+        }
+    }
+
     /// `AttachmentsModule.AttachObjectInternal` (613–746), in the pin's order.
     ///
-    /// Five of the pin's calls have no Ferroan counterpart at this part and
+    /// Four of the pin's calls have no Ferroan counterpart at this part and
     /// are recorded in [docs/found/Q571c.md](../../../../docs/found/Q571c.md):
     /// `group.DetachFromBackup()` (709), the backup event's subscription, which
     /// Q571a's registry already answers — a seated group leaves the store out
@@ -611,11 +892,12 @@ impl Scene {
     /// row's "not fired" stance (Q649); `DetachSingleAttachmentToInv` (721),
     /// which is Q571d's second part and not landed, so a wear-replaced group is
     /// lifted off the wearer's list and left in the scene rather than rezzed on
-    /// the ground with its inventory row; `CreateScriptInstances`/`ResumeScripts`
-    /// (734–735), which `resumeScripts` false skips here and the ground detach
-    /// already records as having no asynchronous door for the frame thread
-    /// (D6); and `TriggerOnAttach` (743), the `attach` script event, which has
-    /// no Ferroan trigger.
+    /// the ground with its inventory row; and `CreateScriptInstances`/
+    /// `ResumeScripts` (734–735), which `resumeScripts` false skips here and
+    /// the ground detach already records as having no asynchronous door for
+    /// the frame thread (D6). The fifth the list carried — `TriggerOnAttach`
+    /// (743), the `attach` script event — landed with Q478: the tail below
+    /// posts it through `Scene::offer_attach` (`scene_script_attach.rs`).
     ///
     /// The bound is tested twice and the second test is the one that holds. 703
     /// is the pin's own, on the copy `sp.GetAttachments()` took at 677, and
@@ -625,20 +907,24 @@ impl Scene {
     /// pre-lock snapshot would admit a second attach in that window, Ferroan
     /// refuses it and reports `region.attachments`. (Q571c)
     ///
-    /// Eight arguments, which is the pin's own count and not a Ferroan one:
-    /// `resumeScripts` is false at every caller this row has — 600 is the only
-    /// one — but 1359 is the pin's second caller, inside the rez-from-inventory
-    /// path Q571e lands, and it is the one that passes it true, so the parameter
-    /// stays here under its name rather than being dropped and re-added.
+    /// Eight arguments, which is the pin's own count and not a Ferroan one.
+    /// [`Scene::attach_object`] passes `resumeScripts` false and is the only
+    /// caller with the packet's own shape; 1359, inside the rez-from-inventory
+    /// path, passes it true and `add_to_inventory` true, which is Q571e's call
+    /// at [`Scene::rez_inventory`]. The parameter stays live under its name
+    /// because the two halves it selects land in different places — the script
+    /// instances the true arm selects in the worker behind the answer, the
+    /// `attach` event the false arm selects in the tail below — and the call
+    /// site reads which one it asked for.
     #[allow(clippy::too_many_arguments)]
-    fn attach_object_internal(
+    pub(super) fn attach_object_internal(
         &mut self,
         agent: Uuid,
         root: u32,
         asked: u8,
         silent: bool,
         add_to_inventory: bool,
-        _resume_scripts: bool,
+        resume_scripts: bool,
         append: bool,
     ) -> bool {
         // 619–626: the sitting avatars' refusal. `GetSittingAvatarsCount` counts
@@ -781,12 +1067,27 @@ impl Scene {
         // appearance save behind a true, and a refusal in the window between the
         // read above and the append must not queue one.
         //
-        // 730–743: `resumeScripts` is false on this path, so the pin fires the
-        // `attach` event and not the script instances. Ferroan holds no script
-        // event trigger for the frame thread to call (the ground detach records
-        // the same gap for 895), so neither half lands and the comment is here
-        // for the row that does.
-        self.attach_to_agent(agent, root, point, attach_pos, silent)
+        // 730–743: `resumeScripts` picks between the script instances and the
+        // `attach` event, and the pin fires one or the other, never both: the
+        // `else` runs 743's `TriggerOnAttach(group.LocalId, group.FromItemID,
+        // sp.UUID)` alone, which reaches `PhloxEngine.OnAttach` (1315–1323),
+        // carries the wearer's key alone and drops the item id, and the event
+        // walks to every LSLText item of the prim. The pin fires it behind a
+        // seat that cannot refuse and answers true at 745 whatever the seat
+        // did; Ferroan's seat can, and a group the seat refused is not worn, so
+        // the event rides the seat's answer here (Q478). The instances half has
+        // no counterpart at this tail — starting a script is the region's
+        // worker's job, which the frame thread cannot reach without blocking on
+        // it (D6; the ground detach records the same gap for 895) — and Q571e's
+        // rez path passes true and takes its `CreateScriptInstances` from the
+        // seeds the answer carries, started by the worker behind this call,
+        // which is the pin's own order. The tail posts the event only on the
+        // false arm, the packet's own shape. (Q571c, Q478, Q571e)
+        let attached = self.attach_to_agent(agent, root, point, attach_pos, silent);
+        if attached && !resume_scripts {
+            self.offer_attach(root, agent);
+        }
+        attached
     }
 
     /// `AttachmentsModule.AttachToAgent` (1122–1181), in the pin's order except
@@ -873,15 +1174,23 @@ impl Scene {
     /// `AttachmentsModule.UpdateUserInventoryWithAttachment` (748–756).
     ///
     /// 751–753's copy is Q212's take-copy, which Ferroan runs on the region's
-    /// take worker and not on this thread: `TakeJob` in
-    /// `crates/ferroan-scene/src/take.rs` carries no reply channel,
-    /// so the new item's id — which 1205 writes into `FromItemID` and 1414 puts
-    /// in the appearance record — does not come back to the frame. An object
-    /// that already carries one (it came out of the wearer's inventory) needs
-    /// no copy and its appearance write lands whole, exactly as the pin's; a
-    /// group whose `FromItemID` is nil gets the job and no appearance row, and
-    /// the gap is recorded rather than filled with an id the region never
-    /// produced.
+    /// take worker and not on this thread, so the worker cannot hand the new
+    /// item's id back (D6). The pin does not need it back: it takes the id out
+    /// of the copy's own result at 1204 and writes it into `FromItemID` at
+    /// 1205. The frame therefore names the id before the job rides and hands the
+    /// same one to the worker (`crate::take::TakeJob::named_item`), which uses
+    /// it in place of the `UUID.Random()` at `InventoryAccessModule.cs` 881. The
+    /// group and the row then carry one id, and 755's appearance write runs for
+    /// it exactly as it does for an object that arrived with one.
+    ///
+    /// What still does not come back is the item's `AssetID`, which 1414 puts in
+    /// the appearance record: the worker mints the asset on its own thread and
+    /// no reply channel reaches the frame, so the record carries a nil asset and
+    /// the `AvatarAppearance.SetAttachment` already-attached refusal
+    /// (`AvatarAppearance.cs` 661–664, whose first condition is
+    /// `!existingAttachment.AssetID.IsZero()`) never fires on a Ferroan-written
+    /// record. That half is Q571c's and stays recorded in
+    /// `docs/found/Q571c.md`.
     fn update_user_inventory_with_attachment(
         &mut self,
         agent: Uuid,
@@ -896,15 +1205,100 @@ impl Scene {
             // with the Objects folder itself (`crates/ferroan-scene/src/take.rs`
             // 228–233), so the nil here is the packet's own zero and not a
             // folder the region resolves.
-            self.derez_objects(
+            //
+            // 1204–1205: the id the copy makes. Naming it here is what lets the
+            // two ground-drop doors pass their nil-item guard at 844–846 on the
+            // next call — a fresh scripted attach otherwise reads as temporary
+            // and cannot be dropped. The write lands after the enqueue because
+            // the pin's 1205 runs after its copy: the asset XML the worker
+            // serializes keeps the nil the group arrived with, as the pin's
+            // does.
+            //
+            // The pin takes that id out of the item `CopyToInventory` returned
+            // (1198–1205), so a copy that never ran leaves `FromItemID` at the
+            // zero it arrived with and 844–846 then refuses the drop as a
+            // temporary attachment's (Q512). Ferroan's copy rides to the region's
+            // worker and can be refused on the way, so both halves follow the
+            // copy's answer here: the hold that keeps a drop's delete behind the
+            // reply is taken first — a wear with no room to hold one admits no
+            // copy rather than publish an id nothing will answer for — and the
+            // id is written only once a job rode.
+            let named = Uuid::new_v4();
+            if !self.arm_attach_copy_wait(agent, named) {
+                let who = agent.to_string();
+                hit(&Hit {
+                    id: ferroan_diag::REGION_ATTACH_COPY_WAITS,
+                    kind: Kind::Hard,
+                    configured: ATTACH_COPY_WAITS as u64,
+                    observed: (ATTACH_COPY_WAITS as u64).saturating_add(1),
+                    action: Action::Refuse,
+                    route: "attachment-copy-waits",
+                    agent_id: Some(&who),
+                });
+                return;
+            }
+            if !self.derez_objects(
                 agent,
                 crate::take::DerezAction::TakeCopy,
                 Uuid::nil(),
                 std::slice::from_ref(&root),
-            );
+                Some(named),
+            ) {
+                // No job rode, so no reply will come to answer the hold and no
+                // item will exist for the id to name: free the entry and leave
+                // the group with the zero it arrived with, as a refused take
+                // leaves the prims. The queue's own bound already reported the
+                // refusal, and the guard above reported a full hold.
+                self.attach_copy_waits.remove(&named);
+                return;
+            }
+            self.objects.set_from_item(root, named);
+            // 755 sits behind 752's `if` and not inside an `else`: the pin shows
+            // the attachment in the wearer's inventory for the copied id as it
+            // does for one the group arrived with.
+            self.show_attach_in_user_inventory(agent, point, named, append);
             return;
         }
         self.show_attach_in_user_inventory(agent, point, from_item, append);
+    }
+
+    /// Take the hold a scripted wear's ground drop waits on (Q512), keyed by the
+    /// item id the wear named for its copy, or refuse when [`ATTACH_COPY_WAITS`]
+    /// copies are already in flight. An entry leaves on that copy's reply —
+    /// [`Scene::attach_copy_answered`], which posts a drop the frame held — or on
+    /// the copy worker's notice that the job made no item and so will make no
+    /// reply ([`Self::attach_copy_unmade`]).
+    fn arm_attach_copy_wait(&mut self, agent: Uuid, item: Uuid) -> bool {
+        if self.attach_copy_waits.len() >= ATTACH_COPY_WAITS {
+            return false;
+        }
+        // The id is minted a moment above and a worn group reaches this branch
+        // only with a nil `FromItemID`, so it cannot already be held: an entry
+        // for it would belong to a copy of a different group, and
+        // `Uuid::new_v4` is the pin's `UUID.Random()` (881).
+        self.attach_copy_waits.insert(
+            item,
+            AttachCopyWait {
+                agent,
+                drop_asked: false,
+            },
+        );
+        true
+    }
+
+    /// The copy worker's notice that a job which named this item made no item —
+    /// its XML would not serialize, which stops the job as C#'s throw does
+    /// (`InventoryAccessModule.cs` 123–146) — so no reply will come to release
+    /// the wear's hold and the entry would never leave (Q512). The drop the hold
+    /// was keeping is not posted: the pin's 891 deletes the row 1205 already
+    /// named, and with no item there is no row to delete. An id the frame never
+    /// armed is a copy of some other job and passes.
+    pub(super) fn attach_copy_unmade(&mut self, agent: Uuid, item: Uuid) {
+        if self.attach_copy_waits.remove(&item).is_some() {
+            tracing::debug!(
+                "ferroan-scene: the attachment copy of item {item} for {agent} made no item, so the ground drop's delete was released without one"
+            );
+        }
     }
 
     /// `AttachmentsModule.ShowAttachInUserInventory` (1391–1423).
@@ -1013,5 +1407,370 @@ impl Scene {
                 self.send(&other, AvatarPacket::Kill(vec![root]));
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The arrival walk and the two client rezzes (Q571e1)
+// ---------------------------------------------------------------------------
+
+impl TerrainFrame {
+    /// `AttachmentsModule.RezAttachments`'s gates (`AttachmentsModule.cs`
+    /// 399–544) as one answered post, with the caller's real-login test
+    /// (`ScenePresence.cs` 2532) in front of them.
+    ///
+    /// The walk is the port's one part that reads from outside the frame: 495's
+    /// `GetMultipleItems` is a service call and the frame thread does no I/O
+    /// (D39), so the region fetches what this answers and posts the rezzes back.
+    /// Every gate stays here because every gate reads state only the frame
+    /// holds — the module's `Enabled`, the presence's rezzed count and its
+    /// appearance — and 451's rows are the appearance's own.
+    ///
+    /// The answer is a plan and not a started walk: the region runs the fetch
+    /// and the loop, and a plan it cannot use costs it nothing.
+    pub fn attachment_walk(
+        &self,
+        agent: Uuid,
+    ) -> Result<Pending<crate::attachments::AttachmentWalk>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AttachmentWalk { agent, reply })?;
+        Ok(answer)
+    }
+
+    /// `sp.Appearance.RemoveAttachment(point, item)` (`AvatarAppearance.cs`
+    /// 747–768) as one answered post, the lift 505 and 511 raise for an item the
+    /// fetch did not answer or answered with another owner. The answer is
+    /// whether a record left, which the pin's two call sites both drop.
+    pub fn remove_stored_attachment(
+        &self,
+        agent: Uuid,
+        point: i32,
+        item: Uuid,
+    ) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RemoveStoredAttachment {
+            agent,
+            point,
+            item,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `AttachmentsModule.RezSingleAttachmentFromInventory` (758–761 and
+    /// 763–800) as one answered post: packet 395's door. The answer is the
+    /// `RezObject` the internal (1279–1382) would call at 1303, or nothing when
+    /// a gate refused — the pin's null, which the handler's caller drops.
+    ///
+    /// The region posts what the answer carries to its own rez worker, which
+    /// reads the item and its asset and calls [`TerrainFrame::rez_from_inventory`];
+    /// that is the pin's own order, `RezObject` being the module that does the
+    /// I/O (`InventoryAccessModule.cs` 902–930) and the seat being the frame's.
+    pub fn rez_attachment_from_inv(
+        &self,
+        agent: Uuid,
+        item_id: Uuid,
+        point: u8,
+    ) -> Result<Pending<Option<inventory_rez::RezObjectRequest>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RezAttachmentFromInv {
+            agent,
+            item_id,
+            point,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `AttachmentsModule.RezMultipleAttachmentsFromInventory` (802–816) as one
+    /// answered post: packet 396's door. The answer holds one slot per item the
+    /// packet carried, in the packet's own order, and a refused item is the
+    /// `None` at its index — the pin's per-item null from
+    /// [`TerrainFrame::rez_attachment_from_inv`] inside the `foreach`. The save
+    /// queue at 815 is raised here, on the frame thread, and is not the
+    /// region's: it is debounced (5 s) and the seat lands behind it.
+    pub fn rez_attachments_from_inv(
+        &self,
+        agent: Uuid,
+        items: Vec<(Uuid, u8)>,
+    ) -> Result<Pending<Vec<Option<inventory_rez::RezObjectRequest>>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RezAttachmentsFromInv {
+            agent,
+            items,
+            reply,
+        })?;
+        Ok(answer)
+    }
+}
+
+impl Scene {
+    /// `AttachmentsModule.RezAttachments` (399–544) in the pin's order, with
+    /// the three reads that need I/O left to the region.
+    ///
+    /// 404–408's `sp.Appearance is null` has no counterpart: the appearance is
+    /// a field on the presence that exists from its birth, so there is no
+    /// uninitialised one to warn about, and the warning's text is not carried.
+    /// 421–449's `IAttachmentsService` block never runs: 423's `if (attServ is
+    /// not null)` is over the service 425's own comment names as never donated,
+    /// so `itemData` is empty on every path, `d` at 524 is always null and the
+    /// walk always takes the item form at 1303. The NPC branch at 453–487 is
+    /// cited and not ported ([`crate::npc::NpcAttachments`] names the same gap):
+    /// it rezzes from assets for a presence with no inventory, and an NPC
+    /// presence holds no viewer circuit, so 2532's NPC arm raises no walk.
+    pub(super) fn rez_attachments(&mut self, agent: Uuid) -> crate::attachments::AttachmentWalk {
+        // 2532, the caller's own test: `IsNPC || IsRealLogin(m_teleportFlags)`.
+        let npc = self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| avatar.presence == crate::npc::PresenceType::Npc);
+        let real_login = self
+            .viewers
+            .get(&agent)
+            .is_some_and(|viewer| crate::attachments::is_real_login(viewer.link.teleport_flags));
+        if !npc && !real_login {
+            // 2547's else arm resumes the scripts of what the presence already
+            // wears and sends the appearance and the anim pack; Ferroan holds no
+            // script event trigger for the frame thread to call, so there is
+            // nothing for it to resume and no second notion of a wearer to read.
+            return crate::attachments::AttachmentWalk::NotRealLogin;
+        }
+        // 401–402: `if (!Enabled) return;`. `Enabled` is 111–121's gate, which
+        // already carries 1282's `m_invAccessModule is null` — the region's
+        // verdict on the shipped `[Modules] InventoryAccessModule` key is the
+        // one input the gate reads beside the config (Q571b).
+        if !self.attachments.enabled() {
+            return crate::attachments::AttachmentWalk::Disabled;
+        }
+        // 410–416: the viewer has already rezzed attachments. 414's line names
+        // the reason; the pin interpolates `sp.Name` and `m_scene.Name` there
+        // and Ferroan carries the agent id, as [`Self::client_on_object_attach`]
+        // records for the same two interpolations.
+        if self.attachments_count(agent) > 0 {
+            if self.attachments.debug_level() > 0 {
+                tracing::debug!(
+                    "[ATTACHMENTS MODULE]: Not doing attachment rez for {agent} in {} as their viewer has already rezzed attachments",
+                    self.region_info.sim_name
+                );
+            }
+            return crate::attachments::AttachmentWalk::AlreadyRezzed;
+        }
+        // 418–419: the debug line every walked arrival raises.
+        if self.attachments.debug_level() > 0 {
+            tracing::debug!(
+                "[ATTACHMENTS MODULE]: Rezzing any attachments for {agent} from simulator-side"
+            );
+        }
+        // 451: `sp.Appearance.GetAttachments()` (`AvatarAppearance.cs` 568–580),
+        // flattened, which the pin's own comment notes may hold duplicate
+        // points. `StoredAttachment` carries the point and the item and not the
+        // asset, because the service writes a nil asset for every row
+        // (`IAvatarService.cs` 406 and 411).
+        let attachments: Vec<crate::attachments::StoredAttachment> = self
+            .presences
+            .get(&agent)
+            .map(|avatar| {
+                avatar
+                    .appearance_attachments
+                    .get_attachments()
+                    .into_iter()
+                    // The door projects every model record as a stored item:
+                    // the reader's parse emits the pin's clear rows (406)
+                    // beside stored ones, but the model never keeps a clear,
+                    // so the option's None arm is unreachable here.
+                    .map(|record| crate::attachments::StoredAttachment {
+                        point: record.point,
+                        item: Some(record.item),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // 453–487: the NPC branch, cited and not ported (above).
+        if npc {
+            return crate::attachments::AttachmentWalk::Npc;
+        }
+        // 489–493: the item id list, one per appearance row, in the rows' order.
+        // 495's `GetMultipleItems` is the region's; 497's null answer is a
+        // fetch that failed and the region reads it as nothing walked.
+        crate::attachments::AttachmentWalk::Walk { items: attachments }
+    }
+
+    /// 505 and 511's `sp.Appearance.RemoveAttachment(attachPoint, itemID)`: the
+    /// row leaves the appearance at its exact point, and the point key leaves
+    /// with it when the list empties (`AvatarAppearance.cs` 751–766, which the
+    /// pin reads with `TryGetValue` and not by search). The worn group is not
+    /// touched — an item the fetch did not answer has no group, and an item with
+    /// another owner was never rezzed for this presence.
+    pub(super) fn remove_stored_attachment(&mut self, agent: Uuid, point: i32, item: Uuid) -> bool {
+        self.presences
+            .get_mut(&agent)
+            .is_some_and(|avatar| avatar.appearance_attachments.remove_attachment(point, item))
+    }
+
+    /// `AttachmentsModule.RezSingleAttachmentFromInventory` (763–800) behind
+    /// `Client_OnRezSingleAttachmentFromInv` (1429–1443): packet 395's handler
+    /// and its body, in the pin's order. Of the handler the frame carries the
+    /// presence test and not the debug line at 1431–1433, which says the same
+    /// fact 768–771's does and adds only the viewer's name — the one the frame
+    /// holds on the viewer link and reads only for the console report, as
+    /// `client_on_object_attach`'s refusal above records.
+    ///
+    /// 768–771's debug line interpolates `(AttachmentPoint)AttachmentPt`, the
+    /// enum's own name for the raw value the packet carried, and
+    /// [`crate::attachments::attachment_point_name`] is that table: an undefined
+    /// value reads as its number, as a C# enum `ToString` does. 777–794 reads
+    /// the appearance and not the presence's list, which is the pin's own reason
+    /// for it — a viewer's startup attach calls are ignored against the
+    /// appearance while the objects are already on the presence.
+    ///
+    /// 1289–1298's `ActiveGroupId` has no counterpart: Ferroan's circuit holds
+    /// no per-client active group, so the group the internal passes to
+    /// `RezObject` at 1303 is nil and the frame's membership rule leaves it nil
+    /// ([docs/found/Q571e1.md](../../../../../docs/found/Q571e1.md) records it).
+    /// The `try`/`catch` around it fails when the client is gone; Ferroan's
+    /// circuit drops a packet whose agent is not this one and the handler's own
+    /// presence test refuses the agent the frame holds no presence for, so the
+    /// refusal the pin's catch answers is that test and not a second one.
+    pub(super) fn client_on_rez_single_attachment_from_inv(
+        &mut self,
+        agent: Uuid,
+        item_id: Uuid,
+        point: u8,
+    ) -> Option<inventory_rez::RezObjectRequest> {
+        // 1435–1440: `remoteClient.SceneAgent is not ScenePresence sp`, answered
+        // with a `LogError` and null ahead of 763's gate, and naming the agent id
+        // for the reason the refusal above gives.
+        if !self.presences.contains_key(&agent) {
+            tracing::error!("[ATTACHMENTS MODULE]: Could not find presence {agent}");
+            return None;
+        }
+        // 765–766: `if (!Enabled) return null;`.
+        if !self.attachments.enabled() {
+            return None;
+        }
+        // 768–771: the first debug line, with the raw point.
+        if self.attachments.debug_level() > 0 {
+            tracing::debug!(
+                "[ATTACHMENTS MODULE]: RezSingleAttachmentFromInventory to point {} from item {item_id} for {agent} in {}",
+                crate::attachments::attachment_point_name(point),
+                self.region_info.sim_name
+            );
+        }
+        // 777–794: the already-worn test over the appearance's rows.
+        let already_on = self.presences.get(&agent).is_some_and(|avatar| {
+            avatar
+                .appearance_attachments
+                .get_attachments()
+                .iter()
+                .any(|record| record.item == item_id)
+        });
+        if already_on {
+            // 790–792: the refusal's line, still naming the raw point.
+            if self.attachments.debug_level() > 0 {
+                tracing::debug!(
+                    "[ATTACHMENTS MODULE]: Ignoring request by {agent} to wear item {item_id} at {point} since it is already worn"
+                );
+            }
+            return None;
+        }
+        // 796–797: the append split, before the call.
+        let append = point & crate::attachments::APPEND_BIT != 0;
+        let point = point & crate::attachments::POINT_MASK;
+        self.rez_single_attachment_from_inventory_internal(agent, item_id, point, append)
+    }
+
+    /// `AttachmentsModule.RezMultipleAttachmentsFromInventory` (802–816) behind
+    /// `Client_OnRezMultipleAttachmentsFromInv` (1445–1452): packet 396's handler
+    /// and its body, in the pin's order. The handler carries nothing but its
+    /// presence test, whose else arm logs and calls nothing.
+    ///
+    /// One slot per item the packet carried, in the packet's order, each the
+    /// answer of [`Self::client_on_rez_single_attachment_from_inv`] — which is
+    /// what the `foreach` at 811–814 calls and what it drops. 815's save queue
+    /// is raised here and not by the region: the pin raises it after the loop
+    /// and Ferroan's `queue_appearance_save` arms a five-second deadline the
+    /// frame's tick reads, so the seat the worker answers behind lands inside
+    /// it and the save carries the rows the loop wrote.
+    pub(super) fn client_on_rez_multiple_attachments_from_inv(
+        &mut self,
+        agent: Uuid,
+        items: &[(Uuid, u8)],
+    ) -> Vec<Option<inventory_rez::RezObjectRequest>> {
+        // 1447–1451: `remoteClient.SceneAgent is ScenePresence sp`, whose else
+        // arm logs and calls nothing. Both the loop at 811–814 and the save queue
+        // at 815 sit behind it, so an agent the frame holds no presence for arms
+        // no appearance row write either — `queue_appearance_save` skips only a
+        // child, and an entry it writes for an agent with no presence is one
+        // nothing removes.
+        if !self.presences.contains_key(&agent) {
+            tracing::error!("[ATTACHMENTS MODULE]: Could not find presence {agent}");
+            return Vec::new();
+        }
+        // 804–805: `if (!Enabled) return;`, which answers no slots at all.
+        if !self.attachments.enabled() {
+            return Vec::new();
+        }
+        // 807–809: the debug line, with the packet's own count.
+        if self.attachments.debug_level() > 0 {
+            tracing::debug!(
+                "[ATTACHMENTS MODULE]: Rezzing {} attachments from inventory for {agent} in {}",
+                items.len(),
+                self.region_info.sim_name
+            );
+        }
+        let rezzed = items
+            .iter()
+            .map(|(item_id, point)| {
+                self.client_on_rez_single_attachment_from_inv(agent, *item_id, *point)
+            })
+            .collect();
+        // 815: `m_scene.AvatarFactory?.QueueAppearanceSave(sp.UUID)`.
+        self.queue_appearance_save(agent, Instant::now());
+        rezzed
+    }
+
+    /// `AttachmentsModule.RezSingleAttachmentFromInventoryInternal` (1279–1382)
+    /// as the `RezObject` request its 1303 call builds. The rest of the method —
+    /// the group the call answers, the `FromItemID` a zero item id would need,
+    /// `HasGroupChanged`, `LoadScriptState`, the seat at 1359 and its 1368–1374
+    /// cleanup — is Q571e's, in `fn rez_inventory`'s attachment arm, and the
+    /// worker reaches it through [`TerrainFrame::rez_from_inventory`].
+    ///
+    /// 1300's `ItemIDNotZero` decides between the two `RezObject` calls and
+    /// Ferroan carries only the item form: `RezObjectRequest` has no asset
+    /// field, and every caller of the internal on this path passes a nil asset
+    /// anyway (799 passes `UUID.Zero`, and the walk's rows carry none). A nil
+    /// item id therefore reads as an item the inventory does not hold, which is
+    /// what the pin's asset form answers too — `AssetService.Get` on a nil asset
+    /// returns null (944–975) — so both end at nothing rezzed and at 1315's
+    /// warning, which the worker raises where it learned the item is missing.
+    fn rez_single_attachment_from_inventory_internal(
+        &mut self,
+        agent: Uuid,
+        item_id: Uuid,
+        point: u8,
+        append: bool,
+    ) -> Option<inventory_rez::RezObjectRequest> {
+        // 1282's `m_invAccessModule is null` is 401's gate (above), so a caller
+        // that got here holds the interface.
+        // 1303–1305: `RezObject(sp.ControllingClient, itemID, rezGroupID,
+        // Vector3.Zero, Vector3.Zero, UUID.Zero, (byte)1, true, false, false,
+        // sp.UUID, true)`. The pin's argument order is RayEnd before RayStart
+        // and both are zero, so the request carries no ray. `BypassRayCast` is
+        // `(byte)1` here and the permissions the worker computes elsewhere; the
+        // difference reaches only `DoPreRezWhenFromItem`'s from-user-item arm
+        // (1162–1177), and 511's owner test has already put the wearer on the
+        // item's owner for the walk while 924 overwrites it for the packet.
+        Some(inventory_rez::RezObjectRequest {
+            agent,
+            item_id,
+            group: Uuid::nil(),
+            ray_start: [0.0; 3],
+            ray_end: [0.0; 3],
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: true,
+            rez_selected: false,
+            attachment: Some(inventory_rez::AttachmentRez { point, append }),
+        })
     }
 }

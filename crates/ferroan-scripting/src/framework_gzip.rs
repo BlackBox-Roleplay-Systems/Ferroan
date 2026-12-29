@@ -1781,7 +1781,7 @@ mod tests {
     /// run on this stream, answer `ok`, 7 bytes, `41576f726c6421` ("AWorld!"),
     /// sha256 `aaebe1733a382faa2b9df9c996bc8659ba77b0e9a2373528811ff9e148bedcf5`
     /// -- the same digest `sha256` gives the seven bytes. `halcyon::
-    /// gzip_decompress` reaches this same `decompress` (`halcyon.rs` 1743), so
+    /// gzip_decompress` reaches this same `decompress` (`halcyon.rs` 2221), so
     /// the arm carries the fix unchanged.
     const STATIC_AFTER_DYNAMIC_GZIP: &str = "1f8b080000000000040004c00104000000001000000000000000000100000000000000000000000000000000000000000000805c787e514e8a2200ce9dfab807000000";
 

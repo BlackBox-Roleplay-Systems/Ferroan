@@ -54,8 +54,11 @@
 //! parcels, which are kept unless nothing is left of them.
 //!
 //! The result is what Pin8 hands `LandChannel.Clear` and
-//! `TriggerIncomingLandDataFromStorage`. Installing and storing it is
-//! P2.0e4.6b. No parcel file leaves the region's parcels as they are.
+//! `TriggerIncomingLandDataFromStorage`, and [`installed_oar`] below is that
+//! install over the map the region already holds; the frame's half of it, the
+//! two events' queues and the viewer sends, is
+//! `frame/oar_parcels.rs`. No parcel file leaves the region's parcels as they
+//! are.
 //!
 //! A file that does not read fails the whole load and installs nothing, as
 //! Pin8's exception does. So does a file past `oar.parcels`,
@@ -68,10 +71,12 @@ mod land_xml;
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
+
 use ferroan_diag::{Kind, OAR_PARCEL_BITMAPS, OAR_PARCEL_XML_BYTES, OAR_PARCELS, refuse};
 use uuid::Uuid;
 
-use super::Parcel;
+use super::{Parcel, ParcelMap};
 use crate::oar_owners::{OwnerLookups, OwnerResolver};
 use bitmap::{Grid, Placement};
 
@@ -361,6 +366,83 @@ async fn load_within<L: OwnerLookups, F: AsRef<[u8]>>(
         loaded,
         kept,
     })
+}
+
+/// `LandChannel.Clear(setup_default)` and `TriggerIncomingLandDataFromStorage`
+/// over one [`ParcelLoad::Replace`]: the region's parcels replaced by the load's
+/// (P2.0e4.6b). `None` for [`ParcelLoad::Unchanged`], which installs nothing and
+/// sets up no default parcel.
+///
+/// The order is the pin's. `Clear` (`LandManagementModule.cs` 874-897) resets
+/// the grid through `ResetSimLandObjects` (291-306) and, when no archive parcel
+/// was loaded, creates the default whole-region parcel (`CreateDefaultParcel`,
+/// 312-325) before it fires every old parcel's removal;
+/// `EventManagerOnIncomingLandDataFromStorage` (1905-1984), the handler
+/// `TriggerIncomingLandDataFromStorage` raises at 1028, then adds the archive's
+/// parcels and the merge's kept ones in that order, runs its auto-extend and
+/// auto-create loop over whatever cells are left, fires each added parcel and
+/// ends with the simwide recount (1980). [`ParcelMap::insert`] is
+/// `AddLandObject`'s grid half and its overlap refusal,
+/// `ParcelMap::fill_unclaimed` is the auto-extend and auto-create loop with the
+/// recount `FinalizeLandPrimCountUpdate` (1157-1193) ends with, and
+/// `estate_land` is the `LandData` constructor the two generated parcels get.
+///
+/// The local ids restart at one and run in install order — the archive's first,
+/// then the merge's kept ones, then any generated remainder — because
+/// `ResetSimLandObjects` puts `m_lastLandLocalID` back at
+/// `LandChannel.START_LAND_LOCAL_ID - 1` and `AddLandObject` (755) assigns from
+/// it. The archive's own `LocalID` is discarded, as the pin's is.
+///
+/// `now` is the claim time the pin's `Util.UnixTimeSinceEpoch` gives the two
+/// parcels it generates. The estate owner is the region's live one, as the
+/// pin's `RegionInfo.EstateSettings.EstateOwner` is, and not the one the load
+/// resolved against; the two differ only when the estate changed while the
+/// archive was being read.
+pub(crate) fn installed_oar(current: &ParcelMap, load: &ParcelLoad, now: i32) -> Option<ParcelMap> {
+    let ParcelLoad::Replace {
+        loaded,
+        kept,
+        setup_default,
+    } = load
+    else {
+        return None;
+    };
+    // The grid is new and the parcels are none, and the estate mirror rides
+    // over: `EstateSettings` is the region's and not the land channel's, so the
+    // owner, the managers, the ban list and the god and user levels stay
+    // installed across a load exactly as they do at the pin.
+    let mut map = ParcelMap {
+        width: current.width,
+        cells: Arc::from(vec![0u32; current.cells.len()]),
+        parcels: Vec::with_capacity(loaded.len() + kept.len()),
+        ban: Arc::clone(&current.ban),
+        text_limit: current.text_limit,
+    };
+    let estate = map.estate_owner();
+    if *setup_default {
+        // `CreateDefaultParcel` runs before the archive's parcels, so a merge
+        // whose archive held no usable parcel keeps the default and every kept
+        // parcel is refused by `AddLandObject`'s overlap test below, as it is at
+        // the pin. On an empty map `fill_unclaimed` is that parcel: local id 1,
+        // every cell, the estate owner, this claim time.
+        map.fill_unclaimed(estate, now);
+    }
+    for parcel in loaded.iter().chain(kept.iter()) {
+        map.insert(super::StoredParcel {
+            data: parcel.data.clone(),
+            bitmap: parcel.bitmap.clone(),
+        });
+    }
+    // The auto-extend and auto-create loop, and the recount it ends with.
+    map.fill_unclaimed(estate, now);
+    // `AddLandObject`'s `ForceUpdateLandInfo` (818). No heightmap: the pin reads
+    // `m_scene.Heightmap` for the box's Z (`LandObject.cs` 1309, 1327) and
+    // answers 0 where the scene has none, which is what this region's frame
+    // thread reads too — it holds the running map as a local of its loop and not
+    // on the scene. The X and Y bounds, the only two the ban lines read
+    // (`frame/scene_ban_enforcement.rs`), are unaffected.
+    map.update_geometry(None);
+    Some(map)
 }
 
 /// `ArchiveReadRequest.cs` 971–1003: the group, the owner and the access list.
