@@ -12455,6 +12455,34 @@ fn answer(
                     .health
                     .note_login(crate::frame_health::FrameHealth::now());
             }
+            // Q865: the two things `MakeRootAgent` branches on, both read before
+            // the entry below, which would otherwise make every arrival a new
+            // presence and every child a root.
+            //
+            // `promoted` is 1441's `if (!IsChildAgent) return false;`. A hop
+            // completion holds the actor for the arrival sample
+            // (`hold_for_arrival`), and `Body::is_child` reads that hold as the
+            // child the pin keeps a return until `CompleteMovement` makes it
+            // root, so a returning traveller is promoted here and nowhere else.
+            // A presence this arm creates is not a child — its constructor puts
+            // the camera at the pose it was seated with — and 1441 refuses one
+            // anyway, so the camera below needs no write for it.
+            //
+            // `teleport_flags` is what `Scene.cs` 4549 records on the presence
+            // the region already holds when the arriving connection is
+            // authorized. Ferroan's counterpart is `Request::Attach`, which
+            // replaces the whole `Viewer` record and so the flags with it. A
+            // presence with no viewer reads as `TeleportFlags.Default`
+            // (`Constants.cs` 112), which is what 4549 leaves on an untouched
+            // one, and takes the crossing branch below.
+            let promoted = presences
+                .get(&agent)
+                .is_some_and(|avatar| avatar.body.is_child());
+            let teleport_flags = scene
+                .viewers
+                .get(&agent)
+                .map(|viewer| viewer.link.teleport_flags)
+                .unwrap_or(0);
             let avatar = presences
                 .entry(agent)
                 .or_insert_with(|| Avatar::new(agent, pose, fly_slow));
@@ -12476,6 +12504,25 @@ fn answer(
             avatar
                 .body
                 .turn_to(look_rotation(look_at), &mut avatar.pose);
+            // Q865: `MakeRootAgent`'s branch on the flags, after
+            // `AbsolutePosition = pos` (1615) has run and with `pos` the landing
+            // position the record now holds. A teleport that is not
+            // `TeleportFlags.Default` resets the camera to it (1633-1636), which
+            // is what puts a returning child that landed next to another viewer
+            // inside 533's ten metres instead of leaving it measured from the
+            // point it started; a `Default` crossing takes the other branch
+            // (1621-1630), hands over the arrival momentum and leaves the camera
+            // alone. The reset is the centre only, as `CameraPosition` is one
+            // auto-property at the pin.
+            //
+            // `Request::Complete` — the hop's `CopyFrom` — writes no camera and
+            // does not reset one: `CopyFrom` (5307) does not call
+            // `MakeRootAgent`, and a return stays a child agent there exactly as
+            // `IsChildAgent` keeps it, which is why `promoted` above is still
+            // true by the time this arm runs.
+            if promoted && teleport_flags != 0 {
+                avatar.body.set_camera_center(avatar.pose.position);
+            }
             let mut pose = avatar.pose;
             // The answer is `AbsolutePosition`: the pin logs it while
             // `PhysicsActor` is still null and so logs `StartPos`, hands that

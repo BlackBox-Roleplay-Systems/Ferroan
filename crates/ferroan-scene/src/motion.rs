@@ -448,9 +448,12 @@ impl Body {
                 // client has *sent*, and a fresh view has sent no camera, so
                 // `camera_significant` (1530) still calls the viewer's first
                 // update significant. `MakeRootAgent`'s 1636 reset is in the
-                // `m_teleportFlags != Default` branch and a hop that creates its
-                // presence goes through this constructor with `fresh(landed)`,
-                // so 1636 needs no write of its own here.
+                // `m_teleportFlags != Default` branch and 1441's guard refuses a
+                // presence that is not a child agent, which a body from this
+                // constructor is not: a hop that creates its presence goes
+                // through here with `fresh(landed)`, and the arrival at
+                // `Request::Arrive` therefore has nothing to reset, the camera
+                // already being the landing position (Q865).
                 camera_center: pose.position,
                 camera_at: [0.0, 0.0, 0.0],
                 camera_left: [0.0, 0.0, 0.0],
@@ -1002,6 +1005,22 @@ impl Body {
     pub(crate) fn turn_to(&mut self, rotation: [f32; 4], pose: &mut Presence) {
         self.motion.body_rotation = rotation;
         pose.rotation = rotation;
+    }
+
+    /// `MakeRootAgent`'s `CameraPosition = pos` (`ScenePresence.cs` 1636): the
+    /// reset a teleport whose flags are not `TeleportFlags.Default`
+    /// (`Constants.cs` 112) makes when it promotes a child agent to a root one.
+    /// `CameraPosition` is a plain auto-property (638), so only the centre
+    /// moves — `camera_at`, `camera_left`, `camera_up` and `camera_rotation`
+    /// keep what the viewer last sent, as they do at the pin. The packet filter
+    /// keeps its own copy of what the client has sent and is not written here
+    /// either, so `camera_significant` (1530) still calls the viewer's first
+    /// update significant; this is the presence's camera and not the client's.
+    /// The one reader on this path is the discardable-packet distance test
+    /// (`Scene.PacketHandlers.cs` 533), which compares it against the sender's
+    /// `AbsolutePosition`.
+    pub(crate) fn set_camera_center(&mut self, camera: [f32; 3]) {
+        self.motion.camera_center = camera;
     }
 
     /// `UpdateChildAgent(AgentPosition)` stores the shifted pose, the shifted

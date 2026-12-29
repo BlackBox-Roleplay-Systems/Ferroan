@@ -577,3 +577,167 @@ fn a_viewer_with_no_camera_update_is_measured_from_where_it_arrived() {
          overwrote the viewer's own camera update"
     );
 }
+
+/// Two returning children the region already held, one promoted by a teleport
+/// and one by a border crossing.
+const HOP: u128 = 218;
+const CROSSING: u128 = 219;
+/// `Constants.TeleportFlags.ViaLogin` (`Constants.cs` 128), the bit a plain
+/// login sets and the one this module's [`attach`] records, and
+/// `TeleportFlags.Default`, whose value is nil and which is what a crossing
+/// carries. `Scene.cs` 4549 writes whichever the arriving connection brought
+/// onto the presence the region already holds; Ferroan's counterpart is
+/// `Request::Attach`, which replaces the whole `Viewer` record and so the flags
+/// with it.
+const VIA_LOGIN: u32 = 1 << 7;
+const DEFAULT_CROSSING: u32 = 0;
+/// Fifty metres east and west of [`AT`], both inside the 256 m region: where
+/// each constructor puts the camera (`ScenePresence.cs` 1226-1227) and the
+/// only camera either traveller holds until the promotion below.
+const EAST_OF_SENDER: [f32; 3] = [178.0, 128.0, 25.0];
+const WEST_OF_SENDER: [f32; 3] = [78.0, 128.0, 25.0];
+/// One metre from the sender's body, where both travellers land.
+const LANDING: [f32; 3] = [129.0, 128.0, 25.0];
+
+/// Attach `agent` with `teleport_flags` on its link, seat it at `body` and
+/// demote it, so the frame holds the child presence a returning traveller's
+/// region already holds. As [`viewer_at`] otherwise, but the flags are the
+/// point of the check and [`attach`] records only one value.
+fn viewer_returning(
+    frame: &TerrainFrame,
+    agent: Uuid,
+    body: [f32; 3],
+    teleport_flags: u32,
+) -> Arc<ViewerFeed> {
+    let feed = frame.new_feed();
+    let seeds = Arc::new(AtomicBool::new(false));
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::clone(&seeds),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: look_of(&agent.as_u128().to_string()),
+        teleport_flags,
+        rights: DeleteRights::default(),
+        god: crate::GodController::default(),
+    };
+    frame.attach(agent, link).unwrap().blocking_wait().unwrap();
+    login(frame, agent, pose_at(body));
+    frame.make_child(agent).unwrap().blocking_wait().unwrap();
+    wait_frames(frame, 1);
+    feed
+}
+
+/// The camera the frame holds for `agent`.
+fn camera_of(frame: &TerrainFrame, agent: Uuid) -> [f32; 3] {
+    frame
+        .motion(agent)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the traveller has a presence")
+        .camera_center
+}
+
+/// `MakeRootAgent` has one call site, `CompleteMovement`
+/// (`ScenePresence.cs` 2375), and 1441's `if (!IsChildAgent) return false;`
+/// refuses a presence that is already root, so the promotion below is the only
+/// one that reaches the camera. There `AbsolutePosition = pos` (1615) is
+/// followed by a branch on the flags the region recorded at 4549: `Default`
+/// keeps the camera and hands over the arrival momentum instead (1621-1630),
+/// anything else resets `CameraPosition = pos` (1633-1636).
+///
+/// Both travellers below start fifty metres from the sender on opposite sides
+/// of it, complete the same hop to the same point one metre away and arrive
+/// there. The only difference between them is the flags their attach recorded,
+/// so the two verdicts isolate the branch: the `ViaLogin` one is measured from
+/// its landing point and served, the `Default` one keeps the camera its
+/// constructor put fifty metres west and loses the packet. A port that reset on
+/// both halves serves the second and a port that reset on neither loses the
+/// first; a port that reset the camera but not the position, or read the
+/// sender's camera rather than this one, lands somewhere else again.
+///
+/// The cameras are read back before the hop and the poses after it, so neither
+/// verdict can be carried by a number the test never wrote.
+#[test]
+fn a_promoted_child_is_measured_from_its_landing_point_unless_the_crossing_was_default() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let sender = Uuid::from_u128(SENDER);
+    let hopper = Uuid::from_u128(HOP);
+    let crosser = Uuid::from_u128(CROSSING);
+    let sender_feed = viewer(&frame, sender);
+    let hop_feed = viewer_returning(&frame, hopper, EAST_OF_SENDER, VIA_LOGIN);
+    let cross_feed = viewer_returning(&frame, crosser, WEST_OF_SENDER, DEFAULT_CROSSING);
+    assert_eq!(
+        camera_of(&frame, hopper),
+        EAST_OF_SENDER,
+        "the traveller did not start with the camera its constructor put at its body"
+    );
+    assert_eq!(camera_of(&frame, crosser), WEST_OF_SENDER);
+
+    // The hop stores the returning `UpdateAgent` and holds the actor for the
+    // arrival sample; neither writes a camera, which is why the promotion below
+    // is the only place one can be.
+    let hop_pose = complete(&frame, hopper, standing_return(LANDING));
+    let cross_pose = complete(&frame, crosser, standing_return(LANDING));
+    assert_eq!(hop_pose.position, LANDING);
+    assert_eq!(cross_pose.position, LANDING);
+    assert_eq!(camera_of(&frame, hopper), EAST_OF_SENDER);
+    assert_eq!(camera_of(&frame, crosser), WEST_OF_SENDER);
+
+    // `CompleteMovement`, and with it `MakeRootAgent`. An existing record keeps
+    // its position, so the answer carries the landing point either way.
+    let arrived = frame
+        .arrive(hopper, hop_pose, EAST)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let arrived_crossing = frame
+        .arrive(crosser, cross_pose, EAST)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    wait_frames(&frame, 2);
+
+    // The observable first, as the review's own check measured it: one metre
+    // from the sender's body, one beam served and one lost.
+    let blocks = vec![block(crate::viewer_effect::BEAM)];
+    drain(&[&sender_feed, &hop_feed, &cross_feed]);
+
+    frame.viewer_effect(sender, blocks.clone()).unwrap();
+    wait_frames(&frame, 2);
+
+    assert_eq!(
+        served(&hop_feed),
+        [vec![block(crate::viewer_effect::BEAM)]],
+        "a traveller one metre from the sender lost its beam after being \
+         promoted by a teleport, so 533 is measuring a camera the pin has \
+         already reset"
+    );
+    assert!(
+        served(&cross_feed).is_empty(),
+        "a traveller whose crossing was default was served, so the reset ran on \
+         nil teleport flags and 1621's branch is not preserved"
+    );
+    assert!(served(&sender_feed).is_empty());
+    assert_eq!(arrived.position[0], LANDING[0], "the hop's landing point");
+    assert_eq!(
+        arrived_crossing.position[0], LANDING[0],
+        "the crossing's landing point"
+    );
+
+    // Then the camera each verdict was reached on, so a port that served the
+    // beam some other way — a loosened bound, a body in place of a camera —
+    // still fails here.
+    assert_eq!(
+        camera_of(&frame, hopper),
+        LANDING,
+        "a teleport that promoted a child left its camera at the point it \
+         started, so 1636's reset is missing"
+    );
+    assert_eq!(
+        camera_of(&frame, crosser),
+        WEST_OF_SENDER,
+        "a default crossing reset the camera, which is 1621's branch and not \
+         1636's"
+    );
+}
