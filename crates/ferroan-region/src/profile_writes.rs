@@ -67,7 +67,9 @@
 //! [`SceneReply::Missing`] is the success answer and not a failure. The fourth,
 //! `PickDelete`, always answers a (178) (1379-1382), an empty one when the
 //! viewer had no cached list. An alert is the only thing any of the four sends
-//! on the way out, and only on the `false` return.
+//! beyond that (178), and it has two sources rather than one: the service's
+//! `false` return at 1466-1467, 846-847, 1364-1365 and 1503-1504, and the
+//! root-NPC guard at 1445-1450, whose alert at 1448 is not on a `false` return.
 //!
 //! Two guards the pin runs reach the four writes through [`Services`], and one of
 //! their outcomes does not. 1445-1450's `FindPresence(targetID)?.IsNPC` raises
@@ -488,7 +490,7 @@ fn flush_classifieds(profiles: &ProfilesClient, agent: Uuid) {
 mod tests {
     use super::*;
 
-    use ferroan_region::profiles::ProfileCacheEntry;
+    use ferroan_region::profiles::{PROFILE_CACHE_EXPIRE, ProfileCacheEntry};
     use ferroan_services::profiles::UserProfilePick;
     use serde_json::{Value, json};
     use std::collections::HashMap;
@@ -1156,8 +1158,31 @@ mod tests {
         let gone = Uuid::from_u128(9);
         let cache = profiles.cache();
         // Seeded four minutes before the delete, so the deadline under test is one
-        // minute away and not the five a re-insert would give it.
-        let seeded_at = Instant::now() - std::time::Duration::from_secs(240);
+        // minute away and not the five a re-insert would give it. Subtracting more
+        // than the monotonic clock has read panics rather than wrapping, which on a
+        // host booted seconds ago would abort the test before it asserted anything,
+        // so the seed is the oldest instant this host can name: on any host up four
+        // minutes that is the instant the subtraction gives, and on a younger one it
+        // is as far back as the clock reaches. Both probes are then taken from the
+        // deadline the cache computes from it, so what the test tells apart is the
+        // distance between the two deadlines and not the host's uptime.
+        let now = Instant::now();
+        let seeded_at = (0..=240u64)
+            .rev()
+            .find_map(|age| now.checked_sub(std::time::Duration::from_secs(age)))
+            .unwrap_or(now);
+        let deadline = seeded_at + PROFILE_CACHE_EXPIRE;
+        let before = deadline - std::time::Duration::from_secs(30);
+        let past = deadline + std::time::Duration::from_secs(1);
+        // The second probe falls one second past the deadline the insert gave and
+        // has to fall before the one a re-insert at the delete would give; that
+        // difference is the whole test, and a clock too young to seed the entry far
+        // enough back cannot make it.
+        assert!(
+            past < now + PROFILE_CACHE_EXPIRE,
+            "this host's monotonic clock is too young to seed the entry far enough \
+             back for the two deadlines to differ"
+        );
         locked(&cache, |cache| {
             cache.insert(
                 agent,
@@ -1180,9 +1205,8 @@ mod tests {
             "860: a delete that landed sends no packet"
         );
 
-        // Thirty seconds before the deadline the list is clear and the picks are
+        // Thirty seconds before that deadline the list is clear and the picks are
         // untouched: the flush took the classifieds and left the rest.
-        let before = Instant::now() + std::time::Duration::from_secs(30);
         let held = locked(&cache, |cache| cache.get(agent, before));
         assert_eq!(
             held.as_ref()
@@ -1198,9 +1222,8 @@ mod tests {
             "the flush left the picks it has nothing to do with"
         );
 
-        // Two minutes past the delete the entry is past the deadline the insert
-        // gave it, and the lazy sweep drops it with the picks in it.
-        let past = Instant::now() + std::time::Duration::from_secs(120);
+        // One second past it the entry is expired and the lazy sweep drops it with
+        // the picks in it.
         assert!(
             locked(&cache, |cache| cache.get(agent, past)).is_none(),
             "the deadline 851-859 left alone had passed"
