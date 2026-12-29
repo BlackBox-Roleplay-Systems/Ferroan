@@ -37,6 +37,8 @@ use base64::Engine;
 use ferroan_client::GroupChatPacket;
 use ferroan_config::Config;
 use ferroan_llsd::{to_xml_builder, to_xml_inner_string};
+use ferroan_protocol::msgs::ImprovedInstantMessage;
+use ferroan_protocol::{Reader, build_packet, parse_packet};
 use ferroan_region::group_chat::{
     Gate, MESSAGING_MODULE, Stamp, agent_list_updates, invitation, start_reply,
 };
@@ -367,4 +369,149 @@ fn the_gate_reads_the_nine_recorded_shapes() {
         }
     }
     assert_eq!(reached, 4, "the rig recorded four shapes that reach 108");
+}
+
+/// Every `<real>` body in a builder output, in the order the writer put them.
+///
+/// The invitation carries nothing else as a real — `type`, `source`,
+/// `timestamp`, `offline`, `parent_estate_id`, `ttl` and `god_level` are
+/// integers and `check_estate`, `limited_to_estate` and `from_group` are
+/// booleans — so the three this returns are the position and an assertion on
+/// them cannot be satisfied by some other element of the same document.
+fn real_texts(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find("<real>") {
+        let after = &rest[open + "<real>".len()..];
+        let close = after
+            .find("</real>")
+            .unwrap_or_else(|| panic!("no closing real in {text}"));
+        out.push(&after[..close]);
+        rest = &after[close..];
+    }
+    out
+}
+
+/// A non-finite position component, from the packet's bytes to the builder's
+/// output.
+///
+/// Five documents said this shape could not arrive off the wire, and each
+/// justified it with the LLSD document readers: `crates/ferroan-llsd/src/dotnet.rs`
+/// 60-72 and `crates/ferroan-llsd/src/xml_llsd.rs` 915 read `∞` and `nan` as a
+/// real and fall back to `0.0`. Those are the channel a region-info LLSD POST or
+/// an inventory arrives on, and the invitation's position never goes through one.
+/// It is `MessageBlock.Position`, an `LLVector3` — `ImprovedInstantMessage` at
+/// `crates/ferroan-protocol/message_template.msg` 5648, its `MessageBlock` at
+/// 5655 and the field at 5660 — and an `LLVector3` is read by `Reader::vec3`
+/// (`crates/ferroan-protocol/src/lib.rs` 249-254) as three `f32::from_le_bytes`
+/// calls (`Reader::f32`, 234-236), which refuses no bit pattern.
+/// `crates/ferroan-client/src/circuit.rs` 5239 decodes the packet and 5335 fills
+/// `position: block.position.to_array()` from the block, and the pin's own
+/// handler does the same pass-through at `LLClientView.cs` 9144 without
+/// validating, so a viewer's twelve bytes are the position this tree builds the
+/// invitation from. The correction is recorded in `docs/found/Q754.md`.
+///
+/// Half one below is the reader's contract and not the pair's: the twelve bytes
+/// are written out here by hand, so nothing in this tree produced them and
+/// Ferroan's own encoder is out of the loop. That is deliberate, because
+/// AGENTS.md §6 refuses a round trip through one encoder and decoder as proof of
+/// a format, and the claim at issue is about what the reader refuses rather than
+/// about what the two agree on. Half two walks the whole path a hostile packet
+/// takes, through `build_packet` and `parse_packet`; `parse_packet` zero-decodes
+/// before `decode`, so the bytes `Reader::vec3` sees in half one are the bytes
+/// half two's reader sees too.
+///
+/// What each side answers is measured and not guessed. The pin's
+/// `LLSDxmlEncode2.AddElem(string, Vector3, osUTF8)` over
+/// `OpenMetaverse.StructuredData 1.2.0.0` writes `<real>Infinity</real>`,
+/// `<real>-Infinity</real>` and `<real>NaN</real>`, the same three under `de-DE`
+/// and `en-US`, and that measurement is recorded with eighteen finite components
+/// beside it in `crates/ferroan-region/entries/group-chat-fanout-q754.md`. This
+/// tree answers the builder's infinity for the two infinities —
+/// `push_ascii_low` (`crates/ferroan-llsd/src/number.rs` 175-181) keeps the low
+/// 8 bits of U+221E, so 0x1E, and keeps the `-` of `-∞` — and `NaN` for the NaN.
+/// So the NaN agrees and the two infinities diverge, and the assertion below
+/// holds the divergence rather than the reachability claim: answering the pin
+/// here would change what every builder-form element writes for an infinite
+/// real, which AGENTS.md §1 leaves to a separate documented decision, and it
+/// belongs to the item carrying the exponent case too.
+#[test]
+fn a_nonfinite_position_component_arrives_off_the_wire() {
+    // Half one: the reader, over bytes written out here and not by an encoder.
+    let payload = [
+        0x00, 0x00, 0x80, 0x7f, // +Infinity
+        0x00, 0x00, 0x80, 0xff, // -Infinity
+        0x00, 0x00, 0xc0, 0x7f, // a quiet NaN
+    ];
+    let read = Reader::new(&payload)
+        .vec3()
+        .expect("the LLVector3 reader takes the three components");
+    assert!(
+        read.x.is_infinite() && read.x.is_sign_positive(),
+        "+Infinity's bits came back as {}",
+        read.x
+    );
+    assert!(
+        read.y.is_infinite() && read.y.is_sign_negative(),
+        "-Infinity's bits came back as {}",
+        read.y
+    );
+    assert!(
+        read.z.is_nan(),
+        "the NaN bits came back as {}, not a NaN",
+        read.z
+    );
+
+    // Half two: the whole path, from a datagram to the builder's byte.
+    let group = Uuid::parse_str("75300001-0000-4000-8000-000000000003").expect("the group");
+    let mut message = ImprovedInstantMessage::default();
+    message.message_block.dialog = 2;
+    message.message_block.to_agent_id = group;
+    message.message_block.id = group;
+    message.message_block.from_group = true;
+    message.message_block.message = b"hold the line".to_vec();
+    message.message_block.position.x = f32::INFINITY;
+    message.message_block.position.y = f32::NEG_INFINITY;
+    message.message_block.position.z = f32::NAN;
+
+    let mut wire = Vec::new();
+    build_packet(&message, 7, true, false, &[], &mut wire);
+    let parsed = parse_packet(&wire).expect("the datagram parses");
+    let back = parsed
+        .decode::<ImprovedInstantMessage>()
+        .expect("the block decodes");
+    assert!(
+        back.message_block.position.x.is_infinite()
+            && back.message_block.position.y.is_infinite()
+            && back.message_block.position.z.is_nan(),
+        "the three components did not survive the wire: {:?}",
+        back.message_block.position
+    );
+
+    // The packet the fan-out carries, field for field as `circuit.rs`
+    // 5324-5337 builds it from the same block.
+    let packet = GroupChatPacket {
+        dialog: back.message_block.dialog,
+        from_agent: Uuid::nil(),
+        to_agent: back.message_block.to_agent_id,
+        session: back.message_block.id,
+        from_agent_name: ferroan_protocol::field_to_string(&back.message_block.from_agent_name),
+        from_group: back.message_block.from_group,
+        message: String::from_utf8_lossy(&back.message_block.message).into_owned(),
+        offline: u8::from(back.message_block.offline != 0),
+        position: back.message_block.position.to_array(),
+        bucket: back.message_block.binary_bucket.clone(),
+    };
+    let stamp = Stamp {
+        parent_estate_id: 0,
+        timestamp: 1_700_000_000,
+    };
+    let built = to_xml_builder(&invitation(&packet, &stamp, group, "the group"));
+    let text = String::from_utf8(built).expect("the builder writes UTF-8");
+    assert_eq!(
+        real_texts(&text),
+        ["\u{1e}", "-\u{1e}", "NaN"],
+        "the pin wrote `Infinity`, `-Infinity` and `NaN` for these three components \
+         and this builder answered something else"
+    );
 }

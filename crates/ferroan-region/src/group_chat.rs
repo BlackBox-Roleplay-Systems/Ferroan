@@ -1895,10 +1895,10 @@ pub fn agent_list_updates(group: Uuid, updates: &[Update]) -> Llsd {
 ///
 /// A non-finite component writes [`ferroan_llsd::format_real`]'s infinity, which
 /// the writer reduces to the single byte 0x1E, where the pin writes the ASCII
-/// `Infinity`. That one is not reachable from the wire:
-/// `crates/ferroan-llsd/src/dotnet.rs` 60-72 reads `∞` and `nan` as a real and not
-/// the ASCII word, so the element a viewer would have to send is one this tree
-/// parses as `0`.
+/// `Infinity`. That one **is** reachable from the wire: the position arrives as an
+/// `LLVector3`, three raw little-endian `f32`s and no bit pattern one the reader
+/// refuses, while `crates/ferroan-llsd/src/dotnet.rs` 60-72 is an LLSD document
+/// reader and a channel this field never takes.
 ///
 /// The one non-finite shape the round trip does carry is `NaN`, and it is carried
 /// for a stated reason and not by luck: [`crate::instant_message::format_single`]

@@ -1601,10 +1601,10 @@ fn each_position_component_is_written_as_the_pinned_overload_writes_it() {
 /// exponent of 9 for a `Single` and at 17 for a `Double`, so the digits agree at
 /// 1e9 and the notation does not. And the infinity is `format_real`'s U+221E,
 /// which the writer reduces to the single byte 0x1E, where the assembly writes the
-/// ASCII word; that shape is not reachable from the wire,
-/// `crates/ferroan-llsd/src/dotnet.rs` 60-72 reading `∞` and `nan` as a real and
-/// not the word, so the element a viewer would have to send is one this tree
-/// parses as `0`. `-Infinity` takes the same shape with a sign.
+/// ASCII word; that shape **is** reachable from the wire, the position being an
+/// `LLVector3` of three raw little-endian `f32`s and no bit pattern one the reader
+/// refuses, `dotnet.rs` 60-72 being an LLSD document reader it never reaches.
+/// `-Infinity` takes the same shape with a sign.
 #[test]
 fn the_position_components_this_writer_does_not_carry_are_named() {
     // component, what the assembly wrote, what this writer answers.
