@@ -189,6 +189,22 @@ fn st_void() -> SceneAnswer {
     SceneAnswer::Value(SceneValue::Void)
 }
 
+/// The answer the pin's pose writes give — `llSetPos`, `llSetRot` and
+/// `llSetLocalRot`: the void they return with `ScriptSleep(200)` behind it
+/// (`LSLSystemAPI.cs` 1992, 2017 and 2024 at Pin10), which P4.23 (Q275)
+/// carries on every path past the null host. [`st_void`] stays the refusals'
+/// and the null host's answer. The figure is the production constant because
+/// what this run measures is the write, not the number;
+/// `frame/tests/sleeps_run.rs` anchors the number to
+/// `fixtures/script-oracle/sleeps.txt`'s own `moves` section.
+fn st_moved() -> SceneAnswer {
+    SceneAnswer::ValueDelayed {
+        value: SceneValue::Void,
+        sleep_ms: crate::sleeps::MOVE_SLEEP_MS,
+        shout: None,
+    }
+}
+
 /// `UUID.Zero.ToString()` as a key answer, the zero value of
 /// `SceneObjectPart.SitTargetAvatar` (`SceneObjectPart.cs` 1619) and the pin's
 /// answer for a host it does not carry.
@@ -1025,8 +1041,8 @@ fn ll_un_sit_reads_the_parcel_the_seat_stands_on_after_it_moved() {
                 &[]
             ),
         ),
-        st_void(),
-        "llSetPos answers the pin's void"
+        st_moved(),
+        "llSetPos answers the pin's void with its sleep"
     );
     assert_eq!(
         scene
@@ -1095,8 +1111,8 @@ fn ll_un_sit_refuses_when_the_seat_moves_off_the_host_owner_s_parcel() {
                 &[]
             ),
         ),
-        st_void(),
-        "llSetPos answers the pin's void"
+        st_moved(),
+        "llSetPos answers the pin's void with its sleep"
     );
     assert!(
         scene.presences[&sitter_uuid()].pose.position[0] >= 132.0,
@@ -1174,8 +1190,8 @@ fn ll_un_sit_reads_the_turned_offset_after_the_root_turned() {
             &mut scene,
             &st_call(SCENE_SET_ROT, root_uuid(), &[], &[], &[], &[quarter]),
         ),
-        st_void(),
-        "llSetRot answers the pin's void"
+        st_moved(),
+        "llSetRot answers the pin's void with its sleep"
     );
     assert_ne!(
         scene

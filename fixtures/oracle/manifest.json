@@ -13027,6 +13027,2166 @@
         "length": 131,
         "flags": 64
       }
+    },
+    {
+      "id": "split/OnlineNotification-1-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-1-0.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 1,
+        "index": 0,
+        "datagrams": 1,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 27,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-2-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-2-0.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 2,
+        "index": 0,
+        "datagrams": 1,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 43,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-85-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-85-0.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 85,
+        "index": 0,
+        "datagrams": 1,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 1371,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-86-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-86-0.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 86,
+        "index": 0,
+        "datagrams": 2,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-86-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-86-1.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 86,
+        "index": 1,
+        "datagrams": 2,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 203,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-255-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-255-0.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 255,
+        "index": 0,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-255-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-255-1.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 255,
+        "index": 1,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-255-2",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-255-2.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 255,
+        "index": 2,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-255-3",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-255-3.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 255,
+        "index": 3,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 539,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-256-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-256-0.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 256,
+        "index": 0,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-256-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-256-1.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 256,
+        "index": 1,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-256-2",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-256-2.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 256,
+        "index": 2,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-256-3",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-256-3.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 256,
+        "index": 3,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 555,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-500-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-500-0.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 500,
+        "index": 0,
+        "datagrams": 7,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-500-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-500-1.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 500,
+        "index": 1,
+        "datagrams": 7,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-500-2",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-500-2.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 500,
+        "index": 2,
+        "datagrams": 7,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-500-3",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-500-3.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 500,
+        "index": 3,
+        "datagrams": 7,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-500-4",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-500-4.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 500,
+        "index": 4,
+        "datagrams": 7,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-500-5",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-500-5.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 500,
+        "index": 5,
+        "datagrams": 7,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OnlineNotification-500-6",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OnlineNotification-500-6.bin",
+      "params": {
+        "name": "OnlineNotification",
+        "frequency": "Low",
+        "number": 322,
+        "blocks": 500,
+        "index": 6,
+        "datagrams": 7,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OnlineNotification",
+        "length": 907,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-1-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-1-0.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 1,
+        "index": 0,
+        "datagrams": 1,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 27,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-2-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-2-0.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 2,
+        "index": 0,
+        "datagrams": 1,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 43,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-85-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-85-0.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 85,
+        "index": 0,
+        "datagrams": 1,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 1371,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-86-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-86-0.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 86,
+        "index": 0,
+        "datagrams": 2,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-86-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-86-1.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 86,
+        "index": 1,
+        "datagrams": 2,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 203,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-255-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-255-0.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 255,
+        "index": 0,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-255-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-255-1.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 255,
+        "index": 1,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-255-2",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-255-2.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 255,
+        "index": 2,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-255-3",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-255-3.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 255,
+        "index": 3,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 539,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-256-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-256-0.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 256,
+        "index": 0,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-256-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-256-1.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 256,
+        "index": 1,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-256-2",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-256-2.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 256,
+        "index": 2,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-256-3",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-256-3.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 256,
+        "index": 3,
+        "datagrams": 4,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 555,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-500-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-500-0.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 500,
+        "index": 0,
+        "datagrams": 7,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-500-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-500-1.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 500,
+        "index": 1,
+        "datagrams": 7,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-500-2",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-500-2.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 500,
+        "index": 2,
+        "datagrams": 7,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-500-3",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-500-3.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 500,
+        "index": 3,
+        "datagrams": 7,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-500-4",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-500-4.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 500,
+        "index": 4,
+        "datagrams": 7,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-500-5",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-500-5.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 500,
+        "index": 5,
+        "datagrams": 7,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/OfflineNotification-500-6",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/OfflineNotification-500-6.bin",
+      "params": {
+        "name": "OfflineNotification",
+        "frequency": "Low",
+        "number": 323,
+        "blocks": 500,
+        "index": 6,
+        "datagrams": 7,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "OfflineNotification",
+        "length": 907,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/EstateOwnerMessage-1-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-1-0.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 1,
+        "index": 0,
+        "datagrams": 1,
+        "zerocoded": true,
+        "method": "setexperience"
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 94,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/EstateOwnerMessage-2-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-2-0.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 2,
+        "index": 0,
+        "datagrams": 1,
+        "zerocoded": true,
+        "method": "setexperience"
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 99,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/EstateOwnerMessage-255-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-255-0.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 255,
+        "index": 0,
+        "datagrams": 1,
+        "zerocoded": true,
+        "method": "setexperience"
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 1364,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/EstateOwnerMessage-259-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-259-0.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 259,
+        "index": 0,
+        "datagrams": 2,
+        "zerocoded": true,
+        "method": "setexperience"
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 1199,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/EstateOwnerMessage-259-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-259-1.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 259,
+        "index": 1,
+        "datagrams": 2,
+        "zerocoded": true,
+        "method": "setexperience"
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 274,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/EstateOwnerMessage-500-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-500-0.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 500,
+        "index": 0,
+        "datagrams": 3,
+        "zerocoded": true,
+        "method": "setexperience"
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 1199,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/EstateOwnerMessage-500-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-500-1.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 500,
+        "index": 1,
+        "datagrams": 3,
+        "zerocoded": true,
+        "method": "setexperience"
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 1199,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/EstateOwnerMessage-500-2",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-500-2.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 500,
+        "index": 2,
+        "datagrams": 3,
+        "zerocoded": true,
+        "method": "setexperience"
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 369,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/AlertMessage-1-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/AlertMessage-1-0.bin",
+      "params": {
+        "name": "AlertMessage",
+        "frequency": "Low",
+        "number": 134,
+        "blocks": 1,
+        "index": 0,
+        "datagrams": 1,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "AlertMessage",
+        "length": 25,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/AlertMessage-2-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/AlertMessage-2-0.bin",
+      "params": {
+        "name": "AlertMessage",
+        "frequency": "Low",
+        "number": 134,
+        "blocks": 2,
+        "index": 0,
+        "datagrams": 1,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "AlertMessage",
+        "length": 35,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/AlertMessage-136-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/AlertMessage-136-0.bin",
+      "params": {
+        "name": "AlertMessage",
+        "frequency": "Low",
+        "number": 134,
+        "blocks": 136,
+        "index": 0,
+        "datagrams": 1,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "AlertMessage",
+        "length": 1375,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/AlertMessage-137-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/AlertMessage-137-0.bin",
+      "params": {
+        "name": "AlertMessage",
+        "frequency": "Low",
+        "number": 134,
+        "blocks": 137,
+        "index": 0,
+        "datagrams": 2,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "AlertMessage",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/AlertMessage-137-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/AlertMessage-137-1.bin",
+      "params": {
+        "name": "AlertMessage",
+        "frequency": "Low",
+        "number": 134,
+        "blocks": 137,
+        "index": 1,
+        "datagrams": 2,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "AlertMessage",
+        "length": 205,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/AlertMessage-256-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/AlertMessage-256-0.bin",
+      "params": {
+        "name": "AlertMessage",
+        "frequency": "Low",
+        "number": 134,
+        "blocks": 256,
+        "index": 0,
+        "datagrams": 3,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "AlertMessage",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/AlertMessage-256-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/AlertMessage-256-1.bin",
+      "params": {
+        "name": "AlertMessage",
+        "frequency": "Low",
+        "number": 134,
+        "blocks": 256,
+        "index": 1,
+        "datagrams": 3,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "AlertMessage",
+        "length": 1195,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/AlertMessage-256-2",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/AlertMessage-256-2.bin",
+      "params": {
+        "name": "AlertMessage",
+        "frequency": "Low",
+        "number": 134,
+        "blocks": 256,
+        "index": 2,
+        "datagrams": 3,
+        "zerocoded": false
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "AlertMessage",
+        "length": 215,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-1-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-1-0.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 1,
+        "index": 0,
+        "datagrams": 1,
+        "zerocoded": true,
+        "folders": 1,
+        "items": 0
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 82,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-2-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-2-0.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 2,
+        "index": 0,
+        "datagrams": 1,
+        "zerocoded": true,
+        "folders": 1,
+        "items": 1
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 232,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-14-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-14-0.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 14,
+        "index": 0,
+        "datagrams": 1,
+        "zerocoded": true,
+        "folders": 7,
+        "items": 7
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1360,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-15-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-15-0.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 15,
+        "index": 0,
+        "datagrams": 2,
+        "zerocoded": true,
+        "folders": 8,
+        "items": 7
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1098,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-15-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-15-1.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 15,
+        "index": 1,
+        "datagrams": 2,
+        "zerocoded": true,
+        "folders": 8,
+        "items": 7
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 344,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-64-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-64-0.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 64,
+        "index": 0,
+        "datagrams": 6,
+        "zerocoded": true,
+        "folders": 32,
+        "items": 32
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1334,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-64-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-64-1.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 64,
+        "index": 1,
+        "datagrams": 6,
+        "zerocoded": true,
+        "folders": 32,
+        "items": 32
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1170,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-64-2",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-64-2.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 64,
+        "index": 2,
+        "datagrams": 6,
+        "zerocoded": true,
+        "folders": 32,
+        "items": 32
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-64-3",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-64-3.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 64,
+        "index": 3,
+        "datagrams": 6,
+        "zerocoded": true,
+        "folders": 32,
+        "items": 32
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-64-4",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-64-4.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 64,
+        "index": 4,
+        "datagrams": 6,
+        "zerocoded": true,
+        "folders": 32,
+        "items": 32
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-64-5",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-64-5.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 64,
+        "index": 5,
+        "datagrams": 6,
+        "zerocoded": true,
+        "folders": 32,
+        "items": 32
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 494,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-0.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 0,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1334,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-1.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 1,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1334,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-2",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-2.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 2,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1334,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-3",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-3.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 3,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1334,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-4",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-4.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 4,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1098,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-5",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-5.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 5,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-6",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-6.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 6,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-7",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-7.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 7,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-8",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-8.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 8,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-9",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-9.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 9,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-10",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-10.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 10,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-11",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-11.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 11,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-12",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-12.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 12,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-13",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-13.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 13,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-14",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-14.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 14,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-15",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-15.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 15,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-16",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-16.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 16,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-17",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-17.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 17,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-18",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-18.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 18,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-19",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-19.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 19,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-20",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-20.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 20,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/BulkUpdateInventory-256-21",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/BulkUpdateInventory-256-21.bin",
+      "params": {
+        "name": "BulkUpdateInventory",
+        "frequency": "Low",
+        "number": 281,
+        "blocks": 256,
+        "index": 21,
+        "datagrams": 22,
+        "zerocoded": true,
+        "folders": 128,
+        "items": 128
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "BulkUpdateInventory",
+        "length": 1094,
+        "flags": 64
+      }
+    },
+    {
+      "id": "split/EstateOwnerMessage-256-0",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-256-0.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "shape": "SendEstateExperiences",
+        "method": "setexperience",
+        "estate": 1234,
+        "blocked": 3,
+        "trusted": 4,
+        "allowed": 244,
+        "AgentID": "00000000-0000-0000-0000-000000000051",
+        "SessionID": "00000000-0000-0000-0000-000000000000",
+        "TransactionID": "00000000-0000-0000-0000-000000000009",
+        "Invoice": "00000000-0000-0000-0000-00000000004d",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 256,
+        "index": 0,
+        "datagrams": 4,
+        "zerocoded": true
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 379,
+        "flags": 192
+      }
+    },
+    {
+      "id": "split/EstateOwnerMessage-256-1",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-256-1.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "shape": "SendEstateExperiences",
+        "method": "setexperience",
+        "estate": 1234,
+        "blocked": 3,
+        "trusted": 4,
+        "allowed": 244,
+        "AgentID": "00000000-0000-0000-0000-000000000051",
+        "SessionID": "00000000-0000-0000-0000-000000000000",
+        "TransactionID": "00000000-0000-0000-0000-000000000009",
+        "Invoice": "00000000-0000-0000-0000-00000000004d",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 256,
+        "index": 1,
+        "datagrams": 4,
+        "zerocoded": true
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 360,
+        "flags": 192
+      }
+    },
+    {
+      "id": "split/EstateOwnerMessage-256-2",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-256-2.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "shape": "SendEstateExperiences",
+        "method": "setexperience",
+        "estate": 1234,
+        "blocked": 3,
+        "trusted": 4,
+        "allowed": 244,
+        "AgentID": "00000000-0000-0000-0000-000000000051",
+        "SessionID": "00000000-0000-0000-0000-000000000000",
+        "TransactionID": "00000000-0000-0000-0000-000000000009",
+        "Invoice": "00000000-0000-0000-0000-00000000004d",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 256,
+        "index": 2,
+        "datagrams": 4,
+        "zerocoded": true
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 359,
+        "flags": 192
+      }
+    },
+    {
+      "id": "split/EstateOwnerMessage-256-3",
+      "family": "split",
+      "format": "datagram",
+      "file": "split/EstateOwnerMessage-256-3.bin",
+      "params": {
+        "name": "EstateOwnerMessage",
+        "shape": "SendEstateExperiences",
+        "method": "setexperience",
+        "estate": 1234,
+        "blocked": 3,
+        "trusted": 4,
+        "allowed": 244,
+        "AgentID": "00000000-0000-0000-0000-000000000051",
+        "SessionID": "00000000-0000-0000-0000-000000000000",
+        "TransactionID": "00000000-0000-0000-0000-000000000009",
+        "Invoice": "00000000-0000-0000-0000-00000000004d",
+        "frequency": "Low",
+        "number": 260,
+        "blocks": 256,
+        "index": 3,
+        "datagrams": 4,
+        "zerocoded": true
+      },
+      "round_trip": true,
+      "decoded": {
+        "type": "packet",
+        "name": "EstateOwnerMessage",
+        "length": 319,
+        "flags": 192
+      }
     }
   ]
 }

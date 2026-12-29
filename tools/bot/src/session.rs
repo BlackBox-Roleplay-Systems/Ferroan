@@ -755,7 +755,7 @@ mod tests {
         reliable: bool,
     ) {
         let mut bytes = Vec::new();
-        build_packet(msg, *seq, reliable, false, &[], &mut bytes);
+        build_packet(msg, *seq, reliable, false, &[], &mut bytes).unwrap();
         *seq = seq.wrapping_add(1);
         sock.send_to(&bytes, to).await.unwrap();
     }
@@ -1179,7 +1179,7 @@ mod tests {
         let mut session = Session::connect(peer, agent()).await.unwrap();
         session.capture_prim_arrival(PrimTrace::Arrival(8000.0));
         let mut first = Vec::new();
-        build_packet(&ObjectUpdate::default(), 41, true, false, &[], &mut first);
+        build_packet(&ObjectUpdate::default(), 41, true, false, &[], &mut first).unwrap();
         let mut resend = first.clone();
         resend[0] |= ferroan_protocol::PacketFlags::RESENT;
         session.receive_datagram(&first, peer).await.unwrap();
@@ -1215,13 +1215,13 @@ mod tests {
             },
         };
         let mut fresh = Vec::new();
-        build_packet(&override_message, 7, true, false, &[], &mut fresh);
+        build_packet(&override_message, 7, true, false, &[], &mut fresh).unwrap();
         let mut again = Vec::new();
-        build_packet(&override_message, 8, true, false, &[], &mut again);
+        build_packet(&override_message, 8, true, false, &[], &mut again).unwrap();
         let mut resend = fresh.clone();
         resend[0] |= ferroan_protocol::PacketFlags::RESENT;
         let mut wrong = Vec::new();
-        build_packet(&other, 9, true, false, &[], &mut wrong);
+        build_packet(&other, 9, true, false, &[], &mut wrong).unwrap();
         session.receive_datagram(&fresh, peer).await.unwrap();
         session.receive_datagram(&resend, peer).await.unwrap();
         session.receive_datagram(&wrong, peer).await.unwrap();
@@ -1369,7 +1369,7 @@ mod tests {
                 .is_err()
         );
         let mut bytes = Vec::new();
-        build_packet(&arrival(), arrival_seq, true, true, &[], &mut bytes);
+        build_packet(&arrival(), arrival_seq, true, true, &[], &mut bytes).unwrap();
         sim.send_to(&bytes, to).await.unwrap();
         session
             .run_until_ready(&http, "", Duration::from_secs(1))
@@ -1535,7 +1535,7 @@ mod tests {
         session.arrived_generation = Some(session.generation);
         session.movement_sent = true;
         let mut stale = Vec::new();
-        build_packet(&arrival(), 42, false, false, &[], &mut stale);
+        build_packet(&arrival(), 42, false, false, &[], &mut stale).unwrap();
         session.inbox.push_back(parse_packet(&stale).unwrap());
         let hit = std::sync::Arc::new(AtomicBool::new(false));
         // The visit posts the seed itself, as a teleport does, and the server
@@ -1718,12 +1718,12 @@ mod tests {
         session.latest_sequence = Some(10);
         session.accept_crossing_arrival = true;
         let mut stale = Vec::new();
-        build_packet(&arrival(), 5, true, false, &[], &mut stale);
+        build_packet(&arrival(), 5, true, false, &[], &mut stale).unwrap();
         session.receive_datagram(&stale, peer).await.unwrap();
         assert!(session.arrived_generation.is_none());
         assert!(session.accept_crossing_arrival);
         let mut fresh = Vec::new();
-        build_packet(&arrival(), 11, true, false, &[], &mut fresh);
+        build_packet(&arrival(), 11, true, false, &[], &mut fresh).unwrap();
         session.receive_datagram(&fresh, peer).await.unwrap();
         assert_eq!(session.arrived_generation, Some(1));
         assert!(!session.accept_crossing_arrival);

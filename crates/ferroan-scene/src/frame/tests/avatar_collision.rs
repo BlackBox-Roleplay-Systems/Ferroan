@@ -69,7 +69,7 @@ fn platform_group() -> crate::ObjectGroup {
 /// rezzed platform and one presence arrived 3 m above it, handed to the worker.
 fn rig() -> (Physics, Scene, Uuid, Heightmap) {
     let config =
-        Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+        Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").expect("ini");
     let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
     let cells = vec![TERRAIN; (REGION_SIZE[0] * REGION_SIZE[1]) as usize];
     physics.set_scene_terrain(&cells).expect("the terrain");
