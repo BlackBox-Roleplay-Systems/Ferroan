@@ -403,7 +403,10 @@ struct Verdict {
     /// Every reading that could be made agrees on the window: the two viewers'
     /// own elapsed figures and the capture's. One reading is not an agreement,
     /// so an empty set and an object holding a single reading are both false
-    /// rather than true.
+    /// rather than true. An object whose kill time was judged needs the
+    /// capture's interval beside the viewers' figures: two viewer rows are one
+    /// clock read twice, and the agreement the row requires is between the
+    /// bot's clock and the capture's.
     time_agrees: bool,
     /// What the two witnesses could not decide, named by object, viewer and
     /// what was missing.
@@ -421,6 +424,11 @@ fn judge(
     // the difference between an agreement and a figure compared with an
     // absence.
     let mut decided: Vec<Vec<&'static str>> = vec![Vec::new(); KEYS.len()];
+    // Which objects the capture read an interval for. `time_agrees` asks this
+    // beside the reading count: the agreement the row requires is between the
+    // bot's clock and the capture's, and two viewer rows are the bot's clock
+    // hearing itself twice.
+    let mut capture_read = vec![false; KEYS.len()];
     let mut first_order = "unjudged";
     for (index, key) in KEYS.into_iter().enumerate() {
         let locals: Vec<u32> = VIEWERS
@@ -454,6 +462,7 @@ fn judge(
         let capture_time = window(capture_ms);
         if capture_ms.is_some() {
             decided[index].push(capture_time);
+            capture_read[index] = true;
         } else if died {
             unjudged.push(format!("{key}.capture.time"));
         }
@@ -498,6 +507,15 @@ fn judge(
     let two_or_more = decided
         .iter()
         .all(|group| group.len() > 1 || group.is_empty());
+    // The capture's interval beside every object whose kill time was judged.
+    // Both viewer rows carry the bot's clock, so with the capture missing an
+    // interval beside them the readings above are one clock compared with
+    // itself — which is how a run with both viewers intact and an empty capture
+    // came to publish `time_agrees: true` beside `capture.time: "unjudged"`.
+    let capture_beside_every_judgement = decided
+        .iter()
+        .zip(&capture_read)
+        .all(|(group, has)| group.is_empty() || *has);
     let readings: Vec<&'static str> = decided.concat();
     let verdict = Verdict {
         first_flagged_temporary: first.flag_set == "temporary-on",
@@ -512,6 +530,7 @@ fn judge(
         order: first_order,
         time_agrees: !readings.is_empty()
             && two_or_more
+            && capture_beside_every_judgement
             && readings.windows(2).all(|pair| pair[0] == pair[1]),
         unjudged,
     };
@@ -836,6 +855,45 @@ mod tests {
         // false would satisfy the three assertions above and prove nothing about
         // a run that has readings to agree on, so the committed shape's three
         // readings — the two viewers' and the capture's — must still agree.
+        let three = document(&ROWS, &capture());
+        assert!(
+            three.verdict.time_agrees,
+            "three readings naming the same window were reported as disagreeing"
+        );
+    }
+
+    /// Two viewer readings are the bot's clock reading itself twice, and the
+    /// agreement the row requires is between the bot's clock and the capture's.
+    /// With both viewer rows intact and a capture that reads no interval, the
+    /// verdict must not publish `time_agrees: true` beside
+    /// `capture.time: "unjudged"` — the reproduction the review made.
+    #[test]
+    fn two_viewer_readings_with_no_capture_are_not_an_agreement() {
+        let judged = judge(
+            &parse_recording(&recording(&ROWS)).expect("the recording parses"),
+            // No datagram at all, so the capture read no interval for either
+            // object while both of the first object's viewer rows carry one.
+            &[],
+        )
+        .expect("the recording judges");
+        assert!(
+            !judged.verdict.time_agrees,
+            "two viewer readings agreed with a capture that read nothing"
+        );
+        assert_eq!(judged.objects[0].capture.time, "unjudged");
+        assert!(
+            judged
+                .verdict
+                .unjudged
+                .iter()
+                .any(|what| what.as_str() == "a.capture.time"),
+            "the capture was not named as unable to read the time: {:?}",
+            judged.verdict.unjudged
+        );
+
+        // The other side of the guard: the same rows with a capture that reads
+        // the window must still agree, so this is not a field that only ever
+        // answers false.
         let three = document(&ROWS, &capture());
         assert!(
             three.verdict.time_agrees,
