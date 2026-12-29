@@ -1064,22 +1064,19 @@ mod tests {
         report
     }
 
-    /// A seed server for one request, and the receiver that resolves once the
-    /// request has been read and checked.
+    /// A seed server for one request, which answers it once the request has
+    /// been read and checked, and the URL it listens on.
     ///
     /// The checks below run in a spawned task nobody joins, so a truncated
-    /// request would leave `hit` false with no reason. A test that waits on
-    /// the receiver gets a failure that says the request never arrived, and
-    /// does not depend on a budget being long enough to have covered it.
-    ///
-    /// What the receiver reports is that the request was read, not that the
-    /// reply reached the client: the flag and the signal both come before the
-    /// two writes below. A test that needs the second half uses
-    /// [`seed_succeeded`], which waits on the client's own parsed reply.
-    async fn serve_seed(hit: std::sync::Arc<AtomicBool>) -> (String, mpsc::UnboundedReceiver<()>) {
+    /// request would leave `hit` false with no reason. They are the server's
+    /// half of the exchange and no further: `hit` is set before the two writes
+    /// below, so it cannot say the reply reached the client, and a server that
+    /// answered with an empty map would set it just the same. A test that must
+    /// show the seed succeeded uses [`seed_succeeded`], which waits on the
+    /// client's own parsed reply and compares it against [`seed_reply`].
+    async fn serve_seed(hit: std::sync::Arc<AtomicBool>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let (served, reported) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
             let request = crate::body::read_http_request(&mut sock).await;
@@ -1088,7 +1085,6 @@ mod tests {
             assert!(text.contains("GetTexture"));
             assert!(text.contains("EventQueueGet"));
             hit.store(true, Ordering::SeqCst);
-            let _ = served.send(());
             let body = b"<?xml version=\"1.0\"?><llsd><map><key>GetTexture</key><string>http://127.0.0.1/texture</string><key>EventQueueGet</key><string>http://127.0.0.1/events</string></map></llsd>";
             let header = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/llsd+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -1097,7 +1093,7 @@ mod tests {
             sock.write_all(header.as_bytes()).await.unwrap();
             sock.write_all(body).await.unwrap();
         });
-        (format!("http://127.0.0.1:{port}/seed"), reported)
+        format!("http://127.0.0.1:{port}/seed")
     }
 
     /// What [`serve_seed`] grants: the two names and URLs it also writes into
@@ -1237,7 +1233,7 @@ mod tests {
         let (notice, mut received) = mpsc::unbounded_channel();
         let region = tokio::spawn(fake_region(sim, false, HANDSHAKE_FLAGS, Some(notice)));
         let hit = std::sync::Arc::new(AtomicBool::new(false));
-        let (seed, _reported) = serve_seed(hit.clone()).await;
+        let seed = serve_seed(hit.clone()).await;
         let http = crate::login::http_client().unwrap();
         // The exchange and the seed request are both over before the budget
         // below starts, so what is left in it is the arrival that never comes
@@ -1269,7 +1265,7 @@ mod tests {
         let (notice, mut received) = mpsc::unbounded_channel();
         let region = tokio::spawn(fake_region(sim, false, PROBE_HANDSHAKE_FLAGS, Some(notice)));
         let hit = std::sync::Arc::new(AtomicBool::new(false));
-        let (seed, _reported) = serve_seed(hit.clone()).await;
+        let seed = serve_seed(hit.clone()).await;
         let http = crate::login::http_client().unwrap();
         // As above: the region's report ends the exchange and the seed request
         // is served before the budget below starts, so what that budget covers
@@ -1465,7 +1461,7 @@ mod tests {
         let sim = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let sim_addr = sim.local_addr().unwrap();
         let hit = std::sync::Arc::new(AtomicBool::new(false));
-        let (seed, _reported) = serve_seed(hit.clone()).await;
+        let seed = serve_seed(hit.clone()).await;
         let region = tokio::spawn(fake_region(sim, true, HANDSHAKE_FLAGS, None));
         let http = crate::login::http_client().unwrap();
         let mut session = Session::connect(sim_addr, agent()).await.unwrap();
@@ -1514,7 +1510,7 @@ mod tests {
         build_packet(&arrival(), 42, false, false, &[], &mut stale);
         session.inbox.push_back(parse_packet(&stale).unwrap());
         let hit = std::sync::Arc::new(AtomicBool::new(false));
-        let (seed, _reported) = serve_seed(hit.clone()).await;
+        let seed = serve_seed(hit.clone()).await;
         let http = crate::login::http_client().unwrap();
         // The seed succeeds before the return visit is timed, and what the
         // client parsed out of the reply is the witness that it did: the server
@@ -1542,7 +1538,7 @@ mod tests {
         let sim = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let sim_addr = sim.local_addr().unwrap();
         let hit = std::sync::Arc::new(AtomicBool::new(false));
-        let (seed, _reported) = serve_seed(hit).await;
+        let seed = serve_seed(hit).await;
         let region = tokio::spawn(async move {
             let mut seen = Vec::new();
             let mut buf = [0u8; 4096];
@@ -1603,7 +1599,7 @@ mod tests {
             .unwrap();
         assert!(session.movement_sent());
         let again = std::sync::Arc::new(AtomicBool::new(false));
-        let (seed_again, _reported_again) = serve_seed(again.clone()).await;
+        let seed_again = serve_seed(again.clone()).await;
         session
             .resume_as_root(&http, &seed_again, Duration::from_secs(8))
             .await
@@ -1630,7 +1626,7 @@ mod tests {
         let sim = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let sim_addr = sim.local_addr().unwrap();
         let hit = std::sync::Arc::new(AtomicBool::new(false));
-        let (seed, _reported) = serve_seed(hit).await;
+        let seed = serve_seed(hit).await;
         let region = tokio::spawn(fake_region(sim, true, HANDSHAKE_FLAGS, None));
         let http = crate::login::http_client().unwrap();
         let mut session = Session::connect(sim_addr, agent()).await.unwrap();
@@ -1640,7 +1636,7 @@ mod tests {
             .unwrap();
         assert_eq!(session.region_id(), Some(Uuid::from_u128(9)));
         let again = std::sync::Arc::new(AtomicBool::new(false));
-        let (seed_again, _reported_again) = serve_seed(again.clone()).await;
+        let seed_again = serve_seed(again.clone()).await;
         session
             .complete_border_cross(&http, &seed_again, Duration::from_secs(8))
             .await
