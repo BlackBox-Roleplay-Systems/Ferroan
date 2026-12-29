@@ -82,9 +82,9 @@ use ferroan_region::settings::region_info_model_for;
 #[cfg(test)]
 use ferroan_region::source_hop::HopEnv;
 #[cfg(test)]
-use std::sync::atomic::AtomicU32;
-#[cfg(test)]
 use ferroan_region::source_hop::HopPresence;
+#[cfg(test)]
+use std::sync::atomic::AtomicU32;
 #[cfg(test)]
 use tokio::sync::watch;
 
@@ -17998,6 +17998,184 @@ mod tests {
             Option::is_none,
         )
         .await;
+        harness.finish().await.unwrap();
+    }
+
+    /// The returning `UpdateAgent` a hop completion carries, standing at
+    /// `position` and facing east, as `CopyFrom` stores it (`ScenePresence.cs`
+    /// 5307) and before `MakeRootAgent` runs — the shape the request handler's
+    /// own tests build (`simulation.rs` 6742).
+    fn standing_hop(position: [f32; 3]) -> ferroan_scene::HopReturn {
+        ferroan_scene::HopReturn {
+            position,
+            look_at: [1.0, 0.0, 0.0],
+            data: ferroan_scene::ReturnData {
+                velocity: [0.0, 0.0, 0.0],
+                far: 255.0,
+                body_rotation: [0.0, 0.0, 0.0, 1.0],
+                head_rotation: [0.0, 0.0, 0.0, 1.0],
+                control_flags: 0,
+                always_run: false,
+                animations: ferroan_scene::AnimationTransfer::default(),
+            },
+            attachments: Vec::new(),
+        }
+    }
+
+    /// The pose a direct `arrive` carries, as the request handler's tests build
+    /// it (`simulation.rs` 6160).
+    fn pose_at(position: [f32; 3]) -> ferroan_scene::Presence {
+        ferroan_scene::Presence {
+            position,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        }
+    }
+
+    /// A second admission on a session the region already holds: the fixture's
+    /// own body made a child on the flags and start handed to it, sent to the
+    /// region's HTTP door and its `Authorized` answer read. No circuit opens
+    /// behind it — the same-session branch answers inline — so unlike
+    /// `Harness::admit` nothing is waited for beyond the reply.
+    async fn post_same_session_admission(harness: &Harness, agent: Uuid, flags: &str, start: &str) {
+        let mut body: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/region-login/create-agent.request.json"
+        ))
+        .unwrap();
+        body["child"] = json!(true);
+        body["teleport_flags"] = json!(flags);
+        body["start_pos"] = json!(start);
+        let response = reqwest::Client::builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap()
+            .post(format!("{}/agent/{}/", harness.base, agent))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_success(), "{}", response.status());
+        let value: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+        assert_eq!(value["success"], true, "{value}");
+    }
+
+    /// Q865's carry over a live circuit and not a hand-built link. The
+    /// harness's `admit` opens the region's real HTTP door and `serve_agent`
+    /// builds the `ViewerLink` around the session's cell
+    /// (`crates/ferroan-region/src/circuit_dispatch.rs` 954-974), the wiring
+    /// the request handler's own test builds by hand (`simulation.rs` 6679);
+    /// the two same-session re-admissions below then write the cell where
+    /// `Scene.cs` 4547-4549 records the flags on the presence the region
+    /// already holds, and the landing camera reads it back through the
+    /// promotion gate (`crates/ferroan-scene/src/frame.rs` 13349-13394).
+    ///
+    /// The opening circuit carries `ViaLogin` (4224, `Constants.cs` 128), so a
+    /// link that held a fresh cell seeded from the admission instead of the
+    /// session's would read that seed at both landings, and the second round —
+    /// a `TeleportFlags.Default` (0, 112) re-admission — is what tells the two
+    /// apart: the real cell says nil and 1621's branch keeps the camera on the
+    /// first landing, the seed says `ViaLogin` and 1636 moves it to the
+    /// second. The first round is the carry's positive half over the same
+    /// door: `ViaLocation` (16, 122) resets the camera at the landing.
+    #[tokio::test]
+    async fn a_second_admission_on_the_live_circuit_carries_its_flags_to_the_landing_camera() {
+        // The two landings a metre apart, inside the 256 m region; the opening
+        // is the fixture's own `start_pos`, where the circuit seats the body.
+        const LAND1: [f32; 3] = [131.0, 128.0, 30.0];
+        const LAND2: [f32; 3] = [132.0, 128.0, 30.0];
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let expect = harness.admit(false, false).await;
+        let agent = expect.agent_id;
+        let socket = open(&harness, expect).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+        let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        // The seat puts the camera where it seated the body
+        // (`ScenePresence.cs` 1226-1227), and the opening arrival's gate, if
+        // it fired on the fresh body, wrote that same pose. Either way the
+        // camera reads the seat's pose here, and the two rounds below move it
+        // only through the admissions' flags.
+        let opening = seat.camera;
+        assert_eq!(opening, seat.pose.position);
+
+        // Round one: the flags-16 admission on that same session. The
+        // same-session branch writes the cell under the lifecycle lock and
+        // keeps the circuit, so `started` does not move and no second
+        // `serve_agent` runs. The hop completes to the first landing — no
+        // camera write — and the arrival that promotes reads the cell through
+        // the link, so 1636's reset puts the camera on the landing point.
+        post_same_session_admission(&harness, agent, "16", "<131, 128, 30>").await;
+        assert_eq!(
+            harness.started.count.load(Ordering::Acquire),
+            1,
+            "the same-session admission opened a circuit of its own"
+        );
+        let pose = frame
+            .complete_hop(agent, standing_hop(LAND1))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(pose.position, LAND1);
+        let held = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        assert_eq!(
+            held.camera, opening,
+            "a hop completion wrote a camera, so the arrival is not the only door that can"
+        );
+        frame
+            .arrive(agent, pose_at(LAND1), [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        assert_eq!(seat.pose.position, LAND1, "the hop's landing point");
+        assert_eq!(
+            seat.camera, LAND1,
+            "the flags-16 admission over the circuit did not carry onto the \
+             camera the arrival measured, so the link does not hold the cell \
+             the admission wrote"
+        );
+
+        // Round two: the nil admission on the same session again. The cell now
+        // reads `Default` and 1621's branch keeps the camera the first landing
+        // put — the round a link handed a fresh cell seeded from the opening
+        // login fails, because its seed is neither nil nor this admission's.
+        post_same_session_admission(&harness, agent, "0", "<132, 128, 30>").await;
+        let pose = frame
+            .complete_hop(agent, standing_hop(LAND2))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_eq!(pose.position, LAND2);
+        frame
+            .arrive(agent, pose_at(LAND2), [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        assert_eq!(seat.pose.position, LAND2, "the second hop's landing point");
+        assert_eq!(
+            seat.camera, LAND1,
+            "the nil admission's camera moved, so the gate reads a cell that \
+             is not the one the admission wrote — the opening login's seed, \
+             or nothing the second admission touched"
+        );
         harness.finish().await.unwrap();
     }
 

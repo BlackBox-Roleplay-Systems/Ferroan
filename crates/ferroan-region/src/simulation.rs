@@ -7003,6 +7003,83 @@ mod tests {
         assert!(receiver.try_recv().is_err());
     }
 
+    /// The in-transit exit's own write: the stale-root early return stores the
+    /// admission's flags into the cell before it answers (2020), the exit
+    /// `Scene.cs` 4431's guard and 4549 together put there. The harness cannot
+    /// reach this branch — a slot goes in transit only under viewer traffic,
+    /// the circuit's hop raise — so the witness lives here, at the request
+    /// handler, and reads the cell back through the session row and the circuit
+    /// record's copy of it: one `Arc`, made at admission and handed the viewer
+    /// link at attach. `still_root` is what says the early exit ran and not
+    /// `reuse_child` — the reuse demotes the row, and this root is still this
+    /// root.
+    #[tokio::test]
+    async fn the_in_transit_re_admission_writes_its_flags_to_the_shared_cell() {
+        let region = Uuid::from_u128(5);
+        let caps = CapsRegistry::new("http://127.0.0.1:8002").unwrap();
+        let (sender, mut receiver) = mpsc::channel(2);
+        let mut state =
+            SimulationState::new(&test_config("http://127.0.0.1:9", region), caps, sender);
+        let frame = Arc::new(ferroan_scene::TerrainFrame::start_without_map().unwrap());
+        state.keep_scene(Arc::clone(&frame));
+        let root = synthetic_agent();
+        let agent = root.agent_id;
+        state.accept(root.clone()).unwrap();
+        let mut accepted = receiver.recv().await.unwrap();
+        accepted.mark_root();
+        accepted.return_slot.note_transit(true);
+        let root_pos = [200.0, 128.0, 25.0];
+        frame
+            .arrive(agent, pose_at(root_pos), [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let peer = "127.0.0.1:9".parse().unwrap();
+        let response = handle(
+            State(state.clone()),
+            ConnectInfo(peer),
+            flagged_post(&root, region, "<-56, 128, 6.916>", "16"),
+        )
+        .await;
+        let body = to_bytes(response.into_body(), MAX_BODY).await.unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["success"], true);
+        assert!(accepted.still_root());
+        assert!(!accepted.return_slot.is_view());
+        assert!(matches!(
+            accepted.cancelled.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        // The write the early return owes: the session row's cell and the
+        // circuit record's copy of it read the admission's flags, not the
+        // `ViaLogin` seed the opening admission left — which is what a port
+        // that drops this write hands the link at attach.
+        let cell = state
+            .sessions
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(&agent)
+            .unwrap()
+            .teleport_flags_cell
+            .load(Ordering::Acquire);
+        assert_eq!(
+            cell, 16,
+            "the in-transit re-admission did not write the cell the link holds"
+        );
+        assert_eq!(
+            accepted.teleport_flags_cell.load(Ordering::Acquire),
+            16,
+            "the circuit record's copy of the cell is not the one the write \
+             landed on"
+        );
+        let seat = frame.seated(agent).unwrap().wait().await.unwrap().unwrap();
+        assert_eq!(seat.pose.position, root_pos);
+        assert!(!seat.child);
+        assert!(seat.actor);
+        assert!(receiver.try_recv().is_err());
+    }
+
     /// A different session closes the old root and seats the view child.
     #[tokio::test]
     async fn a_different_session_closes_the_stale_root() {
