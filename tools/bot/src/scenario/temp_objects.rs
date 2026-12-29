@@ -632,12 +632,16 @@ mod tests {
     /// Pin10), so a set's echo carries the bit on and a clear's carries it
     /// off — the two words a recorded run holds, 805439804 after the set and
     /// 268568892 after the clear with `FLAG_TEMPORARY` = 0x20000000 between
-    /// them. The race is a witnessed one: both servers' runs, with the second
-    /// box marked first, consumed the settled word (268568892, bit off) as
-    /// the set's echo and failed on it. Against the matcher this replaced —
-    /// the first differing word cleared the edit — the test fails at its
-    /// second assertion, the wrong-bit word having consumed the edit before
-    /// the echo arrived.
+    /// them. Those two are the witness and not this test's inputs: differing
+    /// by the bit alone, the only one that differs from the word an edit
+    /// started from is the other, and it carries the bit and is its echo, so
+    /// the guard's case is a third word and both slots are driven from
+    /// `PROBE_WORD` below. The race is a witnessed one: both servers' runs,
+    /// with the second box marked first, consumed the settled word
+    /// (268568892, bit off) as the set's echo and failed on it. Against the
+    /// matcher this replaced — the first differing word cleared the edit —
+    /// the test fails at its second assertion, the wrong-bit word having
+    /// consumed the edit before the echo arrived.
     #[test]
     fn a_word_without_the_asked_bit_does_not_consume_the_outstanding_edit() {
         let mut rez = probe_rez();
