@@ -1,0 +1,178 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "runtime": ".NET 10.0.15",
+  "handler": {
+    "source": "WebUtil.SharedSocketsHttpHandler",
+    "built_by": "WebUtil.SetupHTTPClients(true, true, null, 32)",
+    "used_by": "WebUtil.GetNewGlobalHttpClient(timeout), WebUtil.cs 278-285, taken at 601",
+    "allow_auto_redirect": true,
+    "max_automatic_redirects": 10,
+    "automatic_decompression": "None",
+    "connect_timeout_seconds": 120,
+    "use_cookies": false,
+    "pre_authenticate": false,
+    "use_proxy": false,
+    "max_connections_per_server": 32,
+    "pooled_connection_idle_timeout_seconds": 30,
+    "pooled_connection_lifetime_seconds": 180,
+    "verify_certificate_chain": false,
+    "verify_certificate_hostname": false
+  },
+  "hops": [
+    {
+      "label": "https to http",
+      "source": "https",
+      "destination": "http",
+      "status": 307,
+      "requests_to_source": 1,
+      "source_failures": 0,
+      "received_by_destination": 0,
+      "destination_failures": 0,
+      "followed": false,
+      "returned": {
+        "Success": "False",
+        "Message": "Service request failed: [307] Response status code does not indicate success: 307 (Temporary Redirect)."
+      }
+    },
+    {
+      "label": "http to http",
+      "source": "http",
+      "destination": "http",
+      "status": 307,
+      "requests_to_source": 1,
+      "source_failures": 0,
+      "received_by_destination": 1,
+      "destination_failures": 0,
+      "followed": true,
+      "returned": {
+        "Success": true,
+        "success": true,
+        "_RawResult": "{\u0022_Result\u0022:{\u0022picks\u0022:[]}}",
+        "_Result": {
+          "_Result": {
+            "picks": []
+          }
+        }
+      },
+      "destination_request": {
+        "method": "POST",
+        "path": "/",
+        "content_type": "application/json-rpc",
+        "connection": "close",
+        "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u00221\u0022,\u0022method\u0022:\u0022avatarpicksrequest\u0022}",
+        "body_length": 56
+      }
+    },
+    {
+      "label": "http to http with a 302",
+      "source": "http",
+      "destination": "http",
+      "status": 302,
+      "requests_to_source": 1,
+      "source_failures": 0,
+      "received_by_destination": 1,
+      "destination_failures": 0,
+      "followed": true,
+      "returned": {
+        "Success": true,
+        "success": true,
+        "_RawResult": "{\u0022_Result\u0022:{\u0022picks\u0022:[]}}",
+        "_Result": {
+          "_Result": {
+            "picks": []
+          }
+        }
+      },
+      "destination_request": {
+        "method": "GET",
+        "path": "/",
+        "content_type": "",
+        "connection": "close",
+        "body": "",
+        "body_length": 0
+      }
+    },
+    {
+      "label": "http to https",
+      "source": "http",
+      "destination": "https",
+      "status": 307,
+      "requests_to_source": 1,
+      "source_failures": 0,
+      "received_by_destination": 1,
+      "destination_failures": 0,
+      "followed": true,
+      "returned": {
+        "Success": true,
+        "success": true,
+        "_RawResult": "{\u0022_Result\u0022:{\u0022picks\u0022:[]}}",
+        "_Result": {
+          "_Result": {
+            "picks": []
+          }
+        }
+      },
+      "destination_request": {
+        "method": "POST",
+        "path": "/",
+        "content_type": "application/json-rpc",
+        "connection": "close",
+        "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u00221\u0022,\u0022method\u0022:\u0022avatarpicksrequest\u0022}",
+        "body_length": 56
+      }
+    },
+    {
+      "label": "https to https",
+      "source": "https",
+      "destination": "https",
+      "status": 307,
+      "requests_to_source": 1,
+      "source_failures": 0,
+      "received_by_destination": 1,
+      "destination_failures": 0,
+      "followed": true,
+      "returned": {
+        "Success": true,
+        "success": true,
+        "_RawResult": "{\u0022_Result\u0022:{\u0022picks\u0022:[]}}",
+        "_Result": {
+          "_Result": {
+            "picks": []
+          }
+        }
+      },
+      "destination_request": {
+        "method": "POST",
+        "path": "/",
+        "content_type": "application/json-rpc",
+        "connection": "close",
+        "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u00221\u0022,\u0022method\u0022:\u0022avatarpicksrequest\u0022}",
+        "body_length": 56
+      }
+    }
+  ],
+  "chains": [
+    {
+      "label": "http to itself",
+      "source": "http",
+      "status": 307,
+      "requests_to_source": 11,
+      "source_failures": 0,
+      "returned": {
+        "Success": "False",
+        "Message": "Service request failed: [307] Response status code does not indicate success: 307 (Temporary Redirect)."
+      }
+    },
+    {
+      "label": "https to itself",
+      "source": "https",
+      "status": 307,
+      "requests_to_source": 11,
+      "source_failures": 0,
+      "returned": {
+        "Success": "False",
+        "Message": "Service request failed: [307] Response status code does not indicate success: 307 (Temporary Redirect)."
+      }
+    }
+  ]
+}

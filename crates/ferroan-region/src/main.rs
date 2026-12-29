@@ -107,6 +107,14 @@ mod presence_bridge;
 mod scene_call;
 mod startup;
 
+// Q860 (row P5.107): the profiles bridge. It did not move out of this file —
+// there was nothing here for it to move from — and is declared beside the four
+// above because it follows their rule: the (261) generic messages' dispatch is
+// its own file, `profile_bridge::HANDLERS` holding one entry per method in name
+// order, so a later method of the row lands there and a merge that changes one
+// of them lands there too rather than in this file.
+mod profile_bridge;
+
 #[cfg(test)]
 use circuit_dispatch::dispatch;
 #[cfg(test)]
@@ -4032,6 +4040,288 @@ mod tests {
                 .is_err(),
             "a refused agent queues nothing"
         );
+        harness.finish().await.unwrap();
+    }
+
+    use ferroan_protocol::msgs::{
+        AvatarClassifiedReply, AvatarNotesReply, AvatarPicksReply, GenericMessage, PickInfoReply,
+        generic_message::ParamList,
+    };
+
+    /// The profile service the production route talks to: one route answering
+    /// all four methods, and every answer built out of the ids the request
+    /// carried and not out of a table the stub chose. A reply that comes back
+    /// therefore names the avatar the (261) asked about, which is what separates
+    /// this from the client's canned-reply tests. `calls` records the method
+    /// names in the order the service saw them, so a leg answered from another's
+    /// cache entry, or from nothing at all, is red rather than merely quiet.
+    /// The handle ends the stub when the test does: `docs/TESTING.md` asks a
+    /// test that opens a service to leave no task behind.
+    async fn profile_stub() -> (
+        std::net::SocketAddr,
+        Arc<Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    let answer = profile_answer(&body, &recorded);
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        answer,
+                    )
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, calls, serve)
+    }
+
+    /// One answer, read out of the envelope the bridge sent. The four shapes are
+    /// the ones the pin's service answers and `fixtures/profiles/service.json`
+    /// records: a `result` array of rows for the two lists and a `result` map
+    /// for the notes and the pick record. Every id is echoed back and every text
+    /// is built from the avatar it belongs to — the target's last two hex digits
+    /// in the names, its number in the position — so a reply carrying another
+    /// avatar's text, or one a table had chosen, fails here.
+    fn profile_answer(body: &str, calls: &Mutex<Vec<String>>) -> String {
+        let request: Value = serde_json::from_str(body).expect("the envelope");
+        let method = request["method"].as_str().unwrap_or_default().to_owned();
+        calls.lock().expect("the calls").push(method.clone());
+        let params = &request["params"];
+        let id = |member: &str| {
+            params[member]
+                .as_str()
+                .and_then(|text| text.parse::<Uuid>().ok())
+                .unwrap_or(Uuid::nil())
+        };
+        let last_two = |target: Uuid| target.to_string()[34..].to_owned();
+        match method.as_str() {
+            "avatarclassifiedsrequest" => {
+                let target = id("creatorId");
+                let tag = last_two(target);
+                json!({
+                    "result": [{"classifieduuid": target.to_string(), "name": format!("ad-{tag}")}]
+                })
+                .to_string()
+            }
+            "avatarnotesrequest" => {
+                let target = id("TargetId");
+                let tag = last_two(target);
+                json!({"result": {"TargetId": target.to_string(), "Notes": format!("notes-{tag}")}})
+                    .to_string()
+            }
+            "avatarpicksrequest" => {
+                let target = id("creatorId");
+                let tag = last_two(target);
+                json!({"result": [{"pickuuid": target.to_string(), "name": format!("pick-{tag}")}]})
+                    .to_string()
+            }
+            "pickinforequest" => {
+                let pick = id("PickId");
+                let creator = id("CreatorId");
+                let tag = last_two(creator);
+                let n = u32::from_str_radix(&tag, 16).unwrap_or(0);
+                json!({
+                    "result": {
+                        "PickId": pick.to_string(),
+                        "CreatorId": creator.to_string(),
+                        "Name": format!("name-{tag}"),
+                        "ParcelName": format!("parcel-{tag}"),
+                        "GlobalPos": format!("<{n},{n},{n}>"),
+                    }
+                })
+                .to_string()
+            }
+            other => {
+                json!({"error": {"message": format!("the stub answers no {other}")}}).to_string()
+            }
+        }
+    }
+
+    /// One (261) with the method name and the parameters a viewer writes, each
+    /// field NUL-terminated the way `Utils.StringToBytes` leaves it, and the
+    /// asking viewer's own id and session the circuit's packet check matches.
+    fn profile_packet(expect: &CircuitExpect, method: &str, args: &[Uuid]) -> GenericMessage {
+        let mut message = GenericMessage::default();
+        message.agent_data.agent_id = expect.agent_id;
+        message.agent_data.session_id = expect.session_id;
+        let mut name = method.as_bytes().to_vec();
+        name.push(0);
+        message.method_data.method = name;
+        for arg in args {
+            let mut field = arg.to_string().into_bytes();
+            field.push(0);
+            message.param_list.push(ParamList { parameter: field });
+        }
+        message
+    }
+
+    /// The first packet of `id` on `socket` and nothing else: the arrival left
+    /// other datagrams on the wire and the circuit resends a reliable packet
+    /// this socket never acks, so a leg reads forward to the one its method
+    /// names rather than taking whatever comes next. A datagram that will not
+    /// parse is not the one being waited for either, so the read passes it by
+    /// and carries on; the wait itself ends with a message naming what never
+    /// came.
+    async fn only_packet<M: Msg>(socket: &tokio::net::UdpSocket, id: MsgId) -> M {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut bytes = vec![0; 65536];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let Ok(packet) = parse_packet(&bytes[..len]) else {
+                    continue;
+                };
+                if packet.id == id {
+                    return packet.decode::<M>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the reply the method names leaves the region")
+    }
+
+    /// The four profile methods on the production route, end to end: a (261)
+    /// datagram on a seated viewer's circuit, the login-scene closure
+    /// `dispatch_circuits` installs, `profile_bridge` holding the packet's own
+    /// arguments, the service `[UserProfiles] ProfileServiceURL` names, and the
+    /// packet each method's answer names coming back with the text the service
+    /// answered for the avatar that request named.
+    ///
+    /// Nothing else in the repository covers that chain. The client's test
+    /// installs canned replies and never reads the request arguments, and the
+    /// bridge's tests enter the bridge directly, so an arm that passed an empty
+    /// argument list would leave both green while every production handler
+    /// answered `SceneReply::Missing` and sent nothing. This sends four requests
+    /// for four different avatars and requires each reply's text to be the one
+    /// built from that avatar's id, so the arguments have to have travelled from
+    /// the packet into the service call and the answer back into the packet; the
+    /// service's own call log is asserted beside them, which is what says the
+    /// configured connector was reached and not a bridge that answered itself.
+    ///
+    /// The mappings are the pin's. `SendAvatarClassifiedReply`
+    /// (`LLClientView.cs` 4411-4435) carries the asking viewer at 4418 and the
+    /// avatar asked about at 4419 with one `Data` block per row (4425-4432); the
+    /// (176)'s target is the one the service deserialized and not the one the
+    /// request named (`UserProfileModule.cs` 1424-1425); `SendAvatarPicksReply`
+    /// (4374-4409) sorts, cuts and widens what the module read; and
+    /// `SendPickInfoReply` (4520-4544) takes thirteen arguments in its own order
+    /// with both call sites passing `ParcelName` as the eighth
+    /// (`UserProfileModule.cs` 1041-1043 and 1122-1124), so the (184)'s `User`
+    /// field carries the parcel's name. The request side is the module's:
+    /// `creatorId` is `OSD.FromUUID(targetID)` (559 and 921), the two list
+    /// method strings are 563 and 924, the notes carry the asker's own id
+    /// (1409) and the pick record two arguments (1026-1030).
+    #[tokio::test]
+    async fn a_261_profile_packet_travels_the_production_route_to_the_service_and_back() {
+        let (addr, calls, serve) = profile_stub().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserProfiles]\nProfileServiceURL=http://{addr}/\n"),
+        )
+        .await;
+        let (owner, socket) = seated_viewer(&harness).await;
+
+        // One avatar per method, so no leg can be answered from another's cache
+        // entry and the text each reply carries names the leg it belongs to.
+        let classifieds = Uuid::from_u128(0xa1);
+        let notes = Uuid::from_u128(0xb2);
+        let picks = Uuid::from_u128(0xc3);
+        let creator = Uuid::from_u128(0xd4);
+        let pick = Uuid::from_u128(0xe5);
+
+        // The (42), the four in the table's own name order.
+        send(
+            &socket,
+            &profile_packet(&owner, "avatarclassifiedsrequest", &[classifieds]),
+            3,
+        )
+        .await;
+        let reply: AvatarClassifiedReply = only_packet(&socket, AvatarClassifiedReply::ID).await;
+        assert_eq!(
+            reply.agent_data.agent_id, owner.agent_id,
+            "LLClientView.cs 4418"
+        );
+        assert_eq!(reply.agent_data.target_id, classifieds, "4419");
+        assert_eq!(reply.data.len(), 1, "4425-4432, one block per row");
+        assert_eq!(reply.data[0].classified_id, classifieds);
+        assert_eq!(field_str(&reply.data[0].name), "ad-a1");
+
+        // The (176).
+        send(
+            &socket,
+            &profile_packet(&owner, "avatarnotesrequest", &[notes]),
+            4,
+        )
+        .await;
+        let reply: AvatarNotesReply = only_packet(&socket, AvatarNotesReply::ID).await;
+        assert_eq!(
+            reply.data.target_id, notes,
+            "UserProfileModule.cs 1424-1425"
+        );
+        assert_eq!(field_str(&reply.data.notes), "notes-b2");
+
+        // The (178).
+        send(
+            &socket,
+            &profile_packet(&owner, "avatarpicksrequest", &[picks]),
+            5,
+        )
+        .await;
+        let reply: AvatarPicksReply = only_packet(&socket, AvatarPicksReply::ID).await;
+        assert_eq!(
+            reply.agent_data.agent_id, owner.agent_id,
+            "4418's own sender"
+        );
+        assert_eq!(reply.agent_data.target_id, picks);
+        assert_eq!(reply.data.len(), 1);
+        assert_eq!(reply.data[0].pick_id, picks);
+        assert_eq!(field_str(&reply.data[0].pick_name), "pick-c3");
+
+        // The (184): two arguments, and the eighth carrying the parcel's name.
+        send(
+            &socket,
+            &profile_packet(&owner, "pickinforequest", &[creator, pick]),
+            6,
+        )
+        .await;
+        let reply: PickInfoReply = only_packet(&socket, PickInfoReply::ID).await;
+        assert_eq!(reply.agent_data.agent_id, owner.agent_id);
+        assert_eq!(reply.data.pick_id, pick);
+        assert_eq!(reply.data.creator_id, creator);
+        assert_eq!(field_str(&reply.data.name), "name-d4");
+        assert_eq!(field_str(&reply.data.user), "parcel-d4", "1041-1043");
+        assert_eq!(
+            reply.data.pos_global.to_array(),
+            [212.0, 212.0, 212.0],
+            "the position the service answered"
+        );
+
+        let seen: Vec<String> = calls.lock().expect("the calls").clone();
+        assert_eq!(
+            seen,
+            vec![
+                "avatarclassifiedsrequest".to_owned(),
+                "avatarnotesrequest".to_owned(),
+                "avatarpicksrequest".to_owned(),
+                "pickinforequest".to_owned(),
+            ],
+            "the service saw one call per method, in the order the packets went"
+        );
+        serve.abort();
         harness.finish().await.unwrap();
     }
 
@@ -13114,7 +13404,7 @@ mod tests {
         DisableSimulator, KickUser, LogoutReply, LogoutRequest, RegionHandshake, SetAlwaysRun,
         StartPingCheck, UseCircuitCode,
     };
-    use ferroan_protocol::{Msg, MsgId, build_packet, parse_packet};
+    use ferroan_protocol::{Msg, MsgId, build_packet, field_str, parse_packet};
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
     use uuid::Uuid;
