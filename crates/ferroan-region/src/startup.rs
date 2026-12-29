@@ -102,11 +102,11 @@ pub(super) async fn serve(
     // answered by the next one, exactly as the restart's is.
     let end = ferroan_region::region_lifecycle::arm();
     let (log_guard, terrain, region_settings) = stage_config(&mut config).await?;
-    // Q445: the fifth element is the services holder — the strong `Arc` the
+    // Q445: the fourth element is the services holder — the strong `Arc` the
     // installed doors' weak references upgrade. Holding it to the end of the
     // run is the use: the frame closes, the thread's source and the doors go
     // with it, and an abandoned lane worker's upgrade then answers the pin's
-    // missing-store returns (D240). The sixth is Q370b's outbound mail worker's
+    // missing-store returns (D240). The fifth is Q370b's outbound mail worker's
     // end, held for the same reason: it is dropped after `stage_shutdown` has run
     // the region's close, and its drop is what ends that one worker.
     // Q847: the instant-message route's seat. `stage_environment` fills it when
@@ -120,22 +120,16 @@ pub(super) async fn serve(
     // the script walk starts an item; the shutdown stage takes it from here and
     // ends both. Held by this local for the run.
     let mut script_outbound: Option<ferroan_region::script_outbound::ScriptOutboundDoors> = None;
-    let (
-        scripts_disabled,
-        mut start_chat,
-        mut object_backup,
-        environment_module,
-        _services,
-        _email_egress,
-    ) = stage_environment(
-        &mut config,
-        &terrain,
-        &region_settings,
-        store,
-        &mut instant_message,
-        &mut script_outbound,
-    )
-    .await?;
+    let (mut start_chat, mut object_backup, environment_module, _services, _email_egress) =
+        stage_environment(
+            &mut config,
+            &terrain,
+            &region_settings,
+            store,
+            &mut instant_message,
+            &mut script_outbound,
+        )
+        .await?;
     // Q690: the region's runtime stop, which `admin_delete_region` and
     // `admin_close_region` run. The slot is built here and the handle installed
     // after `stage_workers`, which is the stage that yields the simulation the
@@ -193,7 +187,6 @@ pub(super) async fn serve(
         &config,
         &terrain,
         &region_settings,
-        scripts_disabled,
         &start_chat,
         environment_module,
         &circuit,
@@ -551,13 +544,13 @@ fn warn_url_module_off(config: &ferroan_region::lsl_http::UrlConfig) {
 }
 
 /// The region's environment: the simulator geometry and grid, the
-/// script walk's answer, the chat route, the backup worker, the
+/// chat route, the backup worker, the
 /// environment module and the control plane.
 ///
 /// `instant_message` is the Q847 route's slot, filled when the door installs
 /// and left `None` when it does not. It is an out parameter and not an element
 /// of the tuple below because the driver's wiring test pins that tuple's shape
-/// — the fifth element is the services holder the driver holds for the run —
+/// — the fourth element is the services holder the driver holds for the run —
 /// and this row may not edit the driver. `script_outbound` is Q843's seat for
 /// the same reason and in the same shape.
 #[allow(clippy::needless_borrow)]
@@ -570,7 +563,6 @@ async fn stage_environment(
     script_outbound: &mut Option<ferroan_region::script_outbound::ScriptOutboundDoors>,
 ) -> Result<
     (
-        bool,
         Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
         Option<LiveBackup>,
         ferroan_scene::EnvironmentModule,
@@ -764,9 +756,12 @@ async fn stage_environment(
     // open while the region runs, for the says of their later drives, and
     // is closed on shutdown; on an early return its drop closes it.
     // The stored `DisableScripts` answer, read once: the region-start walk
-    // gates on it, and so does the rez worker, whose rezzed object's scripts
-    // the pin's `CreateScriptInstance` refuses under the same setting
-    // (`SceneObjectPartInventory.cs` 494, Q450b).
+    // gates on it, and that walk runs before the region's listeners bind, so
+    // the stored row is the right one there. The rez workers take no copy of
+    // it: the pin tests the flag per script instance
+    // (`SceneObjectPartInventory.cs` 494, Q450b/Q450e), so both rez walks
+    // read the frame's live one at each script's admission and an estate
+    // write that lands while the region runs governs the scripts after it.
     let scripts_disabled = region_settings
         .as_deref()
         .is_some_and(|settings| settings.disable_scripts);
@@ -852,7 +847,6 @@ async fn stage_environment(
     let environment_module = load_environment_module(&config).await?;
     config.resolve_control_plane().await?;
     Ok((
-        scripts_disabled,
         start_chat,
         object_backup,
         environment_module,
@@ -1322,7 +1316,6 @@ async fn stage_workers(
     config: &RegionConfig,
     terrain: &Option<Arc<TerrainFrame>>,
     region_settings: &Option<Arc<ferroan_scene::RegionSettings>>,
-    scripts_disabled: bool,
     start_chat: &Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
     environment_module: ferroan_scene::EnvironmentModule,
     circuit: &CircuitServer,
@@ -1791,12 +1784,15 @@ async fn stage_workers(
                 match (inventory, assets) {
                     (Some(inventory), Some(assets)) => {
                         let bypass = config.staff_permissions != StaffPermissions::Enforce;
-                        // The script facts (Q450b): the region's engine
-                        // layout, the stored `DisableScripts` answer read
-                        // once above, and the chat route the region-start
-                        // walk opened — shared under the mutex, so a rezzed
+                        // The script facts (Q450b/Q450e): the region's engine
+                        // layout and the chat route the region-start walk
+                        // opened — shared under the mutex, so a rezzed
                         // object's `on_rez` says ride the same delivery
-                        // thread. A region that reached this block has a
+                        // thread. The stored `DisableScripts` answer is not
+                        // among them: the pin tests it per script instance
+                        // (`SceneObjectPartInventory.cs` 494), so the walk
+                        // reads the frame's live flag at each script's
+                        // admission. A region that reached this block has a
                         // frame, and a frame opened the route, so the clone
                         // is always `Some`; `None` would start the scripts
                         // with a sink that drops their notes.
@@ -1810,7 +1806,6 @@ async fn stage_workers(
                             bypass,
                             config.name.clone(),
                             config.script_engines.clone(),
-                            scripts_disabled,
                             start_chat.clone(),
                         ));
                     }
@@ -1830,6 +1825,18 @@ async fn stage_workers(
         // the bound: the frame logs its own warning and answers the same
         // `Refusal::JobQueue` a full queue does (`frame.rs` 15406-15412); only
         // a full queue reports `region.script-rez-jobs` in docs/limits/.
+        //
+        // Q450e gave it a second job: after the frame answers, the worker also
+        // starts the scripts of whatever the placement rezzed, through the same
+        // door and the same walk the rez worker above runs. So it takes the same
+        // two script facts — the engine layout and the chat route, shared under
+        // the region's mutex exactly as it is there, because a rezzed object's
+        // `on_rez` says ride the same delivery thread as its owner's. Neither
+        // door carries the stored `DisableScripts` flag: the pin tests it per
+        // script instance (`SceneObjectPartInventory.cs` 494), so the walk both
+        // workers run reads the frame's live flag at each script's admission.
+        // An estate write that moves it while the region runs governs the
+        // scripts after it.
         match frame.script_rez_inbox() {
             Some(inbox) => {
                 let http = reqwest::Client::builder()
@@ -1843,6 +1850,8 @@ async fn stage_workers(
                             Arc::clone(frame),
                             inbox,
                             assets,
+                            config.script_engines.clone(),
+                            start_chat.clone(),
                         ));
                     }
                     None => tracing::warn!(
@@ -4791,17 +4800,16 @@ mod tests {
         );
         let mut instant_message = None;
         let mut script_outbound = None;
-        let (_scripts_disabled, _start_chat, _backup, _environment, _services, _email_egress) =
-            stage_environment(
-                &mut config,
-                &Some(Arc::clone(&frame)),
-                &None,
-                Arc::new(ferroan_scene::script_store::ScriptStore::new()),
-                &mut instant_message,
-                &mut script_outbound,
-            )
-            .await
-            .expect("the stage runs to its end over a shipped region's configuration");
+        let (_start_chat, _backup, _environment, _services, _email_egress) = stage_environment(
+            &mut config,
+            &Some(Arc::clone(&frame)),
+            &None,
+            Arc::new(ferroan_scene::script_store::ScriptStore::new()),
+            &mut instant_message,
+            &mut script_outbound,
+        )
+        .await
+        .expect("the stage runs to its end over a shipped region's configuration");
 
         let mut doors = script_outbound.take().expect(
             "the region's entry point installed no outbound doors, so llHTTPRequest \
