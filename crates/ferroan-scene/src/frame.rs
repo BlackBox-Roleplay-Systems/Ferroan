@@ -41189,9 +41189,9 @@ impl Scene {
     ///
     /// A third reader, the trash decision in `derez_objects` below
     /// (`Scene.Inventory.cs` 2962), read this too until the review's delete
-    /// regression, and it is now [`Self::presence_is_god`] like the object-
-    /// permission door. The pin reads one field at both of its sites, 1272 for
-    /// the admission and 2962 for the copy, so a handler that took the two from
+    /// regression, and it is now [`Self::presence_is_god`]. The door reads it
+    /// inline in `PermissionFacts::actor`, not through this helper. The pin reads
+    /// one field at both sites, 1272 and 2962, so a handler taking the two from
     /// two sources answered one question twice and the two answers could differ.
     /// They did, at the first `RequestGodlikePowers`: this predicate folds the
     /// two mode keys (`crates/ferroan-region`'s `staff.rs` 966–969) and a toggle
