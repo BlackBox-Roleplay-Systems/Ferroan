@@ -50,7 +50,7 @@
 //!
 //! [`HypergridLinker::link_region`] is the `RegionURI` form (145–160) and
 //! [`HypergridLinker::link_region_coords`] the map and console form (138–143,
-//! 253–274). Both land in one of the two `TryCreateLinkImpl` bodies (163–241
+//! 253–274). Both land in one of the two `TryCreateLinkImpl` bodies (163–240
 //! and 289–416), which differ in how they fill the row before the call and are
 //! the same afterwards: [`HypergridLinker::finish_link`]. The row is stored by
 //! [`HypergridLinker::add_hyperlink_region`] (493–500) with the flags
@@ -401,7 +401,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
                 scope,
                 xloc,
                 yloc,
-                // 265 hands the descriptor's name part on as a string, empty
+                // 267 hands the descriptor's name part on as a string, empty
                 // among them, and never as a null.
                 Some(region_name.as_str()),
                 0,

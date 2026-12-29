@@ -13,12 +13,13 @@
 //! `Hyperlink established`. `RunLinkRegionCommand` (562–578) prints those two
 //! texts from `TryCreateLink`'s `out reason`, and
 //! [`HypergridLinker::link_region_coords`] is the port of
-//! `TryLinkRegionToCoords` (253–271), which reaches the same
+//! `TryLinkRegionToCoords` (253–274), which reaches the same
 //! `TryCreateLinkImpl` tail and passes its `reason` through unchanged. A test
 //! that drives it and compares the printed line against the recording is
 //! therefore comparing two records of the pin, not a port against a string
 //! typed here. What the two entries differ in is the *answered* name, which the
-//! recording witnesses nowhere: the dump is written at 240, before 266 runs.
+//! recording witnesses nowhere: the dump's row is stored at 412, in the
+//! 289–416 body, before 269 runs.
 //!
 //! Those steps are replayed twice, and the two replays witness different halves.
 //! [`the_recorded_console_commands_replay_through_the_console_handler`] hands
@@ -337,8 +338,8 @@ fn console_words(command: &str) -> Vec<String> {
 /// the closure what is left (`console.rs` 912–917), and [`HypergridConsole::run`]
 /// documents that its `args` are those words, agreeing with the pin's array past
 /// the head word it strips itself. The words come back owned and the caller
-/// borrows them for the `&[&str]` `run` takes, the way `link_region`'s own
-/// `host:port` arm rebuilds them at 441–447.
+/// borrows them for the `&[&str]` `run` takes, the way the pin's `host:port`
+/// arm rebuilds the array at 627–629.
 fn console_args(command: &str) -> Vec<String> {
     let words = console_words(command);
     assert_eq!(
@@ -777,7 +778,7 @@ async fn every_recorded_console_command_answers_what_the_pin_answered() {
 ///
 /// [`every_recorded_console_command_answers_what_the_pin_answered`] drives the
 /// same five commands through [`HypergridLinker::link_region_coords`], which is
-/// the pin's `TryLinkRegionToCoords` (253–271) and not the entry the console
+/// the pin's `TryLinkRegionToCoords` (253–274) and not the entry the console
 /// holds. This one hands the console the recording's own command text, split the
 /// way [`console_words`] says `ferroan-log` splits it, so what is witnessed is
 /// the whole operator surface between the two: the split, the three-way arm at
@@ -789,9 +790,10 @@ async fn every_recorded_console_command_answers_what_the_pin_answered() {
 ///
 /// The success step's request is compared as well, against the body the partner's
 /// gatekeeper recorded for that name. The two entries do differ in what they hand
-/// `TryCreateLink` as the remote name — 570–571 passes a null where 265 passes
-/// the descriptor's empty part — and the difference is on the wire and nowhere in
-/// the answer, so a handler that stopped passing the name would print the same
+/// `TryCreateLink` as the remote name — 566 declares the null and 570–571
+/// leaves it standing where the three-word form gives nothing, against 267's
+/// descriptor name part — and the difference is on the wire and nowhere in the
+/// answer, so a handler that stopped passing the name would print the same
 /// five lines and post a different request. Only the two partner steps have a
 /// recorded probe to compare against; the stall and dead steps reach no gatekeeper
 /// that recorded one and so fail the send, as the module header says.
@@ -1263,7 +1265,7 @@ async fn a_row_already_stored_under_the_replys_id_wins() {
     assert_eq!(linked.region_id, reply_uuid(1), "the reply's own id");
     assert_eq!(linked.region_loc_x, 1024, "the stored row's own position");
     assert_eq!(linked.region_loc_y, 4352);
-    // 266 overwrites the name even on this path, so the answer is not the name
+    // 269 overwrites the name even on this path, so the answer is not the name
     // the row stores; the row itself is untouched, which is what makes the pin's
     // shared `GridRegion` reference harmless where its provider hands back a
     // fresh object per read.
