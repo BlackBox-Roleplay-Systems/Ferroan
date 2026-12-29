@@ -17,15 +17,19 @@ the judgement matches the C# fixture`, so this document is a comparison of two
 regions and not a description of one.
 
 Two viewers are logged into the one region. The estate owner rezzes two boxes
-and marks both temporary with the viewer's `ObjectFlagUpdate`, then takes the
-flag off the second again; a second viewer records its own kill of the first.
+and marks the second one temporary first and the first one second with the
+viewer's `ObjectFlagUpdate`, then takes the flag off the second again; a second
+viewer records its own kill of the first. The cleared box's deadline therefore
+falls before the killed box's, so a server that echoes the clear but still
+deletes the cleared box on its old deadline does so inside the watched window
+rather than at a sweep after the observation has ended.
 The run's own lines, verbatim:
 
 ```
 temp-objects: two boxes marked temporary, the second's flag taken off and the first killed on the owner's circuit within the sweep wait
 live: run passed
-temp-objects: 530 datagram(s) in the capture, the first box took 2 kill datagram(s) on owner, 2 kill datagram(s) on chat; judgement in <run>/temp-objects/judgement.json
-capture: 530 udp, 4 http, check passed, redact passed, replay passed
+temp-objects: 541 datagram(s) in the capture, the first box took 2 kill datagram(s) on owner, 2 kill datagram(s) on chat; judgement in <run>/temp-objects/judgement.json
+capture: 541 udp, 4 http, check passed, redact passed, replay passed
 ```
 
 The pass line names one kill figure per viewer rather than one figure under a
@@ -33,6 +37,16 @@ claim about every viewer, because the two circuits are counted separately and
 `first_died_on_every_viewer` only asks that each is over zero. A run whose
 circuits disagreed would otherwise have printed the owner's count as the second
 viewer's, in the one line two documents quote as the run's evidence.
+
+The pass line is written only after the measured document passes `acceptance`
+— the row's own conditions checked on this run's verdict: both boxes marked
+temporary, the first killed inside the window on both viewers and in the
+capture, the second survived with its flag taken off and still answering, the
+order flag-before-kill, and the two clocks agreeing — and a document that meets
+none of them is refused with the unmet conditions named. The Ferroan arm
+requires equality with the fixture and the same conditions, so a fixture
+regenerated from a failing run cannot make both arms agree on a verdict the row
+does not claim.
 
 The window a kill is judged inside is derived from the pin and travels with the
 document, so a reader can check the figure without the source: `ResetExpire`
@@ -42,10 +56,14 @@ frames (`Scene.cs` 391, `RegionServerDefaults.ini` 258) over `FrameTime` 0.0909
 (`RegionServerDefaults.ini` 204), which is 16.362 s. A kill between 60 000 and
 76 362 ms after its own flag packet is `in-window`; anywhere else is reported as
 outside that range and is not folded into a verdict. Two readings of it are
-taken and must agree — the bot's own `Instant` from an object's flag packet to
-the first `KillObject` on its circuit, and the capture's `time_ms` over the same
-pair — because one reading is not an agreement. In this run both gave
-73 149 ms from the bot and the same window from the capture, and
+taken and must agree — the bot's own `Instant` from the object's temporary bit
+going on to the arrival of the first `KillObject` on its circuit, and the
+capture's `time_ms` over the same pair — because one reading is not an
+agreement, and two viewer rows are the bot's clock hearing itself twice: an
+object whose kill time was judged needs the capture's interval beside it, and a
+run whose capture read nothing publishes no agreement, however many viewer rows
+agree with each other (`capture_beside_every_judgement`). In this run both gave
+72 081 ms from the bot and the same window from the capture, and
 `time_agrees` is true.
 
 **The document carries no identity and no elapsed figure**, which is what makes
@@ -82,11 +100,11 @@ wire rather than about one region.
 
 Three figures differ between the two runs and are deliberately not on the
 compared axis, which is what the run above shows the omissions are for. The
-elapsed figure is 73 149 ms on C# and 73 504 ms on Ferroan: both inside the
-window, and a difference of 355 ms is one region's frame timing and not a
-difference between the servers. The capture holds 530 datagrams on C# and 1484
+elapsed figure is 72 081 ms on C# and 72 821 ms on Ferroan: both inside the
+window, and a difference of 740 ms is one region's frame timing and not a
+difference between the servers. The capture holds 541 datagrams on C# and 1484
 on Ferroan, and its size is likewise a measurement of one region's traffic. Both
-viewers' rows name one local id per box on each run, 283782309 and 283782310 on
+viewers' rows name one local id per box on each run, 627593489 and 627593490 on
 the Ferroan one, which is `SceneBase.AllocateLocalId`'s scene-wide counter seen
 rather than assumed. What the comparison does put on the axis is every category
 and every count that is a decision rather than a duration: the flag words, the
@@ -97,11 +115,18 @@ citations.
 To regenerate: run `cargo xtask live run temp-objects grid` (no `--region`),
 then copy `<run>/temp-objects/judgement.json` here. The Ferroan arm reads it
 back from `fixtures/temp-objects-live/` and refuses on any difference. Stability
-was witnessed three times rather than assumed. A second C# run on 29 December
+was witnessed four times rather than assumed. A second C# run on 29 December
 2026, taken after the comparator's pass line and test fixture were corrected,
 published a document byte-identical to the one committed here, and the Ferroan
 run beside it matched it. A third, taken the same day after this scenario's
 report line was corrected to name only what the scenario enforces, published a
 document byte-identical again, and the Ferroan run beside it printed the same
-match. The lines quoted above and every run-specific figure in this file are
-from that last paired pair of runs and are not stitched across the three.
+match. A fourth attempt, taken the same day after the independent review's five
+corrections, failed on both server stacks with one word between them — the bot's
+echo matcher took a word that did not carry the bit the edit asked for as the
+edit's answer, a defect recorded in
+[docs/found/Q892.md](../../docs/found/Q892.md) — and the run after that fix
+published a byte-identical document again, with the Ferroan run beside it
+printing the same match. The lines quoted above and every run-specific figure
+in this file are from that last paired pair of runs and are not stitched across
+the attempts.
