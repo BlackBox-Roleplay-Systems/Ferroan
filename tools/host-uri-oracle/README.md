@@ -15,7 +15,7 @@ cargo xtask grid host-uri-verify     # regenerate and compare byte for byte
 
 `xtask/src/host_uri.rs` enumerates the case list from the families the
 recording's labels name — the empty text, the reviewer's own text and its no-port
-twin, the nine sigma contexts the final-sigma rule turns on, the twenty-one code
+twin, the nine sigma contexts the final-sigma rule is probed with — none of which the two mappings differ on — the twenty-one code
 points the invariant-table sweep below found, and the thirteen shapes the grammar
 tests already seat — and writes one `<label> <hex>` line per case under
 `.scratch/host-uri-oracle/cases.txt`, the hex the arriving text's UTF-8 bytes.

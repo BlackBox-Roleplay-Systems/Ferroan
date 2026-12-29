@@ -1703,8 +1703,15 @@ mod tests {
     /// forty-six rows — `reviewer-final-sigma`, `reviewer-final-sigma-no-port`
     /// and the twenty-one `gap-` rows — and `check_host_name` answers `Dns` on
     /// both spellings of every one of them, so the accept set stands and only the
-    /// destination moves. The row the review named is `reviewer-final-sigma`,
-    /// whose `URI` is where the three writes are posted at
+    /// destination moves. The nine sigma rows the recording also carries are not
+    /// in that set: `sigma-hyphen-alpha` is a capital sigma in front of the same
+    /// hyphen and both mappings answer U+03C3 on it, because the final-sigma
+    /// rule's reach is wider and narrower than one sentence carries.
+    /// `the_two_casings_differ_on_these_rows` in
+    /// `crates/ferroan-config/src/grid_info.rs` names the set and asserts those
+    /// agreements, so the twenty-three is a measurement here and not a count
+    /// carried between documents. The row the review named is
+    /// `reviewer-final-sigma`, whose `URI` is where the three writes are posted at
     /// `crates/ferroan-region/src/profiles.rs` 856.
     ///
     /// The gate itself is not asserted here against a second implementation: it is

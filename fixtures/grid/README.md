@@ -125,7 +125,8 @@ verdict and the `URI`. `cargo xtask grid host-uri-verify` regenerates the file
 through the committed case list in `xtask/src/host_uri.rs` and the reader in
 [tools/host-uri-oracle](../../tools/host-uri-oracle/README.md) and compares it
 byte for byte. The case list carries the sigma contexts the final-sigma rule
-turns on, the twenty-one code points .NET 10.0.15's invariant table carries no
+is probed with — nine of them, and the two casings agree on every one — the
+twenty-one code points .NET 10.0.15's invariant table carries no
 mapping for and the shapes the grammar already answers, and
 [docs/found/Q861.md](../../docs/found/Q861.md) records the review's finding and
 the sweep that found the twenty-one.

@@ -194,7 +194,7 @@ fn dotnet(
 /// Every case the reader answers, in the order the recording carries them:
 /// (label, arriving text). The families are the ones the FIX and the divergence
 /// measurement name — the reviewer's own text, the sigma contexts the final-sigma
-/// rule turns on, the code points .NET's invariant table carries no mapping for,
+/// rule is probed with, the code points .NET's invariant table carries no mapping for,
 /// and the shapes the existing grammar tests already seat — and every text is
 /// built from code points and escapes, never typed.
 fn cases() -> Vec<(String, String)> {
@@ -215,8 +215,14 @@ fn cases() -> Vec<(String, String)> {
         "https://\u{0392}\u{039F}\u{039B}\u{039F}\u{03A3}-grid.example/".to_owned(),
     );
 
-    // The sigma family: every context the final-sigma rule turns on, each in the
-    // arriving text's own shape. The pin answers U+03C3 in all of them.
+    // The sigma family: the contexts the final-sigma rule is probed with, each in
+    // the arriving text's own shape. The pin answers U+03C3 in all of them but
+    // `final-sigma-literal`, whose arriving text is already U+03C2 and which it
+    // leaves. `str::to_lowercase` answers the pin on all nine, so these rows are
+    // the agreements `the_two_casings_differ_on_these_rows` in
+    // `crates/ferroan-config/src/grid_info.rs` measures the differing twenty-three
+    // against, and one of them — `sigma-hyphen-alpha` — is a capital sigma in
+    // front of the same hyphen the reviewer's label has.
     for (label, text) in [
         ("sigma-word-final", "https://\u{0391}\u{03A3}.example/"),
         ("sigma-alone", "https://\u{03A3}.example/"),

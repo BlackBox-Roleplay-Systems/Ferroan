@@ -468,12 +468,17 @@ const INVARIANT_TABLE_GAPS: &[char] = &[
 /// so a Greek capital sigma answers U+03C3 in every context. Rust's
 /// `str::to_lowercase` is not that mapping on either count. It carries a
 /// contextual rule — Unicode's final-sigma special casing — which answers U+03C2
-/// for the review's sigma and U+03C3 for another in the same family, and its
-/// tables carry the twenty-one case pairs [`INVARIANT_TABLE_GAPS`] names that
-/// .NET 10.0.15's do not. Read per character and minus those twenty-one the two
-/// agree at every code point the sweep measured, so what differs is the
-/// contextual rule and the tables, and this function is the per-character
-/// mapping with the twenty-one taken out.
+/// for the review's sigma and U+03C3 for the capital sigmas in the eight other
+/// sigma rows the recording carries, one of them before the very hyphen the
+/// review's label puts one behind. The rule's reach is wider and narrower than
+/// any single sentence can carry, so `the_two_casings_differ_on_these_rows` below
+/// names the rows where the two casings do and do not differ and this document
+/// describes none of them. The tables of `str::to_lowercase` carry the
+/// twenty-one case pairs [`INVARIANT_TABLE_GAPS`] names that .NET 10.0.15's do
+/// not. Read per character and minus those twenty-one the two agree at every code
+/// point the sweep measured, so what differs is the contextual rule and the
+/// tables, and this function is the per-character mapping with the twenty-one
+/// taken out.
 ///
 /// For a foreign home grid that is a different destination and not a different
 /// spelling of the same one. The review of Q861 seated `https://ΒΟΛΟΣ-grid.example:8443/`
@@ -1021,8 +1026,11 @@ mod tests {
     #[test]
     fn the_review_s_destination_is_the_pins_and_not_rusts() {
         let arriving = "https://\u{0392}\u{039F}\u{039B}\u{039F}\u{03A3}-grid.example:8443/";
-        // `str::to_lowercase` applies Unicode's final-sigma rule and answers
-        // U+03C2 before the hyphen.
+        // `str::to_lowercase` applies Unicode's final-sigma rule here and answers
+        // U+03C2, the sigma being behind a capital omega and in front of a
+        // hyphen. The rule does not read that simply in every context — see
+        // `the_two_casings_differ_on_these_rows` — so the assertion is on this
+        // text and not on a description of the rule.
         let rust = arriving.to_lowercase();
         assert!(
             rust.contains('\u{03c2}'),
@@ -1099,6 +1107,84 @@ mod tests {
                 Some(gap),
                 "{at} no longer diverges on this toolchain: re-run the sweep and \
                  move the list"
+            );
+        }
+    }
+
+    /// The two casings over the whole recording, which is what makes the count
+    /// the documents quote a measurement rather than an assertion: Rust's
+    /// `str::to_lowercase` and `GridInfo.cs` 202's `ToLowerInvariant` leave a
+    /// different host on twenty-three of the forty-six rows, and the set is
+    /// exactly the two reviewer rows plus one row per [`INVARIANT_TABLE_GAPS`]
+    /// entry.
+    ///
+    /// The other half is the half that is not obvious, and it is the reason this
+    /// test exists. The recording carries nine more rows whose text is a capital
+    /// sigma in one of its contexts, and none of them moves — not
+    /// `sigma-hyphen-alpha`, which is a capital sigma in front of the same hyphen
+    /// the reviewer's label has and behind the scheme's solidus rather than behind
+    /// a letter. A recount that put the sigma rows in the differing set was
+    /// checked against this and the count did not move; what it did find is that
+    /// the rule's reach cannot be carried by one sentence, so the sentence is not
+    /// written anywhere and these rows are the witness instead.
+    #[test]
+    fn the_two_casings_differ_on_these_rows() {
+        let rows = uri_rows();
+        let mut differing: Vec<&str> = Vec::new();
+        for row in &rows {
+            if row.input.to_lowercase() != row.lower {
+                differing.push(row.label.as_str());
+            }
+        }
+        differing.sort_unstable();
+
+        // The set is named from the two sides that generate it, so a row added to
+        // the recording reddens here and the documents quoting twenty-three get
+        // re-read rather than going stale.
+        let mut expected: Vec<&str> = vec!["reviewer-final-sigma", "reviewer-final-sigma-no-port"];
+        for &gap in INVARIANT_TABLE_GAPS {
+            let carrier = rows.iter().find(|row| row.input.contains(gap));
+            let carrier = carrier.unwrap_or_else(|| {
+                panic!(
+                    "U+{:05X} is in the swept table and in no row of the recording, so the \
+                     table and the fixture have come apart",
+                    gap as u32
+                )
+            });
+            expected.push(carrier.label.as_str());
+        }
+        expected.sort_unstable();
+        expected.dedup();
+        assert_eq!(
+            differing, expected,
+            "the rows whose host text the two casings leave differently"
+        );
+        assert_eq!(
+            differing.len(),
+            23,
+            "the count `crates/ferroan-config/README.md`, `notice/q861-profile-writes.md`, \
+             `docs/found/Q861.md` and the `the_recording_reaches_the_endpoint_unchanged` doc \
+             in `crates/ferroan-region/src/profile_writes.rs` all quote: re-measure all four"
+        );
+
+        // The nine agreeing sigma rows, named rather than left to the subtraction
+        // above, because they are the ones a reader expects to differ.
+        for label in [
+            "sigma-word-final",
+            "sigma-alone",
+            "sigma-sigma",
+            "alpha-sigma",
+            "sigma-hyphen-alpha",
+            "sigma-dot-alpha",
+            "sigma-space-alpha",
+            "final-sigma-literal",
+            "odysseus",
+        ] {
+            assert!(
+                !differing.contains(&label),
+                "{label}: `str::to_lowercase` now differs on a sigma row the recording carries \
+                 as an agreement, so the final-sigma rule's reach moved on this toolchain and \
+                 the count has to be re-measured before it is quoted again"
             );
         }
     }
