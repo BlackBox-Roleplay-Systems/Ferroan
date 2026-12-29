@@ -931,10 +931,47 @@ fn read_bounded_refuses_a_file_past_the_allowance() {
 
 #[test]
 fn a_three_word_deprecated_form_answers_the_array_bound_and_the_usage() {
-    // 645: `cmdparams[3]` on a three-element array. The `catch` at 649 writes
-    // .NET's message and then `LinkRegionCmdUsage`.
-    let message = deprecated_format_message(&["1", "2", "host:80"]);
+    // 646: `cmdparams[3]` on a three-element array, reached because 644 and 645
+    // both convert. The third word carries no colon and does not start with
+    // `http`, so 616 and 620 both pass it by and the deprecated branch at 635
+    // is the one that runs; `host:80` would have taken the new-format branch at
+    // 620 instead and never reached this function. The `catch` at 651 writes
+    // .NET's message and then `LinkRegionCmdUsage`. Step 25 of
+    // `fixtures/grid/linker.json` records the pin answering it with five lines.
+    let message = deprecated_format_message(&["1", "2", "host"]);
     assert_eq!(message, "Index was outside the bounds of the array.");
+}
+
+#[test]
+fn a_three_word_deprecated_form_with_a_bad_coordinate_answers_the_format_not_the_bound() {
+    // 644 runs before 646, so the conversion throws first and the bound is never
+    // reached: `link-region abc 2 host` answers the format sentence, and
+    // `link-region 1 abc host` answers it one line later at 645. Settling the
+    // length before the conversions answers both with the bound instead, which
+    // is not what the pin writes. No step of `fixtures/grid/linker.json` covers
+    // this shape — its three-word step carries good coordinates and its bad
+    // coordinate steps all carry four words — so the order is read off 644–647
+    // at the pin rather than off a capture, and `LinkerMode.cs` 891–897 states
+    // the same order in its own comment on the two negative steps.
+    assert_eq!(
+        deprecated_format_message(&["abc", "2", "host"]),
+        "The input string 'abc' was not in a correct format."
+    );
+    assert_eq!(
+        deprecated_format_message(&["1", "abc", "host"]),
+        "The input string 'abc' was not in a correct format."
+    );
+    // Both conversions bad: 644 is the first to throw, so it is the word it
+    // quotes that reaches the console line.
+    assert_eq!(
+        deprecated_format_message(&["abc", "def", "host"]),
+        "The input string 'abc' was not in a correct format."
+    );
+    // The overflow shape competes with the bound the same way.
+    assert_eq!(
+        deprecated_format_message(&["99999999999", "2", "host"]),
+        "Value was either too large or too small for a UInt32."
+    );
 }
 
 #[test]

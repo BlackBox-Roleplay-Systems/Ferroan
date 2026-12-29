@@ -223,7 +223,14 @@ pub struct HypergridConsole<D: RegionStore + ?Sized> {
     /// The client the link file's HTTP fetch goes through, built once with the
     /// same redirect policy as the gatekeeper call: an operator's URI meets the
     /// policy the rest of the hypergrid path already has.
-    http: reqwest::Client,
+    ///
+    /// `None` when that builder failed, which only the TLS backend's own
+    /// initialisation can do. The pin builds a client per call inside the
+    /// command (98, 240) and a throw there is the command's, landing in
+    /// `LoadXmlLinkFile`'s `catch` at 733–736, so this refuses the fetch where
+    /// the pin would throw rather than panicking in the startup that merely
+    /// registered the command.
+    http: Option<reqwest::Client>,
 }
 
 impl<D: RegionStore + ?Sized> HypergridConsole<D> {
@@ -233,8 +240,22 @@ impl<D: RegionStore + ?Sized> HypergridConsole<D> {
             linker,
             store,
             auto: Mutex::new(AutoMapping::default()),
-            http: crate::grid::gatekeeper_connector::connector_http()
-                .unwrap_or_else(|_| reqwest::Client::new()),
+            http: match crate::grid::gatekeeper_connector::connector_http() {
+                Ok(client) => Some(client),
+                Err(error) => {
+                    // The builder that failed is the one `reqwest::Client::new()`
+                    // runs, so a second attempt cannot succeed and the console
+                    // carries no client. `grid/open.rs` 180 propagates this
+                    // error from the service's own construction; the console
+                    // cannot, because the pin's client is per call and its
+                    // failure belongs to the command that fetches, not to the
+                    // server that started.
+                    tracing::warn!(
+                        "[HGRID]: the link file's HTTP client could not be built: {error}"
+                    );
+                    None
+                }
+            },
         }
     }
 
@@ -462,6 +483,12 @@ impl<D: RegionStore + ?Sized> HypergridConsole<D> {
 
     /// The deprecated `<Xloc> <Yloc> <HostName> <HttpPort> [<LocalName>]` form
     /// (635–674).
+    ///
+    /// Reached only from [`HypergridConsole::link_region`] at the `else` of
+    /// 616–634, which every path into it has passed through the `cmdparams.Length
+    /// < 3` guard at 602 — so `args` holds at least three words here and the two
+    /// conversions below index it without a bound. The pin's own guard sends a
+    /// shorter command to `LoadXmlLinkFile` or to the usage lines, never here.
     ///
     /// `cmdparams[3]` is read inside the `try` at 642, so a three-word command
     /// lands in the `catch` at 651 as .NET's `IndexOutOfRangeException` and its
@@ -736,8 +763,16 @@ impl<D: RegionStore + ?Sized> HypergridConsole<D> {
 
     /// Fetch one URI, bounded while it streams.
     async fn fetch(&self, url: &url::Url) -> Result<Vec<u8>, LinkFileError> {
-        let mut response = self
-            .http
+        let Some(http) = self.http.as_ref() else {
+            // No client was built at startup, so the request cannot be sent.
+            // The pin's per-call build throws here and its `catch` at
+            // 733–736 logs the text and writes nothing to the console, which
+            // is the same answer as any other fetch failure.
+            return Err(LinkFileError::Fetch(
+                "no HTTP client could be built".to_owned(),
+            ));
+        };
+        let mut response = http
             .get(url.clone())
             .send()
             .await
@@ -831,11 +866,19 @@ fn link_region_usage() -> Vec<String> {
 /// bound for a three-word command, and the two [`convert_u32`] shapes for a
 /// coordinate that is not a number or is outside `UInt32`.
 fn deprecated_format_message(args: &[&str]) -> String {
-    if args.len() < 4 {
-        // 646: `cmdparams[3]` on a three-element array.
-        return "Index was outside the bounds of the array.".to_owned();
-    }
-    for word in [args[0], args[1], args[3]] {
+    // 644–647 evaluate `cmdparams[0]`, `[1]`, `[3]` and then `[2]`, in that
+    // order, and an index past the end and a word that is not a number throw
+    // from the same line. So the two compete per index rather than the length
+    // being settled first: `link-region abc 2 host` reports a format, because
+    // 644 runs and throws before 646 ever indexes `[3]`, while
+    // `link-region 2 3 host` reports the bound, because all three conversions
+    // pass and 646 is the first line to reach past the end. `[2]` at 647 is a
+    // plain string assignment and throws nothing, and it is reached only once
+    // `[3]` has, so it needs no arm here.
+    for index in [0usize, 1, 3] {
+        let Some(word) = args.get(index) else {
+            return "Index was outside the bounds of the array.".to_owned();
+        };
         if parse_u32(word).is_none() {
             return convert_to_uint32_message(word);
         }
