@@ -1097,8 +1097,7 @@ pub const REGION_GROUP_CHAT_MEMBERS: &str = "region.group-chat-members";
 /// gets no answer from the pin either, so nothing it can read changes.
 pub const REGION_GROUP_CHAT_POSTS: &str = "region.group-chat-posts";
 /// The age a viewer's group-service copy may reach before the frame reports it
-/// (`region.group-powers-age`, Q876). The bound is
-/// `GROUP_POWERS_MAX_AGE` in
+/// (`region.group-powers-age`, Q876). The bound is `GROUP_POWERS_MAX_AGE` in
 /// `crates/ferroan-scene/src/frame/scene_permission_facts.rs`, sixty seconds,
 /// and it is the pin's own: `RemoteConnectorCacheWrapper` holds a
 /// `GroupMembershipData` for `GROUPS_CACHE_TIMEOUT = 1 * 60` seconds
@@ -1116,10 +1115,11 @@ pub const REGION_GROUP_CHAT_POSTS: &str = "region.group-chat-posts";
 /// once per entry and serves it anyway: dropping the copy would refuse every
 /// group right in the region a minute after each login while the revalidation is
 /// out, and that is a wrong the pin never makes, because the pin's own read
-/// blocks until its fetch answers. The configured count is the bound and the
-/// observed count is the age in seconds. The decision that carries the
-/// reasoning is
-/// [D-Q876](../../../docs/decisions/D-Q876-group-powers-copy-age.md).
+/// blocks until its fetch answers. It stops serving that copy once a revalidation
+/// for it fails — the pin's own answer, not a Ferroan harshness: a purged entry
+/// is a miss (378), the miss fetches (396), a thrown delegate leaves nothing
+/// `Put` (397). The configured count is the bound, the observed the age in
+/// seconds. [D-Q876](../../../docs/decisions/D-Q876-group-powers-copy-age.md).
 pub const REGION_GROUP_POWERS_AGE: &str = "region.group-powers-age";
 /// Group-powers revalidations the frame's queue holds
 /// (`region.group-powers-jobs`, Q876). One job is one viewer whose copy of the
