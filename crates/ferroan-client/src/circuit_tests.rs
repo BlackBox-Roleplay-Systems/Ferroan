@@ -1147,6 +1147,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::InventoryOffer(_)
             | SceneCall::InventoryResponse(_)
             | SceneCall::InventoryMove(_)
+            | SceneCall::InventoryRemove(_)
             | SceneCall::AlwaysRun(_)
             | SceneCall::InTransit(_)
             | SceneCall::AgentAnimation(_)
@@ -1239,6 +1240,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::XferConfirm { .. }
             | SceneCall::XferAbort { .. }
             | SceneCall::XferUploadPacket { .. }
+            // Q856's task-inventory request is a post with no answer too: the
+            // reply is a `ReplyTaskInventory` packet the region sends to the
+            // viewer that asked, and it comes back on the feed.
+            | SceneCall::RequestTaskInventory { .. }
             // Q809's permission answer is a post with no answer, like the five
             // above it.
             | SceneCall::ScriptAnswer { .. }
@@ -1283,6 +1288,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::GroupAccountTransactions { .. }
             | SceneCall::GroupActiveProposals { .. }
             | SceneCall::GroupVoteHistory { .. } => Ok(SceneReply::Missing),
+            // Q860's (261) generic messages are answered by the profiles module
+            // and not by a scene, so this stub answers them the way the region's
+            // own bridge answers with the connector unregistered.
+            SceneCall::GenericMessage { .. } => Ok(SceneReply::Missing),
             // The circuit posts the title it took off the activate's answer to
             // the frame (Q758), and a post with no answer reads as `Applied`.
             SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),
@@ -16883,6 +16892,265 @@ async fn an_inventory_move_packet_with_no_blocks_still_posts() {
     assert!(moves[0].items.is_empty(), "with no blocks in it");
 }
 
+/// Q855: the viewer's three removal packets post [`SceneCall::InventoryRemove`]
+/// with the circuit's agent and the ids each packet carried, in packet order and
+/// nil among them. `LLClientView.HandleRemoveInventoryItem`
+/// (`Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` 10547-10559 at
+/// Pin10 `7dbaf74dd6`) reads every `InventoryData.ItemID` into a `List<UUID>` and
+/// raises `OnRemoveInventoryItem` once for the whole list;
+/// `HandleRemoveInventoryFolder` (10561-10573) is the same over
+/// `FolderData.FolderID`; `HandleRemoveInventoryObjects` (10575-10590) carries
+/// both lists in one packet and raises the two events folders first, clearing the
+/// one list between them at 10586. `Scene.SubscribeToClientInventoryEvents`
+/// (`Scene.cs` 3670-3690) binds all three and `Scene.RemoveInventoryItem` /
+/// `Scene.RemoveInventoryFolder` (`Scene.Inventory.cs` 1855-1863, 1871-1875)
+/// delete with `remoteClient.AgentId`. So no id in a packet addresses another
+/// agent's inventory: `AgentData.AgentID` is never read by any of the three arms,
+/// and `NeedValidateIDs` dropped a mismatched packet before this switch ran.
+///
+/// The nil ids are carried and not filtered here. A nil `ItemID` reaches
+/// `DeleteItems` (`XInventoryService.cs` 724-753) and matches no row, and a nil
+/// `FolderID` is the region's rule (`inventory.remove-nil-folder`) and not the
+/// circuit's.
+#[tokio::test]
+async fn the_three_removal_packets_post_the_circuits_agent_and_the_packet_ids() {
+    let expect = identity(Uuid::from_u128(1));
+    let posts: Arc<Mutex<Vec<(Uuid, ferroan_scene::inventory_ops::RemoveItems)>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posts = Arc::clone(&posts);
+        Arc::new(move |agent, call| {
+            let mut posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryRemove(items) = call {
+                posts.push((agent, items));
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    // 270, `RemoveInventoryItem`: the items leg alone, so `folders` is empty and
+    // a nil id is carried among the real ones.
+    let first = Uuid::from_u128(0x855_0040);
+    let second = Uuid::from_u128(0x855_0041);
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryItem::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.inventory_data = vec![
+        ferroan_protocol::msgs::remove_inventory_item::InventoryData { item_id: first },
+        ferroan_protocol::msgs::remove_inventory_item::InventoryData {
+            item_id: Uuid::nil(),
+        },
+        ferroan_protocol::msgs::remove_inventory_item::InventoryData { item_id: second },
+    ];
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 1, &[])).await;
+
+    // 276, `RemoveInventoryFolder`: the folders leg alone.
+    let purged = Uuid::from_u128(0x855_0010);
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryFolder::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.folder_data = vec![
+        ferroan_protocol::msgs::remove_inventory_folder::FolderData { folder_id: purged },
+        ferroan_protocol::msgs::remove_inventory_folder::FolderData {
+            folder_id: Uuid::from_u128(0x855_0011),
+        },
+    ];
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 2, &[])).await;
+
+    // 284, `RemoveInventoryObjects`: both lists in one packet, which is the shape
+    // the worker keeps separate so it can delete folders before items.
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.folder_data = vec![
+        ferroan_protocol::msgs::remove_inventory_objects::FolderData { folder_id: purged },
+        ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+            folder_id: Uuid::nil(),
+        },
+    ];
+    packet.item_data = vec![
+        ferroan_protocol::msgs::remove_inventory_objects::ItemData { item_id: first },
+        ferroan_protocol::msgs::remove_inventory_objects::ItemData { item_id: second },
+    ];
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 3, &[])).await;
+
+    let posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(posts.len(), 3, "one packet posts one removal, each");
+    for (index, (agent, _)) in posts.iter().enumerate() {
+        assert_eq!(
+            *agent, expect.agent_id,
+            "removal {index} is addressed to the circuit's agent"
+        );
+    }
+    assert_eq!(
+        posts[0].1.items,
+        vec![first, Uuid::nil(), second],
+        "270 carries its item ids in packet order, the nil among them"
+    );
+    assert!(posts[0].1.folders.is_empty(), "270 carries no folder");
+    assert_eq!(
+        posts[1].1.folders,
+        vec![purged, Uuid::from_u128(0x855_0011)],
+        "276 carries its folder ids in packet order"
+    );
+    assert!(posts[1].1.items.is_empty(), "276 carries no item");
+    assert_eq!(
+        posts[2].1.folders,
+        vec![purged, Uuid::nil()],
+        "284 carries its folder ids, nil among them"
+    );
+    assert_eq!(
+        posts[2].1.items,
+        vec![first, second],
+        "and its item ids after them"
+    );
+    // The two event bits are the packet's id's and not the lists', so each packet
+    // posts the pair its own handler raises: 10549-10558 the item event alone,
+    // 10562-10572 the folder event alone, and 10584 then 10589 both.
+    assert!(
+        !posts[0].1.folder_event && posts[0].1.item_event,
+        "270 raises the item event alone"
+    );
+    assert!(
+        posts[1].1.folder_event && !posts[1].1.item_event,
+        "276 raises the folder event alone and builds no item list"
+    );
+    assert!(
+        posts[2].1.folder_event && posts[2].1.item_event,
+        "284 raises both, folders first"
+    );
+}
+
+/// The packet's own agent id is not the remover. All three removal packets carry
+/// `AgentData` with both ids, so `NeedValidateIDs` is the gate on each and a
+/// packet naming another agent never reaches the switch at all: the pin's
+/// `LLUDPServer.PacketReceived` (`LLUDPServer.cs` 1327-1331) returns without
+/// calling the handler when `ValidIDs(lclient.m_sessionId, lclient.m_agentId)`
+/// fails, and Ferroan's `valid_packet_ids` is that check. Both ids are probed, on
+/// the one packet that carries two lists, so a mismatch of either drops it.
+#[tokio::test]
+async fn a_removal_packet_naming_another_agent_posts_nothing() {
+    let expect = identity(Uuid::from_u128(1));
+    let posts: Arc<Mutex<Vec<ferroan_scene::inventory_ops::RemoveItems>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posts = Arc::clone(&posts);
+        Arc::new(move |_agent, call| {
+            let mut posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryRemove(items) = call {
+                posts.push(items);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+    packet.agent_data.agent_id = Uuid::from_u128(0xdead);
+    packet.agent_data.session_id = expect.session_id;
+    packet.folder_data = vec![
+        ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+            folder_id: Uuid::from_u128(0x855_0010),
+        },
+    ];
+    packet.item_data = vec![ferroan_protocol::msgs::remove_inventory_objects::ItemData {
+        item_id: Uuid::from_u128(0x855_0040),
+    }];
+    let bytes = wire(&packet, 1, &[]);
+    assert!(
+        !valid_packet_ids(&parse_packet(&bytes).unwrap(), &expect),
+        "a foreign AgentID fails the template's own id check"
+    );
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = Uuid::from_u128(97);
+    packet.folder_data = vec![
+        ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+            folder_id: Uuid::from_u128(0x855_0010),
+        },
+    ];
+    packet.item_data = vec![ferroan_protocol::msgs::remove_inventory_objects::ItemData {
+        item_id: Uuid::from_u128(0x855_0040),
+    }];
+    let bytes = wire(&packet, 2, &[]);
+    assert!(
+        !valid_packet_ids(&parse_packet(&bytes).unwrap(), &expect),
+        "a foreign SessionID fails it too"
+    );
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(posts.is_empty(), "neither mismatch posted a removal");
+}
+
+/// A removal packet with no blocks still posts, with both lists empty, for the
+/// same reason the move's does: the pin's three handlers allocate one list for the
+/// whole packet, fill it inside the `foreach` and raise the event once after it
+/// (10547-10559, 10561-10573, 10575-10590), whatever the packet carried, so the
+/// region sees the packet and answers nothing rather than dropping it where the
+/// viewer cannot tell the difference. Ferroan's worker then spends both requests
+/// anyway, one per event the packet raises and not one per id: the 284 decoder
+/// sets `folder_event` and `item_event` unconditionally (`circuit.rs`
+/// 5018-5056, the two literals at 5052-5053), so an idless packet still buys
+/// `DELETEFOLDERS` and `DELETEITEMS`, each carrying no list term and each
+/// answered `false` by the service, and the job carries on to the items.
+/// `fixtures/give/cases.json`'s `remove-no-ids` case records exactly that pair,
+/// and `a_removal_with_no_ids_spends_the_requests_its_events_raise` in
+/// `crates/ferroan-region/src/inventory_ops_drive.rs` asserts the worker's half.
+///
+/// This one asserts the two bits and not only the two empty lists, because an
+/// idless 284 is the one removal packet whose id count and whose list lengths
+/// disagree, and it is therefore the only packet that can tell the two readings
+/// apart. With the bits read off the lists instead — each literal becoming an
+/// `is_empty` call on the packet's own block list — every other removal test
+/// still passes, for one of the two reasons. The two that do reach the decoder
+/// carry non-empty lists, so both bits stay true under the mutation as well:
+/// the three-packet test above, and
+/// `a_packet_284_over_a_real_circuit_is_spent_by_a_running_inventory_worker`
+/// in `main.rs`. The frame's, `scene_call`'s and the worker's build their own
+/// `RemoveItems` or `RemoveJob` with the bits set in the test and never reach
+/// the decoder at all. So the pair of literals at `circuit.rs` 5052-5053 is the
+/// whole of what stands between the pin spending both requests and Ferroan
+/// spending neither, and this test is what reddens when it moves.
+#[tokio::test]
+async fn a_removal_packet_with_no_blocks_still_posts() {
+    let expect = identity(Uuid::from_u128(1));
+    let posts: Arc<Mutex<Vec<ferroan_scene::inventory_ops::RemoveItems>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posts = Arc::clone(&posts);
+        Arc::new(move |_agent, call| {
+            let mut posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryRemove(items) = call {
+                posts.push(items);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 1, &[])).await;
+
+    let posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(posts.len(), 1, "an empty packet still posts one removal");
+    assert!(posts[0].folders.is_empty() && posts[0].items.is_empty());
+    assert!(
+        posts[0].folder_event && posts[0].item_event,
+        "both of 10584's and 10589's events, with neither list to raise them \
+         from: `remove-no-ids` in `fixtures/give/cases.json` records the pin \
+         spending both over two empty lists"
+    );
+}
+
 /// Packet 271 (`ChangeInventoryItemFlags`, Unencoded) posts nothing, and the
 /// recording is why that is parity rather than a gap.
 /// `Scene.SubscribeToClientInventoryEvents`
@@ -22000,6 +22268,241 @@ async fn a_group_chat_session_dialog_posts_the_scene_call() {
     }
 }
 
+/// Q856's wire leg, read off the pin's own datagram: the 46 bytes
+/// `fixtures/xfer/observations.json` holds for `RequestTaskInventory` (289) in
+/// every `inventory_cases` step. The oracle produces them with OpenMetaverse's
+/// `packet.ToBytes()`, which is the call `LLUDPServer.cs` 705 makes when it hands
+/// a packet to the region, so they are the bytes a viewer's request arrives as.
+fn xfer_inventory_case(name: &str) -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/xfer/observations.json");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("the xfer recording")).unwrap();
+    assert_eq!(
+        fixture["revision"].as_str(),
+        Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+        "the recording is of the pin"
+    );
+    fixture["inventory_cases"]
+        .as_array()
+        .expect("the recording carries inventory cases")
+        .iter()
+        .find(|case| case["name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("the xfer recording carries {name}"))
+        .clone()
+}
+
+/// The recorded request datagram with the circuit's two id cells spliced in.
+///
+/// The recording's `AgentID` and `SessionID` are both the nil UUID because the
+/// oracle builds the packet without a client to take them from, and
+/// `valid_packet_ids` (`circuit.rs` 7450-7463) drops a packet whose two id cells
+/// are not the circuit's before any arm runs. The splice is the only thing
+/// between the recording and the circuit, and the next test holds Ferroan's own
+/// encoding of the same message against the recording as it stands.
+fn spliced_request(expect: &CircuitExpect, recorded: &[u8]) -> Vec<u8> {
+    let mut bytes = recorded.to_vec();
+    assert_eq!(bytes.len(), 46, "the datagram is 46 bytes");
+    bytes[10..26].copy_from_slice(expect.agent_id.as_bytes());
+    bytes[26..42].copy_from_slice(expect.session_id.as_bytes());
+    bytes
+}
+
+/// The inbound leg of the door: the pin's own 46-byte request reaches the region
+/// as `SceneCall::RequestTaskInventory` carrying the local id the viewer named,
+/// which is the whole of what `HandleRequestTaskInventory`
+/// (`LLClientView.cs` 10592-10596) passes on.
+#[tokio::test]
+async fn the_recorded_request_task_inventory_posts_the_part_it_names() {
+    let case = xfer_inventory_case("task_inventory_notecard");
+    let step = &case["steps"][0];
+    let recorded = hex_bytes(
+        step["request"]
+            .as_str()
+            .expect("the step carries the datagram"),
+    );
+
+    let packet = parse_packet(&recorded).unwrap();
+    assert_eq!(
+        packet.id,
+        ferroan_protocol::MsgId::Low(289),
+        "the number `message_template.msg` 6436 declares"
+    );
+    // The local id at 42 is little-endian, and the oracle records it twice.
+    let local_id = u32::from_le_bytes(recorded[42..46].try_into().expect("four bytes"));
+    assert_eq!(
+        local_id, 720_001,
+        "the allocator the oracle seeded named this part"
+    );
+    assert_eq!(step["local_id"].as_u64(), Some(u64::from(local_id)));
+
+    let expect = fill_expect();
+    let bytes = spliced_request(&expect, &recorded);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(
+        valid_packet_ids(&packet, &expect),
+        "the spliced ids are the circuit's, so the generic check lets it through"
+    );
+
+    let (mut state, seen) = recording_state();
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "the request posts exactly one scene call");
+    match &calls[0] {
+        SceneCall::RequestTaskInventory { local_id: posted } => assert_eq!(
+            *posted, local_id,
+            "the call carries the packet's own `InventoryData.LocalID`"
+        ),
+        other => panic!("expected a task-inventory request post, got {other:?}"),
+    }
+}
+
+/// Ferroan's encoder produces the recorded datagram byte for byte, ids and all:
+/// the template's 289 with `NotTrusted`'s two id cells and `InventoryData`'s one
+/// `U32`, unencoded, reliable and not zero-coded. This is the half of the wire
+/// evidence the splice above cannot give — the recording as it stands, against
+/// our own bytes and not against our own decoder.
+#[test]
+fn a_request_task_inventory_is_the_pinned_datagram() {
+    use ferroan_protocol::msgs::RequestTaskInventory;
+
+    let case = xfer_inventory_case("task_inventory_notecard");
+    let recorded = hex_bytes(case["steps"][0]["request"].as_str().expect("the datagram"));
+
+    let mut message = RequestTaskInventory::default();
+    // The oracle's packet carries the nil UUID in both id cells, which is what
+    // the recording holds and what the splice above substitutes for.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    message.inventory_data.local_id = 720_001;
+
+    let mut bytes = Vec::new();
+    build_packet(&message, 0, true, false, &[], &mut bytes);
+    assert_eq!(
+        bytes, recorded,
+        "289 as `message_template.msg` 6436 lays it out and as the pin received it"
+    );
+    assert_eq!(
+        bytes[0] & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the template's `Unencoded` leaves the zero-code bit clear"
+    );
+}
+
+/// The outbound leg of the door: the `ReplyTaskInventory` (290) the frame puts on
+/// the feed leaves as the datagram `SendTaskInventory` (`LLClientView.cs`
+/// 2964-2988) writes by hand — a reliable, *not* zero-coded header whose last
+/// four bytes are 290, the task id at 10, the serial at 26 little-endian, the
+/// name's length at 28 and the name at 29 — and the flag byte, the recording's
+/// head from byte 5 on and its name field, compared byte for byte, the four
+/// sequence bytes being the circuit's own counter and not the recording's.
+///
+/// The template marks 290 `Zerocoded` (6449) and the pin's own header comment
+/// records why it does not: "//| Helpers.MSG_ZEROCODED, not doing spec zeroencode
+/// on this". The circuit's arm overrides the coding for this one packet and this
+/// test is what holds that override to the recording.
+#[tokio::test(start_paused = true)]
+async fn a_fed_reply_task_inventory_is_the_pinned_datagram() {
+    use ferroan_protocol::{PacketFlags, msgs::ReplyTaskInventory};
+
+    let case = xfer_inventory_case("task_inventory_notecard");
+    let step = &case["steps"][0];
+    let reply = &step["reply"][0];
+    let head = hex_bytes(reply["head"].as_str().expect("the head"));
+    let name_len = reply["name_len"].as_u64().expect("the name's length") as usize;
+    let datagram_len = reply["datagram_len"].as_u64().expect("the length") as usize;
+    let name = hex_bytes(
+        step["state"]["file_name_bytes"]
+            .as_str()
+            .expect("the name's bytes"),
+    );
+    assert_eq!(head.len(), 29, "the head is everything before the name");
+    assert_eq!(
+        name.len() + 1,
+        name_len,
+        "1672's terminator is not in the hex"
+    );
+    assert_eq!(29 + name_len, datagram_len, "2983 copies from 29");
+    // The pin's own transport fields, which the recording reads off the packet
+    // it handed `LLUDPClient` rather than off the bytes.
+    assert_eq!(reply["id"].as_str(), Some("ffff0122"), "290, big-endian");
+    assert_eq!(reply["extra"].as_u64(), Some(0), "no extra length");
+    assert_eq!(
+        reply["flags"].as_u64(),
+        Some(64),
+        "2966 sets `Helpers.MSG_RELIABLE` and the header's comment leaves the \
+         zero-code bit off, so 0x40 and not 0xc0"
+    );
+    assert_eq!(
+        reply["category"].as_u64(),
+        Some(4),
+        "2987 writes it on `ThrottleOutPacketType.Task`"
+    );
+
+    let mut message = ReplyTaskInventory::default();
+    message.inventory_data.task_id =
+        Uuid::parse_str(case["prim"]["uuid"].as_str().expect("the part's uuid")).unwrap();
+    message.inventory_data.serial = reply["serial"].as_i64().expect("the serial") as i16;
+    // The recording's normalised name, terminator included: the key is random per
+    // run and the oracle substitutes the nil UUID, so the value is what the pin
+    // wrote and the shape is what the scene tests hold.
+    message.inventory_data.filename = reply["name"]
+        .as_str()
+        .expect("the name")
+        .as_bytes()
+        .to_vec();
+
+    let source = Arc::new(BlockFeed::default());
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::ReplyTaskInventory(Box::new(message)));
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+
+    let sent = io.sent.lock().unwrap();
+    let replies: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == ReplyTaskInventory::ID)
+        .collect();
+    assert_eq!(replies.len(), 1, "one answer goes out");
+    let raw = replies[0];
+    assert_eq!(
+        raw.len(),
+        datagram_len,
+        "the datagram is the head and the name, as 2983 sized it"
+    );
+    assert_eq!(
+        raw[0] & (PacketFlags::RELIABLE | PacketFlags::ZEROCODED),
+        PacketFlags::RELIABLE,
+        "2966 sets `Helpers.MSG_RELIABLE` and the header's comment leaves the zero-code bit off"
+    );
+    assert_eq!(raw[0], head[0], "the flags byte is the pin's");
+    // The four sequence bytes are the circuit's own counter and not the
+    // recording's, so everything from byte 5 is compared.
+    let mut want = head[5..].to_vec();
+    want.extend_from_slice(&name);
+    want.push(0);
+    assert_eq!(raw[5..], want, "the id and the body are the pin's own");
+}
+
 /// The OpenMetaverse oracle's datagram for one of the template's script packets,
 /// at the revision `fixtures/oracle/manifest.json` names, with the header's
 /// sequence — bytes 1 to 5, big-endian (`packet.rs` 245–247) — written as
@@ -22797,16 +23300,16 @@ async fn replay_recorded_datagram(expect: &CircuitExpect, name: &str, record: &s
         }
     });
     state.login_scene = Some(Arc::clone(&scene));
-    // The real worker and not a stand-in: the queue and the one task that drains
+    // The real engine and not a stand-in: the queue and the one task that drains
     // it are what keeps two requests for one agent in arrival order, and a replay
     // that built its own bridges would not be exercising that.
-    let mut rx = circuit_presence::start_generic_worker(&mut state, scene)
-        .expect("a circuit with a login scene has a worker");
+    let (engine, mut rx) = spawn_async_engine(scene, expect.agent_id);
+    state.async_engine = Some(engine);
     let inflight = state
-        .generic_requests
+        .async_engine
         .as_ref()
-        .expect("the worker installed the bridges")
-        .inflight
+        .expect("the worker installed the engine")
+        .presence
         .clone();
 
     let io = FakeIo::default();
@@ -22827,7 +23330,9 @@ async fn replay_recorded_datagram(expect: &CircuitExpect, name: &str, record: &s
             .unwrap_or_else(|poison| poison.into_inner())
             .len();
         if queued >= wanted_calls.len() && inflight.load(Ordering::Acquire) == 0 {
-            if let Ok(GenericAnswer::PresenceNotifications(notices)) = rx.try_recv() {
+            if let Ok(AsyncAnswer::Presence(GenericAnswer::PresenceNotifications(notices))) =
+                rx.try_recv()
+            {
                 answer = Some(notices);
             }
             break;
@@ -22994,11 +23499,26 @@ async fn the_recorded_generic_message_becomes_the_recorded_notifications() {
 /// noted is a retransmission and is dropped at `circuit.rs` 3760 before the door
 /// is reached, so two requests at one sequence would be one request.
 fn generic_datagram(expect: &CircuitExpect, args: &[Uuid], sequence: u32) -> Vec<u8> {
+    generic_datagram_named(expect, b"requestonlinenotification\0", args, sequence)
+}
+
+/// The same datagram with any method name in it, which is the shape a
+/// `UserProfileModule` read arrives in (Q860) as well as the shape
+/// [`generic_datagram`]'s presence method does: the pin decodes both the same way
+/// and looks both up in the one dictionary (`LLClientView.cs` 8990 reads the name,
+/// 8997-9001 the parameters, 8992 the lookup), so one builder serves both halves
+/// and a test that needs the two rows in one queue needs no second wire format.
+fn generic_datagram_named(
+    expect: &CircuitExpect,
+    method: &[u8],
+    args: &[Uuid],
+    sequence: u32,
+) -> Vec<u8> {
     use ferroan_protocol::msgs::generic_message::ParamList;
     let mut message = GenericMessage::default();
     message.agent_data.agent_id = expect.agent_id;
     message.agent_data.session_id = expect.session_id;
-    message.method_data.method = b"requestonlinenotification\0".to_vec();
+    message.method_data.method = method.to_vec();
     message.param_list = args
         .iter()
         .map(|id| ParamList {
@@ -23084,13 +23604,13 @@ async fn two_overlapping_presence_requests_finish_in_the_order_they_arrived() {
         .throttle
         .set_throttles(&ferroan_bot::throttle::initial_throttle_bytes(), 1.0);
     state.login_scene = Some(Arc::clone(&scene));
-    let mut rx = circuit_presence::start_generic_worker(&mut state, scene)
-        .expect("a circuit with a login scene has a worker");
+    let (engine, mut rx) = spawn_async_engine(scene, expect.agent_id);
+    state.async_engine = Some(engine);
     let inflight = state
-        .generic_requests
+        .async_engine
         .as_ref()
-        .expect("the worker installed the bridges")
-        .inflight
+        .expect("the worker installed the engine")
+        .presence
         .clone();
 
     let io = FakeIo::default();
@@ -23139,7 +23659,9 @@ async fn two_overlapping_presence_requests_finish_in_the_order_they_arrived() {
     gate.notify_one();
     let mut answers = Vec::new();
     for _ in 0..256 {
-        while let Ok(GenericAnswer::PresenceNotifications(notices)) = rx.try_recv() {
+        while let Ok(AsyncAnswer::Presence(GenericAnswer::PresenceNotifications(notices))) =
+            rx.try_recv()
+        {
             answers.push(notices);
         }
         if answers.len() == 2 && inflight.load(Ordering::Acquire) == 0 {
@@ -23167,5 +23689,353 @@ async fn two_overlapping_presence_requests_finish_in_the_order_they_arrived() {
         answers[1].online,
         asked[1..].to_vec(),
         "the second request's answer is second"
+    );
+}
+
+/// Q860's order **across** the two halves of the pin's generic-message
+/// dictionary: a classifieds read held open at the region, and a presence
+/// request posted behind it from the same viewer.
+///
+/// The review that asked for this fix found a viewer receiving one (322) before
+/// the (42) it had asked for first, because Ferroan ran one worker per row and
+/// the two queues were independent. The pin cannot do that. `m_asyncPacketProcess`
+/// is built per client (`LLClientView.cs` 555) and left at its default concurrency
+/// of one (`JobEngine.cs` 71 and 75), `HandleGenericMessage` looks the method up
+/// in the one dictionary every module fills (8536, 8992) and invokes the handler
+/// it found inline at 9006, and `QueueJob` puts the work on that one queue (786)
+/// running one action to completion (246) before it takes the next. So
+/// `PresenceModule`'s `requestonlinenotification` (`PresenceModule.cs` 113, whose
+/// handler asks the presence service at 124) and `UserProfileModule`'s
+/// `avatarclassifiedsrequest` (`UserProfileModule.cs` 433, whose RPC is at 563)
+/// are one queue and one job at a time, and a presence lookup cannot start while
+/// a classifieds call is pending.
+///
+/// So this holds the first service call open, posts the second from the same
+/// viewer, and checks the three things two workers got wrong: the second call has
+/// not started, each row has admitted its own request against its own count while
+/// the one queue holds one job, and when the first is released the two answers
+/// leave the engine in the order the viewer posted them. That last is the order
+/// the serve loop writes their packets onto the outbox in — the loop is one task
+/// reading one channel (`AsyncAnswer`) and `enqueue_task` appends to the one
+/// outbox, so nothing between the engine and the wire can reorder the pair, which
+/// is why two answer channels would have been the bug and not a detail.
+#[tokio::test(start_paused = true)]
+async fn a_presence_request_does_not_overtake_a_held_profile_read() {
+    let expect = CircuitExpect {
+        agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000860").unwrap(),
+        session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000861").unwrap(),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    // The avatar both requests ask about, so the two answers are told apart by
+    // which row wrote them and not by whose id they carry.
+    let asked = Uuid::parse_str("00000000-0000-4000-8000-000000000870").unwrap();
+
+    let started: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let gate = Arc::new(Notify::new());
+    let hold = Arc::clone(&gate);
+    let seen = Arc::clone(&started);
+    let scene: LoginScene = Arc::new(move |_agent, call| {
+        // Which row this call is, by the shape the engine carries it in.
+        let label = match &call {
+            SceneCall::GenericMessage { .. } => "classifieds",
+            SceneCall::RequestOnlineNotification(_) => "presence",
+            _ => return SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        };
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(label);
+        let hold = Arc::clone(&hold);
+        SceneAnswer::wait(async move {
+            // The classifieds call is the slow one: it holds the engine until the
+            // test opens the gate, by which time the presence request is queued
+            // behind it and admitted against its own count.
+            if label == "classifieds" {
+                hold.notified().await;
+            }
+            match label {
+                "classifieds" => Ok(SceneReply::Classifieds {
+                    target: asked,
+                    classifieds: vec![(asked, "held".to_owned())],
+                }),
+                _ => Ok(SceneReply::PresenceNotifications(
+                    ScenePresenceNotifications {
+                        online: vec![asked],
+                        offline: Vec::new(),
+                    },
+                )),
+            }
+        })
+    });
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state
+        .throttle
+        .set_throttles(&ferroan_bot::throttle::initial_throttle_bytes(), 1.0);
+    state.login_scene = Some(Arc::clone(&scene));
+    let (engine, mut answers) = spawn_async_engine(scene, expect.agent_id);
+    state.async_engine = Some(engine);
+    let installed = state
+        .async_engine
+        .as_ref()
+        .expect("the engine is installed");
+    let presence_inflight = Arc::clone(&installed.presence);
+    let profile_inflight = Arc::clone(&installed.profile);
+
+    let io = FakeIo::default();
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &generic_datagram_named(&expect, b"avatarclassifiedsrequest\0", &[asked], 4),
+    )
+    .await;
+    for _ in 0..256 {
+        if started.lock().unwrap().len() == 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        *started.lock().unwrap(),
+        ["classifieds"],
+        "the classifieds call is running and held"
+    );
+
+    // The online-notification request the review posted from the same viewer
+    // while the classifieds call was still out.
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &generic_datagram(&expect, &[asked], 5),
+    )
+    .await;
+    // Yield past the point where a second worker would have started its own
+    // lookup. One worker cannot: it is inside the first job.
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        *started.lock().unwrap(),
+        ["classifieds"],
+        "the presence lookup has not started: the pin's one worker is still inside the classifieds call"
+    );
+    assert_eq!(
+        (
+            profile_inflight.load(Ordering::Acquire),
+            presence_inflight.load(Ordering::Acquire)
+        ),
+        (1, 1),
+        "each row admitted its own request against its own count while the one queue holds one job"
+    );
+
+    gate.notify_one();
+    let mut order = Vec::new();
+    for _ in 0..256 {
+        while let Ok(answer) = answers.try_recv() {
+            order.push(match answer {
+                AsyncAnswer::Profile(ProfileRequest::Classifieds { classifieds, .. }) => {
+                    format!("classifieds:{}", classifieds[0].1)
+                }
+                AsyncAnswer::Presence(GenericAnswer::PresenceNotifications(notices)) => {
+                    format!("presence:{}", notices.online.len())
+                }
+                other => panic!("the engine answered {other:?}"),
+            });
+        }
+        if order.len() == 2
+            && profile_inflight.load(Ordering::Acquire) == 0
+            && presence_inflight.load(Ordering::Acquire) == 0
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        profile_inflight.load(Ordering::Acquire),
+        0,
+        "the profile job settled before the wait ended"
+    );
+    assert_eq!(
+        presence_inflight.load(Ordering::Acquire),
+        0,
+        "the presence job settled before the wait ended"
+    );
+    assert_eq!(
+        order,
+        ["classifieds:held", "presence:1"],
+        "the two replies left in the order the viewer posted them, the (42) before the (322)"
+    );
+}
+
+/// The shared answer channel's own bound, which Q860's review fix had to give an
+/// id of its own rather than report under the two rows it is built from:
+/// `client.async-answers`, its row `docs/limits/client.async-answers.md`.
+///
+/// The worker lowers a row's count when it **sends** an answer and not when the
+/// serve loop **drains** it, so the two admission caps do not bound what that
+/// channel can hold. A serve loop that is slow or stopped lets finished answers
+/// pile up to the channel's depth while the counts fall back to zero, and the next
+/// job's answer then finds it full and is dropped — the viewer never getting a
+/// reply the region already sent.
+///
+/// Both caps holding throughout is the point and not a detail of the setup: the
+/// two bridges' own full arms are unreachable, an admitted job occupying a slot of
+/// the same depth until the worker finishes it, so this is the one place a refusal
+/// can happen while both counts are inside their caps.
+///
+/// The expectation is Ferroan's own bound and its readout, and not a figure read
+/// off the wire: the pin has no counterpart queue at all, `HandleGenericMessage`
+/// invoking whichever handler the one dictionary named inline at `LLClientView.cs`
+/// 9006 inside the one job `ProcessPacketMethod` queued at 786, so a handler's own
+/// sends go onto the client's one packet outbox with nothing between them and the
+/// wire. What the pin witnesses is the sharing — one engine, one job at a time —
+/// and the drop is Ferroan's answer to a serve loop that has stopped draining.
+///
+/// The witness is the pair of assertions either side of the seventeenth job:
+/// removing the `drop_bound` in that arm reddens the second, and shrinking the
+/// channel below the two caps reddens the first, which says sixteen answers fit
+/// and nothing was dropped before the seventeenth.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_serve_loop_drops_the_answer_past_the_channel_and_reports_that_id() {
+    let expect = CircuitExpect {
+        agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000860").unwrap(),
+        session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000861").unwrap(),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let asked = Uuid::parse_str("00000000-0000-4000-8000-000000000870").unwrap();
+
+    // A scene that answers every call at once. This test is about what happens to
+    // finished answers and not about what makes them, so nothing is held open and
+    // the only gate is the serve loop it never runs.
+    let finished = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&finished);
+    let scene: LoginScene = Arc::new(move |_agent, call| {
+        counted.fetch_add(1, Ordering::AcqRel);
+        let reply = match &call {
+            SceneCall::GenericMessage { .. } => Ok(SceneReply::Classifieds {
+                target: asked,
+                classifieds: vec![(asked, "answered".to_owned())],
+            }),
+            SceneCall::RequestOnlineNotification(_) => Ok(SceneReply::PresenceNotifications(
+                ScenePresenceNotifications {
+                    online: vec![asked],
+                    offline: Vec::new(),
+                },
+            )),
+            _ => Ok(SceneReply::Missing),
+        };
+        SceneAnswer::Ready(reply)
+    });
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state
+        .throttle
+        .set_throttles(&ferroan_bot::throttle::initial_throttle_bytes(), 1.0);
+    state.login_scene = Some(Arc::clone(&scene));
+    let (engine, mut answers) = spawn_async_engine(scene, expect.agent_id);
+    state.async_engine = Some(engine);
+    let installed = state
+        .async_engine
+        .as_ref()
+        .expect("the engine is installed");
+    let presence_inflight = Arc::clone(&installed.presence);
+    let profile_inflight = Arc::clone(&installed.profile);
+
+    let before = limit_hits(ferroan_diag::CLIENT_ASYNC_ANSWERS, "drop");
+    let io = FakeIo::default();
+    // Sixteen jobs, each row's cap of eight, so both counts reach their caps and
+    // neither bridge's own full arm is what could fire here.
+    for sequence in 1..=8_u32 {
+        handle_packet(
+            &mut state,
+            &io,
+            &expect,
+            &generic_datagram_named(&expect, b"avatarclassifiedsrequest\0", &[asked], sequence),
+        )
+        .await;
+    }
+    for sequence in 1..=8_u32 {
+        handle_packet(
+            &mut state,
+            &io,
+            &expect,
+            &generic_datagram(&expect, &[asked], 100 + sequence),
+        )
+        .await;
+    }
+
+    // The worker answers all sixteen into the channel this test never drains.
+    for _ in 0..4096 {
+        if finished.load(Ordering::Acquire) == 16 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        finished.load(Ordering::Acquire),
+        16,
+        "the worker finished every admitted job"
+    );
+    assert_eq!(
+        (
+            profile_inflight.load(Ordering::Acquire),
+            presence_inflight.load(Ordering::Acquire)
+        ),
+        (0, 0),
+        "both counts are back to zero, which is what lets a seventeenth job in"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::CLIENT_ASYNC_ANSWERS, "drop"),
+        before,
+        "sixteen answers fit the channel, so nothing was dropped before the seventeenth"
+    );
+
+    // The seventeenth. Its row's count is free, so it is admitted, answered, and
+    // its answer finds the channel full.
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &generic_datagram_named(&expect, b"avatarclassifiedsrequest\0", &[asked], 501),
+    )
+    .await;
+    for _ in 0..4096 {
+        if limit_hits(ferroan_diag::CLIENT_ASYNC_ANSWERS, "drop") > before {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        limit_hits(ferroan_diag::CLIENT_ASYNC_ANSWERS, "drop"),
+        before + 1,
+        "the seventeenth answer is dropped under the channel's own id and not under either row's"
+    );
+    assert_eq!(
+        (
+            profile_inflight.load(Ordering::Acquire),
+            presence_inflight.load(Ordering::Acquire)
+        ),
+        (0, 0),
+        "the dropped answer's job still settles its own count"
+    );
+
+    // The drop cost the seventeenth answer and none of the sixteen: the channel
+    // still holds every one the worker sent before it.
+    let mut kept = 0;
+    while let Ok(answer) = answers.try_recv() {
+        match answer {
+            AsyncAnswer::Profile(ProfileRequest::Classifieds { .. })
+            | AsyncAnswer::Presence(GenericAnswer::PresenceNotifications(_)) => kept += 1,
+            other => panic!("the engine answered {other:?}"),
+        }
+    }
+    assert_eq!(
+        kept, 16,
+        "the sixteen answers the channel already held are intact"
     );
 }
