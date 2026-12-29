@@ -121,9 +121,25 @@ namespace, with a note at the type about what it leaves out:
 - `BotManager` — the five members the manager calls (263, 313, 1096, 1128, 1268).
   The real one is not compiled: Q631 records it in its own fixture against the
   real file, and compiling it would drag in the NPC module, the outfit store and
-  the scene's rez path for members this row never reaches.
+  the scene's rez path for members this row never reaches. 313 is `GetBotTags`,
+  and Q638 gives the double a per-bot tag map for it to answer from, seeded by
+  `SetTags` — which is **not** a pin member and no scenario calls through the
+  manager's own doors: it is the harness putting a list into the double so the
+  three Q638 scenarios record a `tags` column that is not SQL NULL. The double
+  answers an empty list for a bot it has no entry for, so 314's `Count > 0` test
+  still binds `null` in every other scenario, exactly as the pin's own empty
+  `HashSet<string>` would.
 
-## The seventeen scenarios
+## The scenarios
+
+`fixtures/bot-persistence/store.txt` holds 24. The list below documents 20 of
+them and stops at `appearance-data`; the four it does not cover — `cleanup-pass`,
+`save-positions`, `list-clear` and `respawn-pass` — were added to the fixture by
+an earlier item and this file was never updated for them, which is a gap Q638
+records rather than repairs, since none of the four is a scenario this row's
+bounds or columns touch. Q638 added the three it documents,
+`row-columns-tagged`, `tags-json-escape` and `tags-cell-bound`, beside the
+`row-columns` bullet because that is where the fixture holds them.
 
 The six scenarios that hand the pin an ini — `section-missing`, `enabled-false`,
 `enabled-key-missing`, `section-lower-miss`, `defaults` and `explicit-values` — each
@@ -181,6 +197,48 @@ happens to agree with it.
   an explicit position under explicit names, all distinct and all exactly
   representable in a float, and records which column each landed in. The four
   columns the run draws are skipped and `columns_dumped` shows the skip.
+- `row-columns-tagged` — Q638's, and the first scenario whose `tags` column is
+  not SQL NULL. `row-columns` above records the column as NULL because the
+  doubled `BotManager` left its tag map empty for every bot, so 313–316's
+  `GetBotTags` answered an empty list and 314's `tags.Count > 0` test bound
+  `null`; the double now seeds a three-tag list through `SetTags` for this one
+  bot, and the scenario records `column_tags` — the text `System.Text.Json`'s
+  `Serialize` wrote over a `List<string>` — and `column_custom_data`, still NULL,
+  because 357 binds `DBNull.Value` for that column on every insert whether or not
+  its neighbour carries text. The three tags are distinct, ordinary and in a
+  deliberately non-alphabetical order, so the recorded text witnesses the order
+  `HashSet<string>.ToList()` produced and not a sorted one.
+- `tags-json-escape` — the same column over twelve tags chosen for what each one
+  does to the encoder, recorded because Ferroan hand-rolls the serialisation
+  rather than calling a JSON library and needs the pin's own bytes to check
+  against. The escape set is the point: a tag carrying a double quote comes back
+  as the six-character unicode escape and not as a backslash-quote; the `<` and
+  `&` inside the third tag, the apostrophe and the plus come back as unicode
+  escapes of their own code point; and the grave accent comes back as `\u0060`,
+  the review's second finding and the one the first recording missed — U+0060 sits
+  inside the printable-ASCII range an encoder walks literally and the pin escapes
+  it all the same, so a tag reading `crew`, U+0060, `east` stores as the escape
+  and not as the accent, the two texts decode to one tag, and the stored column is
+  the only place they differ. The pin escapes `>` the same way although no seed
+  carries it. The rest cover the backslash, a non-ASCII letter, the newline and
+  tab short forms, a control byte and DEL, and a non-BMP character, which comes
+  back as a surrogate pair and which the eleven before it do not settle.
+  `tag_count` is recorded beside `column_tags` so a one-sided edit of either
+  fails.
+- `tags-cell-bound` — the review's first finding, and the one scenario here that
+  records a width rather than a text. Two sub-runs of the real `SetPersistent`
+  (250–380), each over 256 distinct printable ASCII tags whose first is 252 or 253
+  bytes long and whose other 255 are exactly 253: the cell comes to 65,536 bytes at
+  the bound and to 65,537 a byte above, and both runs answer `BotPersistError.OK`
+  because 313–316 reads no cap. Only the two byte counts, the two tag counts and
+  the two codes are recorded. `length(CAST(tags AS BLOB))` is what measures the
+  cell, not `length(tags)`: the latter counts characters for a TEXT column, and
+  while this scenario's tags are ASCII so the two agree here, the number has to be
+  bytes for the bound it is compared against to be the bound
+  `region.bot-persistent-cell-bytes` states. The cell's own text is not recorded —
+  it is 64 KiB of `"bound-…"` tags and adds nothing the two widths do not — so
+  `a_tag_cell_at_the_bound_writes_and_a_byte_above_refuses` rebuilds it and
+  compares it against its own composition.
 - `file-name-split` — the 149–150 split for the three names `dotfile-database` does
   not cover: `trailing.`, `a..b` and `..`. Each is the `Path.GetFileName` of the
   file that run created. The first two are names where Ferroan and the pin agree;
