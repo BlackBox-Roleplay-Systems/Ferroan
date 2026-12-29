@@ -133,12 +133,28 @@ const STEP: Duration = Duration::from_millis(100);
 /// Pin10 for the ask and `ChatModule.cs` 47 for delivery of the reply.
 const SAY_RANGE: f32 = 20.0;
 
+/// A const rather than a test, for the reason the [`LAND_TOLERANCE`] assertion
+/// below gives: the gate is a gate on the pin's range only while this figure is
+/// the pin's, and a drift should fail the build rather than leave the walk test
+/// - whose literals pin the gate and not the const's name - holding a range the
+/// pin no longer has. The first-pass review of 29 December 2026 found that
+/// test deriving its offsets from this const and its neighbours, which made
+/// every one of them an algebraic identity that stayed green through any drift
+/// of either.
+const _: () = assert!(
+    SAY_RANGE == 20.0,
+    "SAY_RANGE must stay the pin's [Chat] say_distance: WorldCommModule.cs 103 \
+     at Pin10 7dbaf74dd6 (m_saydistance = 20, read at 115, squared at 125, \
+     applied strictly at 737); ChatModule.cs 47 carries the same default"
+);
+
 /// How much of [`SAY_RANGE`] the witness keeps in hand. Both bounds compare
-/// squared distances and refuse an equality (`WorldCommModule.cs` 737,
-/// `ChatModule.cs` 451), and the region samples a position the walk does not
-/// reproduce exactly, so an object within [`SAY_RANGE`] - [`SLACK`] of the
-/// avatar is asked from where the avatar stands and only a walk that is really
-/// needed is made.
+/// squared distances; the ask bound triggers a listen only strictly inside
+/// (`WorldCommModule.cs` 737), while the reply bound delivers an equality and
+/// refuses only beyond it (`ChatModule.cs` 451). The region also samples a
+/// position the walk does not reproduce exactly, so an object within
+/// [`SAY_RANGE`] - [`SLACK`] of the avatar is asked from where the avatar
+/// stands and only a walk that is really needed is made.
 const SLACK: f32 = 2.0;
 
 /// How far the avatar must be from where the region put it before the witness
@@ -812,7 +828,7 @@ mod tests {
     /// Run the loop's selection to its end over a set where nothing answers, and
     /// return the objects it walked to. The selection is [`visit`]'s own
     /// `next_unvisited` and not a copy of it, so the insert-before-the-work
-    /// order that makes the loop terminate is the production one — — a helper
+    /// order that makes the loop terminate is the production one — a helper
     /// that re-implemented the loop would carry its own insert and leave the
     /// production loop free to lose its own unseen.
     fn walked(witnesses: &[Expected], heard: &BTreeSet<(Uuid, String)>) -> Vec<Uuid> {
@@ -967,10 +983,20 @@ mod tests {
         }
     }
 
-    /// The range the witness keeps in hand is inside the pin's, and the two
-    /// bounds it stands in for both refuse an equality, so the slack is not
-    /// cosmetic: an object at [`SAY_RANGE`] itself is walked to and one inside
-    /// [`SAY_RANGE`] - [`SLACK`] is asked from where the avatar stands.
+    /// The range the witness keeps in hand is inside the pin's, and the pin's
+    /// ask bound refuses an equality - 737 triggers a listen only strictly
+    /// inside - so the slack is not cosmetic: an object at the pin's 20 m
+    /// itself is walked to and one inside the 18 m gate is asked from where
+    /// the avatar stands.
+    ///
+    /// Every distance asserted here is a literal and not an offset off
+    /// [`SAY_RANGE`], [`SLACK`] or [`RETURN_SLACK`]: an offset built from the
+    /// constants under test is an algebraic identity - `x - 0.01 > x` is false
+    /// for every `x` - and stays green while the constants drift away from the
+    /// pin, which is what the first-pass review of 29 December 2026 found. The literals
+    /// pin the gate to [18.0, 18.01) and the return slack to [0.5, 0.6), and
+    /// the const assertion above the module fails the build if [`SAY_RANGE`]
+    /// moves off the pin's 20.
     #[test]
     fn a_walk_is_only_made_for_an_object_out_of_say_range() {
         // Where the region puts the avatar, as this tree's own login capture
@@ -996,25 +1022,44 @@ mod tests {
             "the review's moved object stands {:.1} m away and is walked to",
             (here - moved).length()
         );
+        // The gate is `SAY_RANGE - SLACK`, 18.0 m, and both sides of that
+        // literal boundary are asserted: inside it an object is asked from where
+        // the avatar stands, outside it is walked to, and at exactly it no walk
+        // is made, because the gate refuses an equality the way the pin's ask
+        // bound does (`WorldCommModule.cs` 737 triggers a listen only strictly
+        // inside); the reply bound (`ChatModule.cs` 451) instead delivers an
+        // equality and refuses only beyond.
         assert!(
-            !needs_walk(here, here + Vec3::X * (SAY_RANGE - SLACK - 0.01)),
-            "inside the slack, no walk"
+            !needs_walk(here, here + Vec3::X * 17.99),
+            "17.99 m is inside the 18.0 m gate and is asked from here"
         );
         assert!(
-            needs_walk(here, here + Vec3::X * (SAY_RANGE - SLACK + 0.01)),
-            "outside the slack, a walk"
+            !needs_walk(here, here + Vec3::X * 18.0),
+            "the gate refuses an equality, so an object at exactly 18.0 m is asked from here"
         );
         assert!(
-            needs_walk(here, here + Vec3::Y * SAY_RANGE),
-            "the bound is three-dimensional and an object at the range itself is out"
+            needs_walk(here, here + Vec3::X * 18.01),
+            "18.01 m is outside the gate and is walked to"
+        );
+        // An object at the pin's own 20 m is walked to: the gate is strictly
+        // inside the pin's range, and at exactly 20 m the pin's ask bound
+        // refuses the listen (737 compares strictly), so the walk is the only
+        // way that line can be heard. The Y axis also witnesses that the bound
+        // is three-dimensional and not per-axis.
+        assert!(
+            needs_walk(here, here + Vec3::Y * 20.0),
+            "an object at the pin's 20 m say_distance itself is out and is walked to"
+        );
+        // The return slack is 0.5 m, pinned by literals for the same reason: a
+        // drift of exactly 0.5 m is left where it is - the gate refuses an
+        // equality - and 0.6 m is walked back before the logout.
+        assert!(
+            !needs_return(here, here + Vec3::X * 0.5),
+            "a drift of exactly the 0.5 m return slack is left where it is"
         );
         assert!(
-            !needs_return(here, here + Vec3::X * RETURN_SLACK),
-            "a drift inside the return slack is left where it is"
-        );
-        assert!(
-            needs_return(here, here + Vec3::X * (RETURN_SLACK + 0.1)),
-            "beyond it the avatar is walked back before it logs out"
+            needs_return(here, here + Vec3::X * 0.6),
+            "beyond the return slack the avatar is walked back before it logs out"
         );
     }
 }
