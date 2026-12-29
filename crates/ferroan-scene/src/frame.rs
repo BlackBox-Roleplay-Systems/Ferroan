@@ -42283,6 +42283,7 @@ mod tests {
     mod attachment_save;
     mod attachments;
     mod avatar_collision;
+    mod avatar_properties;
     mod ban_enforcement;
     mod ban_enforcement_replay;
     mod bot_actions_replay;
