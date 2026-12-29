@@ -1,6 +1,6 @@
 # World-map fixtures
 
-`blocks.json`, `queue.json`, `layer.json` and `search.json` are the output of [the world-map oracle](../../tools/world-map-oracle/README.md) at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. `blocks-digest.txt`, `queue-digest.txt`, `layer-digest.txt` and `search-digest.txt` are the SHA-256 of each file, including its trailing newline. `cargo xtask world-map generate` writes all eight and `cargo xtask world-map verify` repeats the observations and compares them byte for byte.
+`blocks.json`, `queue.json`, `layer.json`, `search.json` and `items.json` are the output of [the world-map oracle](../../tools/world-map-oracle/README.md) at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. `blocks-digest.txt`, `queue-digest.txt`, `layer-digest.txt`, `search-digest.txt` and `items-digest.txt` are the SHA-256 of each file, including its trailing newline. `cargo xtask world-map generate` writes all ten and `cargo xtask world-map verify` repeats the observations and compares them byte for byte.
 
 The datagrams are captured off a real `LLUDPClient` through a real
 `LLUDPServer`, so a byte here is a byte the pinned C# put on a socket, not a
@@ -350,10 +350,89 @@ has to post; `refused-row` is the access-999 row the constructor throws on,
 answering no regions at all; `empty-reply` is `ParseXmlResponse("")`, which the
 connector's own length guard (400) never parses.
 
+## items.json
+
+One pinned method runs, and nothing else decides a value:
+`LLClientView.SendMapItemReply` (LLClientView.cs 2037-2110), over a copy of the
+harness `SendMapBlock` is captured through (`ItemCases.cs`). `grid_item_type`
+comes first because the cases name its numbers.
+
+- `grid_item_type` — `OpenMetaverse.GridItemType`'s nine numbers, read off the
+  `OpenMetaverse.dll` the pin links (`UtopiaSkye.OpenMetaverse`, assembly
+  version 1.2.0.0) by reflection and sorted by value. The enum is not in the
+  Tranquillity source tree, so a constant copied into Rust by eye would be a
+  number nothing witnesses; the five the module answers with nothing (2, 3, 4, 8
+  and 9) and the gap at 5 are recorded here and nowhere else.
+  `crates/ferroan-client/src/map_items.rs` compares its nine constants against
+  this list.
+- `cases` — fifteen. Each carries the agent, the flag word, the item type, the
+  row count, the rows handed to the pin and the datagrams it wrote, every
+  datagram as its length and its whole hex. Twenty datagrams in all.
+  - `empty` — zero rows and **zero datagrams**. `if (count > 0)` (2103) means a
+    region with no green dots and no land for sale answers a `MapItemRequest`
+    with silence rather than with an empty reply, and the recording shows the
+    silence.
+  - `one-green-dot`, `type-agent-locations` — the pin's own row shape,
+    `UUID.Zero` for the id and a 32-character hash for the name
+    (WorldMapModule.cs 434-439).
+  - `empty-name` — `Util.osUTF8Getbytes` returns 0 on an empty source
+    (Util.cs 2976-2977), so the length byte is 0 and no terminator follows.
+  - `long-name` (300 `a`) and `multibyte-name` (200 `é`) — the name field's two
+    bounds: 254 UTF-16 code units on the source side (2993-2994) and 254 bytes
+    on the destination side, with the terminator counted inside the returned
+    length. Both fill the field to 255 and make a 288-byte row, and the
+    multibyte one does it because the guard is `dst + 1 >= dstend` (3016),
+    which reserves one byte and not one whole character. A port that stopped on
+    a character boundary would write 252 and a 321-byte datagram; these two
+    rows tell the two apart.
+  - `arm-cut` (33 rows of 35 bytes), `arm-boundary` (five rows of 226),
+    `carry-long-row` (six rows of 288) and `many-short` (60 rows of 38 bytes) —
+    the cut. The arm is `MAXPAYLOAD - pos`, charged once per datagram and not
+    once per row (2054, 2097), so a datagram ends below 1165 rather than below
+    1200: 32 rows and then a cut; the fifth row landing on 1165 exactly and so
+    not taken, the four before it leaving at 939 and the crossing one alone at
+    261; three, then two and then one, the second datagram re-armed at 877
+    because the carried row now sits inside it; and 29, 28 and 3. The row that
+    crosses is copied to the head of the next datagram (2084-2085), and every
+    row's own id, x, y and the two extras are distinct, so a recording that
+    dropped or reordered one cannot read the same.
+
+    Two of the four are sized to land on a boundary the other two cannot
+    reach. 35- and 38-byte rows pass 1165 and 1166 alike without touching
+    either, so a header read as 34 arms one byte high and cuts `arm-cut` and
+    `many-short` at the same row; `arm-boundary`'s 226-byte rows put the fifth
+    at `35 + 5 × 226` = 1165 exactly, and the test is `pos < capacity` (2075),
+    so it is not taken and the two read 939 and 261 against a single datagram of
+    exactly the arm's own length. And at five rows `carry-long-row` leaves as two
+    datagrams whether the carried row is charged to the next position or not,
+    because arms 877 and 1165 differ only past 611 bytes; six leave as three and
+    witness the re-arm.
+  - `extremes` — `x` at `uint.MaxValue`, `Extra` at `int.MinValue` and `Extra2`
+    at `-1`, so the unsigned and the signed words (2064-2068) are each witnessed
+    at an end.
+  - `raw-flags` — the flag word `0xFFFFFFFF`. `SendMapItemReply` writes it raw
+    (2045); the low-16-bit cut is the caller's, taken at WorldMapModule.cs 866
+    and again on a cached answer's re-send at 676.
+  - `type-telehub`, `type-land-for-sale`, `type-adult-land-for-sale` — the type
+    is echoed from the call, and the pin's own callers do not always send the
+    type the request asked for: green dots go out as 6 and a telehub as 1 (567,
+    584), and land for sale as 7 or 10 by maturity (590-592, sent at 625).
+
+The comparison starts at byte 6, the message id: `SendMapItemReply` writes
+nothing before it, and bytes 0 to 5 are the LLUDP header the send path stamps.
+The test asserts byte 0 is reliable and byte 5 is empty rather than leaning on
+the sequence number, which is this circuit's own and not the pin's.
+
 ## Replaying it
 
+`map_items::tests` in `crates/ferroan-client/src/map_items/tests.rs` replays
+`items.json`: all twenty datagrams byte for byte from the message id on, the
+empty case's silence, `arm-cut`'s two datagrams read off the recording's own
+length and count bytes rather than computed here, and the nine item-type
+constants against the enum the recording read off the assembly.
+
 `world_map::tests` in `crates/ferroan-client/src/world_map/tests.rs` replays
-all four files: every recorded datagram byte for byte, every recorded row
+the other four files: every recorded datagram byte for byte, every recorded row
 through the copy, every recorded queue state through the port's own decision,
 every recorded search through `name_replies_for` — its datagrams, its alerts
 and the call its source took — every recorded decode through `search_name`,
