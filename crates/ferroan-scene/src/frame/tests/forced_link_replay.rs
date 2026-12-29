@@ -986,6 +986,11 @@ fn fl_seat(frame: &TerrainFrame, on: Uuid) {
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     login(frame, agent, pose_at([1.0, 1.0, 0.0]));
+    // Stage 3 of the pin's login (`SceneHelpers.cs` 546-560): the constructor
+    // leaves `IsChildAgent` set at `ScenePresence.cs` 1185 and `CompleteMovement`
+    // clears it through `MakeRootAgent` at 1484, so the pose alone seats a child
+    // and the sitter below has to be the root the recording's section seats.
+    frame.set_child(agent, false).unwrap();
     frame.sit_request(agent, on, [0.0, 0.0, 0.0]).unwrap();
     wait_frames(frame, 1);
 }

@@ -393,9 +393,12 @@ impl Scene {
             // — whose own comment above it quotes the LSL manual — and
             // `sp.GetMass()` at 2398. The child arm reads the flag and the flag
             // alone: `Body::child_agent` is `ScenePresence.IsChildAgent`
-            // (`ScenePresence.cs` 1001, written by `MakeChildAgent`), while
-            // `Body::is_child` adds "or not yet arrived" and would answer
-            // `0.01` to a presence the pin still counts as root.
+            // (`ScenePresence.cs` 1001), written by the one constructor at 1185
+            // and `MakeChildAgent` at 1789 and cleared by `MakeRootAgent` at
+            // 1484, while `Body::is_child` adds "or not yet arrived" and would
+            // answer `0.01` to a presence the pin counts as root in the
+            // `Request::Complete` window, where `CompleteMovement` has run and
+            // the flag is already clear.
             return match self.presences.get(&key) {
                 None => zero,
                 Some(avatar) if avatar.body.child_agent() => {

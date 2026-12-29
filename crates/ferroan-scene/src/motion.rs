@@ -633,15 +633,22 @@ impl Body {
         self.child = child;
     }
 
-    /// The child-agent flag alone. A login or a hop completion holds the
-    /// actor until arrival samples it; that hold is not a neighbour child.
+    /// The pin's one flag, `ScenePresence.IsChildAgent` (`ScenePresence.cs`
+    /// 1001): its one constructor sets it at 1185, `MakeChildAgent` at 1789 and
+    /// `MakeRootAgent` clears it at 1484. A login hold and a view child are
+    /// both children to the pin, and `CompleteMovement` is what promotes the
+    /// first — Q465a's review round, which had this reading a login hold as a
+    /// root and so answering the default mass where the pin answers `0.01`.
     pub(crate) fn child_agent(&self) -> bool {
         self.child
     }
 
-    /// Not root for `ScenePresence.Update`: away in another region, or not
-    /// yet arrived (C# keeps a login or a return a child agent until
-    /// `CompleteMovement` makes it root, which is when the arrival samples).
+    /// Not root for `ScenePresence.Update`: away in another region, or the
+    /// actor held open after `CompleteMovement` has already run. The `!actor`
+    /// half is not the pin's rule — `hold_for_arrival` (`frame.rs` 15559) drops
+    /// the actor with the flag cleared, where the pin counts that presence root
+    /// — so it reads wrong in that one window and `child_agent` is the flag to
+    /// read where the pin's flag is what is being asked.
     pub(crate) fn is_child(&self) -> bool {
         self.child || !self.actor
     }

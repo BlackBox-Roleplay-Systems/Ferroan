@@ -4494,8 +4494,13 @@ pub(crate) enum Request {
         agents: Vec<Uuid>,
         reply: oneshot::Sender<HashMap<Uuid, [f32; 3]>>,
     },
-    /// Seat a login pose for chat. The actor waits for the arrival.
-    /// An existing child agent keeps its pose. `owner` is the circuit generation.
+    /// Seat a login pose for chat. The actor waits for the arrival, and the
+    /// presence is a child until it does: `ScenePresence` sets `IsChildAgent`
+    /// true in its constructor (1185) and `MakeRootAgent` clears it (1484), so
+    /// the window between the two is the pin's and `llGetObjectMass` of the key
+    /// answers `0.01` (2397) inside it. An existing child agent keeps its pose,
+    /// which is this window as much as a view child's. `owner` is the circuit
+    /// generation.
     Pose {
         agent: Uuid,
         pose: Presence,
@@ -9550,8 +9555,12 @@ impl TerrainFrame {
     }
 
     /// Seat one login pose so chat can read it. The actor waits for the
-    /// arrival. The answer is the record the frame thread kept. An existing
-    /// child agent is left where it is. `owner` is the circuit generation.
+    /// arrival, and the presence the seat leaves behind is a child until the
+    /// arrival promotes it (`ScenePresence.cs` 1185 and 1484), so a read that
+    /// asks the pin's child-agent question — `llGetObjectMass` of the key at
+    /// 2397 among them — answers the child's inside that window. The answer is
+    /// the record the frame thread kept. An existing child agent is left where
+    /// it is. `owner` is the circuit generation.
     pub fn post_login(
         &self,
         agent: Uuid,
@@ -12321,7 +12330,14 @@ fn answer(
                 // `CompleteMovement` — which P5.41's `CreateNPC` calls, with the
                 // in-memory circuit — is what makes it root. So the seat holds
                 // the actor exactly as a login pose does (`Request::Pose`), and
-                // an NPC walk is the Phase 3 character's (P5.42).
+                // an NPC walk is the Phase 3 character's (P5.42). The flag goes
+                // with the hold: `CreateAndAddChildScenePresence` runs the
+                // constructor's `IsChildAgent = true` (`ScenePresence.cs` 1185)
+                // and this door stops before the `MakeRootAgent` write at 1484,
+                // so an NPC seated here is a child to the pin for as long as it
+                // is held. Q465a's review round made `Request::Pose` write the
+                // constructor's flag and left this door behind it.
+                avatar.body.set_child(true);
                 avatar.body.set_actor(false);
                 let stored = avatar.pose;
                 scene.presences.insert(agent, avatar);
@@ -13894,9 +13910,13 @@ fn answer(
                 && avatar.body.child_agent()
                 && avatar.owner == owner
             {
-                // A view child this generation seated stays. Chat must not
-                // replace it with a login hold, or the neighbour enable
-                // treats it as a root. Another generation's pose replaces it.
+                // A view child this generation seated stays, and so does a
+                // login hold this generation has not arrived: the flag the pin's
+                // constructor writes at 1185 is the one this reads, and it is set
+                // from the pose until `arrive_at_rest` or `hold_for_arrival`
+                // clears it. Chat must not replace either with a login hold, or
+                // the neighbour enable treats it as a root. Another generation's
+                // pose replaces it.
                 let _ = reply.send(avatar.pose);
             } else {
                 let mut pose = pose;
@@ -13909,6 +13929,19 @@ fn answer(
                 // Chat can read this pose immediately. The actor waits until
                 // the arrival packet samples it, or a tick would change the
                 // position that packet and GridUser still report.
+                //
+                // The flag is the constructor's and not this hold's:
+                // `ScenePresence` sets `IsChildAgent = true` at 1185 and
+                // `MakeRootAgent` clears it at 1484, the write `CompleteMovement`
+                // reaches at 2375. A presence the frame holds between the two is
+                // a child to the pin, and `llGetObjectMass` of its key answers
+                // `0.01` (2397) for as long as it is one — Q465a's review round,
+                // which found this handler leaving the flag at `Body::new`'s
+                // `false` (`motion.rs` 473) and so answering the default mass to
+                // a script already in the region. `Request::ViewChild` below
+                // already writes both, and `arrive_at_rest` and
+                // `hold_for_arrival` clear the flag on the way up.
+                avatar.body.set_child(true);
                 avatar.body.set_actor(false);
                 avatar.owner = owner;
                 let pose = avatar.pose;
@@ -36030,12 +36063,15 @@ impl Scene {
     /// so is [`Body::is_child`]'s `child || !actor` — the test
     /// [`Self::root_look`] applies to this same question, and its own doc names
     /// the pin's `!ownerSP.IsChildAgent`. The bare [`Body::child_agent`] flag is
-    /// the culled-child bit alone: a presence that has posted its login pose
-    /// (`Request::Pose`, which sets the actor false and leaves the flag at its
-    /// `Avatar::new` default) and not yet arrived reads root through it, where
-    /// the pin reads a child, and the call would then answer the all-zeros key
-    /// with no shout instead of the shout at 12204. `docs/found/Q515.md`
-    /// records that.
+    /// the culled-child bit alone, and it used to read root for a presence that
+    /// had posted its login pose and not yet arrived, where the pin reads a
+    /// child: `docs/found/Q515.md` records the call that then answered the
+    /// all-zeros key with no shout instead of the shout at 12204. Q465a's review
+    /// round closed that gap — `Request::Pose` writes the flag the constructor
+    /// writes at 1185 — so the two agree over the whole window between the pose
+    /// and the arrival, and differ only over the hold `hold_for_arrival` opens,
+    /// which clears the flag and takes the actor together and leaves the pin
+    /// reading root.
     fn presence_is_root(&self, agent: Uuid) -> bool {
         self.presences
             .get(&agent)
@@ -42077,7 +42113,17 @@ mod tests {
         assert_eq!(pose.draw_distance, 16.0);
         assert_eq!(scene.presences[&agent].body.view().draw_distance, 16.0);
         // `MakeRootAgent` has run, so `Update` no longer returns for a child.
-        // The movement check still waits for the `SendInitialData` stamp.
+        // The movement check still waits for the `SendInitialData` stamp. It
+        // writes both halves of that: the flag at `ScenePresence.cs` 1484 and
+        // the actor through `AddToPhysicalScene` (1628, 1633), and the pose
+        // door leaves the constructor's `IsChildAgent = true` (1185) standing
+        // until it does.
+        scene
+            .presences
+            .get_mut(&agent)
+            .unwrap()
+            .body
+            .set_child(false);
         scene
             .presences
             .get_mut(&agent)
@@ -42868,10 +42914,13 @@ mod tests {
                 .collect();
             for (agent, is_child) in seats {
                 let _ = login(&frame, agent, pose_at([23.5, 141.0, 23.0]));
-                if is_child {
-                    frame.set_child(agent, true).unwrap();
-                    wait_frames(&frame, 2);
-                }
+                // Every seat takes the mark the pin's rig stages, root and child
+                // alike. `post_login` is the stage before `CompleteMovement`
+                // (`SceneHelpers.cs` 546-560), where the constructor's
+                // `IsChildAgent` at `ScenePresence.cs` 1185 still stands, so the
+                // two roots below have to be cleared as the child is set.
+                frame.set_child(agent, is_child).unwrap();
+                wait_frames(&frame, 2);
             }
             let collected = Arc::new(Mutex::new(Vec::new()));
             frame
@@ -52697,12 +52746,16 @@ mod tests {
 
         let avatar = scene.presences.get(&npc).expect("the NPC is seated");
         assert_eq!(avatar.presence, crate::npc::PresenceType::Npc);
-        // Not a neighbour view child, and not yet root: the actor is held until
-        // arrival samples it, as a login pose is, because the pin's
-        // `AddNewAgent` creates the presence and `CompleteMovement` — P5.41 —
-        // makes it root. A seat that started the actor would report the NPC as
-        // arrived before its create finished.
-        assert!(!avatar.body.child_agent());
+        // A child to the pin, and not yet root. `AddNewAgent` seats the presence
+        // through `CreateAndAddChildScenePresence` (`Scene.cs` 3436), whose
+        // `new ScenePresence(...)` (`SceneGraph.cs` 719, beside the pin's own
+        // "ScenePresence always defaults to child agent" at 733) runs the
+        // constructor's `IsChildAgent = true` (1185), and `CompleteMovement` —
+        // P5.41 — is what clears it through `MakeRootAgent` (1484). This door
+        // stops before that, so the flag stands as it does over a login hold and
+        // the actor is held until arrival samples it. A seat that started the
+        // actor would report the NPC as arrived before its create finished.
+        assert!(avatar.body.child_agent());
         assert!(avatar.body.is_child());
         // No viewer entry, so no local id, no session and no circuit.
         assert!(!scene.viewers.contains_key(&npc));
@@ -77133,7 +77186,15 @@ mod tests {
         ));
         let replaced = scene.presences.get(&child).unwrap();
         assert_eq!(replaced.pose.position, [1.0, 1.0, 1.0]);
-        assert!(!replaced.body.child_agent());
+        // The replacement is still flagged a child, and the flag cannot be what
+        // witnesses the replacement: the pin's constructor sets
+        // `IsChildAgent = true` at `ScenePresence.cs` 1185 and only
+        // `CompleteMovement`'s `MakeRootAgent` clears it at 1484, so a login
+        // pose the frame has not seen an arrival for is a child exactly as a
+        // view child is. What the replacement leaves is the pose the new
+        // generation sent and the generation that owns it, and those two reads
+        // below and above are the whole of the claim.
+        assert!(replaced.body.child_agent());
         assert_eq!(replaced.owner, Uuid::from_u128(8));
     }
 
@@ -83160,6 +83221,14 @@ mod tests {
         .unwrap();
         let feed = attach(&frame, viewer).1;
         login(&frame, viewer, pose_at([128.0, 128.0, 25.0]));
+        // The viewer is the root these cases sit and sweep around. `post_login`
+        // is the stage before `CompleteMovement` (`SceneHelpers.cs` 546-560),
+        // where the constructor's `IsChildAgent` at `ScenePresence.cs` 1185
+        // still stands and `MakeRootAgent` has not cleared it at 1484, so the
+        // flag is written here as the pin's rig writes it. The post queues
+        // behind the pose's own reply and ahead of every later post, so a case
+        // that sits or sweeps next sees the root.
+        frame.set_child(viewer, false).unwrap();
         frame
             .install_backup(crate::persist::BackupPolicy {
                 use_backup: false,
@@ -94853,6 +94922,13 @@ mod tests {
         );
         let (_id, _feed, _) = attach(&frame, owner);
         login(&frame, owner, pose_at([10.0, 2.0, 32.0]));
+        // The owner is the root these cases sit on. `post_login` is the stage
+        // before `CompleteMovement` (`SceneHelpers.cs` 546-560): the
+        // constructor's `IsChildAgent` at `ScenePresence.cs` 1185 stands
+        // until `MakeRootAgent` clears it at 1484, so the flag is written
+        // here as the pin's rig writes it, and it queues behind the pose's
+        // own reply and ahead of the sit.
+        frame.set_child(owner, false).unwrap();
         let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
         let sink = Arc::clone(&sent);
         frame
@@ -94932,6 +95008,13 @@ mod tests {
         );
         let (_id, _feed, _) = attach(&frame, owner);
         login(&frame, owner, pose_at([10.0, 2.0, 32.0]));
+        // The owner is the root these cases sit on. `post_login` is the stage
+        // before `CompleteMovement` (`SceneHelpers.cs` 546-560): the
+        // constructor's `IsChildAgent` at `ScenePresence.cs` 1185 stands
+        // until `MakeRootAgent` clears it at 1484, so the flag is written
+        // here as the pin's rig writes it, and it queues behind the pose's
+        // own reply and ahead of the sit.
+        frame.set_child(owner, false).unwrap();
         let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
         let sink = Arc::clone(&sent);
         frame
@@ -95104,6 +95187,13 @@ mod tests {
         );
         let (_id, _feed, _) = attach(&frame, owner);
         login(&frame, owner, pose_at([128.0, 130.0, 25.0]));
+        // The owner is the root these cases sit on. `post_login` is the stage
+        // before `CompleteMovement` (`SceneHelpers.cs` 546-560): the
+        // constructor's `IsChildAgent` at `ScenePresence.cs` 1185 stands
+        // until `MakeRootAgent` clears it at 1484, so the flag is written
+        // here as the pin's rig writes it, and it queues behind the pose's
+        // own reply and ahead of the sit.
+        frame.set_child(owner, false).unwrap();
         frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
         frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
         wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
