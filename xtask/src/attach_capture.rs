@@ -946,7 +946,7 @@ impl Walk {
     /// the maps never hold.
     fn survey_named(
         &mut self,
-        candidates: &mut Vec<Candidate>,
+        candidates: &mut [Candidate],
         at: usize,
         parent: u32,
         sound: Uuid,
