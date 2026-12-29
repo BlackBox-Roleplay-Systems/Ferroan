@@ -255,14 +255,14 @@ pub const PASSED_DIALOGS: [u8; 5] = [0, 41, 42, 20, 19];
 /// The record names the branches and not the clock: `stamped` says whether 162
 /// ran, and `timestamp` carries what the message holds afterwards, so a
 /// recording can pin the branch without pinning the second it ran in.
+///
+/// How many scenes the transfer module's loop at `MessageTransferModule.cs`
+/// 402-411 raised on is [`InboundReport::raises`] and not a field here. The
+/// raise belongs to the loop and not to the subscription: Q868's finding 3 asked
+/// for one dispatch point the subscription hangs off, and a subscription is
+/// invoked once per raise whatever the raise count was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Incoming {
-    /// How many scenes the transfer module's loop at `MessageTransferModule.cs`
-    /// 402-411 raised on. The loop has no `break`, so a recipient seated in two
-    /// scenes raises twice; zero means the pin raised
-    /// `TriggerUnhandledInstantMessage` instead, which has no subscriber at the
-    /// pin, or stopped before the loop.
-    pub raises: usize,
     /// The switch at 146-156. False means it returned before either edit, so
     /// `offline` and `timestamp` are the wire's and nothing reaches a viewer.
     pub passed: bool,
@@ -281,22 +281,30 @@ pub struct Incoming {
 /// `processXMLRPCGridInstantMessage` 386-399 built and raised on the scenes
 /// that hold a non-child recipient.
 ///
-/// `raises` is the length of the report's scene list, which is the same count
-/// the pin's loop iterates. `now` is the caller's clock, read once here so a
-/// test can hold it still; `MessageTransferModule`'s own `SendInstantMessage`
-/// is not part of this, and the callback at 165-188 answers immediately on the
-/// null client (168-169), so no `BusyAutoResponse` goes back to the sending region
-/// and [`crate::grid_instant_message`] never reaches
-/// `HandleUndeliverableMessage` 186-205 from this path.
-pub fn on_incoming(raises: usize, message: &mut GridInstantMessage, now: u32) -> Incoming {
+/// This is the subscription's body and not the dispatch point's:
+/// [`crate::incoming_message`] raises the event and
+/// [`crate::incoming_message::TextSubscriber`] calls this, which is the pin's
+/// shape — `OnGridInstantMessage` 196-204 hands the raised message straight to
+/// `OnInstantMessage(null, msg)`, and the switch at 146-156 is the
+/// subscription's own. Q868's finding 3 was the handler reaching past that
+/// subscription and treating the switch as the whole event.
+///
+/// `now` is the caller's clock, read once here so a test can hold it still;
+/// `MessageTransferModule`'s own `SendInstantMessage` is not part of this, and
+/// the callback at 165-188 answers immediately on the null client (168-169), so
+/// no `BusyAutoResponse` goes back to the sending region and
+/// [`crate::grid_instant_message`] never reaches
+/// `HandleUndeliverableMessage` 186-205 from this path. The packet the
+/// subscription would send through it is
+/// [`crate::incoming_message::TextSubscriber`]'s delivery.
+pub fn on_incoming(message: &mut GridInstantMessage, now: u32) -> Incoming {
     let mut incoming = Incoming {
-        raises,
         passed: false,
         offline: message.offline,
         timestamp: message.timestamp,
         stamped: false,
     };
-    if raises == 0 || !PASSED_DIALOGS.contains(&message.dialog) {
+    if !PASSED_DIALOGS.contains(&message.dialog) {
         return incoming;
     }
     incoming.passed = true;

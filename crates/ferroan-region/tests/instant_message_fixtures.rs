@@ -351,7 +351,14 @@ fn deliver_line(case: &Value) -> String {
     // The clock `InstantMessageModule.cs` 162-163 reads is not recorded, so a
     // still one stands in: the line says whether that branch ran and not the
     // second it ran in.
-    let incoming = on_incoming(report.raises(), &mut message, 1_700_000_000);
+    //
+    // `filter` is the subscription's switch and `raise` is the loop's, and the
+    // pin runs the switch only when the loop raised: `OnInstantMessage` is
+    // reached from `OnGridInstantMessage` 196-204, which `EventManager.cs`
+    // 2125-2144 invokes per raise. A case with no raise therefore shows `none`
+    // whatever its dialog, which is what the recorded file has always carried.
+    let raised = report.raises() > 0;
+    let incoming = on_incoming(&mut message, 1_700_000_000);
     let parsed = report.stop == InboundStop::Done;
     let stamp = if !parsed {
         "-".to_owned()
@@ -364,7 +371,11 @@ fn deliver_line(case: &Value) -> String {
     format!(
         "DEL {id} raise={} filter={} dialog={} offline={} stamp={} to={}",
         report.raises(),
-        if incoming.passed { "pass" } else { "none" },
+        if raised && incoming.passed {
+            "pass"
+        } else {
+            "none"
+        },
         shown(report.dialog.to_string()),
         shown(report.offline.to_string()),
         stamp,

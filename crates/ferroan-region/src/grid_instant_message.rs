@@ -59,9 +59,13 @@
 //! 146-156 refuses still answers `"TRUE"` — the pin raises the event and the
 //! event's subscriber returns.
 //!
-//! The delivery is `frame.send_instant_message`, the post Q847's door doc
-//! reserves for a caller outside the frame loop. This handler runs on the HTTP
-//! server's task, so the post is fire-and-forget and the frame never waits on
+//! The delivery is not here. `processXMLRPCGridInstantMessage` 402-411 raises
+//! `EventManager.OnIncomingInstantMessage` and sends nothing itself; what the
+//! recipient hears is the subscription `InstantMessageModule.RegionLoaded` 96
+//! makes, which [`crate::incoming_message`] holds and this handler raises on. The
+//! post that subscription makes is `frame.send_instant_message`, the post Q847's
+//! door doc reserves for a caller outside the frame loop, and this handler runs on
+//! the HTTP server's task, so it is fire-and-forget and the frame never waits on
 //! the network.
 //!
 //! Not here, and recorded in the crate's entry: the outbound send
@@ -75,7 +79,6 @@ use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::State;
 use axum::extract::connect_info::ConnectInfo;
@@ -89,12 +92,9 @@ use flate2::read::GzDecoder;
 use ferroan_diag::{IM_GRID_INBOUND_BODY, Kind, refuse};
 use ferroan_http::control_plane::{ControlPlaneAccess, normalize_address};
 use ferroan_scene::TerrainFrame;
-use ferroan_scene::instant_message::{OutboundMessage, viewer_message};
 
-use crate::instant_message::{
-    GridInstantMessage, InboundFields, Incoming, MessageTransfer, RemoteCaller, SceneAgent,
-    on_incoming,
-};
+use crate::incoming_message::{Dispatch, TextSubscriber};
+use crate::instant_message::{InboundFields, MessageTransfer, RemoteCaller, SceneAgent};
 use crate::remote_admin::{MethodCall, RemoteAdmin, Reply, Value, is_gzip, response, sample};
 
 /// The name `MessageTransferModule.PostInitialise` 108 registers, and the name
@@ -156,20 +156,35 @@ pub struct Handler {
     /// `[Messaging] MessageKey` (82), read at 253-264. Empty means the module
     /// holds no key and the guard does not run.
     message_key: String,
+    /// The region's one dispatch point for an incoming message, which the
+    /// pin's loop at 402-411 raises on. Built here and not per request, as
+    /// `InstantMessageModule.RegionLoaded` 96 subscribes once per scene.
+    dispatch: Arc<Dispatch>,
 }
 
 impl Handler {
     /// Build the handler. `message_key` comes from `RegionConfig::messaging`,
-    /// which is `[Messaging]` as `Initialise` 70-88 reads it.
+    /// which is `[Messaging]` as `Initialise` 70-88 reads it, and
+    /// `text_subscriber` is `RegionConfig::messaging.text_subscriber`, which is
+    /// `[Messaging] InstantMessageModule` as `InstantMessageModule.Initialise`
+    /// 54-64 reads it: a section naming another module leaves `m_enabled` false,
+    /// `AddRegion` 68-74 then adds no scene, this subscription is never made, and
+    /// the transfer module stays registered and keeps acknowledging.
     pub fn new(
         frame: Option<Arc<TerrainFrame>>,
         control_plane: ControlPlaneAccess,
         message_key: String,
+        text_subscriber: bool,
     ) -> Self {
+        let mut dispatch = Dispatch::new();
+        if text_subscriber {
+            dispatch.subscribe(Arc::new(TextSubscriber::new(frame.clone())));
+        }
         Self {
             frame,
             control_plane,
             message_key,
+            dispatch: Arc::new(dispatch),
         }
     }
 
@@ -272,6 +287,15 @@ impl Handler {
             return refusal();
         }
         let fields = bind(members);
+        // 253-264 runs before 402-411 and answers `FALSE` without searching, so
+        // the handler asks the same question before it spends a frame round trip
+        // on a caller whose key it has not seen. `accept_message` asks it again
+        // and reports `InboundStop::Key`, and the two answers are one reply.
+        if !self.message_key.is_empty()
+            && fields.message_key.as_deref() != Some(self.message_key.as_str())
+        {
+            return refusal();
+        }
         // 402-411 searches every scene for a presence that is not a child. The
         // pin holds its scene list for the module's life; Ferroan reads the live
         // one per request, because a snapshot would be staler than the frame and
@@ -331,10 +355,31 @@ impl Handler {
         // (412-422) so the groups module can pick a group message up; nothing
         // subscribes to that event at this pin (`EventManager.cs` 411, triggered
         // 2146-2165), so that raise is unobservable and this one is zero.
-        let raises = report.raises();
-        let incoming = on_incoming(raises, &mut message, unix_seconds());
-        if incoming.passed {
-            self.deliver(&message, incoming);
+        //
+        // The raise is the region's dispatch point and not this handler's
+        // business beyond deciding whether one happens: what a subscription does
+        // with the message is
+        // [`crate::incoming_message`]'s, and the five-dialog switch at
+        // `InstantMessageModule.cs` 146-156 is the text subscription's own. The
+        // reply is the presence search's either way, which is why a message no
+        // subscription took still answers `"TRUE"` here as it does at 409.
+        if report.raises() > 0 {
+            let triggered = self.dispatch.trigger(&mut message);
+            if !triggered.taken {
+                // One line, with the dialog number, because the two subscribers
+                // this tree has not built take dialogs the text one refuses:
+                // `InventoryTransferModule.cs` 78 takes the inventory offer from
+                // another region (413-513) and `LureModule.cs` 203 the remote
+                // teleport invitation, and both are Q907. Until then the pin's
+                // answer stands — presence decided it — and this is the only
+                // record that a message arrived for a module that is not here.
+                tracing::warn!(
+                    target: TARGET,
+                    dialog = message.dialog,
+                    subscribers = triggered.invoked,
+                    "A grid instant message reached a recipient here and no subscription took it; Q907 owns the inventory offer and the remote teleport invitation"
+                );
+            }
         }
         success_reply(report.success)
     }
@@ -379,46 +424,6 @@ impl Handler {
                 .collect(),
         ])
     }
-
-    /// The packet the recipient holding a presence here hears:
-    /// `LLClientView.SendInstantMessage` over the message
-    /// [`on_incoming`] left, which is the pin's `im` after 141-190.
-    ///
-    /// `incoming.passed` is what the dialog filter at 146-156 decided, and
-    /// `incoming.timestamp` is what 162-163 left. `offline` is the wire's byte
-    /// and not zero, because 158-159 needs a client and the inbound call has
-    /// none.
-    fn deliver(&self, message: &GridInstantMessage, incoming: Incoming) {
-        let Some(frame) = self.frame.as_ref() else {
-            return;
-        };
-        let outbound = OutboundMessage {
-            from_agent_id: message.from_agent_id,
-            from_agent_name: message.from_agent_name.clone(),
-            to_agent_id: message.to_agent_id,
-            dialog: message.dialog,
-            from_group: message.from_group,
-            message: message.message.clone(),
-            im_session_id: message.im_session_id,
-            offline: incoming.offline,
-            position: message.position,
-            binary_bucket: message.binary_bucket.clone(),
-            parent_estate_id: message.parent_estate_id,
-            region_id: message.region_id,
-            timestamp: incoming.timestamp,
-        };
-        // The post answers nothing and the caller does not wait on it, which is
-        // what makes this safe from a task that is not the frame loop: the
-        // channel is unbounded and the frame drains it on its own thread.
-        if let Err(error) =
-            frame.send_instant_message(message.to_agent_id, Box::new(viewer_message(&outbound)))
-        {
-            tracing::warn!(
-                target: TARGET,
-                "A delivered grid instant message could not be posted to the frame: {error}"
-            );
-        }
-    }
 }
 
 /// `MessageTransferModule.PostInitialise` 103-109 at Pin10
@@ -451,6 +456,7 @@ pub async fn attach(
         terrain.clone(),
         control_plane.clone(),
         messaging.message_key.clone(),
+        messaging.text_subscriber,
     ));
     match shared {
         Some(admin) => {
@@ -559,16 +565,6 @@ fn refuse_body(observed: usize) {
         observed as u64,
         "grid-instant-message",
     );
-}
-
-/// `(uint)Util.UnixTimeSinceEpoch()` (163), the C# `uint` truncation of the
-/// seconds since the epoch. A clock before 1970 answers 0, which the pin's own
-/// fill would then overwrite on the next message.
-fn unix_seconds() -> u32 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as u32)
-        .unwrap_or(0)
 }
 
 /// Whether any of [`CAST_KEYS`] the pin reaches holds a value that is neither

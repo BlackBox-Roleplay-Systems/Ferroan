@@ -310,6 +310,7 @@ async fn a_message_from_another_region_reaches_the_viewer_here() {
         Some(Arc::clone(&frame)),
         ControlPlaneAccess::default(),
         String::new(),
+        true,
     ))
     .await;
     let client = reqwest::Client::new();
@@ -411,6 +412,7 @@ async fn the_shared_server_answers_the_name_without_a_password() {
             Some(Arc::clone(&frame)),
             ControlPlaneAccess::default(),
             String::new(),
+            true,
         ),
     )
     .await;
@@ -490,6 +492,7 @@ async fn a_dialog_the_viewer_does_not_show_reaches_nobody() {
         Some(Arc::clone(&frame)),
         ControlPlaneAccess::default(),
         String::new(),
+        true,
     );
     let base = route_listener(handler.clone()).await;
     let client = reqwest::Client::new();
@@ -579,6 +582,7 @@ async fn an_oversized_body_is_refused_before_it_is_parsed() {
         Some(Arc::clone(&frame)),
         ControlPlaneAccess::default(),
         String::new(),
+        true,
     );
     let route = route_listener(handler.clone()).await;
     let admin = Arc::new(RemoteAdmin::new(&settings()).expect("a listener"));
@@ -630,10 +634,15 @@ async fn the_messaging_gate_decides_which_mount_answers_the_name() {
     let on = Messaging {
         enabled: true,
         message_key: String::new(),
+        text_subscriber: true,
     };
     let off = Messaging {
         enabled: false,
         message_key: String::new(),
+        // `InstantMessageModule.RegionLoaded` 81-96 folds the subscription off
+        // when the scene holds no transfer module, so the config hands it over
+        // already off rather than leaving `attach` to decide.
+        text_subscriber: false,
     };
 
     // The module off: the router comes back unchanged, so nothing serves the
@@ -739,6 +748,198 @@ async fn the_messaging_gate_decides_which_mount_answers_the_name() {
     );
 }
 
+/// `[Messaging] MessageTransferModule` and `[Messaging] InstantMessageModule`
+/// are two readers of one section and the pin treats them as two switches:
+/// `MessageTransferModule.Initialise` 77-80 turns the transfer module off, and
+/// `InstantMessageModule.Initialise` 54-64 leaves `m_enabled` false when the
+/// section names another module, so `AddRegion` 68-74 adds no scene,
+/// `RegionLoaded` 81-96 never subscribes, and the transfer handler stays
+/// registered and keeps answering. A local root is therefore acknowledged and no
+/// packet goes out.
+///
+/// Both shapes are driven over a socket, one listener each, with the same body
+/// to the same seated recipient: the first half is the reply the transfer module
+/// gives and the second is the delivery the text subscription does not make.
+#[tokio::test]
+async fn the_text_module_gate_turns_the_subscriber_off_and_leaves_the_name_answered() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let client = reqwest::Client::new();
+    let body = call("AA==", "AA==", &STAMP.to_string(), RECIPIENT);
+
+    let served = |text_subscriber: bool| {
+        let frame = Arc::clone(&frame);
+        async move {
+            serve(
+                grid_instant_message::attach(
+                    axum::Router::new().fallback(not_found),
+                    &Messaging {
+                        enabled: true,
+                        message_key: String::new(),
+                        text_subscriber,
+                    },
+                    &Some(frame),
+                    &ControlPlaneAccess::default(),
+                    None,
+                )
+                .await,
+            )
+            .await
+        }
+    };
+
+    let off = served(false).await;
+    let posted = client
+        .post(&off)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(body.clone())
+        .send()
+        .await
+        .expect("the port answers");
+    assert_eq!(posted.status().as_u16(), 200);
+    assert_eq!(
+        String::from_utf8_lossy(&posted.bytes().await.expect("the reply")),
+        reply_word(true),
+        "the transfer module is still registered and still acknowledges a local root"
+    );
+    assert!(
+        wait_for_message(&feed, Instant::now() + QUIET)
+            .await
+            .is_none(),
+        "a text module the gate turned off delivered a packet"
+    );
+
+    let on = served(true).await;
+    let posted = client
+        .post(&on)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(body)
+        .send()
+        .await
+        .expect("the port answers");
+    assert_eq!(posted.status().as_u16(), 200);
+    assert_eq!(
+        String::from_utf8_lossy(&posted.bytes().await.expect("the reply")),
+        reply_word(true)
+    );
+    assert_eq!(
+        wait_for_message(&feed, Instant::now() + ARRIVAL)
+            .await
+            .expect("the text module at its default delivered")
+            .message_block
+            .to_agent_id,
+        RECIPIENT
+    );
+}
+
+/// The fmt lines a captured run writes, under a lock, as `remote_admin.rs`'s
+/// own tests and `tests/reset_land.rs` carry them: the registering thread's
+/// default decides what the shared callsites register, so the subscriber must be
+/// set before the call runs.
+#[derive(Clone)]
+struct CapturedLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLines {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+    type Writer = CapturedLines;
+
+    fn make_writer(&'a self) -> CapturedLines {
+        self.clone()
+    }
+}
+
+/// Q868's finding 3 and the manager's ruling on it: the pin raises
+/// `OnIncomingInstantMessage` at `MessageTransferModule.cs` 408 and the reply is
+/// the presence search's at 409, so a dialog only an unbuilt subscription takes
+/// is still acknowledged. `InventoryTransferModule.cs` 78 takes
+/// `InventoryOffered` 33 (413-513) and `LureModule.cs` 203 the teleport
+/// invitations, both Q907, and no dialog the text subscription passes is one
+/// either of them takes — so this one arrives, is raised on, is taken by nobody
+/// and leaves one warning line carrying its dialog number.
+///
+/// The handler is called rather than served here, and the file's header says
+/// why for the one other case that does it: the capture is a thread-local
+/// subscriber and the warning is written by the task that answers, so driving it
+/// over a socket would capture nothing. The socket boundary for this same reply
+/// is `a_dialog_the_viewer_does_not_show_reaches_nobody`.
+#[tokio::test]
+async fn a_message_no_built_subscription_takes_is_answered_and_reported() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let handler = Handler::new(
+        Some(Arc::clone(&frame)),
+        ControlPlaneAccess::default(),
+        String::new(),
+        true,
+    );
+    let lines = CapturedLines(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
+    let sink = lines.clone();
+    let _guard = ferroan_testkit::log_capture::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish(),
+    );
+
+    // `InstantMessageDialog.InventoryOffered` 33, base64 as the wire carries it.
+    let body = call("IQ==", "AA==", &STAMP.to_string(), RECIPIENT);
+    let reply = handler
+        .reply(
+            body.as_bytes(),
+            std::net::IpAddr::from([127, 0, 0, 1]),
+            false,
+        )
+        .await;
+    assert!(
+        matches!(reply, Reply::Xml { .. }),
+        "409's `successful` came from the presence search and the reply is its own"
+    );
+    assert!(
+        wait_for_message(&feed, Instant::now() + QUIET)
+            .await
+            .is_none(),
+        "an inventory offer reached a viewer as a text packet"
+    );
+
+    let captured =
+        String::from_utf8_lossy(&lines.0.lock().unwrap_or_else(|poison| poison.into_inner()))
+            .to_string();
+    let reported: Vec<&str> = captured
+        .lines()
+        .filter(|line| line.contains("no subscription took it"))
+        .collect();
+    assert_eq!(
+        reported.len(),
+        1,
+        "one warning line and no more, from {captured:?}"
+    );
+    assert!(
+        reported[0].contains("dialog=33"),
+        "the line carries the dialog number: {}",
+        reported[0]
+    );
+    assert!(
+        reported[0].contains("Q907"),
+        "the line names the item that owns the two subscriptions: {}",
+        reported[0]
+    );
+}
+
 /// The key the module holds is compared before anything else runs: 253-264
 /// answers the pin's `error_resp`, whose bytes are `InstantMessageResponse`
 /// 441-448's, when the body carries no `message_key` or carries another.
@@ -756,6 +957,7 @@ async fn a_body_that_does_not_carry_the_module_key_is_refused() {
             &Messaging {
                 enabled: true,
                 message_key: "secret".to_owned(),
+                text_subscriber: true,
             },
             &Some(Arc::clone(&frame)),
             &ControlPlaneAccess::default(),

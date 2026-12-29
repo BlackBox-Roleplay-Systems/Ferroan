@@ -128,17 +128,34 @@ impl RegionViewDistances {
     }
 }
 
-/// `MessageTransferModule.Initialise` (70-88 at Pin10 `7dbaf74dd6`). The
-/// section absent leaves the module enabled and the key at its field initial;
-/// the section present must name `MessageTransferModule` — or be absent, whose
-/// `GetString` default is that same name — and only then is `MessageKey` read.
-/// `lure_module_enabled` reads the same section under the same two keys and
-/// answers a different question from them, so the two are not shared.
+/// The two `[Messaging]` sections' gates at Pin10 `7dbaf74dd6`, read on their
+/// own keys and folded into the one state the handler runs on.
+///
+/// `MessageTransferModule.Initialise` (70-88) decides whether the region holds
+/// a transfer module at all: the section absent leaves it enabled and the key
+/// at its field initial, and the section present must name
+/// `MessageTransferModule` — or be absent, whose `GetString` default is that
+/// same name — and only then is `MessageKey` read. `InstantMessageModule`'s
+/// own `Initialise` (54-64) reads a **different key of the same section** and
+/// decides whether the text subscriber is subscribed: its `m_enabled` starts
+/// false (46), so the section absent is the case that reaches 63 without a key
+/// and a section naming another handler returns at 60 before it.
+///
+/// The two are independent in both directions. `RegionLoaded` (81-96) is what
+/// folds them: it asks the scene for an `IMessageTransferModule`, which only an
+/// enabled transfer module registered (`AddRegion` 90-101), logs "No message
+/// transfer module, IM will not work!" when there is none, and then unsubscribes
+/// itself and clears its scenes. So a text subscriber runs only while both
+/// gates pass, and [`Messaging::text_subscriber`] carries that folded state.
+/// `lure_module_enabled` reads the same section under the transfer module's two
+/// keys and answers a different question from them, so the three are not shared.
 fn messaging_settings(config: &Config) -> Messaging {
-    if !config.section_names().any(|name| name == "Messaging") {
+    let section = config.section_names().any(|name| name == "Messaging");
+    if !section {
         return Messaging {
             enabled: true,
             message_key: String::new(),
+            text_subscriber: true,
         };
     }
     let enabled = matches!(
@@ -153,26 +170,46 @@ fn messaging_settings(config: &Config) -> Messaging {
     } else {
         String::new()
     };
+    // `InstantMessageModule.Initialise` 55-61: the section is present here, so
+    // the key is read and must name `InstantMessageModule` or be absent, whose
+    // `GetString` default is that same name.
+    let subscribed = matches!(
+        config.get("Messaging", "InstantMessageModule"),
+        None | Some("InstantMessageModule")
+    );
     Messaging {
+        // `RegionLoaded` 81-96 unsubscribes the text subscriber when no transfer
+        // module is registered, so the folded state is the conjunction.
+        text_subscriber: enabled && subscribed,
         enabled,
         message_key,
     }
 }
 
-/// The two `[Messaging]` keys `MessageTransferModule.Initialise` reads.
+/// The `[Messaging]` keys Q868 reads, from two modules that read them
+/// independently.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Messaging {
-    /// `Initialise` 74-80: the section absent, or `MessageTransferModule`
-    /// absent or naming `MessageTransferModule`. The section present and naming
-    /// anything else returns without setting `m_enabled`, and then
-    /// `AddRegion` (90-101) registers no module interface and `PostInitialise`
-    /// (103-109) registers no `grid_instant_message` handler.
+    /// `MessageTransferModule.Initialise` 74-80: the section absent, or
+    /// `MessageTransferModule` absent or naming `MessageTransferModule`. The
+    /// section present and naming anything else returns without setting
+    /// `m_enabled`, and then `AddRegion` (90-101) registers no module interface
+    /// and `PostInitialise` (103-109) registers no `grid_instant_message`
+    /// handler.
     pub enabled: bool,
     /// `Initialise` 82: `cnf.GetString("MessageKey", string.Empty)`, read only
     /// inside the branch that leaves the module enabled, and empty whenever the
     /// section is absent. The inbound handler compares a request's
     /// `message_key` member against it (`MessageTransferModule.cs` 253-264).
     pub message_key: String,
+    /// `InstantMessageModule.Initialise` 54-64's own gate, folded with
+    /// [`Self::enabled`] by that module's `RegionLoaded` 81-96, which drops the
+    /// subscription when no `IMessageTransferModule` is registered. True means
+    /// the text subscriber is subscribed and an incoming message reaches a
+    /// viewer; false means the transfer handler stays registered and answers the
+    /// caller while no packet goes out, because the subscriber that would send
+    /// one is not subscribed.
+    pub text_subscriber: bool,
 }
 
 /// Resolved public settings. Deliberately no Debug: region_secret is private.
@@ -10588,6 +10625,26 @@ mod tests {
         }
     }
 
+    /// One `[Messaging]` section's worth of configuration, read the way the
+    /// region reads it. An empty `messaging` leaves the section out entirely.
+    fn messaging_from(messaging: &str) -> Messaging {
+        let mut text = String::from(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n",
+        );
+        if !messaging.is_empty() {
+            text.push_str("[Messaging]\n");
+            text.push_str(messaging);
+            text.push('\n');
+        }
+        RegionConfig::from_configs(&Config::parse(&text).unwrap(), &regions())
+            .expect("a configuration the pin reads")
+            .messaging
+    }
+
     /// `MessageTransferModule.Initialise` (70-88 at Pin10 `7dbaf74dd6`). The
     /// module's `m_Enabled` starts **false** (50), so the section absent is the
     /// one case that reaches 85 without a key: `if (cnf != null)` at 75 is
@@ -10598,23 +10655,7 @@ mod tests {
     /// `string.Empty` (51) even when the file carries one.
     #[test]
     fn the_messaging_section_gates_the_module_and_only_then_reads_the_key() {
-        let read = |messaging: &str| {
-            let mut text = String::from(
-                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
-                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
-                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
-                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
-                 [Map]\nGenerateMaptiles=false\n",
-            );
-            if !messaging.is_empty() {
-                text.push_str("[Messaging]\n");
-                text.push_str(messaging);
-                text.push('\n');
-            }
-            RegionConfig::from_configs(&Config::parse(&text).unwrap(), &regions())
-                .expect("a configuration the pin reads")
-                .messaging
-        };
+        let read = messaging_from;
         // The shipped region: no `[Messaging]` section at all, so the module is
         // on and holds no key, which is what makes 253-264's guard not run.
         assert_eq!(
@@ -10622,6 +10663,7 @@ mod tests {
             Messaging {
                 enabled: true,
                 message_key: String::new(),
+                text_subscriber: true,
             }
         );
         // The section present and empty: 77's default passes and 82 reads an
@@ -10633,6 +10675,7 @@ mod tests {
             Messaging {
                 enabled: true,
                 message_key: String::new(),
+                text_subscriber: true,
             }
         );
         assert_eq!(empty_section, read(""));
@@ -10642,6 +10685,7 @@ mod tests {
             Messaging {
                 enabled: true,
                 message_key: String::new(),
+                text_subscriber: true,
             }
         );
         // Both keys: the shape a grid that checks its regions sends.
@@ -10650,6 +10694,7 @@ mod tests {
             Messaging {
                 enabled: true,
                 message_key: "secret".to_owned(),
+                text_subscriber: true,
             }
         );
         // A section naming another handler: 79 returns before 82, so the module
@@ -10659,7 +10704,64 @@ mod tests {
             Messaging {
                 enabled: false,
                 message_key: String::new(),
+                text_subscriber: false,
             }
+        );
+    }
+
+    /// `InstantMessageModule.Initialise` (54-64 at Pin10 `7dbaf74dd6`) reads its
+    /// **own** key of the same section, and the two choices are independent in
+    /// both directions. Its `m_enabled` starts false (46), so the section absent
+    /// is the case that reaches 63 without a key; a section present takes
+    /// `GetString`'s default (58-59), which is the same name.
+    ///
+    /// The folded `text_subscriber` is what the handler runs on, because
+    /// `RegionLoaded` 81-96 drops the subscription when the scene holds no
+    /// `IMessageTransferModule` — which only an enabled transfer module
+    /// registered — so the fourth case below is off through the fold and not
+    /// through its own key.
+    #[test]
+    fn the_text_subscriber_gate_is_read_on_its_own_key_and_folded_with_the_transfer_one() {
+        // Neither key: both modules on, the subscriber subscribed.
+        assert!(messaging_from("\n").text_subscriber);
+        // The text module's own key naming another handler: 60 returns, so the
+        // transfer module still registers its name and answers the caller while
+        // the subscriber that would send a packet is not subscribed.
+        assert_eq!(
+            messaging_from("InstantMessageModule=OtherInstantMessageModule\n"),
+            Messaging {
+                enabled: true,
+                message_key: String::new(),
+                text_subscriber: false,
+            }
+        );
+        // The key at its default beside a transfer key: the same shape as above
+        // and not the one a disabled transfer module has.
+        assert!(
+            messaging_from("MessageTransferModule=MessageTransferModule\nInstantMessageModule=InstantMessageModule\n")
+                .text_subscriber
+        );
+        // The transfer module off: its `AddRegion` 90-101 registers no module
+        // interface, so `InstantMessageModule.RegionLoaded` 82-95 finds none,
+        // logs "No message transfer module, IM will not work!" and unsubscribes
+        // even though its own key passed.
+        assert!(!messaging_from("MessageTransferModule=OtherTransferModule\nInstantMessageModule=InstantMessageModule\n").text_subscriber);
+        // Both off.
+        assert!(
+            !messaging_from("MessageTransferModule=Other\nInstantMessageModule=Other\n")
+                .text_subscriber
+        );
+        // A key the text module reads does not reach the transfer module's key:
+        // `MessageKey` is read only inside the branch that leaves the transfer
+        // module enabled (82), and the text module reads neither.
+        assert_eq!(
+            messaging_from("InstantMessageModule=InstantMessageModule\nMessageKey=secret\n")
+                .message_key,
+            "secret"
+        );
+        assert_eq!(
+            messaging_from("MessageTransferModule=Other\nMessageKey=secret\n").message_key,
+            String::new()
         );
     }
 }
