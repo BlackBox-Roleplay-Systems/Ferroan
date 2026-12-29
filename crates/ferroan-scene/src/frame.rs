@@ -67474,6 +67474,123 @@ mod tests {
         }
     }
 
+    /// The flags one admission carries reach the reader `SendInitialData` gates
+    /// on, and this is the join between the two halves (Q865). `Scene.cs` 4549
+    /// writes them on the presence the scene already holds and
+    /// `SendInitialData`'s `if (m_teleportFlags <= 0)` (4348) reads them back
+    /// off it; the write is [`TerrainFrame::note_teleport_flags`]'s and the read
+    /// is the `again` above. Each half has its own check — the carry in
+    /// `ferroan-region`'s `a_same_session_teleport_carries_its_flags_to_the_landing_camera`,
+    /// the read in `send_initial_data_requests_land_only_when_teleport_flags_are_zero`
+    /// just above — and what neither shows alone is that they are the same
+    /// number: a viewer that opened on nil flags is served the land pass
+    /// `send_initial_data` arms, and the same viewer once an admission brings
+    /// `ViaLocation` (`Constants.cs` 122) is served none. `request_land_pass`
+    /// has one caller in the crate and it sits behind that `again`, so the pass
+    /// cannot arrive from anywhere else and the assertion reads the flag rather
+    /// than the write's side effect.
+    #[test]
+    fn a_carried_admission_moves_the_land_pass_send_initial_data_asks_for() {
+        let mut scene = bare_scene();
+        let agent = Uuid::from_u128(1);
+        let (feed, _) = open_viewer_flags(&mut scene, agent, true, 0);
+        scene
+            .viewers
+            .get(&agent)
+            .unwrap()
+            .link
+            .seeds_sent
+            .store(true, Ordering::Release);
+        scene.send_initial_data(agent);
+        assert!(feed.take_land_pass(), "nil flags are 4348's branch");
+        // The request the region's same-session admission makes, driven through
+        // the handler production runs rather than through the link directly, so
+        // a carry that wrote somewhere else fails here too.
+        answer(
+            Request::NoteTeleportFlags {
+                agent,
+                flags: 1 << 4,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        );
+        assert_eq!(
+            scene.viewers[&agent].link.teleport_flags,
+            1 << 4,
+            "the carry stopped short of the link"
+        );
+        scene.send_initial_data(agent);
+        assert!(
+            !feed.take_land_pass(),
+            "an admission bringing ViaLocation is not 4348's branch"
+        );
+    }
+
+    /// 2532's test reads the same link and, for the pair the entry first named,
+    /// does not move (Q865). `is_real_login` reading `viewer.link.teleport_flags`
+    /// in `frame/scene_attachments.rs` mirrors `IsRealLogin`
+    /// (`ScenePresence.cs` 1694-1697): it asks for `ViaLogin` (1 << 7,
+    /// `Constants.cs` 128) with `ViaHGLogin` (1 << 30, 152) clear, so nil and
+    /// `ViaLocation` (1 << 4, 122) are **both** not a real login and a carry
+    /// between them leaves this read's answer where it was. `ViaLogin` is the
+    /// flag that moves it. The middle two assertions are the correction the
+    /// review's finding owed rather than a test of the carry: the carry reaches
+    /// this reader, and on that pair it changes nothing here. The walk's next
+    /// gate is the attachments module's own `Enabled` (401-402), so what this
+    /// reads is that 2532's test stopped answering `NotRealLogin` and not what
+    /// it rez'd.
+    #[test]
+    fn a_carried_admission_moves_the_real_login_test_only_on_vialogin() {
+        let mut scene = bare_scene();
+        let agent = Uuid::from_u128(1);
+        let (_feed, _) = open_viewer_flags(&mut scene, agent, true, 0);
+        assert!(matches!(
+            scene.rez_attachments(agent),
+            crate::attachments::AttachmentWalk::NotRealLogin
+        ));
+        for flags in [1 << 4, (1 << 4) | (1 << 30)] {
+            answer(
+                Request::NoteTeleportFlags { agent, flags },
+                &mut scene,
+                None,
+                &[],
+                0,
+                no_physics(),
+                None,
+            );
+            assert!(
+                matches!(
+                    scene.rez_attachments(agent),
+                    crate::attachments::AttachmentWalk::NotRealLogin
+                ),
+                "flags {flags:#010x} are not a real login at 1694-1697"
+            );
+        }
+        answer(
+            Request::NoteTeleportFlags {
+                agent,
+                flags: 1 << 7,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        );
+        assert!(
+            !matches!(
+                scene.rez_attachments(agent),
+                crate::attachments::AttachmentWalk::NotRealLogin
+            ),
+            "ViaLogin is a real login, so 2532's test passes and the walk goes on"
+        );
+    }
+
     /// A scene with the wind module built from `text` as the region ini.
     fn wind_scene(text: &str) -> Scene {
         let mut scene = bare_scene();
