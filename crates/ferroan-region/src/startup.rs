@@ -4580,6 +4580,79 @@ mod tests {
         );
     }
 
+    /// Q721's two frame seams, installed in the stage above and for the same
+    /// reason: before the first login. The block cause's hop needs a
+    /// `RevokeScene` and the revocation walk needs the permission cache, and a
+    /// region that installs neither still answers every PUT and still runs the
+    /// walk — it stores and posts nothing, and revokes **every** Experience
+    /// grant on the next parcel entry, because the walk reads 664's false
+    /// branch for every agent at once. That is a silent difference, so it gets a
+    /// structural witness in the shape of the one above.
+    ///
+    /// The mutations this reddens are the installs' own: either deleted, either
+    /// moved out of `stage_workers` into a stage after it, the hop's handle
+    /// coming from somewhere other than the frame the region is starting, the
+    /// cache coming from somewhere other than the caps' own permission cache —
+    /// which would leave the walk reading a second writer of state the cache
+    /// owns — and the cache install's `Result` being unwrapped, which turns a
+    /// refused install into a panic at startup instead of the warning below.
+    ///
+    /// No test here drives `stage_workers`, for the reason the witness above
+    /// gives: it needs the region's whole config and spawns the region's
+    /// workers. The behavioural halves are
+    /// `the_block_cause_posts_only_for_a_block_the_service_stored` and
+    /// `an_unbound_revoke_scene_lets_a_stored_block_answer_without_panicking` in
+    /// `experience_caps.rs`, which bind a recording scene and drive the real
+    /// PUT, and `a_frame_with_no_cache_installed_revokes_every_grant_on_the_next_entry`
+    /// in `crates/ferroan-scene`, which drives the walk with the seam absent.
+    #[test]
+    fn stage_workers_installs_the_two_frame_seams_q721_binds() {
+        fn squash(text: &str) -> String {
+            text.chars().filter(|c| !c.is_whitespace()).collect()
+        }
+        let source = include_str!("startup.rs");
+
+        // The stage's own text, from its signature to its close, read the way
+        // the witness above reads it.
+        let (_, below) = source
+            .split_once("async fn stage_workers(")
+            .expect("stage_workers");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+
+        // The block cause's hop: over the frame the region is starting, under
+        // the caps chain the PUT handler reads.
+        assert!(
+            stage.contains("experience.bind_revoke_scene(Arc::new(")
+                && squash(stage).contains(
+                    "ferroan_region::experience_caps::FrameRevokeScene::new(Arc::clone(frame))"
+                ),
+            "the stage does not bind the frame as the block cause's RevokeScene, \
+             so a shipped region stores an avatar's block and posts no walk"
+        );
+
+        // The walk's cache: the caps' own permission cache and not a copy of
+        // it, behind the trait the scene crate can name.
+        assert!(
+            stage.contains("frame.set_experience_allowed(Some(cache))")
+                && squash(stage).contains("Arc::new(experience.permission_cache())"),
+            "the stage does not install the caps' own permission cache as the \
+             walk's ExperienceAllowed, so the walk reads a second writer of \
+             state the cache owns or reads none at all"
+        );
+
+        // And the install answers the door's `Result`, so a refusal warns and
+        // leaves the region running rather than failing the stage: the pin's own
+        // 380 answers false for an avatar that has gone and the walk then does
+        // nothing, which is the same shape.
+        assert!(
+            squash(stage).contains("matchframe.set_experience_allowed(Some(cache))"),
+            "the cache install does not answer the door's `Result`, so a refused \
+             install panics at startup instead of warning and leaving the region \
+             running"
+        );
+    }
+
     /// Answers the one host these cases configure, so the gate's DNS half needs no
     /// resolver on the host — the shape `config.rs`'s own fixture uses.
     struct LoopbackDns;

@@ -4276,6 +4276,248 @@ mod tests {
         assert_eq!(replayed, cases.len(), "not every recorded row ran");
     }
 
+    // ---- Q721's block cause ----
+
+    /// The loopback experience service one Q721 case is answered by: every post
+    /// gets the reply [`Self::set_reply`] last set. It answers whatever form
+    /// arrives and keeps none, because the form the connector posts is Q644's
+    /// and the replay above pins it byte for byte; what this test is about is
+    /// what the handler does with the **answer**, and a stub that answered by
+    /// form would tie the two together and hide a hop that fired for the wrong
+    /// Experience.
+    struct RevokeStub {
+        reply: std::sync::Mutex<Vec<u8>>,
+    }
+
+    impl RevokeStub {
+        async fn spawn(reply: &[u8]) -> (Arc<RevokeStub>, u16, tokio::task::JoinHandle<()>) {
+            let stub = Arc::new(RevokeStub {
+                reply: std::sync::Mutex::new(reply.to_vec()),
+            });
+            let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = socket.local_addr().unwrap().port();
+            let state = Arc::clone(&stub);
+            let app = axum::Router::new().route(
+                "/experience",
+                axum::routing::post(move |_body: String| {
+                    let state = Arc::clone(&state);
+                    async move {
+                        let reply = state.reply.lock().unwrap().clone();
+                        (
+                            axum::http::StatusCode::OK,
+                            [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                            reply,
+                        )
+                    }
+                }),
+            );
+            let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+            (stub, port, task)
+        }
+
+        fn set_reply(&self, reply: &[u8]) {
+            *self.reply.lock().unwrap() = reply.to_vec();
+        }
+    }
+
+    /// The block cause's hop, recorded instead of posted. The walk's door is a
+    /// [`ferroan_scene::TerrainFrame`] this test does not run — the scene crate
+    /// runs it, and `frame/tests/experience_revoke.rs` drives the walk itself —
+    /// so what this records is the one fact the region owns: that the hop fired,
+    /// for whom, and for which Experience.
+    #[derive(Default)]
+    struct RecordingRevoke {
+        posts: std::sync::Mutex<Vec<(Uuid, Uuid)>>,
+    }
+
+    impl RecordingRevoke {
+        fn take(&self) -> Vec<(Uuid, Uuid)> {
+            std::mem::take(&mut *self.posts.lock().unwrap())
+        }
+    }
+
+    impl RevokeScene for RecordingRevoke {
+        fn experience_revoke(
+            &self,
+            agent: Uuid,
+            experience: Uuid,
+        ) -> Result<(), ferroan_scene::TerrainError> {
+            self.posts.lock().unwrap().push((agent, experience));
+            Ok(())
+        }
+    }
+
+    /// Q721's region half through the real `ExperiencePreferences` PUT and not
+    /// through [`ExperienceCaps::set_experience_permissions`] alone: 377's
+    /// `if (!allow)` **inside** 370's `if(updated)` is the whole of the block
+    /// cause's fire, and neither conjunct had a test of its own — every other
+    /// case in this file drives the write method, which carries neither guard.
+    ///
+    /// The service's two answers are the pin's own documents, byte for byte from
+    /// `fixtures/experience/connector.json`'s `allow first` (`Success`) and
+    /// `forget missing` (`Failure`): the `<result>` is what
+    /// `UpdateExperiencePermissions` (99-110) reads, so a refused write here is
+    /// a refusal the pin recorded and not a synthesised one.
+    ///
+    /// The mutations this reddens are the two guards: dropping `!allowed` makes
+    /// an allow post a revoke, and dropping `updated` makes a refused write post
+    /// one. The two startup installs the hop needs are witnessed by
+    /// `stage_workers_installs_the_two_frame_seams_q721_binds` in
+    /// `crates/ferroan-region/src/startup.rs`, which is where a shipped region
+    /// gets a `RevokeScene` at all.
+    #[tokio::test]
+    async fn the_block_cause_posts_only_for_a_block_the_service_stored() {
+        const STORED: &str = concat!(
+            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Success</result>\n",
+            "</ServerResponse>"
+        );
+        const REFUSED: &str = concat!(
+            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Failure</result>\n",
+            "</ServerResponse>"
+        );
+
+        /// The PUT the viewer sends: one key, the Experience, and a map whose
+        /// `permission` 255 compares ordinally with `"Allow"`.
+        async fn put(
+            caps: &Arc<ExperienceCaps>,
+            agent: Uuid,
+            experience: Uuid,
+            permission: &str,
+        ) -> CapAnswer {
+            let body = format!(
+                "<llsd><map><key>{experience}</key><map><key>permission</key>\
+                 <string>{permission}</string></map></map></llsd>"
+            )
+            .into_bytes();
+            (caps.service())(CapExchange {
+                name: EXPERIENCE_PREFERENCES.to_owned(),
+                path: format!("/caps/{EXPERIENCE_PREFERENCES}"),
+                method: "PUT".to_owned(),
+                query: String::new(),
+                range: None,
+                body,
+                agent_id: agent,
+                peer: None,
+            })
+            .await
+        }
+
+        let agent =
+            Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("the capture's agent");
+        let blocked =
+            Uuid::parse_str("77777777-7777-4777-8777-777777777777").expect("a recorded id");
+        let allowed =
+            Uuid::parse_str("66666666-6666-4666-8666-666666666666").expect("a recorded id");
+
+        let (stub, port, task) = RevokeStub::spawn(STORED.as_bytes()).await;
+        let config = Config::parse(&format!(
+            "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+             [ExperienceService]\nExperienceServerURI = http://127.0.0.1:{port}\n"
+        ))
+        .expect("the config parses");
+        let client = ExperienceClient::open(&config)
+            .await
+            .expect("the remote connector opens");
+        assert!(client.enabled(), "the handler gates on it before the post");
+        let caps = Arc::new(ExperienceCaps::new(client, GroupsClient::default()));
+        let recorder = Arc::new(RecordingRevoke::default());
+        caps.bind_revoke_scene(recorder.clone());
+
+        // An allow the service stored posts nothing: 377's `!allow` is false, so
+        // the hop is not reached whatever the write answered.
+        let answer = put(&caps, agent, allowed, "Allow").await;
+        assert_eq!(answer.status.as_u16(), 200, "the allow answered");
+        assert!(
+            recorder.take().is_empty(),
+            "an allow posted a revoke, so the guard is `!allowed` and not the write"
+        );
+
+        // A block the service stored posts once, naming the agent and the
+        // Experience the body blocked: 382's `UpdateScriptExperiencePerms`.
+        let answer = put(&caps, agent, blocked, "Block").await;
+        assert_eq!(answer.status.as_u16(), 200, "the block answered");
+        assert_eq!(
+            recorder.take(),
+            vec![(agent, blocked)],
+            "382's hop did not name the agent and the Experience the body blocked"
+        );
+
+        // A block the service refused posts nothing: 370's `if(updated)` is
+        // false, 377 is never reached, and the cache keeps the row it had —
+        // `set_permissions` writes only on the `true` (429-431). The viewer is
+        // still answered the shape its body asked for (259-263), which is the
+        // 200 asserted here.
+        stub.set_reply(REFUSED.as_bytes());
+        let answer = put(&caps, agent, blocked, "Block").await;
+        assert_eq!(
+            answer.status.as_u16(),
+            200,
+            "a refused write still answers the shape the body asked for"
+        );
+        assert!(
+            recorder.take().is_empty(),
+            "a refused write posted a revoke, so the guard is 370's `updated`"
+        );
+        task.abort();
+    }
+
+    /// The unbound chain: a block the service stored, with no `RevokeScene`
+    /// installed, must store, answer its 200 and panic at nothing. This is the
+    /// shape a region whose startup did not install one runs, and the other
+    /// case's refused write does **not** reach it — a folded failure answers
+    /// `false` and 377 is never entered, so the same guard is exercised twice.
+    /// Here the write is stored, 377 is entered, and only `post_block_revoke`'s
+    /// `None` arm stands between that and a panic.
+    #[tokio::test]
+    async fn an_unbound_revoke_scene_lets_a_stored_block_answer_without_panicking() {
+        const STORED: &str = concat!(
+            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Success</result>\n",
+            "</ServerResponse>"
+        );
+        let (stub, port, task) = RevokeStub::spawn(STORED.as_bytes()).await;
+        let config = Config::parse(&format!(
+            "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+             [ExperienceService]\nExperienceServerURI = http://127.0.0.1:{port}\n"
+        ))
+        .expect("the config parses");
+        let client = ExperienceClient::open(&config)
+            .await
+            .expect("the remote connector opens");
+        let caps = Arc::new(ExperienceCaps::new(client, GroupsClient::default()));
+        // No `bind_revoke_scene`: the handle stays `None`.
+        let agent = Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("an agent");
+        let experience = Uuid::parse_str("77777777-7777-4777-8777-777777777777").expect("an id");
+        let answer = (caps.service())(CapExchange {
+            name: EXPERIENCE_PREFERENCES.to_owned(),
+            path: format!("/caps/{EXPERIENCE_PREFERENCES}"),
+            method: "PUT".to_owned(),
+            query: String::new(),
+            range: None,
+            body: format!(
+                "<llsd><map><key>{experience}</key><map><key>permission</key>\
+                 <string>Block</string></map></map></llsd>"
+            )
+            .into_bytes(),
+            agent_id: agent,
+            peer: None,
+        })
+        .await;
+        assert!(answer.handled, "the handler did not answer");
+        assert_eq!(
+            answer.status.as_u16(),
+            200,
+            "a block the service stored answers its 200 with no scene bound"
+        );
+        // The cache is the state the viewer asked to store, and it is written
+        // before the hop (372-375), so the refusal to post leaves it standing.
+        assert_eq!(
+            caps.blocked_experiences(agent),
+            vec![experience],
+            "the refused post left the cache's own row behind"
+        );
+        task.abort();
+    }
+
     // ---- the Q669 capture ----
 
     /// The token a Q669 row records where the pin's `UUID.Random()` (293) put
