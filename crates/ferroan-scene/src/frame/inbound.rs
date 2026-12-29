@@ -509,10 +509,11 @@ pub(super) enum Inbound {
     /// surface block. The pin's `ProcessObjectGrabUpdate`
     /// (`Scene.PacketHandlers.cs` 355–398) computes the detect's grab offset
     /// as `pos - part.AbsolutePosition` (381), so the frame needs the
-    /// position and resolves the part by the uuid; `GrabOffsetInitial` and
-    /// `TimeSinceLast` are not carried — the movement that reads them
-    /// (`CanMoveObject`/`GrabMovement`, 366–368) is another row's, owned by
-    /// none, as `ObjectGrab`'s offset is. One post, no answer.
+    /// position and resolves the part by the uuid. `GrabOffsetInitial` and
+    /// `TimeSinceLast` are not carried: the pin's `GrabMovement` takes its
+    /// offset from the first update of a drag and not from either field
+    /// (`SceneObjectGroup.cs` 4878), so neither handler reads them. One post,
+    /// no answer.
     ObjectGrabUpdate {
         agent: Uuid,
         object_id: Uuid,
@@ -522,13 +523,40 @@ pub(super) enum Inbound {
     /// `ObjectDeGrab` (119, Q837): the viewer let go — the touched part's
     /// local id and the packet's first surface block. `HandleObjectDeGrab`
     /// (`LLClientView.cs` 9946–9971) and `ProcessObjectDeGrab`
-    /// (`Scene.PacketHandlers.cs` 400–429) read nothing else; the hold's own
-    /// release (`ReleaseGrab`/`ReleaseSpin`, 408–409) is the movement this
-    /// row leaves out. One post, no answer.
+    /// (`Scene.PacketHandlers.cs` 400–429) read nothing else. The hold's own
+    /// release (`ReleaseGrab`/`ReleaseSpin`, 408–409) needs no field the post
+    /// does not carry: it is the agent's, and a non-physical group holds no
+    /// drag for either to end (Q859). One post, no answer.
     ObjectDeGrab {
         agent: Uuid,
         local_id: u32,
         surface: Option<GrabSurface>,
+    },
+    /// `ObjectSpinStart` (120, Q859): the viewer's rotate-drag landing on the
+    /// object — the grabbed part's uuid. `HandleObjectSpinStart`
+    /// (`LLClientView.cs` 9973–9979) and `ProcessSpinStart`
+    /// (`Scene.PacketHandlers.cs` 437–447) read nothing else. One post, no
+    /// answer.
+    ObjectSpinStart {
+        agent: Uuid,
+        object_id: Uuid,
+    },
+    /// `ObjectSpinUpdate` (121, Q859): the held turn's rotation — the grabbed
+    /// part's uuid and the absolute rotation the viewer wants, in the wire's
+    /// own order. `ProcessSpinObject` (`Scene.PacketHandlers.cs` 455–470) reads
+    /// nothing else. One post, no answer.
+    ObjectSpinUpdate {
+        agent: Uuid,
+        object_id: Uuid,
+        rotation: [f32; 4],
+    },
+    /// `ObjectSpinStop` (122, Q859): the viewer let go of a rotate-drag — the
+    /// grabbed part's uuid. `ProcessSpinObjectStop`
+    /// (`Scene.PacketHandlers.cs` 475–478) reads nothing else. One post, no
+    /// answer.
+    ObjectSpinStop {
+        agent: Uuid,
+        object_id: Uuid,
     },
     /// `ObjectDuplicate`. One post carries every block; `group_id` is the
     /// packet's raw group, folded through the membership cache here as
@@ -793,6 +821,21 @@ pub(super) enum Inbound {
         xfer_id: u64,
         packet: u32,
         data: Vec<u8>,
+    },
+    /// The viewer's `RequestTaskInventory` (289, Q856): the contents of one
+    /// prim. `HandleRequestTaskInventory` (`LLClientView.cs` 10592-10596)
+    /// invokes `OnRequestTaskInventory` with the client and the packet's
+    /// `InventoryData.LocalID`, `Scene.cs` 3686 wires that to
+    /// `Scene.RequestTaskInventory` (`Scene.Inventory.cs` 1882-1890), and that
+    /// resolves the local id and calls `RequestInventoryFile`
+    /// (`SceneObjectPartInventory.cs` 1521-1680). One post, and the answer is
+    /// the `ReplyTaskInventory` plus the file's registration with the download
+    /// machine; the chunks the viewer's own `RequestXfer` then earns ride the
+    /// feed as [`AvatarPacket::Xfer`]. `agent` is the client the packet arrived
+    /// on and the only one answered, as the pin's event carries one client.
+    RequestTaskInventory {
+        agent: Uuid,
+        local_id: u32,
     },
     /// The region's decode worker's answer to a
     /// [`crate::TerrainDecodeJob`] (Q738): `TerrainModule.LoadFromStream`'s load
@@ -1170,7 +1213,6 @@ pub(super) struct Avatar {
     /// 4291, sits inside the block comment at 4290–4298 — so no arrival waits on
     /// it and this part only declares the field.
     pub(super) got_attachments_data: bool,
-    #[cfg_attr(not(test), allow(dead_code))]
     /// The owner viewer's own circuit address, the one
     /// `IsFromOwnersViewerInRegion` reads at `LSLSystemAPI.cs` 15387 as
     /// `agent.ControllingClient?.RemoteEndPoint?.Address` — the UDP peer the
@@ -1181,9 +1223,12 @@ pub(super) struct Avatar {
     /// and goes with it at logout. The pin's `llSetContentType` HTML case
     /// re-stores `text/html` only when this equals the request's trimmed
     /// `x-remote-ip` (15389–15390), and reads no forwarded-for header, so the
-    /// address is the circuit's peer and nothing else. Q374's predicate is the
-    /// first reader, so this part only writes the field and the gate keeps a
-    /// non-test build quiet (docs/found/Q374a.md).
+    /// address is the circuit's peer and nothing else. Q844b's
+    /// `url_from_owners_viewer` is the first reader of it for a decision
+    /// (`crates/ferroan-scene/src/frame/scene_url_response.rs`), and it reads
+    /// the address in the form it is held: neither side un-maps an IPv4-mapped
+    /// address before comparing, which `docs/found/Q374a.md` records against
+    /// the pin's own `IPAddress.ToString()` on both sides of the test.
     pub(super) viewer_address: Option<std::net::SocketAddr>,
 }
 
@@ -1600,6 +1645,17 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             local_id,
             surface,
         } => scene.apply_object_de_grab(agent, local_id, surface),
+        Inbound::ObjectSpinStart { agent, object_id } => {
+            scene.apply_object_spin_start(agent, object_id)
+        }
+        Inbound::ObjectSpinUpdate {
+            agent,
+            object_id,
+            rotation,
+        } => scene.apply_object_spin_update(agent, object_id, rotation),
+        Inbound::ObjectSpinStop { agent, object_id } => {
+            scene.apply_object_spin_stop(agent, object_id)
+        }
         Inbound::ObjectDuplicate {
             agent,
             group_id,
@@ -1733,6 +1789,10 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             packet,
             data,
         } => scene.apply_xfer_upload_packet(agent, xfer_id, packet, &data, map.is_some()),
+        // Q856's task-inventory file: the viewer asked for one prim's contents.
+        Inbound::RequestTaskInventory { agent, local_id } => {
+            scene.apply_request_task_inventory(agent, local_id)
+        }
         Inbound::TerrainDecoded {
             agent,
             name,

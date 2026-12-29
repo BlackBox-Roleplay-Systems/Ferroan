@@ -496,6 +496,18 @@ pub enum AvatarPacket {
     /// outbox carries it; the template marks 17 `NotTrusted Zerocoded`
     /// (`message_template.msg` 8488), which the generated packet carries.
     ViewerEffect(Arc<ferroan_protocol::msgs::ViewerEffect>),
+    /// `SendTaskInventory` (Q856, `LLClientView.cs` 2971-2988): one prim's task
+    /// inventory, the answer to the viewer's `RequestTaskInventory` (289). C#
+    /// hand-builds it — a ten-byte header carrying `Helpers.MSG_RELIABLE` and
+    /// nothing else, the task id at 10, the serial at 26, the name's length at 28
+    /// and the name at 29 — over the comment "not doing spec zeroencode on this"
+    /// (2964-2969), and writes it on the `Task` category. The generated packet is
+    /// those same bytes, so the wire carries it reliable and **not** zero-coded
+    /// even though the template marks 290 `Zerocoded`, and the circuit's arm
+    /// overrides the coding alone. The packet carries no `AgentData`, so there is
+    /// no session to stamp. The file it names rides the feed as
+    /// [`AvatarPacket::Xfer`] once the viewer asks for it.
+    ReplyTaskInventory(Box<ferroan_protocol::msgs::ReplyTaskInventory>),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`

@@ -296,6 +296,7 @@ impl Session {
                     true,
                     0,
                     true,
+                    false,
                     sink,
                     routing(),
                     None,

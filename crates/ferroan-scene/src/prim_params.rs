@@ -78,7 +78,9 @@
 
 use std::collections::HashSet;
 
-use ferroan_scripting::{ListValue, charge_answer_items, float_text, try_parse_double};
+use ferroan_scripting::{
+    ListValue, charge_answer_items, convert_to_double, float_text, try_parse_double,
+};
 use uuid::Uuid;
 
 // ── The rule codes (SlConst.cs at Pin10) ─────────────────────────────────────
@@ -712,21 +714,28 @@ fn key_to_string(bytes: &[u8]) -> String {
 }
 
 /// The pin's `(float)Convert.ToDouble(data[idx + 2])` for `PRIM_TEXT`'s alpha
-/// (8051-8052).
+/// (8051-8052), and the same call for PRIM_COLOR's alpha (7881), PRIM_TEXTURE's
+/// rotation (7896), PRIM_GLOW's glow (7920), PRIM_OMEGA's spin rate and gain
+/// (8064-8065) and the type, flexible and point-light rules' floats, which
+/// [`crate::prim_shape::prim_double`] and
+/// [`crate::prim_params_faces::read_converted_float`] both reach through here.
 ///
-/// The integer and the float widen exactly; the text and the key carry
-/// `Convert.ToDouble`'s parse — [`try_parse_double`], the pin's
-/// `double.Parse` over the en-US forms measured against the pin's assemblies
-/// on this host, which refuses what it cannot parse and the frame then skips
-/// the rule for, as the pin's `catch` does; the null converts to zero, which
-/// `Convert.ToDouble((object)null)` answers; and a vector, a rotation or a list
-/// throws `InvalidCastException` the pin's catch turns into a skipped rule, so
-/// they answer `None`.
+/// The integer and the float widen exactly; the text carries
+/// [`convert_to_double`], the pin's own method over the element's string, which
+/// refuses what it cannot parse and the frame then skips the rule for, as the
+/// pin's `catch` does; the null converts to zero, which `Convert.ToDouble((object)
+/// null)` answers; and a vector, a rotation or a list throws `InvalidCastException`
+/// the pin's catch turns into a skipped rule, so they answer `None`.
+///
+/// The key arm is not the row's: the element is a key and not a string, and the
+/// arm renders it and parses the rendering, which no UUID does — the dashes and
+/// the hex letters refuse both grammars — so it answers `None` whatever it reads
+/// and stays on [`try_parse_double`].
 pub(crate) fn alpha_to_f64(value: &ListValue) -> Option<f64> {
     match value {
         ListValue::Int(i) => Some(f64::from(*i)),
         ListValue::Float(f) => Some(f64::from(*f)),
-        ListValue::Text(bytes) => Some(try_parse_double(&String::from_utf8_lossy(bytes))?),
+        ListValue::Text(bytes) => Some(convert_to_double(&String::from_utf8_lossy(bytes))?),
         ListValue::Key(bytes) => try_parse_double(&key_to_string(bytes)),
         ListValue::Null => Some(0.0),
         ListValue::Vector(_) | ListValue::Rotation(_) | ListValue::List(_) => None,
@@ -1471,6 +1480,13 @@ mod tests {
         // The words the parse answers.
         assert!(alpha_to_f64(&text("NaN")).is_some_and(|d| d.is_nan()));
         assert!(alpha_to_f64(&text("∞")).is_some_and(|d| d.is_infinite()));
+        // Q877's split, at the one choke point every prim-parameter float
+        // text reads: the word arm carries the nineteen code points
+        // `str::trim` takes and the digit arm refuses them, which the
+        // `convert-numbers` recording carries at both ends of that line.
+        assert!(alpha_to_f64(&text("\u{202f}∞")).is_some_and(|d| d.is_infinite()));
+        assert!(alpha_to_f64(&text("NaN\u{202f}")).is_some_and(|d| d.is_nan()));
+        assert_eq!(alpha_to_f64(&text("\u{202f}5")), None);
         // The casts the pin's catch refuses.
         assert_eq!(alpha_to_f64(&ListValue::Vector([0.0; 3])), None);
         assert_eq!(
