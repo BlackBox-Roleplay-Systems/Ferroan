@@ -1819,13 +1819,17 @@ pub const ESTATE_MAX_EXPERIENCES: &str = "estate.max-experiences";
 /// and by the call site when the frame refused the post and queued nothing.
 pub const ESTATE_EXPERIENCE_INFLIGHT: &str = "estate.experience-inflight";
 /// Replies one estate Experience batch owes and its idle flush has not answered
-/// yet (`estate.experience-replies`, Q720). One entry is one `(agent, session)`
-/// pair owed the flush's `setexperience`, so a client contributes **one** and
+/// yet (`estate.experience-replies`, Q720). One entry is one `(agent, circuit)`
+/// pair owed the flush's `setexperience`, so a circuit contributes **one** and
 /// not one per request: the pin's `sendExperienceLists` is keyed by the client
 /// object (`EstateManagementModule.cs` 1319 at Pin10
 /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and every branch overwrites the
 /// entry it finds (1436, 1457, 1489, 1510, 1545, 1566), which is what the
-/// frame's `queue_reply` reproduces. The pin bounds the dictionary with nothing,
+/// frame's `queue_reply` reproduces, the circuit being the session id beside the
+/// generation the admission minted. A replayed admission that kept the session
+/// id is therefore a second client here, as the new client object at 1271-1277
+/// is there, and one agent holds a second entry only by replacing its circuit
+/// inside one burst. The pin bounds the dictionary with nothing,
 /// and neither did the batch before this id: it is cleared only at the flush,
 /// the flush runs at the first frame tick past its 500 ms deadline, and every
 /// admitted request pushes that deadline out (1328-1329), so a region whose
