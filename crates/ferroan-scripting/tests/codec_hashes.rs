@@ -37,7 +37,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use ferroan_scripting::{DEBUG_CHANNEL, ScriptThread};
+use ferroan_scripting::{DEBUG_CHANNEL, EngineThrottles, ScriptThread};
 use sha2::{Digest, Sha256};
 
 /// The pin the recording is of (`docs/REFERENCES.md`, `OpenSim-Tranquillity`).
@@ -257,10 +257,29 @@ fn hash_script() -> &'static str {
 /// The engine's answers against the recording's: the digests byte for byte, the
 /// dashed name's shout before its empty say, the killed call's parked shout on
 /// DEBUG_CHANNEL, and the fault the pin's VM refusal states.
+///
+/// The drive sets the engine throttles to the pin's defaults and does not leave
+/// them to the thread's, because the assertion at the foot of this run is the
+/// shout's 15 ms and that figure is the chat switch's: `halcyon.rs`'s
+/// `EngineHost::ls_error` writes `CHAT_SLEEP_MS` only while
+/// `crate::executor::chat_throttle()` reads true, so a bare `ScriptThread` —
+/// which carries the harness's switch off, the default `executor.rs`'s
+/// `CHAT_THROTTLE` doc names for the 146 runs that are not about a pause —
+/// answers the digests and the shout and no wake, and this run reddens on the
+/// one assertion the switch owns. The pin's recording carries the wake: its
+/// harness sets only `Enabled` (`Tests/InWorldz.Phlox.Tests/SchedulerHarness.cs`
+/// 62-79 at Pin10 `7dbaf74dd6`, the site's own hook at 79), so `ChatThrottle`
+/// read its declared default `true` (`PhloxEngine.cs` 185, read at 304). The
+/// sibling run further down this file, whose assertions are the shout's channel
+/// and text and the VM's refusal and no sleep, keeps the bare thread on purpose:
+/// it is one of the runs that are not about a pause.
 #[test]
 fn the_engine_answers_the_hash_cases() {
     let recording = recording();
     let worker = ScriptThread::start().expect("the script thread");
+    worker
+        .set_engine_throttles(EngineThrottles::defaults())
+        .expect("the engine throttles");
     let run = worker
         .run_script_says(hash_script().as_bytes(), true)
         .expect("the hash script ran");

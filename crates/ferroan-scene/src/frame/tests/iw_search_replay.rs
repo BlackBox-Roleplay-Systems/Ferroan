@@ -775,6 +775,13 @@ fn iws_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
 /// `defaults()` — both keys true — when the section is absent
 /// (`crates/ferroan-scripting/src/throttles.rs` 64-67, the key's default at
 /// `PhloxEngine.cs` 185 and 304).
+///
+/// `None` therefore carries no key at all, and the base ini below must stay
+/// free of `[InWorldz.Phlox]`: the three readings are the point of this helper,
+/// and a section written unconditionally would make `None` a fourth reading of
+/// the shared test set-up's `ChatThrottle = false` rather than the pin's own
+/// default. The replays in this file that are not about the pause pass
+/// `Some(false)`.
 fn iws_chat_frame(chat_throttle: Option<bool>) -> TerrainFrame {
     let mut text = String::from("[Startup]\nphysics = Jolt\n");
     if let Some(on) = chat_throttle {

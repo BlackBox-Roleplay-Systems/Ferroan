@@ -1,0 +1,5 @@
+# `udp.split-prefix`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `udp.split-prefix` | 1200 bytes | `crates/ferroan-protocol/src/split.rs`, `crates/ferroan-client/src/circuit.rs` | hard | no | libopenmetaverse's `Packet.MTU`, which every generated `ToBytesMultiple` compares the packed datagram against (`_Packets_.cs` 43834: `while (fixedLength + variableLength + acksLength < Packet.MTU …)`). The fixed part — the 6-byte header, the message number, the Single and Multiple blocks and one count byte per Variable section — is added to before that loop runs, so a message whose fixed part alone reaches 1200 never takes a block: its count stays 0 and the `do … while` loop repeats zero-count datagrams for ever. Ferroan refuses that message with `SplitError::PrefixTooLarge`, reporting the fixed length here, and sends nothing (Q884). |
