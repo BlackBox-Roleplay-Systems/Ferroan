@@ -240,6 +240,17 @@ internal static partial class Program
         // A fixed window after it, so a line that comes later is recorded too.
         h.PumpFor(TimeSpan.FromMilliseconds(500));
 
+        // The caller's name, witnessed and not assumed — the caller's half of the
+        // witness the callee takes above. Its own-name case is a literal,
+        // `llGetScriptState("script2")` in the script's own source, so a harness
+        // whose sequence had put the caller on another name would turn that case
+        // into a fourth miss while the run still printed the constant at
+        // `caller-name` below and the recording read as the hit it was not.
+        Require(
+            ScriptStateByNameInventoryName(h, caller) == ScriptStateByNameCallerName,
+            $"the caller is named {ScriptStateByNameInventoryName(h, caller)}, not " +
+            ScriptStateByNameCallerName);
+
         Require(
             h.RunStateOf(callee) == "Waiting",
             "the callee ended at " + h.RunStateOf(callee) + ", not Waiting: " + h.Diagnose(callee));
