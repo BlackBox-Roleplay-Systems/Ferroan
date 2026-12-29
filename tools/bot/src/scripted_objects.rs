@@ -28,8 +28,12 @@ use crate::world::{self, CHAT_SAY};
 
 /// The line a bot says on channel 0 and every script of a set listens for.
 ///
-/// It is deliberately not a witness line: no script says it, and no witness
-/// line is this string, so the ask and the answer cannot feed each other round.
+/// It is deliberately not a witness line: no script says it, and the loader
+/// that reads a set refuses a witness line that is this string
+/// (`xtask/src/scripted_objects.rs`), so the ask and the answer cannot feed
+/// each other round. [`witness`] counts every heard chat whose text is one of
+/// the set's lines and cannot tell the two apart, which is why the refusal sits
+/// on the side that reads the data.
 pub const ASK: &str = "ferroan scripted ask";
 
 /// How long the whole set gets to answer before the missing lines are named.

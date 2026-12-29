@@ -120,8 +120,12 @@
 //! committed set therefore also listens on channel 0 and says the same line
 //! again when it hears [`ferroan_bot::scripted_objects::ASK`]. The bot's waiter
 //! is `ferroan_bot::scripted_objects::witness`, which asks and names the lines
-//! it never heard. An object that is visible but whose script did not start is
-//! a failure of this set-up and never a result of the test.
+//! it never heard. The question and the answer are kept apart by the loader,
+//! which refuses a set whose witness line *is* the ask: the waiter counts every
+//! heard chat whose text is one of the set's lines, so the same words would let
+//! it answer its own question and report a set whose scripts never started. An
+//! object that is visible but whose script did not start is a failure of this
+//! set-up and never a result of the test.
 //!
 //! # The later way
 //!
@@ -379,6 +383,22 @@ fn load_dir(dir: &Path, name: &str) -> Result<Set, String> {
                 ));
             }
             plain(&there, "witness", &raw.witness, NAME_BYTES)?;
+            // The question and the answer must not be the same words. `witness`
+            // posts [`ferroan_bot::scripted_objects::ASK`] on channel 0 and then
+            // counts every heard chat whose text is one of the set's lines, so a
+            // set whose witness line *is* the ask would let the bot match its own
+            // outbound question as an answer and report every line heard with no
+            // script started - which is the one failure the witness exists to
+            // catch, and a source that contains the ask trivially contains its
+            // own witness line, so the committed-set test could not see it
+            // either. Refused here rather than left to the two committed sets.
+            if raw.witness == ferroan_bot::scripted_objects::ASK {
+                return Err(format!(
+                    "{there}: the witness line is the ask itself, {:?}, so the bot would count \
+                     its own question as an answer and report a set whose scripts never started",
+                    raw.witness
+                ));
+            }
             if !witnesses.insert(raw.witness.clone()) {
                 return Err(format!(
                     "{there}: the witness line {:?} is named by two scripts, so a missing \
@@ -1335,6 +1355,19 @@ mod tests {
             for object in &set.objects {
                 for script in &object.scripts {
                     assert!(lines.insert(script.witness.as_str()));
+                    // The loader refuses this, and the check is here too because
+                    // the two assertions below cannot see it: a source that
+                    // contains the ask contains its own witness line whatever
+                    // that line is, so a set whose witness *was* the ask would
+                    // pass both of them and the bot would then count its own
+                    // outbound question as an answer.
+                    assert_ne!(
+                        script.witness,
+                        ferroan_bot::scripted_objects::ASK,
+                        "{name}/{}: the witness line is the ask itself, so the bot would \
+                         report a set whose scripts never started",
+                        script.name
+                    );
                     let text = String::from_utf8_lossy(&script.source);
                     assert!(
                         text.contains(&script.witness),
@@ -1572,6 +1605,14 @@ mod tests {
                     value["objects"][0]["scripts"] = serde_json::Value::Array(vec![first, second]);
                 }),
                 "two scripts",
+            ),
+            (
+                "witness-is-the-ask",
+                edit(|value| {
+                    value["objects"][0]["scripts"][0]["witness"] =
+                        serde_json::Value::String(ferroan_bot::scripted_objects::ASK.to_owned());
+                }),
+                "the ask itself",
             ),
             (
                 "empty-name",

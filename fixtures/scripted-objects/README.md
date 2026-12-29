@@ -120,7 +120,9 @@ Q873's split point (a) asks for so a reset is witnessed too.
 
 `ferroan_bot::scripted_objects::witness` is the bot's one function: it logs both
 harness accounts in, sends the ask, waits until every script of the set has said
-its line and names the ones that did not. An object that is visible but whose
+its line and names the ones that did not. A set's witness line is refused if it
+*is* the ask, because the waiter counts every heard chat whose text is one of
+the set's lines and would otherwise answer its own question. An object that is visible but whose
 script never started is a failure of the set-up, and the run reports it as such
 rather than as a result.
 
