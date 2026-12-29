@@ -19546,20 +19546,30 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// it.** That merge brought Q275's `publish_depth` with it, and one of its
     /// seven call sites is the sweep at the last word of `region_work`, which
     /// republishes **every** held session's figure from the live posted queue and
-    /// the delay window on every pass — `script_main` calls `region_work`
-    /// unconditionally, so the pass that takes the refused load's command is such
-    /// a pass and the figure set by hand below is republished before the read.
-    /// Main's behaviour is kept and this run's reading is re-applied on top of
-    /// it. What Q841 draws from the pin is that a refused load retires nothing the
-    /// object still has, and the half of that the depth cell can still carry is
-    /// that a figure stands in it and is not `None`: the session's live one,
-    /// which for a held session whose queue is empty and whose window holds
-    /// nothing reads `Some(0)` and not the `3` set above. The pin's readers ask
-    /// its own queue and not this publication, so nothing the pin grounds moves;
-    /// the figure is Ferroan's own readout for a sender's back-pressure (Q372,
-    /// Q275). Measured and not argued: with that one call neutered and nothing
-    /// else changed this run reads `1 passed; 0 failed`, and the file was restored
-    /// byte-identically.
+    /// the delay window on every pass, and `script_main` calls `region_work`
+    /// unconditionally. The figure is the thread's own publication and not one a
+    /// caller sets, so both ends of this run read it as a presence and not as a
+    /// figure. Main's behaviour is kept and this run's reading is re-applied on
+    /// top of it. At the first end the open's own pass is still finishing when
+    /// `region_start` returns, so a figure set by hand below is republished
+    /// before the read as often as it is left alone; at the second the fence's
+    /// read command is answered out of the worker's own pass, whose sweep is that
+    /// pass's last word and lands on either side of the answer. What Q841 draws
+    /// from the pin is that a refused load retires nothing the object still has,
+    /// and the half of that the depth cell can still carry is that a figure stands
+    /// in it and is not `None`: `SharedRuntime::forget` is the only remover of one
+    /// session's entry, `runtime.rs:1035`, beside the whole cell's `clear` at
+    /// 1548, so the read answers `None` exactly where a refusal retired a session
+    /// the thread still holds, and a presence is the whole of what the cell can
+    /// witness now. The pin's readers ask its own queue and not this publication,
+    /// so nothing the pin grounds moves; the figure is Ferroan's own readout for a
+    /// sender's back-pressure (Q372, Q275). Measured and not argued: the first
+    /// form of this repair read a figure at both ends, `3` before the refusal and
+    /// `0` after it, and the run reddened at the first with `the session
+    /// publishes none of the three records before the refusal`, while the whole
+    /// workspace run with `--no-fail-fast` on the same tree passed the same
+    /// test. That is the race above seen rather than argued, and it is why
+    /// neither end reads a figure.
     #[test]
     fn a_refused_load_for_a_held_item_leaves_the_held_session_alone() {
         let id = 0x841_0415u128;
@@ -19589,8 +19599,10 @@ print(ll.UnescapeURL(\"%FF%41\"))
         // The records a running session publishes, set before the refusal so the
         // reads below have something to lose and their loss is not vacuous. The
         // depth is the one of the four Q275 turned into a live publication: the
-        // pass below republishes it, so what it witnesses is that a figure stands
-        // in the cell and not the figure set here.
+        // thread's own passes republish it, so what the hand-set buys is that a
+        // figure stands in the cell at this instant and not which figure it is,
+        // and both reads below take it as a presence for the reason this run's
+        // doc gives.
         runtime.note_queue_depth(session_id, 3);
         runtime.publish_damage(
             session_id,
@@ -19601,7 +19613,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         );
         assert!(
             runtime.runtime_s(session_id).is_some()
-                && runtime.queue_depth(session_id) == Some(3)
+                && runtime.queue_depth(session_id).is_some()
                 && runtime.damage(session_id).is_some(),
             "the session publishes none of the three records before the refusal"
         );
@@ -19644,17 +19656,18 @@ print(ll.UnescapeURL(\"%FF%41\"))
         // The session stands, and so does every record it published. The four
         // are read out together for the reason the probe above gives: a panic in
         // the first ends the test and leaves the rest claimed and not seen. The
-        // depth is read as the figure the thread's own pass published and not as
-        // the one set above, for the reason this run's doc gives.
+        // depth is read as a presence and not as a figure, for the reason this
+        // run's doc gives: the figure is the thread's own publication, and what a
+        // refusal can take from a session it still holds is the entry's standing.
         let held = thread.session_state(item_id).unwrap().is_some();
         let mark = runtime.runtime_s(session_id).is_some();
-        let depth = runtime.queue_depth(session_id);
+        let depth = runtime.queue_depth(session_id).is_some();
         let damage = runtime.damage(session_id).is_some();
         assert!(
-            held && mark && depth == Some(0) && damage,
+            held && mark && depth && damage,
             "the refused load retired the session the thread still holds: the \
-             session is {held}, the run-time mark {mark}, the published depth \
-             {depth:?} and the damage handoff {damage}"
+             session is {held}, the run-time mark {mark}, the depth stands \
+             {depth} and the damage handoff {damage}"
         );
         thread.stop().unwrap();
     }
