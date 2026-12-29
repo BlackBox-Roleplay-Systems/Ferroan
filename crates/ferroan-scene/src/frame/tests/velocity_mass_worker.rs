@@ -115,12 +115,12 @@
 //!   to different vectors first, so the velocity field cannot stand in for the
 //!   spin field on the omega half.
 //!
-//! The last twelve are Q889's, the spin of a physical root reaching its body.
+//! The last thirteen are Q889's, the spin of a physical root reaching its body.
 //! They sit here rather than in a file of their own because the rig above is
 //! the whole of what they need: a placed body, a settled worker, and the one
-//! scene call the pin's `PrimTargetOmega` reaches from. The last six are the
-//! review's fixes — five from its first round and one from its second — and
-//! they are the only ones here that read a body **after** a synchronization:
+//! scene call the pin's `PrimTargetOmega` reaches from. The last seven are the
+//! review's fixes — five from its first round and two from its second — and they
+//! are the only ones here that read a body **after** a synchronization:
 //! [`VelocityMassRig::resync`] is that pass.
 //!
 //! - `a_physical_root_spin_reaches_its_body_and_its_part`: the physical branch
@@ -171,6 +171,11 @@
 //!   here through a phantom flip, which is none of the three keep branches — is
 //!   placed at the worker's own zero. A frame that peeked instead of taking
 //!   turns this body.
+//! - `a_root_that_loses_its_actor_owes_no_spin_to_its_replacement`: the second
+//!   round's FIX 1, the review's probe made real. A root that loses its actor
+//!   takes the removal branch at `SceneObjectPart.cs` 4974, and the actor the
+//!   next placement builds is a fresh one at 4992 whose spin is zero; an owed
+//!   value carried across that hands the new body a spin no actor ever held.
 //! - `an_equal_visual_spin_does_not_suppress_two_successive_physical_writes`: the
 //!   second round's FIX 2. The first physical request compares equal to the
 //!   visual cache and skips the setter (1081), and its unconditional read
@@ -2452,6 +2457,97 @@ fn a_second_synchronization_sends_no_owed_spin_again() {
          recreate does not: the owed spin is the body's and the body is gone"
     );
 }
+/// Q889's review FIX 1 of the second round (29 December): a root that loses its
+/// actor owes no spin to the replacement the next placement makes.
+///
+/// The review's rule list is the four rules a script that changed its mind
+/// sends: physics on, the spin, phantom on, physics off again. The last of them
+/// lands in the actor-**removal** branch and not in the physics-off transition
+/// the owed spin was already dropped at, and the difference is which term of
+/// `actor_clamps_scale` (462-482) answers false: with the phantom bit set and
+/// the physics bit clear it is `(!phantom || physical || volume)`, so the root
+/// clamps no scale and holds no actor at all. That is `SceneObjectPart.cs`
+/// 4974-4984, whose `Stop()` and `RemoveFromPhysics()` take the actor away, and
+/// whose 4990-4992 builds a **fresh** one when physics comes back — a fresh
+/// actor, whose spin is zero, so the owed value must not survive into the body
+/// it makes. The review's probe read Z=1 there and this reads Z=0.
+///
+/// The expectation is the pin's fresh actor and not a figure computed here: the
+/// body the second placement makes stands at rest. The part's own cache is left
+/// out of this test on purpose. `Stop()` at 4977 zeroes it too, and Ferroan's
+/// `!keeps_actor` branch is **broader** than the pin's 4974 condition —
+/// `actor_clamps_scale`'s `!collidable` term has no counterpart there, where
+/// `CollidablePrims` false falls to the else at 4986 and runs no `Stop()` — so
+/// clearing the cache on this branch would zero a part the pin leaves alone.
+/// [docs/found/Q889.md](../../../../../docs/found/Q889.md) names the gap.
+#[test]
+fn a_root_that_loses_its_actor_owes_no_spin_to_its_replacement() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(false, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+    assert!(
+        rig.scene.objects.holds_actor(rig.root),
+        "the box holds no actor to begin with, so the removal branch below is \
+         not the one the review measured"
+    );
+
+    // One call, the four rules in the order the review's probe sent them.
+    let call = params(
+        rig.root,
+        vec![
+            ListValue::Int(crate::prim_params::PRIM_PHYSICS),
+            ListValue::Int(1),
+            ListValue::Int(crate::prim_params::PRIM_OMEGA),
+            ListValue::Vector([0.0, 0.0, 1.0]),
+            ListValue::Float(2.0),
+            ListValue::Float(0.5),
+            ListValue::Int(crate::prim_params::PRIM_PHANTOM),
+            ListValue::Int(1),
+            ListValue::Int(crate::prim_params::PRIM_PHYSICS),
+            ListValue::Int(0),
+        ],
+    );
+    assert_void(
+        "llSetPrimitiveParams with physics, spin, phantom and physics off in one \
+         call",
+        &rig.ask(&call),
+    );
+    // The two facts the branch turns on: the spin was owed, and the root now
+    // clamps no scale, so the actor is gone rather than turned off.
+    assert!(
+        !rig.scene.objects.holds_actor(rig.root),
+        "the root still holds an actor after the phantom rule, so this took the \
+         physics-off transition at 2517 and not the removal branch at 4974"
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 1.0],
+        "the part did not take 11222's branch, so there was no spin to owe and \
+         no replacement body to keep it out of"
+    );
+
+    rig.resync();
+
+    // Physics back on, alone, and the placement after it: the replacement actor.
+    let call = params(
+        rig.root,
+        vec![
+            ListValue::Int(crate::prim_params::PRIM_PHYSICS),
+            ListValue::Int(1),
+        ],
+    );
+    assert_void(
+        "llSetPrimitiveParams with PRIM_PHYSICS on, after the actor was removed",
+        &rig.ask(&call),
+    );
+    rig.resync();
+    assert_turned(
+        "the body the replacement actor made, after a spin owed to an actor that \
+         is gone",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+}
+
 /// Q889's review FIX 2 of the second round (29 December): an equal visual spin
 /// must not suppress two successive physical writes.
 ///

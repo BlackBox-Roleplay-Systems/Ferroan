@@ -3498,6 +3498,27 @@ impl StoredScene {
             );
             if !keeps_actor {
                 overrides.forget(id);
+                // Q889's review FIX 1 (29 December, second round): the root
+                // that loses its actor loses the spin it was owed as well, and
+                // the replacement the next placement makes starts at rest. The
+                // pin takes the actor away here (4974–4983, `Stop()` and
+                // `RemoveFromPhysics()`) and builds a **fresh** one when physics
+                // comes back (4990–4992), whose spin is zero; carrying an owed
+                // value across that hands the new body a spin no actor ever
+                // held. The spin the omega rule owed is keyed by the root alone
+                // (`note_owed_spin` runs under 1116's `ParentGroup.RootPart ==
+                // this`), so the root is the only part that can hold one.
+                //
+                // The part's own cache is **not** zeroed on this branch, though
+                // the pin's `Stop()` at 4977 does zero it: `keeps_actor` is
+                // `actor_clamps_scale` (462–482), whose `!collidable` term has
+                // no counterpart at 4974, where `CollidablePrims` false falls to
+                // the else at 4986 and runs no `Stop()`. Zeroing here would
+                // clear a part the pin leaves alone in a region that runs no
+                // physics. docs/found/Q889.md names the gap.
+                if is_root {
+                    self.runtime().owed_spin.remove(&id);
+                }
                 continue;
             }
             if !flag_edit_changes(previous, part) {
