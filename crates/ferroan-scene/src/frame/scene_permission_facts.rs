@@ -432,18 +432,30 @@ impl PermissionFacts<'_> {
     /// slots are wired from their own source and the action's by-id shape
     /// picks between them, so a handler wires nothing.
     ///
-    /// `is_god` is [`Scene::is_god_mode`], the rule the region installs from
-    /// `StaffGate::is_god_mode` (`ferroan-region`'s `main.rs` 313–320) and the
-    /// pin's `sp.IsGod` (`GodController.cs` 128, read at 999 on the presence
-    /// overload). The UUID overload's `IsAdministrator` (944) is the
-    /// `administrator` slot below, which [`Scene::is_administrator`] answers
-    /// from the parcel map's other installed rule; the two are one `StaffGate`
-    /// in production and two predicates in the pin's. A pushed
-    /// `DeleteRights.is_god` was the source until this row's third review
-    /// finding, and production login leaves that field at its default
-    /// (`ferroan-region`'s `circuit_dispatch.rs` 839–841), so the mark read
-    /// false in every shipped region and a god's lock lift at 999 never
-    /// reached a gate.
+    /// `is_god` is the pin's `sp.IsGod` read at 999 on the presence overload,
+    /// taken off the live controller on the viewer's link —
+    /// [`GodController::is_god`](crate::GodController::is_god), which
+    /// `GodController.cs` 196 moves on every toggle and which
+    /// [`Scene::apply_god_mark`] reads the same way (`frame.rs`
+    /// 22041–22044, Q858 FIX 3). An agent with no viewer answers false, which
+    /// is what 990–991's early return answers before it reads the flag. The
+    /// UUID overload's `IsAdministrator` (944) is the `administrator` slot
+    /// below, which [`Scene::is_administrator`] answers from the parcel map's
+    /// other installed rule; the two are one `StaffGate` in production and two
+    /// predicates in the pin's.
+    ///
+    /// Both slots read the live flag rather than a configuration fold, which is
+    /// what this row's two god findings overturned. The god mark used to read a
+    /// pushed `DeleteRights.is_god`, and production login leaves that field at
+    /// its default (`ferroan-region`'s `circuit_dispatch.rs` 839–841), so the
+    /// mark read false in every shipped region and a god's lock lift at 999
+    /// never reached a gate. This slot read [`Scene::is_god_mode`] — the rule
+    /// the region installs on the parcel map from `StaffGate::is_god_mode`
+    /// (`ferroan-region`'s `install_agent_rules`, 321) — which folds the
+    /// account level through the two mode keys and so answers what the settings
+    /// say about the agent, the arrival flag, and not what the viewer's own
+    /// controller says after they toggle. The two agree at arrival and part
+    /// company from the first `RequestGodMode`.
     ///
     /// The friends' grant answers from the viewer's
     /// `DeleteRights.friend_roots`, which the region's attach leaves empty and
@@ -471,7 +483,12 @@ impl PermissionFacts<'_> {
         // entry is the root's group the way the handlers' `membership` read it.
         let cached = rights.map(|viewer| &viewer.link.rights.groups);
         let friends = rights.map(|viewer| &viewer.link.rights.friend_roots);
-        let is_god = self.scene.is_god_mode(self.agent);
+        // Q876 FIX 3: 999's `sp.IsGod`, off the live controller on the viewer's
+        // link and not off the settings rule the region installs, which would
+        // answer the arrival flag and miss a toggle (`apply_god_mark` reads it
+        // the same way at 22041–22044). No viewer is the pin's null presence at
+        // 990–991, which returns before it reads the flag.
+        let is_god = rights.is_some_and(|viewer| viewer.link.god.is_god());
         // The service slot: [`Self::group_powers`] over the copy, so the two
         // readers of the pin's 552 answer the same thing here and at
         // `allows_permission_change`. A carried answer replaces the copy rather

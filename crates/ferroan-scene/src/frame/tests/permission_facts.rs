@@ -217,6 +217,22 @@ const PART_FLAGS: u32 = 1024;
 /// `circuit_dispatch.rs` 712–724, 839–842), exactly as it does in production.
 /// The returned feed is dropped by every caller that only asks a gate.
 fn viewer(scene: &mut Scene, agent: Uuid, rights: DeleteRights) {
+    viewer_with_god(scene, agent, rights, crate::GodController::default());
+}
+
+/// [`viewer`] with the controller the region's attach builds for one case's god
+/// keys (`ferroan-region`'s `staff.rs` `god_controller`, over
+/// `GodController.cs` 114–129), which is what the door reads for the
+/// presence-shaped gates since Q876's third review finding. The default is the
+/// zero controller every case that reads no god mark carries; a case that does
+/// reads one passes it here so the attach publishes the same controller to the
+/// frame's mirror that the door later reads off the link.
+fn viewer_with_god(
+    scene: &mut Scene,
+    agent: Uuid,
+    rights: DeleteRights,
+    god: crate::GodController,
+) {
     let feed = Arc::new(ViewerFeed::with_objects(
         scene.board.clone(),
         Arc::clone(&scene.objects),
@@ -228,7 +244,7 @@ fn viewer(scene: &mut Scene, agent: Uuid, rights: DeleteRights) {
         look: look_of(&agent.as_u128().to_string()),
         teleport_flags: 1 << 7,
         rights,
-        god: crate::GodController::default(),
+        god,
     };
     let (reply, _answer) = oneshot::channel();
     assert!(answer(
@@ -254,6 +270,21 @@ fn member(scene: &mut Scene, agent: Uuid, groups: HashMap<Uuid, u64>, friends: &
         friend_roots: friends.iter().copied().collect(),
     };
     viewer(scene, agent, rights);
+}
+
+/// [`member`] with the controller [`viewer_with_god`] builds.
+fn member_with_god(
+    scene: &mut Scene,
+    agent: Uuid,
+    groups: HashMap<Uuid, u64>,
+    friends: &[Uuid],
+    god: crate::GodController,
+) {
+    let rights = DeleteRights {
+        groups,
+        friend_roots: friends.iter().copied().collect(),
+    };
+    viewer_with_god(scene, agent, rights, god);
 }
 
 /// The mask words a stranger gets nothing from: the owner holds transfer and
@@ -1380,6 +1411,11 @@ struct RecordedInput {
     friend_can_modify: bool,
     owns_object: bool,
     deeded: bool,
+    /// The account level the oracle fetched for the case's agent
+    /// (`ScenePresence.cs` 1208–1218), which is what the region's
+    /// `rights_god_level` folds into the controller's rights level. Read by
+    /// `recorded_controller` alone.
+    user_level: i32,
     #[serde(default)]
     actions: RecordedProbe,
     child: Option<RecordedChild>,
@@ -1411,12 +1447,22 @@ struct RecordedChild {
     observe: bool,
 }
 
-/// The one setting the door reads. The fixture's `settings` block is
-/// snake_case where its `input` block is camelCase, and `permissionmodules`
-/// is the constant `replay_cases` asserts, so neither is restated here.
+/// The settings the door reads. The fixture's `settings` block is snake_case
+/// where its `input` block is camelCase, and `permissionmodules` is the constant
+/// `replay_cases` asserts, so neither is restated here. The two mode keys are
+/// here because Q876's third review finding turns on them: they are what
+/// [`crate::GodController::new`] folds into the levels a viewer arrives with,
+/// and a case that reads the god mark has to say which shape it is in rather
+/// than assume one.
 #[derive(Deserialize)]
 struct RecordedSettings {
     serverside_object_permissions: bool,
+    automatic_gods: bool,
+    implicit_gods: bool,
+    /// Read by `recorded_controller`'s premise only: the rights level is the
+    /// account level alone while this is on, and the region's fold
+    /// (`staff.rs` `rights_god_level`) subtracts it otherwise.
+    allow_grid_gods: bool,
 }
 
 #[derive(Deserialize)]
@@ -1432,9 +1478,37 @@ struct RecordedExpected {
     can_take: bool,
     /// `ScenePresence.IsGod` (`GodController.cs` 128), recorded beside the
     /// decisions so a case that installs the region's god rule can be tied to
-    /// the fact the pin observed rather than to the answer it expects. Only
-    /// `the_presence_god_mark_is_the_rule_the_region_installs` reads it.
+    /// the fact the pin observed rather than to the answer it expects. Read by
+    /// `the_presence_god_mark_is_the_rule_the_region_installs` and
+    /// `a_live_god_toggle_reaches_the_presence_gates`.
     is_god: bool,
+    /// Q858's three toggle steps, recorded for every case
+    /// (`tools/permissions-oracle/README.md`: "Q858 adds `expected.god`, the
+    /// viewer's own god-mode toggle, as three steps in the pin's order:
+    /// `arrival`, `on` and `off`"). Only the two flags are read here; the
+    /// `sent` and `alerts` rows are the packet and the alert, and neither this
+    /// file nor the door drives them.
+    god: RecordedGod,
+}
+
+/// One step of the pin's god toggle: the presence's two flags after it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordedGodStep {
+    is_god: bool,
+    /// The oracle's own spelling of `ScenePresence.IsViewerUIGod`, which
+    /// `rename_all` would write as `isViewerUiGod` and the fixture does not
+    /// carry.
+    #[serde(rename = "isViewerUIGod")]
+    is_viewer_ui_god: bool,
+}
+
+/// `arrival`, `on` and `off`, in the pin's order.
+#[derive(Deserialize)]
+struct RecordedGod {
+    arrival: RecordedGodStep,
+    on: RecordedGodStep,
+    off: RecordedGodStep,
 }
 
 /// The recorded matrix, parsed for every case that replays it. The revision
@@ -1683,28 +1757,96 @@ const DECISION_NAMES: [&str; 8] = [
     "canTake",
 ];
 
-/// The presence overload's god mark is the rule the region installs, and not a
-/// right pushed with the viewer (Q876's third finding).
+/// The `GodController` a case's viewer arrives with: the region's fold of the
+/// account level and the two mode keys, which is what `ferroan-region`'s
+/// `staff.rs` `god_controller` (896–902) hands the attach and the frame carries
+/// on the viewer's link from there (`ViewerLink::god`).
+///
+/// The rights level is the account level alone, because both cases this serves
+/// carry `allow_grid_gods` and neither agent is the parcel's owner or an estate
+/// manager: `staff.rs` `rights_god_level` (847–873) takes the level at
+/// 849–851 and nothing below it raises it for these agents. The fold is the
+/// region's to own and `staff.rs` tests it; what this helper owes is the three
+/// assertions below, which tie the controller it builds to the flags the pin
+/// recorded at arrival — `expected.isGod` and `expected.god.arrival` — so a
+/// divergence between the two shows here and not in a gate that reads one of
+/// them.
+fn recorded_controller(case: &RecordedCase) -> crate::GodController {
+    assert!(
+        case.settings.allow_grid_gods,
+        "{}: the rights level is the account level only while this key is on, and \
+         this helper does not fold the two estate levels",
+        case.input.name
+    );
+    let god = crate::GodController::new(
+        case.input.user_level,
+        case.settings.implicit_gods,
+        case.settings.automatic_gods,
+    );
+    let arrival = &case.expected.god.arrival;
+    assert_eq!(
+        arrival.is_god, case.expected.is_god,
+        "{}: the fixture's two arrival rows are one fact and must agree",
+        case.input.name
+    );
+    assert_eq!(
+        god.is_god(),
+        arrival.is_god,
+        "{}: the controller the region builds at arrival carries the pin's IsGod",
+        case.input.name
+    );
+    assert_eq!(
+        god.viewer_ui_god(),
+        arrival.is_viewer_ui_god,
+        "{}: and the viewer's half of it",
+        case.input.name
+    );
+    god
+}
+
+/// The viewer's two live god flags, off the controller the attach built and the
+/// toggle moves — `ScenePresence.IsGod` and `IsViewerUIGod`
+/// (`GodController.cs` 196–197), read the way `apply_god_mark` reads them at
+/// `frame.rs` 22041–22044. An agent with no viewer answers the pair the pin's
+/// null presence answers: both false, because 990–991 returns before it reads
+/// `sp.IsGod`.
+fn god_flags(scene: &Scene, agent: Uuid) -> (bool, bool) {
+    scene
+        .viewers
+        .get(&agent)
+        .map(|viewer| (viewer.link.god.is_god(), viewer.link.god.viewer_ui_god()))
+        .unwrap_or((false, false))
+}
+
+/// The presence overload's god mark is the viewer's own controller flag, and
+/// the UUID overload's administrator predicate is a different one (Q876's
+/// third finding).
 ///
 /// `GetObjectPermissions`'s presence overload takes `sp.IsGod` at 999, which
-/// `GodController.cs` 128 fills from the account level under the two mode keys.
-/// Ferroan holds that predicate as `StaffGate::is_god_mode` (`ferroan-region`'s
-/// `staff.rs` 915), installs it on the parcel map beside the administrator rule
-/// at `main.rs` 313–320 and exposes it to the frame as [`Scene::is_god_mode`].
-/// The door read `DeleteRights.is_god` instead, which production login leaves at
-/// its default (`ferroan-region`'s `circuit_dispatch.rs` 839–841), so the mark
-/// was false in every shipped region and a qualifying estate owner's edit of
-/// another owner's locked object was refused: 999 gives `sp.IsGod` the Modify
-/// bit, and `object_mask` does not strip a lock from a god who is not the owner.
+/// `GodController.cs` 128 fills from the account level under the two mode keys
+/// and 196 moves at every toggle. Ferroan hangs that controller off the viewer's
+/// link at attach (`ferroan-region`'s `staff.rs` `god_controller`, 896–902), so
+/// the door reads `viewer.link.god.is_god()` and not [`Scene::is_god_mode`]:
+/// that is the settings rule the region installs from `StaffGate::is_god_mode`
+/// (966–969), the constructor's answer and not the live flag, and it answers
+/// false for a grid god on the shipped `[Permissions]` section whatever that
+/// viewer's toggle does. The door read a pushed `DeleteRights.is_god` first,
+/// which production login leaves at its default
+/// (`ferroan-region`'s `circuit_dispatch.rs` 839–841), so the mark was false in
+/// every shipped region and a qualifying estate owner's edit of another owner's
+/// locked object was refused: 999 gives `sp.IsGod` the Modify bit, and
+/// `object_mask` does not strip a lock from a god who is not the owner. The
+/// UUID overload's `IsAdministrator` at 944 stays a separate predicate — the two
+/// disagree for a grid god who has not toggled god mode on, which is the split
+/// the plain scene below witnesses.
 ///
 /// The case is the fixture's `grid-god-locked-nonowner`, recorded at Pin10:
 /// `automatic_gods` with the account level 200, so the pin's `isGod` is true,
 /// and the object is a stranger's and locked — its `ownerMask` is Copy and
 /// Transfer alone (40960) and its `everyoneMask` folds to Transfer (8192), so
 /// no Modify reaches a non-owner. All eight recorded decisions answer true
-/// there. The same scene with no rule installed answers false for all eight,
-/// which is the stranger's reading of that everyone word and what the door
-/// answered before this row whatever the region's keys said.
+/// there. The viewer's controller is [`recorded_controller`]'s, which asserts
+/// its two arrival flags against the recorded row rather than assuming them.
 ///
 /// Both rules go on the map from one closure, as `install_agent_rules` puts one
 /// `StaffGate` behind `set_administrator` and `set_god_mode`: the by-id actions
@@ -1712,10 +1854,13 @@ const DECISION_NAMES: [&str; 8] = [
 /// (`staff.rs` 343–354 over `PermissionsModule.cs` 617–631), and the fixture's
 /// case records `canEditById` true for want of it. The fold itself is the
 /// region's to own and `staff.rs` tests it; what this case witnesses is that the
-/// door reads the installed rule at all, and that the rule it reads is the one
-/// the fixture's `isGod` row says the pin had.
+/// door reads the mark at all, that the mark it reads is the one the fixture's
+/// `isGod` row says the pin had, and that the plain scene — the same object and
+/// the same viewer, no rule installed — still answers the four presence
+/// decisions while refusing the four by-id ones. The toggle's own motion is
+/// [`a_live_god_toggle_reaches_the_presence_gates`]'s.
 #[test]
-fn the_presence_god_mark_is_the_rule_the_region_installs() {
+fn the_presence_god_mark_is_the_viewer_s_own_controller_flag() {
     let fixture = recorded();
     let case = fixture
         .cases
@@ -1725,7 +1870,7 @@ fn the_presence_god_mark_is_the_rule_the_region_installs() {
     assert!(
         case.expected.is_god,
         "the fixture records this case's presence as a god, which is the fact the \
-         rule installed below stands in for"
+         viewer's controller below carries"
     );
     assert!(
         !case.input.owns_object && !case.input.member && !case.input.friend_can_modify,
@@ -1744,21 +1889,37 @@ fn the_presence_god_mark_is_the_rule_the_region_installs() {
         input.everyone_mask,
     ];
     let want = recorded_decisions(&case.expected);
+    // The four the presence overload answers and the four the UUID overload
+    // answers, by index into [`DECISION_NAMES`].
+    let presence = [0usize, 2, 6, 7];
+    let by_id = [1usize, 3, 4, 5];
 
     // The scene with the rule, over a stranger's locked object and a viewer
     // holding neither a membership nor a grant.
     let (mut installed, ids) = region(input.flags, false, OWNER, GROUP, 1, masks);
-    member(&mut installed, AGENT, HashMap::new(), &[]);
+    member_with_god(
+        &mut installed,
+        AGENT,
+        HashMap::new(),
+        &[],
+        recorded_controller(case),
+    );
     let god: crate::parcels::GodMode = Arc::new(|agent| agent == AGENT);
     let parcels = installed.parcels.clone().expect("the cover");
     parcels.set_god_mode(Arc::clone(&god));
     parcels.set_administrator(god);
 
     // And the same scene with neither rule installed, which is what a region
-    // whose mode keys are off installs and what the door answered whatever the
-    // keys said before this row.
+    // whose mode keys are off installs. The viewer is the same one, controller
+    // and all, so the difference below is the rules alone.
     let (mut plain, plain_ids) = region(input.flags, false, OWNER, GROUP, 1, masks);
-    member(&mut plain, AGENT, HashMap::new(), &[]);
+    member_with_god(
+        &mut plain,
+        AGENT,
+        HashMap::new(),
+        &[],
+        recorded_controller(case),
+    );
     assert_eq!(
         plain_ids, ids,
         "the two scenes are the same object, so the rule is the only difference"
@@ -1771,11 +1932,207 @@ fn the_presence_god_mark_is_the_rule_the_region_installs() {
             "{name}: the pin's recorded answer for a god at 999"
         );
     }
-    for (name, got) in DECISION_NAMES.iter().zip(decisions(&plain, plain_ids[0])) {
+    let plain_got = decisions(&plain, plain_ids[0]);
+    for index in presence {
         assert!(
-            !got,
-            "{name}: a stranger reading the everyone word, which holds Transfer \
-             alone in this case, is refused"
+            plain_got[index],
+            "{}: 999 reads the viewer's own flag, which no rule on the parcel map \
+             touches, so a god still answers here with nothing installed",
+            DECISION_NAMES[index]
         );
+    }
+    for index in by_id {
+        assert!(
+            !plain_got[index],
+            "{}: 944 reads the administrator predicate, which is not installed \
+             here, so the same viewer is refused on the by-id arm",
+            DECISION_NAMES[index]
+        );
+    }
+}
+
+/// A viewer's own god-mode toggle reaches the presence-shaped gates, in both
+/// directions, and the UUID administrator predicate does not move with it
+/// (Q876's third finding).
+///
+/// The finding: `scene_permission_facts.rs` 474 read
+/// [`Scene::is_god_mode`], the settings rule the region installs, for a viewer
+/// whose controller had already moved. The pin moves the flag the presence
+/// overload reads at `GodController.cs` 196 (`m_scenePresence.IsGod =
+/// (m_godlevel >= 200)`, reached from `RequestGodMode` 213–222) and reads it
+/// for another owner's locked object at `PermissionsModule.cs` 999, so a level
+/// 200 account on a region with both mode keys off — where
+/// `StaffGate::is_god_mode` (966–969) answers false whatever its toggle does —
+/// was refused every presence-shaped gate after turning god mode on.
+///
+/// The two recorded rows are the pin's own A/B on that one key. Both are
+/// `grid-god-*` cases over the same object, the same agent and the same account
+/// level of 200; `grid-god-mode-off` differs from `grid-god-mode-on` in
+/// `automatic_gods` alone, which the constructor reads and nothing else does
+/// once the viewer has toggled. The comparison below is made on the recorded
+/// JSON rather than on the narrowed [`RecordedInput`] above, so that a field
+/// this file does not read cannot hide a difference between the two rows.
+///
+/// What the fixture records is therefore: arrival with the keys off, `IsGod`
+/// false and the four presence decisions refusing (its own `expected` row); the
+/// `on` step, `IsGod` true; and the eight decisions for that same row with
+/// `IsGod` true (`grid-god-mode-on`'s `expected`). The toggle's effect on the
+/// gates is the second read against the first, and the `off` step brings it
+/// back, which is what says the door reads a live flag and not one it cached.
+#[test]
+fn a_live_god_toggle_reaches_the_presence_gates() {
+    let fixture = recorded();
+    let off = fixture
+        .cases
+        .iter()
+        .find(|case| case.input.name == "grid-god-mode-off")
+        .expect("the fixture carries grid-god-mode-off");
+    let on = fixture
+        .cases
+        .iter()
+        .find(|case| case.input.name == "grid-god-mode-on")
+        .expect("the fixture carries grid-god-mode-on");
+    assert!(
+        !off.settings.automatic_gods && !off.settings.implicit_gods,
+        "the finding's viewer: eligible by account level, with both mode keys off"
+    );
+    assert!(
+        on.settings.automatic_gods && !on.settings.implicit_gods,
+        "and the row that records the same object with the flag already on"
+    );
+    assert!(
+        !off.input.owns_object && !off.input.member && !off.input.friend_can_modify,
+        "both rows are a stranger to the object, so the god mark is the only arm \
+         the four presence decisions can turn on"
+    );
+
+    // The recorded JSON, compared whole: the two `input` rows are equal but for
+    // their names, and the two `settings` rows but for `automatic_gods`.
+    let raw: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../fixtures/permissions/objects.json"))
+            .expect("the recorded fixture parses");
+    let row = |name: &str, key: &str| {
+        raw["cases"]
+            .as_array()
+            .expect("cases")
+            .iter()
+            .find(|case| case["input"]["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("the fixture carries {name}"))
+            [key]
+            .as_object()
+            .expect("an object")
+            .clone()
+    };
+    let mut off_input = row("grid-god-mode-off", "input");
+    let mut on_input = row("grid-god-mode-on", "input");
+    off_input
+        .remove("name")
+        .expect("the row carries a name");
+    on_input.remove("name").expect("the row carries a name");
+    assert_eq!(
+        off_input, on_input,
+        "the two rows are one object, one agent and one set of masks, recorded \
+         twice"
+    );
+    let mut off_settings = row("grid-god-mode-off", "settings");
+    let mut on_settings = row("grid-god-mode-on", "settings");
+    assert_eq!(
+        off_settings.remove("automatic_gods"),
+        Some(serde_json::Value::Bool(false)),
+        "the key that differs"
+    );
+    assert_eq!(
+        on_settings.remove("automatic_gods"),
+        Some(serde_json::Value::Bool(true)),
+        "the key that differs"
+    );
+    assert_eq!(off_settings, on_settings, "and no other setting");
+
+    let input = &off.input;
+    let masks = [
+        input.base_mask,
+        input.owner_mask,
+        input.group_mask,
+        input.everyone_mask,
+    ];
+    let (mut scene, ids) = region(input.flags, false, OWNER, GROUP, 1, masks);
+    member_with_god(
+        &mut scene,
+        AGENT,
+        HashMap::new(),
+        &[],
+        recorded_controller(off),
+    );
+    // The administrator rule only. The scene installs no god rule, which is the
+    // finding's shape: both mode keys are off, so `StaffGate::is_god_mode`
+    // answers false for this agent and would go on answering false after the
+    // toggle below, and the four presence decisions have to follow the viewer's
+    // own controller instead.
+    let parcels = scene.parcels.clone().expect("the cover");
+    parcels.set_administrator(Arc::new(|agent| agent == AGENT));
+
+    let root = ids[0];
+    let want_arrival = recorded_decisions(&off.expected);
+    let want_god = recorded_decisions(&on.expected);
+    let presence = [0usize, 2, 6, 7];
+    let by_id = [1usize, 3, 4, 5];
+
+    // Arrival, with the keys off: the pin's own recorded row for this viewer.
+    assert_eq!(
+        god_flags(&scene, AGENT),
+        (false, false),
+        "the premise: an eligible viewer under both mode keys off arrives not in \
+         god mode"
+    );
+    let before = decisions(&scene, root);
+    for ((name, want), got) in DECISION_NAMES.iter().zip(want_arrival).zip(before) {
+        assert_eq!(got, want, "{name}: the pin's recorded arrival answer");
+    }
+    for index in presence {
+        assert!(
+            !before[index] && want_god[index],
+            "{}: the recorded arrival row refuses this and the recorded god row \
+             allows it, which is the pair the toggle below has to move",
+            DECISION_NAMES[index]
+        );
+    }
+
+    // The pin's `on` step, whose flags this case records.
+    scene.apply_request_godlike_powers(AGENT, true);
+    let step = &off.expected.god.on;
+    assert_eq!(
+        god_flags(&scene, AGENT),
+        (step.is_god, step.is_viewer_ui_god),
+        "the controller moved as the recorded step says"
+    );
+    let after = decisions(&scene, root);
+    for ((name, want), got) in DECISION_NAMES.iter().zip(want_god).zip(after) {
+        assert_eq!(
+            got, want,
+            "{name}: the pin's recorded answer for this same row with IsGod true, \
+             which the toggle above reaches — 999 reads sp.IsGod and nothing else \
+             the viewer carries"
+        );
+    }
+    for index in by_id {
+        assert_eq!(
+            after[index], before[index],
+            "{}: 944 reads IsAdministrator, which the toggle does not move",
+            DECISION_NAMES[index]
+        );
+    }
+
+    // And back: the `off` step returns the flags, and with them the four
+    // presence decisions, which is what says the door reads a live flag.
+    scene.apply_request_godlike_powers(AGENT, false);
+    let step = &off.expected.god.off;
+    assert_eq!(
+        god_flags(&scene, AGENT),
+        (step.is_god, step.is_viewer_ui_god),
+        "the recorded off step"
+    );
+    let back = decisions(&scene, root);
+    for ((name, want), got) in DECISION_NAMES.iter().zip(want_arrival).zip(back) {
+        assert_eq!(got, want, "{name}: and the recorded arrival answer again");
     }
 }
