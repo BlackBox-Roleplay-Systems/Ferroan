@@ -1583,6 +1583,11 @@ pub(crate) fn harness(
         // shared ledger before any bot login; standalone keeps this one,
         // and only the grid harness's post-run settle reads it.
         login_sessions: std::sync::Arc::default(),
+        // Q895: no set was asked for here. `grid.rs`'s `run_bot` replaces this
+        // with the witness lines of the set the run installed before the
+        // servers started, and every standalone run keeps the empty list
+        // because `--scripted` is refused outside grid mode.
+        scripted_witnesses: Vec::new(),
     })
 }
 
