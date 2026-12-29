@@ -271,13 +271,11 @@ async fn visit(
     // when every outstanding object has had one rather than when a clock says so.
     let visits = visits_of(&harness.scripted_witnesses);
     let mut visited: BTreeSet<Uuid> = BTreeSet::new();
-    loop {
-        let Some((object, target)) = next_step(&visits, expected, &heard, &visited) else {
-            // Nothing is outstanding, or every outstanding line belongs to an
-            // object already visited, so walking again would only spend the
-            // budget on a script that has already had its ask.
-            break;
-        };
+    // The loop ends when `next_step` returns `None`, which is either nothing
+    // outstanding or every outstanding line belonging to an object already
+    // visited, so walking again would only spend the budget on a script that
+    // has already had its ask.
+    while let Some((object, target)) = next_step(&visits, expected, &heard, &visited) {
         visited.insert(object);
         if needs_walk(here, target) {
             here = walk(session, handle, target, expected, &mut heard).await?;
@@ -798,7 +796,7 @@ mod tests {
         // A corner that has already answered is skipped and the others are
         // unaffected, which is the case the review's first run reached: objects
         // 1, 2 and 3 answered and object 4 was the one never walked to.
-        let heard = BTreeSet::from([(corner(1), corner_line(1))]);
+        let mut heard = BTreeSet::from([(corner(1), corner_line(1))]);
         assert_eq!(
             walked(&corner_witnesses(), &heard),
             vec![corner(2), corner(3), corner(4)],
@@ -831,7 +829,7 @@ mod tests {
         let witnesses = corner_witnesses();
         let pairs = pairs_of(&witnesses);
 
-        let mut heard = BTreeSet::from([(corner(1), corner_line(1))]);
+        let heard = BTreeSet::from([(corner(1), corner_line(1))]);
         assert!(
             outstanding(None, &pairs, &heard),
             "the first ask waits for the whole set, so three missing lines keep it going"
@@ -889,25 +887,26 @@ mod tests {
         // 27 records a C# login landing at, the same vector
         // `a_walk_is_only_made_for_an_object_out_of_say_range` takes it from.
         let here = Vec3::new(128.5, 130.25, 30.0);
-        for (index, position) in CORNERS.iter().enumerate() {
-            let target = Vec3::new(position[0], position[1], position[2]);
+        let corners: Vec<Vec3> = CORNERS
+            .iter()
+            .map(|position| Vec3::new(position[0], position[1], position[2]))
+            .collect();
+        for (index, target) in corners.iter().enumerate() {
             assert!(
-                needs_walk(here, target),
+                needs_walk(here, *target),
                 "corner {} stands {:.1} m from the login position and is walked to",
                 index + 1,
-                (here - target).length()
+                (here - *target).length()
             );
         }
-        for a in 0..CORNERS.len() {
-            for b in (a + 1)..CORNERS.len() {
-                let from = Vec3::new(CORNERS[a][0], CORNERS[a][1], CORNERS[a][2]);
-                let to = Vec3::new(CORNERS[b][0], CORNERS[b][1], CORNERS[b][2]);
+        for (a, from) in corners.iter().enumerate() {
+            for (b, to) in corners.iter().enumerate().skip(a + 1) {
                 assert!(
-                    needs_walk(from, to),
+                    needs_walk(*from, *to),
                     "corners {} and {} stand {:.1} m apart, so one ask cannot serve both",
                     a + 1,
                     b + 1,
-                    (from - to).length()
+                    (*from - *to).length()
                 );
             }
         }
