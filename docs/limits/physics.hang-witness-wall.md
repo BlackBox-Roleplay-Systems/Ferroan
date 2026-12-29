@@ -1,0 +1,5 @@
+# `physics.hang-witness-wall`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `physics.hang-witness-wall` | 60 s | `crates/ferroan-physics/src/thread.rs` | hard | no | Test-harness bound only; no production path reaches it. Q903's nesting witness drives the region heartbeat with a body armed and hovered, which is the only production caller of the targeted step and the one place a nested acquisition of the process-wide `system_lock` would show. The lock is not reentrant, so a nesting stops the physics thread on the lock it already holds; every call the witness makes posts a job and waits for that thread's reply, so the witness stops waiting too and no Rust code can interrupt either. The watchdog allows this wall time, reports the hit and ends the run, because without the bound the regression stops the whole test binary and every physics test behind the wedged thread's lock. C# has no matching cap. |

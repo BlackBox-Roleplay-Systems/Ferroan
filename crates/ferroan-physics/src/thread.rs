@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 use ferroan_config::Config;
 use ferroan_diag::{
     Kind, PHYSICS_CAMERA_RAY_BACKLOG, PHYSICS_COLLISION_DELIVERIES, PHYSICS_CONTACT_HOLD,
-    PHYSICS_REQUEST_QUEUE, drop_bound, refuse,
+    PHYSICS_HANG_WITNESS_WALL, PHYSICS_REQUEST_QUEUE, drop_bound, refuse,
 };
 
 use crate::camera_ray::{
@@ -4704,8 +4704,63 @@ mod tests {
     /// production caller of the targeted step. The lock is not reentrant, so a
     /// nesting would not answer with an error: the region would stop. Returning
     /// at all, and the body having moved, is the witness.
+    ///
+    /// `NEST_LIMIT` bounds the run, because the witness has no other failure
+    /// mode than a hang. A nesting stops the physics thread on the lock it
+    /// already holds, and every call below posts a job and waits for its reply,
+    /// so the test stops waiting too and no Rust code can interrupt either. The
+    /// watchdog reports the hit as `physics.hang-witness-wall`
+    /// (`docs/limits/physics.hang-witness-wall.md`) and ends the process on a
+    /// timeout with the cause named, the way
+    /// `native::tests::many_threads_create_and_destroy_worlds_while_listeners_step`
+    /// ends a create that is spinning inside joltc's system map. It returns when
+    /// the sender goes away without signalling, so a failure this test carries
+    /// for itself is not buried under a reported hang.
+    ///
+    /// What that timeout looks like from outside, measured rather than assumed:
+    /// the harness captures the process's output and prints a test's capture
+    /// only once the test has finished, so a run ended here prints the exit
+    /// status and the harness's own note to re-run with `--nocapture`, and the
+    /// named cause appears on that re-run. The sibling's watchdog has the same
+    /// shape and the same limitation. Ending the run is the point: without the
+    /// bound the regression stops the whole test binary, and every physics test
+    /// after this one behind the lock the wedged thread holds.
     #[test]
     fn the_targeted_step_and_the_scene_step_do_not_nest_the_one_lock() {
+        /// How long the whole test may take before the run is called a hang. Ten
+        /// heartbeats of one hovered body finish in well under a second, so this
+        /// is far above the healthy wall clock and only ends a stopped one.
+        const NEST_LIMIT: Duration = Duration::from_secs(60);
+
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        let start = Instant::now();
+        let watchdog = thread::spawn(move || {
+            match done_rx.recv_timeout(NEST_LIMIT) {
+                Ok(()) => {}
+                // The test unwound without signalling, so the failure it is
+                // reporting is its own and not a hang.
+                Err(mpsc::RecvTimeoutError::Disconnected) => {}
+                // Nothing was sent and the limit passed. The physics thread is
+                // inside an acquisition of a lock it already holds.
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    refuse(
+                        PHYSICS_HANG_WITNESS_WALL,
+                        Kind::Hard,
+                        NEST_LIMIT.as_secs(),
+                        start.elapsed().as_secs(),
+                        "physics.hang-witness",
+                    );
+                    eprintln!(
+                        "Q903: this test did not finish within {NEST_LIMIT:?}; the physics \
+                         thread stopped answering a posted job, which is what nesting the one \
+                         process-wide lock looks like from the caller, and nothing can \
+                         interrupt it"
+                    );
+                    std::process::exit(2);
+                }
+            }
+        });
+
         let physics = Physics::for_frame(0.0909).expect("thread");
         // The heartbeat steps the scene only if something made it, and without
         // the scene the second acquisition never happens and this test proves
@@ -4769,6 +4824,13 @@ mod tests {
             "the hovered body fell instead of being held: its z is {}",
             views[0].position[2]
         );
+
+        // Signalled last, so every posted job the test makes is inside the bound.
+        // An assertion that fails above unwinds past this and the sender goes
+        // away, which the watchdog reads as a run that is not a hang.
+        done_tx.send(()).expect("watchdog");
+        drop(done_tx);
+        watchdog.join().expect("watchdog");
     }
 
     #[test]
