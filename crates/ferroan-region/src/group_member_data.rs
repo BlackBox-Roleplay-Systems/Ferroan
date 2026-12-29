@@ -351,7 +351,7 @@ impl GroupMemberDataCaps {
         // network performs no swap at all when the comparator answers zero — the
         // order a stable sort gives. The recording's `titles-tie` row measures
         // three such roles rather than leaving it to that argument.
-        roles.sort_by(|left, right| right.members.cmp(&left.members));
+        roles.sort_by_key(|role| std::cmp::Reverse(role.members));
         // 2231-2251: the tally, in the sorted order. The pin's `powers` is
         // a `Dictionary<ulong, int>` that enumerates in insertion order and sees
         // no removal, so the vector keeps that order for the tie at 2260 and the
@@ -427,10 +427,10 @@ impl GroupMemberDataCaps {
             // looks up its own — are one lookup here, because the null has
             // already folded onto the empty text. An index of zero is the array's
             // first title and carries no key.
-            if let Some(index) = titles.get(&member.title) {
-                if *index != 0 {
-                    row.insert("title".to_owned(), Llsd::Integer(*index));
-                }
+            if let Some(index) = titles.get(&member.title)
+                && *index != 0
+            {
+                row.insert("title".to_owned(), Llsd::Integer(*index));
             }
             // 2282-2283: the string "true", and not an LLSD boolean.
             if member.is_owner {
@@ -616,7 +616,10 @@ mod tests {
         if text == "-" {
             return Vec::new();
         }
-        assert!(text.len() % 2 == 0, "{name}: the hex has an odd length");
+        assert!(
+            text.len().is_multiple_of(2),
+            "{name}: the hex has an odd length"
+        );
         (0..text.len() / 2)
             .map(|index| {
                 u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
