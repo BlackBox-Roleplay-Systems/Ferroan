@@ -1917,12 +1917,18 @@ pub struct SceneGroupSettings {
 /// service is called and the service's own failure answers `UUID.Zero` with its
 /// reason. `update` is `None` on a refusal, the pin sending the data update
 /// only inside the `if (!groupID.IsZero())` branch (1008-1017).
+///
+/// The box on `update` is for size, not for a borrow: [`SceneAnswer`]
+/// carries this variant beside one holding a whole [`SceneGroupUpdate`], and
+/// a second copy of that payload inside another payload puts the enum past
+/// the size at which `clippy::large_enum_variant` refuses it. Boxed, this
+/// variant is no larger than Q758's `GroupUpdate` was.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneGroupReply {
     pub group_id: Uuid,
     pub success: bool,
     pub message: String,
-    pub update: Option<SceneGroupUpdate>,
+    pub update: Option<Box<SceneGroupUpdate>>,
 }
 
 /// `PresenceModule.OnRequestOnlineNotification` (116-146 at Pin10
@@ -11032,7 +11038,7 @@ async fn serve_socket_reporting(
                         let update = reply.update.take();
                         state.send_create_group_reply(&expect, reply)?;
                         if let Some(update) = update {
-                            state.send_group_data_update(&expect, update)?;
+                            state.send_group_data_update(&expect, *update)?;
                         }
                     }
                     Some(GroupRequest::Update(alert)) => {

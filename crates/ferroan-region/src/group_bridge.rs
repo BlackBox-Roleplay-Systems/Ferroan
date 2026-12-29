@@ -443,7 +443,7 @@ pub(super) fn group_create(
             group_id,
             success: true,
             message: "Group created successfully".to_string(),
-            update: Some(update),
+            update: Some(Box::new(update)),
         }))
     })
 }
