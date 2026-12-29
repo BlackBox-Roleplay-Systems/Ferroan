@@ -115,7 +115,7 @@
 //!   procs table for the whole process and each is installed under a `Once` with
 //!   a `'static` address, so re-installing is a no-op and not a hazard. The
 //!   per-scene state travels in each listener's `user_data`, not in the table.
-//! - `crates/ferroan-physics/src/native.rs` 373–388, `static SYSTEMS: Mutex<()>`
+//! - `crates/ferroan-physics/src/native.rs`, `static SYSTEMS: Mutex<()>`
 //!   — serialises `JPH_PhysicsSystem_Create`, `_Destroy` and any `Update2` that
 //!   can run a step listener, against joltc's unsynchronised system map: that
 //!   map's listener dispatch reads through `UnorderedMap::operator[]`, which
