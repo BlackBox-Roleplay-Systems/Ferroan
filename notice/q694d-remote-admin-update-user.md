@@ -101,13 +101,13 @@ The outgoing service calls carry the pin's own 30 s transport deadline, as
 [region.account-lookup-jobs](../docs/limits/region.account-lookup-jobs.md) records,
 and the request's own size stays under
 [remote-admin.request-body](../docs/limits/remote-admin.request-body.md), so no
-limit id is added. The password is in two kinds of cell in the fixture and in no
-others: the recorded `request`, which it has to be because the replay posts that
-body, and the recorded `SetPassword` service-call line, which carries the
-principal 2643's lookup returned and the password 2648 hands over. No log line,
-error text or socket carries it. The pin's own two lines in `ChangeUserPassword`
-name the account and not the password (2652–2653, 2660), and neither does
-Ferroan: `set_password` opens no socket, the pin's connector
+limit id is added. The password the update sets is in two kinds of cell in the
+fixture and in no others: the recorded `request`, which it has to be because the
+replay posts that body, and the recorded `SetPassword` service-call line, which
+carries the principal 2643's lookup returned and the password 2648 hands over. No
+log line, error text or socket carries it. The pin's own two lines in
+`ChangeUserPassword` name the account and not the password (2652–2653, 2660), and
+neither does Ferroan: `set_password` opens no socket, the pin's connector
 (`AuthenticationServicesConnector.cs` 155–159) answering a bare false under
 "nope, we don't do this". The recording is new Ferroan code under the
 same [D13](../docs/DECISIONS.md) exception the listener entry records and copies no
