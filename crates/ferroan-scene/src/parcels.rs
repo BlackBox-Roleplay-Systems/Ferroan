@@ -344,9 +344,9 @@ pub type Administrator = Arc<dyn Fn(Uuid) -> bool + Send + Sync>;
 /// mode on. It is **not** what the frame's god gates read any more. The pin's
 /// `sp.IsGod` is a field on the presence, written when its `GodController` is
 /// built and moved by every later `UpdateGodLevels`, and the frame carries that
-/// controller on the viewer's link: the god mark's gate (2398) reads it through
-/// `Scene::presence_is_god`, as do the object-permission door and the trash
-/// decision in `derez_objects`. What is left on this rule is the object-owner
+/// controller on the viewer's link, the one field all three read: `derez_objects`'
+/// trash decision and the god mark's gate (2398) go through `Scene::presence_is_god`;
+/// the door reads it inline. What is left on this rule is the object-owner
 /// walk (`scene_object_owner.rs` 197, the pin's 1214) and the return context
 /// (`PermissionsModule.cs` 1692), and `docs/found/Q858.md` and
 /// `docs/found/Q876.md` each name them. The default answers false, which is the
@@ -783,10 +783,10 @@ impl ParcelMap {
     /// The settings rule behind `ScenePresence.IsGod` (`GodController.cs` 128).
     /// The region passes `StaffGate::is_god_mode`; the default answers false.
     /// The god mark's gate (`LandManagementModule.cs` 2398) has not read this
-    /// since Q858 FIX 3 moved it onto the viewer's own `GodController`, which
-    /// `Scene::presence_is_god` answers, and neither has the object-permission
-    /// door or `derez_objects`' trash decision since Q876's review regression.
-    /// The type's own doc names the two readers that still do.
+    /// since Q858 FIX 3 moved it onto the viewer's own `GodController`, and
+    /// neither has the object-permission door or `derez_objects`' trash
+    /// decision since Q876's review regression. The type's own doc names all
+    /// three readers, and which of the three goes through the helper.
     pub fn set_god_mode(&self, god_mode: GodMode) {
         self.ban
             .lock()
