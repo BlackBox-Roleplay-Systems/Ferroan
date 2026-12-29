@@ -93,6 +93,13 @@ jobs:
   # before `iar-save crosscheck` in the archives job. The services and
   # harness jobs are unchanged. The gate job lists all three. The
   # measurement behind each timeout-minutes is in docs/found/Q591d.md.
+  # Q901 split `scenarios_parcel` again, into itself and `scenarios_scene`:
+  # the 39 commands it had grown to are 23 here and 16 there, in the old
+  # order, each half's slowest run at 29.2 and 29.0 minutes on the four CI
+  # logs of the old job, the slowest of which reached 54.8 of its 55-minute
+  # limit. The gate job lists four scenarios jobs. The measurement behind
+  # those two timeouts is in docs/found/Q901.md; the archives and terrain
+  # limits are still Q591d's.
   scenarios_archives:
     name: live scenarios (archives)
     needs: scope
@@ -211,26 +218,21 @@ jobs:
     needs: scope
     if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
-    # Q591d sized this from the per-command measurement in
-    # docs/found/Q591d.md: these 27 measured parcel, sit, physics and object
-    # commands are 1889 s of the 5499 s, a 0.344 share, a 34.6 min wall
-    # estimate on the same 5587 s step and 155 s setup; the 1.5 headroom
-    # makes 55. `jolt config-verify` runs before `jolt file-verify`, the
-    # pair that shares one build directory. The job carries a 28th command
-    # since that measurement, `parcel-ownership verify` (Q746), which has no
-    # measured weight of its own: the 1889 s, the 5499 s and the 0.344 share
-    # are the 53 measured commands' figures, and this job's wall is that
-    # estimate plus the new command's own time. The job carries a second
-    # unmeasured command, `parcel-freeze-eject verify` (Q658a), for the same
-    # reason: it waits out the pin's own thirty second freeze timer, so its
-    # weight is one build plus about forty seconds.
-    # It carries a third, `set-home verify` (Q658b), which postdates
-    # that measurement, with no measured weight of its own either. The job
-    # carries a fourth, `land-restriction verify` (Q511c), for the same
-    # reason: it builds one `TestScene` per recorded case and re-runs all
-    # twenty-six of them, so its weight is one build of the pin's land
-    # modules plus twenty-six scenes and no timer to wait out.
-    timeout-minutes: 55
+    # Q901 sized this from four CI logs of this job and not from Q591d's local
+    # measurement, because the job had grown past its estimate: it ran 39
+    # commands where Q591d measured 27, took 54.8 min on the slowest of the four
+    # logs against this job's old 55-minute limit, and one merge queue batch was
+    # cut off at the limit. Q901 splits the 39 in two on their measured times,
+    # the cut falling where the two walls meet, and keeps every command's place
+    # in the old order: the 23 that come first stay here and the 16 that follow
+    # go to `scenarios_scene`. This half's slowest wall over the four logs is
+    # 29.2 min — 1550 s of commands, the 198 s the log measured between the job's
+    # start and its first command, and 5 s for the upload — and the 1.5 headroom
+    # makes 43.8, rounded up to 45. The measurement and the arithmetic are in
+    # docs/found/Q901.md.
+    # `jolt config-verify` runs before `jolt file-verify`, the pair that shares
+    # one build directory, and both halves' only such pair is here.
+    timeout-minutes: 45
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -245,7 +247,7 @@ jobs:
           tranquillity-key: tranquillity-${{ hashFiles('docs/REFERENCES.md', 'tools/capture/tranquillity-capture.patch', 'xtask/src/live.rs') }}
           rust-key: rust-live-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'xtask/**') }}
           rust-restore: rust-live-${{ runner.os }}-
-      - name: Verify the parcel, sit and physics oracles
+      - name: Verify the parcel, object and jolt oracles
         run: |
           set -euo pipefail
           cargo xtask sound verify
@@ -271,6 +273,51 @@ jobs:
           cargo xtask set-home verify
           cargo xtask parcel-info verify
           cargo xtask parcel-select verify
+      - name: Upload live logs and diagnostic dumps
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: live-logs-${{ github.job }}
+          path: |
+            .scratch/live/**/*.log
+            .scratch/live/diag/**
+          if-no-files-found: ignore
+          include-hidden-files: true
+
+  scenarios_scene:
+    name: live scenarios (scene and sit)
+    needs: scope
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    # Q901 created this job beside `scenarios_parcel` and gave it the 16
+    # commands that follow the 23 left there, in the old job's order. It is
+    # sized the same way, from the same four logs: its slowest wall over them
+    # is 29.0 min — 1537 s of commands, the 198 s before the first and 5 s for
+    # the upload — and the 1.5 headroom makes 43.5, rounded up to 45. The
+    # heaviest command it carries is `remote-admin verify` at 261 s on the
+    # slowest log: 82 s building the C# oracle, 8 s the oracle's pinned verify,
+    # 84 s cargo compiling the workspace for one Rust test and 86 s the log does
+    # not attribute. The measurement and the arithmetic are in
+    # docs/found/Q901.md. No pair of commands in this half shares a build
+    # directory, so the split owes it nothing.
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up the live runner
+        uses: ./.github/actions/live-setup
+        with:
+          # The publish steps share xtask/src/live.rs with the scenario
+          # runners. Hashing that file keeps the warm publish tree; a narrower
+          # key would miss it. See docs/LIVE.md.
+          tranquillity-key: tranquillity-${{ hashFiles('docs/REFERENCES.md', 'tools/capture/tranquillity-capture.patch', 'xtask/src/live.rs') }}
+          rust-key: rust-live-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'xtask/**') }}
+          rust-restore: rust-live-${{ runner.os }}-
+      - name: Verify the scene, sit and physics oracles
+        run: |
+          set -euo pipefail
           cargo xtask parcel-ownership verify
           cargo xtask parcel-freeze-eject verify
           cargo xtask object-media verify
@@ -984,17 +1031,17 @@ jobs:
 
   # The required live check. On a merge-queue batch, a push to main, a
   # schedule or a manual run it fails unless every live job succeeded. On a
-  # pull request the eleven work jobs are skipped by design and the gate takes
+  # pull request the twelve work jobs are skipped by design and the gate takes
   # a quick path: it succeeds when the scope job succeeded and every work job
   # was skipped, and its summary says the full live harness runs in the merge
   # queue, on pushes to main, nightly and by hand. The script oracle's compile
-  # step (Q810) is not one of the eleven: it runs on a pull request only for a
+  # step (Q810) is not one of the twelve: it runs on a pull request only for a
   # diff that touches the tool, so the gate accepts either of its two results
   # and refuses a failure. A draft starts nothing here; marking it ready
   # re-runs the workflow.
   live:
     name: live (ubuntu-latest)
-    needs: [scope, scenarios_archives, scenarios_terrain, scenarios_parcel, scenarios_services, scenarios_harness, ferrobot, memory, services_region, services_grid, services_assets, images, script_oracle_compile]
+    needs: [scope, scenarios_archives, scenarios_terrain, scenarios_parcel, scenarios_scene, scenarios_services, scenarios_harness, ferrobot, memory, services_region, services_grid, services_assets, images, script_oracle_compile]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1025,6 +1072,7 @@ jobs:
           SCENARIOS_ARCHIVES: ${{ needs.scenarios_archives.result }}
           SCENARIOS_TERRAIN: ${{ needs.scenarios_terrain.result }}
           SCENARIOS_PARCEL: ${{ needs.scenarios_parcel.result }}
+          SCENARIOS_SCENE: ${{ needs.scenarios_scene.result }}
           SCENARIOS_SERVICES: ${{ needs.scenarios_services.result }}
           SCENARIOS_HARNESS: ${{ needs.scenarios_harness.result }}
           FERROBOT: ${{ needs.ferrobot.result }}

@@ -1188,6 +1188,45 @@ pub const REGION_GROUP_CHAT_MEMBERS: &str = "region.group-chat-members";
 /// tasks. A packet past the bound is dropped with this reported: the viewer
 /// gets no answer from the pin either, so nothing it can read changes.
 pub const REGION_GROUP_CHAT_POSTS: &str = "region.group-chat-posts";
+/// The age a viewer's group-service copy may reach before the frame reports it
+/// (`region.group-powers-age`, Q876). The bound is `GROUP_POWERS_MAX_AGE` in
+/// `crates/ferroan-scene/src/frame/scene_permission_facts.rs`, sixty seconds,
+/// and it is the pin's own: `RemoteConnectorCacheWrapper` holds a
+/// `GroupMembershipData` for `GROUPS_CACHE_TIMEOUT = 1 * 60` seconds
+/// (`RemoteConnectorCacheWrapper.cs` 49, written at 83 through
+/// `ExpiringCacheOS.AddOrUpdate`, which turns seconds into milliseconds at
+/// 168–170) between reads of the group service, and an entry past it is removed
+/// (`ExpiringCacheOS.cs` 130) so the next read fetches again
+/// (`RemoteConnectorCacheWrapper.cs` 350). Ferroan's frame does no I/O (D39), so
+/// the region's arrival fetch stands in for the read — stamped at
+/// `Request::Attach`, refreshed by an `Inbound::DeleteRights` push, by the
+/// (386) `AgentDataUpdateRequest`'s own read and, past this age, by a
+/// revalidation the frame posts and the region's worker fetches
+/// (`region.group-powers-jobs`) — and this is how long one such fetch is served
+/// before it is reported. A check that finds the copy past the age reports here
+/// once per entry and serves it anyway: dropping the copy would refuse every
+/// group right in the region a minute after each login while the revalidation is
+/// out, and that is a wrong the pin never makes, because the pin's own read
+/// blocks until its fetch answers. It stops serving that copy once a revalidation
+/// for it fails — the pin's own answer, not a Ferroan harshness: a purged entry
+/// is a miss (378), the miss fetches (396), a thrown delegate leaves nothing
+/// `Put` (397). The configured count is the bound, the observed the age in
+/// seconds. [D-Q876](../../../docs/decisions/D-Q876-group-powers-copy-age.md).
+pub const REGION_GROUP_POWERS_AGE: &str = "region.group-powers-age";
+/// Group-powers revalidations the frame's queue holds
+/// (`region.group-powers-jobs`, Q876). One job is one viewer whose copy of the
+/// group service's answer has reached `GROUP_POWERS_MAX_AGE` and is waiting for
+/// the region's worker to fetch it again, because the frame thread does no I/O
+/// (D39) and the pin's own connector re-reads the service once its cache entry
+/// expires (`RemoteConnectorCacheWrapper.cs` 350). One job per agent per cache
+/// life and not one per read: the frame marks the copy before it posts, which is
+/// the pin's `m_ActiveRequests` rule (52, 385, 401) that a read finding a fetch
+/// already out starts none. A job past the bound is dropped and reported here —
+/// the copy keeps answering, as the age bound serves it, and the mark is cleared
+/// so the next read past the age posts again. Its own queue and not
+/// [`REGION_ACCOUNT_LOOKUP_JOBS`]'s, because a second producer on that queue
+/// would stale the arithmetic its row records.
+pub const REGION_GROUP_POWERS_JOBS: &str = "region.group-powers-jobs";
 /// Remote-load starts the frame's queue holds (`region.remote-load-jobs`,
 /// Q452). One job is one admitted `llRemoteLoadScriptPin` start whose copied
 /// item has landed; the pin rez's on the calling run itself

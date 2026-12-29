@@ -74,5 +74,5 @@ test's own doc comment. The oracle's rig is described in
 [docs/found/Q849.md](../../docs/found/Q849.md) — among them the period's
 seconds-versus-frames misnomer and the latch that can stick — and the live bot
 comparison stays pending with the row that owns it. The live workflow runs
-`cargo xtask temp-objects verify` in its "Verify the parcel, sit and physics
+`cargo xtask temp-objects verify` in its "Verify the parcel, object and jolt
 oracles" step.
