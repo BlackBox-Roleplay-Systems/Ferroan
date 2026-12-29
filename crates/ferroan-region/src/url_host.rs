@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The URL host bridge: the engine's four URL calls to the region's URL
-//! module (P4.F3.9, Q373).
+//! The URL host bridge: the engine's URL calls to the region's URL module —
+//! the four of P4.F3.9 (Q373) and the three of P4.33b that answer and read a
+//! request (Q844b).
 //!
 //! The pin's calls are inline shims (`SyscallShim.cs` 4397-4428, the table
 //! ids 341 to 344) into `LSLSystemAPI.cs` 15393-15421: `llRequestURL` and
@@ -132,6 +133,38 @@ impl UrlHost for ScriptUrlHost {
         // map the module built, so the refusal is the pin's lookup-miss
         // no-op and there is nothing to answer.
         let _ = lock(&self.module).release_url(url);
+    }
+
+    fn respond(&self, request: Uuid, status: i32, body: &str) {
+        // The pin's `HttpResponse` (UrlModule.cs 393-434): a request the map
+        // does not hold is logged and returned from, and one already answered
+        // is left alone, so both leave the caller with nothing. The module
+        // bounds the body before it stores it and reports the bound
+        // (`lsl-http.body-bytes`); a body over the cap is Ferroan's own
+        // refusal and not a path the pin has, and it leaves the request
+        // unanswered.
+        let _ = lock(&self.module).http_response(request, status, body);
+    }
+
+    fn header(&self, request: Uuid, name: &str) -> String {
+        // The pin's `GetHttpHeader` (UrlModule.cs 436-451) answers the stored
+        // value or the empty text, and `LSLSystemAPI.llGetHTTPHeader`
+        // (15346-15352) answers `?? string.Empty` over it, so the empty text
+        // is the miss. The module bounds the name and reports it
+        // (`lsl-http.value-bytes`); a name over the cap answers the miss too,
+        // which is the one answer a request that never sent it gives.
+        lock(&self.module)
+            .http_header(request, name)
+            .map(|read| read.value)
+            .unwrap_or_default()
+    }
+
+    fn content_type(&self, request: Uuid, type_name: &str) {
+        // The pin's `HttpContentType` (UrlModule.cs 378-391): a request the
+        // map does not hold is logged and returned from. The module bounds the
+        // mime string and reports it (`lsl-http.value-bytes`), and a string
+        // over the cap leaves nothing stored, as the miss does.
+        let _ = lock(&self.module).http_content_type(request, type_name);
     }
 }
 

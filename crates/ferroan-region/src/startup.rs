@@ -2827,6 +2827,48 @@ async fn stage_http(
         );
         ferroan_region::estate_console::register_estate_console_commands(&log_guard, console);
     }
+    // Q703: the land console's two commands, which
+    // `LandManagementModule.RegisterCommands` (`LandManagementModule.cs`
+    // 2698-2716 at Pin10 `7dbaf74dd6`) registers from `AddRegion` (181) on the
+    // scene the land module was added to. The same window that leaves the estate
+    // words answering `Invalid command` leaves these two, because `AddRegion`
+    // runs only once a scene exists. `land clear` reaches the frame through a
+    // door and blocks for the answer, so it prints the pin's line only after the
+    // reset has run and both of its queues have been offered; `land show` reads
+    // the map the frame holds.
+    if let Some(frame) = terrain.as_ref() {
+        // The two owner cells 2791-2796 and 2822-2829 print come off the region's
+        // own two services — `m_groupManager` and `m_userManager`, both resolved
+        // by `AddRegion` (186-188) — so the console installs the same reach the
+        // frame's text-box path is built from above, from the same four
+        // configuration values, and both legs stay gated inside
+        // `OwnerNameReach::new`: a region with neither service installs no seam
+        // and answers the pin's miss text for every parcel, as it did before.
+        //
+        // The handle is this server's own runtime, which the console's blocking
+        // thread drives each lookup to completion on; see
+        // `land_console::name_seams` for what one report spends, for the two ids
+        // `UserManagementModule.Init` (1346-1347) seeds permanently and which the
+        // reach answers ahead of both services, and for the expiring cache the
+        // reach does not hold.
+        let names = ferroan_region::owner_name_drive::OwnerNameReach::new(
+            Some(&config.groups),
+            Some(&config.user_account_server_uri),
+            &config.grid_user_server_uri,
+            &config.grid_home,
+        );
+        let (owner_names, group_names) = ferroan_region::land_console::name_seams(
+            names,
+            config.scope_id,
+            &tokio::runtime::Handle::current(),
+        );
+        ferroan_region::land_console::register_land_commands(
+            &log_guard,
+            ferroan_region::land_console::LandConsole::new(Arc::clone(frame), &config.name)
+                .with_owner_names(owner_names)
+                .with_group_names(group_names),
+        );
+    }
     // `SampleMoneyModule.AddRegion` (130–171) puts `/currency.php` and
     // `/landtool.php` on the default server inside its `if (m_enabled)` guard,
     // so a region whose `[Economy]` section names another module serves neither
@@ -4897,6 +4939,94 @@ mod tests {
              `[RegionInfo] RegionID`, so a create whose grid answers no default \
              region homes the account in a region other than the one that asked \
              for it"
+        );
+    }
+
+    /// Q703: `stage_http`'s land-console registration hands the console the
+    /// region's own resident and group legs, and not `None`.
+    ///
+    /// A source-structure witness, in the shape
+    /// `stage_listeners_hands_the_authentication_client_over` uses above for the
+    /// same reason: the registration is a local of a stage that binds the
+    /// region's whole HTTP surface, so neither it nor `serve` is reachable from
+    /// this crate's tests, and the owner-cell tests in
+    /// `crates/ferroan-region/src/land_console.rs` build their own reach over
+    /// seeded legs. Every one of those stays green with this block replaced by
+    /// the bare `LandConsole::new`, which is the defect the review named: the
+    /// constructor leaves both lookups `None`, the formatter then always takes
+    /// the missing-record path, and a running region prints `UnknownUMM2 <uuid>`
+    /// for a resident the grid holds and `Unknown Group` for a group it holds a
+    /// record of (`LandManagementModule.cs` 2791-2796 and 2822-2829). The
+    /// mutation this reddens is the block's own.
+    ///
+    /// Three needles, each read off the block's own text and each carrying a
+    /// `config.` field name so a comment naming the service cannot satisfy one:
+    /// the reach built from the four configuration values, the seams built from
+    /// that reach and this runtime, and the two builders each handed one half of
+    /// the pair. A reach built from another set of values reddens the first and
+    /// leaves the other two green; `None` in either builder reddens the third
+    /// alone; a seam built from a second reach reddens the second. The first two
+    /// stop short of their call's closing parenthesis, which Rust lets carry a
+    /// trailing comma, and so read the same however the block is laid out.
+    #[test]
+    fn stage_http_hands_the_land_console_the_regions_own_legs() {
+        let source = include_str!("startup.rs");
+        let (_, below) = source
+            .split_once("async fn stage_http(")
+            .expect("stage_http");
+        let seams = below
+            .find("land_console::name_seams(")
+            .expect("the registration builds the console's two seams");
+        // The reach the seams are built from: the construction immediately above
+        // them, and the one in `stage_workers` is above the stage this test cut
+        // at, so the last one before the seams is this block's.
+        let reach_at = below[..seams]
+            .rfind("OwnerNameReach::new(")
+            .expect("the reach the seams are built from");
+        // Whitespace-insensitive, as the two above are: each assertion is a
+        // substring of one squashed run, so a reflow of the block cannot move it.
+        let reach: String = below[reach_at..seams]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let registered = below[seams..]
+            .find("register_land_commands(")
+            .map(|offset| seams + offset)
+            .expect("the registration");
+        let end = below[registered..]
+            .find(");\n")
+            .map(|offset| registered + offset + 3)
+            .expect("the registration's close");
+        let installed: String = below[seams..end]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+
+        assert!(
+            reach.contains(
+                "OwnerNameReach::new(Some(&config.groups),Some(&config.user_account_server_uri),\
+                 &config.grid_user_server_uri,&config.grid_home"
+            ),
+            "the console's reach is not built from `[Groups]`'s connector, \
+             `[UserAccountService] UserAccountServerURI`, `[GridUserService]`'s uri and \
+             `[GridHome]`, so the two owner cells 2791-2796 and 2822-2829 print are not \
+             the names the region's own services hold — the reach the frame's \
+             text-box path is built from at `stage_workers` reads the same four"
+        );
+        assert!(
+            installed.contains(
+                "land_console::name_seams(names,config.scope_id,&tokio::runtime::Handle::current()"
+            ),
+            "the two seams are not built from the reach this block constructed, over \
+             `[RegionInfo] ScopeID` and this server's runtime handle, so either the \
+             account leg is asked under a scope the configuration does not name or a \
+             blocking lookup is driven from a thread that is not the console's own"
+        );
+        assert!(
+            installed.contains(".with_owner_names(owner_names).with_group_names(group_names)"),
+            "the registration does not hand both halves of the pair to the console, so \
+             the bare constructor's `None` reaches the formatter and every parcel of a \
+             running region prints the pin's miss text"
         );
     }
 
