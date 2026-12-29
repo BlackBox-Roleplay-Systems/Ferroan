@@ -1183,10 +1183,14 @@ async fn the_recorded_hyperlink_row_is_the_row_the_linker_stores() {
 /// alone after it — and the survivor is compared against the post-unlink dump's
 /// row by UUID and not by position, the way the harness compares them.
 ///
-/// What this does not witness is the three lookups. They are the grid service's
-/// and not the console's: replaying them needs a service over this store and
-/// the harness's value fold over the reply, and neither is reachable from here.
-/// They are recorded, and replayed nowhere yet.
+/// What this does not witness is the three lookups, and the fold is the reason
+/// and not the service. A `GridService` over a store double is reachable from
+/// here — `grid/gatekeeper/tests.rs` and `grid/tests.rs` both build one and
+/// drive `dispatch` — but this recording's reply has `<regionSecret>` and
+/// `<regionMapTexture>` replaced by the class of value they are before it is
+/// written, that fold lives in the xtask and does not run backwards, so a
+/// replay from this crate compares cells and not documents. They are recorded,
+/// and replayed nowhere yet.
 #[tokio::test]
 async fn the_recorded_unlink_removes_the_row_the_table_shows() {
     const GRID: usize = 0;
