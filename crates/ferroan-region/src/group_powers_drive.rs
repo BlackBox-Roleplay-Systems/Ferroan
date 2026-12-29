@@ -26,7 +26,7 @@
 //! The read is `GroupsClient::memberships`, the pin's
 //! `GetAgentGroupMemberships` delegate over `GroupsModule.GetMembershipData` for
 //! every group the agent holds, and it is the same call the region's arrival
-//! walk makes (`circuit_dispatch.rs` 712–724), so the copy a revalidation
+//! walk makes (`circuit_dispatch.rs` 743–755), so the copy a revalidation
 //! refreshes is keyed and shaped exactly as the copy the arrival filled.
 //!
 //! The answer carries the job's generation back and the frame drops it when the

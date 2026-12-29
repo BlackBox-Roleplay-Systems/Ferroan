@@ -20637,7 +20637,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
     /// `RemoteConnectorCacheWrapper.cs` 385-397 keys the fetch it answers by
     /// agent and writes the answer into `m_Cache`, so a Ferroan (386) read that
     /// refreshes the viewer's group powers has to hand that answer to the frame
-    /// the way the arrival walk does (`circuit_dispatch.rs` 712-724) — and a test
+    /// the way the arrival walk does (`circuit_dispatch.rs` 743-755) — and a test
     /// of the handler needs the frame to hand it to.
     ///
     /// The frame holds no viewer, so `Scene::note_group_powers`' viewer guard

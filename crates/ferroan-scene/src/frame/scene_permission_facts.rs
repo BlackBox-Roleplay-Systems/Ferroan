@@ -49,7 +49,7 @@
 //! grant read at 670) filters on the object's owner, and the set carries a
 //! grantee UUID alone. It is empty in production — the region's attach builds
 //! `DeleteRights::default()` beside the membership map it does carry
-//! (`ferroan-region`'s `circuit_dispatch.rs` 839–842) and no friends module is
+//! (`ferroan-region`'s `circuit_dispatch.rs` 871–874) and no friends module is
 //! wired — and Q862's packets carry the owner with the grantee; the door stays
 //! [`super::TerrainFrame::set_delete_rights`].
 
@@ -103,10 +103,10 @@ pub(super) const GROUP_POWERS_MAX_AGE: Duration = Duration::from_secs(60);
 ///
 /// - the region's arrival fetch of `config.groups.memberships(agent)`, carried
 ///   in the `ViewerLink` posted with [`super::TerrainFrame::attach`]
-///   (`ferroan-region`'s `circuit_dispatch.rs` 712–724, 839–842);
+///   (`ferroan-region`'s `circuit_dispatch.rs` 743–755, 871–874);
 /// - a role change, through
 ///   [`super::TerrainFrame::set_delete_rights`]'s `Inbound::DeleteRights` push
-///   (`frame/inbound.rs` 1314);
+///   (`frame/inbound.rs` 1434);
 /// - the (386) `AgentDataUpdateRequest`'s own read, through
 ///   [`super::TerrainFrame::group_powers_updated`] — the pin's `SendDataUpdate`
 ///   fills its cache as a side effect of the lookup it makes anyway
@@ -255,7 +255,7 @@ impl Scene {
     /// the attach that carries the arrival's fetch of
     /// `config.groups.memberships(agent)`, the `Inbound::DeleteRights`
     /// [`super::TerrainFrame::set_delete_rights`] posts, the door a role change
-    /// reaches (`frame/inbound.rs` 1314), and the (386) data update's own read
+    /// reaches (`frame/inbound.rs` 1434), and the (386) data update's own read
     /// through [`super::TerrainFrame::group_powers_updated`]. An agent with no
     /// open viewer is not stored, which matches the rights push's own guard —
     /// that arm drops the rights when the viewer is gone — so a copy never
@@ -484,7 +484,7 @@ impl Scene {
             // A revalidation for this entry failed and nothing has replaced it
             // since, so the copy stands where the pin stands on a purged entry
             // whose fetch threw: no membership, and the group terms refuse —
-            // `object_mask`'s `None` arm (`object_permissions.rs` 390) falls to
+            // `object_mask`'s `None` arm (`object_permissions.rs` 534) falls to
             // the everyone masks, which is what `GetObjectPermissions` answers
             // when `GroupMemberPowers` returns false at 973. The ask above still
             // went out, which is the bounded retry: one job per agent while the
@@ -525,7 +525,7 @@ impl Scene {
     /// and `GroupsModule.GetMembershipData` 552. A script whose owner logged
     /// out therefore still rez'd on that owner's parcel-group powers at Pin10,
     /// while [`Self::group_powers_copy`] holds data for viewers alone (135–149's
-    /// guard) and departure drops the copy (`frame.rs` 13632), so the same call
+    /// guard) and departure drops the copy (`frame.rs` 14331), so the same call
     /// answered false for an owner who is not in the region.
     ///
     /// This constructor takes the answer as a map the caller already holds and
@@ -669,7 +669,7 @@ impl PermissionFacts<'_> {
         // Q876 FIX 3: 999's `sp.IsGod`, off the live controller on the viewer's
         // link and not off the settings rule the region installs, which would
         // answer the arrival flag and miss a toggle (`apply_god_mark` reads it
-        // the same way at `frame.rs` 22724–22727). No viewer is the pin's null
+        // the same way at `frame.rs` 22804–22807). No viewer is the pin's null
         // presence at 990–991, which returns before it reads the flag.
         let is_god = rights.is_some_and(|viewer| viewer.link.god.is_god());
         // The service slot: [`Self::group_powers`] over the copy, so the two

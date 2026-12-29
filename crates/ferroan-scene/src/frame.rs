@@ -12306,7 +12306,7 @@ impl Drop for TerrainFrame {
 /// Q876 deleted this helper: its twelve handlers went through
 /// [`Scene::permission_facts`], whose `friend_grant` reads
 /// `DeleteRights::friend_roots` — a set the region's attach leaves empty in
-/// production (`frame.rs` 2788 and 2852), so the answer is the same one today
+/// production (`frame.rs` 2815 and 2879), so the answer is the same one today
 /// and the door's is the one that will change when a friendship service is
 /// wired. `Scene::allows_script_reset` and `Scene::allows_script_edit` arrived
 /// on `main` after that deletion (Q846) and still construct their own actor, so
@@ -12754,7 +12754,7 @@ fn answer(
             link.feed.set_viewer(agent);
             // Q876: the arrival carries the region's fetch of the group service
             // — `config.groups.memberships(agent)` at `ferroan-region`'s
-            // `circuit_dispatch.rs` 712–724, into `DeleteRights { groups }` at
+            // `circuit_dispatch.rs` 743–755, into `DeleteRights { groups }` at
             // 839–842 — and that fetch is the copy the object-permission
             // facts' service slot reads until a role change pushes another.
             // Read before `link` moves into the viewer, and stamped after the
@@ -40545,7 +40545,7 @@ impl Scene {
     /// the pre-check alerted where the pin does not. The flag now reaches
     /// `ActionPermissions` through this field alone and the alert 1481 names is
     /// `can_take`'s alone; the reasoning and all three modes are in the comment
-    /// over the gate that calls it, `frame/scene_attachments.rs` 547–566. Every
+    /// over the gate that calls it, `frame/scene_attachments.rs` 557–576. Every
     /// other gate that reaches this door reads the flag it was always meant to
     /// read, and `allows_permission_change` reads none, because 1362–1388 has no
     /// attachment term. Permissions read `IsAttachment`, not
@@ -100732,7 +100732,7 @@ mod tests {
         part.shape.pcode = 9;
         part.shape.scale = [1.0, 1.0, 1.0];
         // Every loader leaves `SoundRadius` at 0 (`crates/ferroan-scene/src/`
-        // `objects.rs` 1089, 2013, 2777).
+        // `objects.rs` 1101, 2027, 2795).
         assert_eq!(part.sound_radius, 0.0);
         let groups = vec![crate::ObjectGroup {
             from_item_id: Uuid::nil(),

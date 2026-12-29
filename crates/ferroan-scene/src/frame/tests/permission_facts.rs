@@ -153,7 +153,7 @@ fn admitted(owner: Uuid, group: Uuid, parts: u32, masks: [u32; 4]) -> Arc<Stored
 /// The same linkset with the child under another group. A part's `group_id` is
 /// per-part data in both stores the scene reads — the schema's own
 /// `SceneGroupID` column, read per part row at
-/// `crates/ferroan-scene/src/objects.rs` 2642, and an archive item's own group
+/// `crates/ferroan-scene/src/objects.rs` 2656, and an archive item's own group
 /// at `iar/items.rs` 415–418 — so a linkset restored from storage can hold a
 /// child under another group even though every in-scene writer sets the parts
 /// alike today (`link.rs` 1307 and 1325 through `copy_part`'s write at 1398,
@@ -216,7 +216,7 @@ const PART_FLAGS: u32 = 1024;
 /// The attach is the first of the two doors that fill the group-service copy:
 /// `frame.rs`'s `Request::Attach` arm stamps it from `link.rights.groups`, the
 /// map the region's arrival fetch went into (`ferroan-region`'s
-/// `circuit_dispatch.rs` 712–724, 839–842), exactly as it does in production.
+/// `circuit_dispatch.rs` 743–755, 871–874), exactly as it does in production.
 /// The returned feed is dropped by every caller that only asks a gate.
 fn viewer(scene: &mut Scene, agent: Uuid, rights: DeleteRights) {
     viewer_with_god(scene, agent, rights, crate::GodController::default());
@@ -391,7 +391,7 @@ fn the_region_mode_switches_the_object_gates_off() {
 /// `GroupMemberPowers(groupID, userID, …)` 546–560, and `CanRezObject` reaches
 /// it at 1814 and 1816. The two doors fill the copy: the attach stamps it from
 /// the arrival's fetch, and `Inbound::DeleteRights` refreshes it on a role
-/// change (`frame/inbound.rs` 1308). Red on the old code at every step — it
+/// change (`frame/inbound.rs` 1428). Red on the old code at every step — it
 /// had no copy, and read the login map, which this scene leaves empty.
 #[test]
 fn the_group_service_copy_answers_the_rez_gate_and_not_the_login_map() {
@@ -405,7 +405,7 @@ fn the_group_service_copy_answers_the_rez_gate_and_not_the_login_map() {
     );
     // The parcel belongs to the group and carries `CreateGroupObjects`, so
     // `can_rez` asks the service slot whether this agent is a member at all
-    // (`object_permissions.rs` 154–156).
+    // (`object_permissions.rs` 177–179).
     member(&mut scene, AGENT, HashMap::new(), &[]);
     assert!(
         !scene.can_rez_at(AGENT, SEAT),
@@ -432,7 +432,7 @@ fn the_group_service_copy_answers_the_rez_gate_and_not_the_login_map() {
 
     // The other door, as the region posts it: the rights push carries the
     // group service's new answer and refreshes the copy beside the link it
-    // installs (`frame/inbound.rs` 1308). Taking the group away takes the
+    // installs (`frame/inbound.rs` 1428). Taking the group away takes the
     // right with it.
     apply(
         Inbound::DeleteRights {
@@ -690,7 +690,7 @@ fn readout_route(line: &str) -> &str {
 /// the id and the action and not the kind, the two figures or the route, so the
 /// battery's R14 -- the two figures swapped -- and R15 -- the route renamed --
 /// reach nothing else, and both are mutations of the one `refuse` call at
-/// `scene_permission_facts.rs` 300–306.
+/// `scene_permission_facts.rs` 470–476.
 ///
 /// Every line is checked and no line is counted, because the ring is not this
 /// case's to count. Seven cases in this file raise this id -- the age case below
@@ -1647,7 +1647,7 @@ fn a_closed_queue_is_not_a_bound() {
 /// The pin's `CanDeleteObjectByIDs` asks `IsFriendWithPerms(objectID, owner)`
 /// (1314) with the *addressed part's* UUID as the grantee, while
 /// `CanDeleteObject` asks it with the linkset root's (1275) — TB96, which
-/// `object_permissions.rs` 252 encodes. `friend-with-modify-rights` records
+/// `object_permissions.rs` 430 encodes. `friend-with-modify-rights` records
 /// both halves: the grant on the acting agent answers `canEdit` and `canDelete`
 /// is false, and `object-grant-child` records the part grant answering
 /// `canDeleteById` while `canDelete` stays false.
@@ -2246,7 +2246,7 @@ fn recorded_controller(case: &RecordedCase) -> crate::GodController {
 /// The viewer's two live god flags, off the controller the attach built and the
 /// toggle moves — `ScenePresence.IsGod` and `IsViewerUIGod`
 /// (`GodController.cs` 196–197), read the way `apply_god_mark` reads them at
-/// `frame.rs` 22041–22044. An agent with no viewer answers the pair the pin's
+/// `frame.rs` 22804–22807. An agent with no viewer answers the pair the pin's
 /// null presence answers: both false, because 990–991 returns before it reads
 /// `sp.IsGod`.
 fn god_flags(scene: &Scene, agent: Uuid) -> (bool, bool) {
@@ -2290,7 +2290,7 @@ fn god_flags(scene: &Scene, agent: Uuid) -> (bool, bool) {
 /// Both rules go on the map from one closure, as `install_agent_rules` puts one
 /// `StaffGate` behind `set_administrator` and `set_god_mode`: the by-id actions
 /// read `IsAdministrator` (944), whose handler is the same level test
-/// (`staff.rs` 343–354 over `PermissionsModule.cs` 617–631), and the fixture's
+/// (`staff.rs` 344–355 over `PermissionsModule.cs` 617–631), and the fixture's
 /// case records `canEditById` true for want of it. The fold itself is the
 /// region's to own and `staff.rs` tests it; what this case witnesses is that the
 /// door reads the mark at all, that the mark it reads is the one the fixture's
