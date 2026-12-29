@@ -193,6 +193,9 @@ use crate::dialog::{
 };
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
+// The region's door over one queued estate Experience request (Q720), asked at
+// consumption and not at the post.
+use crate::estate::EstateExperienceDoor;
 use crate::fixed6::{format_vec3, format_vec4};
 use crate::gltf;
 use crate::god_mode::GodController;
@@ -492,6 +495,13 @@ mod scene_estate_access;
 // 960–1013, 1015–1064 and 1067–1200, and one delta can carry any of the six
 // bits, the group pair running between the allow pair and the ban pair.
 mod scene_estate_groups;
+// Q720: the estate Experience lists' frame half, beside the three for the same
+// rule and a different worker's: the pin runs these six branches
+// (1407–1567) on `execExpDeltaRequests` (1312–1571), not the access worker, so
+// they share the three lists' cap constant and `sentAllowedFull` flag but
+// nothing else. One delta can carry any of the six bits, and the three arms run
+// in the pin's worker's order.
+mod scene_estate_experiences;
 // Q703's own module, beside the join's as the same rule asks: the `land clear`
 // door and the frame's reset behind it, while this file is being split
 // (Q795c); the map the reset leaves is `parcels::clear` and the commands are
@@ -3804,6 +3814,44 @@ pub(crate) enum Request {
     EstateConsole {
         reply: oneshot::Sender<crate::estate_console::ConsoleRegion>,
     },
+    /// One estate Experience delta's frame half (Q720): the six branches the
+    /// pin's **second** estate delta worker runs — `execExpDeltaRequests`
+    /// (`EstateManagementModule.cs` 1312–1571, the three lists' add and remove
+    /// pairs at 1407, 1440, 1460, 1493, 1516, 1549) — against the live estate
+    /// model, the recheck's alert and the `setexperience` reply
+    /// (`LLClientView.cs` 6567–6619) queued on the requesting viewer's feed in
+    /// the flush's order. The region decides — the outer gate (11157) and the
+    /// recheck (1376–1382) are `StaffGate`'s — and this carries the decision to
+    /// the viewer. The reply carries the verdict: the fan-out facts and the six
+    /// branches' flags, with this estate's id and owner, for the region's
+    /// fan-out worker to apply to the owner's other estates (1384–1405). There
+    /// is no owner drop, unlike [`Request::EstateAccessDelta`]: the pin's
+    /// handler (1281–1299) has no counterpart of 816–817.
+    EstateExperienceDelta {
+        agent: Uuid,
+        /// The circuit the request arrived on, which the packet does not carry
+        /// (Q720). The pin's request holds the connection beside its three
+        /// converted fields (`EstateManagementModule.cs` 1271–1277 at Pin10
+        /// `7dbaf74dd6`), so both of its dequeue-time answers are about that
+        /// connection: the `IsActive` skip at 1359–1360 and the reply the flush
+        /// sends at 1344–1345. Both are asked of the door with this circuit —
+        /// the session **and** the generation, because a replayed admission can
+        /// preserve the session and still replace the circuit — and not with the
+        /// agent alone, which is what keeps a replacement circuit from
+        /// inheriting the retired one's edit and its invoice.
+        circuit: crate::estate::EstateExperienceCircuit,
+        send: crate::estate::EstateExperienceDeltaSend,
+        reply: oneshot::Sender<crate::estate::EstateExperienceVerdict>,
+    },
+    /// Install the region's door over one queued estate Experience request
+    /// (Q720), or remove it with `None`. It rides the same channel as the
+    /// request it governs, so the install lands in the queue's order rather than
+    /// racing it: the region installs it once, before it serves a login, and
+    /// every delta queued behind it is read against it at consumption.
+    EstateExperienceDoor {
+        door: Option<Arc<dyn EstateExperienceDoor>>,
+        reply: oneshot::Sender<()>,
+    },
     /// One estate flag write (Q716): `HandleEstateChangeInfo`
     /// (`EstateManagementModule.cs` 2216-2277) on the UDP path and
     /// `handleEstateChangeInfoCap` (2280-2306) on the `EstateChangeInfo` cap
@@ -3850,6 +3898,16 @@ pub(crate) enum Request {
     /// `update_estate` reloads the row.
     EstateStoreBase {
         row: Option<crate::estate_store::StoredEstate>,
+        reply: oneshot::Sender<()>,
+    },
+    /// Tests run the estate Experience batch's idle flush so a drain can read
+    /// what one flush sent. It rides the same channel as the delta it follows, so
+    /// the flush lands after every request posted before it and before any posted
+    /// after. The pin's worker reaches its flush on a timeout and not on demand
+    /// (`EstateManagementModule.cs` 1329 at Pin10), which is why this is
+    /// test-only and [`TerrainFrame::experience_flush`] says so.
+    #[cfg(test)]
+    ExperienceFlush {
         reply: oneshot::Sender<()>,
     },
     /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
@@ -7618,6 +7676,96 @@ impl TerrainFrame {
     ) -> Result<Pending<crate::estate::EstateDeltaVerdict>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::EstateAccessDelta { agent, send, reply })?;
+        Ok(answer)
+    }
+
+    /// One estate Experience delta's frame half (Q720): the three Experience
+    /// list branches the pin's second estate delta worker runs against the live
+    /// model, the recheck's alert and the flush's `setexperience` reply queued
+    /// on the requesting viewer's feed, in the pin's order. The region has
+    /// already decided — the outer gate (`LLClientView.cs` 11157), the loop
+    /// recheck (`EstateManagementModule.cs` 1376–1382) and the fan-out facts
+    /// (1369, 1384–1405) — and the reply answers once the frame thread has
+    /// queued both, carrying the verdict the region's fan-out worker applies to
+    /// the owner's other estates. Unlike
+    /// [`TerrainFrame::estate_access_delta`], there is no owner drop and no
+    /// parcel mirror: no parcel edit reads an Experience list, and the pin's
+    /// handler (1281–1299) has no counterpart of 816–817.
+    ///
+    /// The request is **consumed** out of a queue of its own, so the pin's two
+    /// dequeue-time questions are asked again here and not only where the region
+    /// answered them at ingress: [`EstateExperienceDoor::circuit_current`] is the
+    /// `remote_client.IsActive` skip (1359–1360) and
+    /// [`EstateExperienceDoor::lost_rights_alert`] the recheck whose alert the
+    /// pin sends before the same `continue` (1376–1382). Both are asked of the
+    /// door [`TerrainFrame::set_experience_door`] installed and both discard
+    /// silently where there is none, which is the pre-Q720 shape and what a
+    /// frame with no region runs. The place the request holds under the region's
+    /// ingress bound is given back on every path out, the two discards included.
+    ///
+    /// `circuit` is the connection the request arrived on and not part of the
+    /// packet: the pin's request carries its `remote_client` beside the three
+    /// converted fields (`EstateManagementModule.cs` 1271–1277 at Pin10
+    /// `7dbaf74dd6`), so the liveness test and the flush's reply are both about
+    /// that connection. It is asked again at the flush, where a replacement
+    /// circuit gets no reply to the old one's invoice, and it carries the
+    /// generation beside the session because a replayed admission can preserve
+    /// the session and still replace the circuit (Q720's review).
+    pub fn estate_experience_delta(
+        &self,
+        agent: Uuid,
+        circuit: crate::estate::EstateExperienceCircuit,
+        send: crate::estate::EstateExperienceDeltaSend,
+    ) -> Result<Pending<crate::estate::EstateExperienceVerdict>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateExperienceDelta {
+            agent,
+            circuit,
+            send,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// Install the region's door over one queued estate Experience request
+    /// (Q720): the session-liveness and rights questions the pin's worker asks
+    /// at dequeue (`EstateManagementModule.cs` 1359–1360 and 1376–1382 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and the release of the place
+    /// a posted request holds under the region's ingress bound. `None` removes
+    /// it, and every delta then reads as active and entitled with no place
+    /// bounded — the shape this row started from.
+    ///
+    /// The region installs one before it serves a login, through
+    /// `crates/ferroan-region/src/estate_experience_door.rs`; the install rides
+    /// the frame's own request channel so it cannot race a delta behind it. A
+    /// stopped frame refuses it, as it refuses every request.
+    pub fn set_experience_door(
+        &self,
+        door: Option<Arc<dyn EstateExperienceDoor>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::EstateExperienceDoor { door, reply })?;
+        Ok(answer)
+    }
+
+    /// Run the estate Experience batch's idle flush now (Q720), answering once
+    /// the flush has run and its sends are on the feeds.
+    ///
+    /// Test-only, and the reason is the reference rather than the taste: the
+    /// pin's worker reaches its flush on a 500 ms `TryTake` timeout
+    /// (`EstateManagementModule.cs` 1329, 1334–1356 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and never on demand, so a
+    /// frame offering this as production surface would offer a behaviour the
+    /// reference does not have and a caller could spend it to answer a viewer
+    /// early. Production reaches
+    /// [`Scene::experience_flush_due`] through the frame's tick. `#[cfg(test)]`
+    /// for the same reason `xfer_clock_shift` below is, and the recorded-row
+    /// replay is the caller: 35 rows through one frame, each read after its own
+    /// flush, cannot each wait out an interval.
+    #[cfg(test)]
+    pub fn experience_flush(&self) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ExperienceFlush { reply })?;
         Ok(answer)
     }
 
@@ -13733,7 +13881,10 @@ fn answer(
             // so moving the admission past them changes no byte a viewer sees
             // and the store is off this thread either way.
             if estate_changed {
-                scene.admit_estate_write();
+                // No raiser on the job: this is the access delta's flush, whose
+                // pin raiser at `EstateManagementModule.cs` 873 belongs to
+                // Q719's row and not to Q720's.
+                scene.admit_estate_write(false);
             }
             let _ = reply.send(verdict);
         }
@@ -13753,6 +13904,45 @@ fn answer(
                 location: scene.script_clock.location,
                 estate: scene.region_info.estate.clone(),
             });
+        }
+        Request::EstateExperienceDelta {
+            agent,
+            circuit,
+            send,
+            reply,
+        } => {
+            // The arm's body is [`Scene::estate_experience_delta`] in
+            // `scene_estate_experiences.rs` and not inline here: the row binds
+            // this file to declarations and call sites, and the recorded-row
+            // replay in `frame/tests/estate_experiences.rs` runs that method and
+            // not a copy of it, so the replay cannot drift from the dispatch.
+            // The order inside it is the pin's worker's — the three list
+            // branches at 1407, 1440, 1460, 1493, 1516 and 1549, the recheck's
+            // alert at 1380, the flush's one `setexperience` at 1344–1345 and
+            // the store of the changed settings at 1339.
+            //
+            // Ahead of it sits the pin's worker's own dequeue gate
+            // (`estate_experience_gate`, Q720): the request has been in this
+            // channel long enough that both of the pin's dequeue-time questions
+            // can have moved, so both are asked of the region's door here and a
+            // request that fails either is discarded before any branch runs.
+            let verdict = match scene.estate_experience_gate(agent, circuit, &send) {
+                Some(discarded) => discarded,
+                None => scene.estate_experience_delta(agent, circuit, &send),
+            };
+            // The place this request held under the region's ingress bound goes
+            // back on every path out, the two discards included: a place spent by
+            // a request the pin throws away is a place the next viewer's edit
+            // waits for. A frame with no door bounded nothing and gives nothing
+            // back.
+            if let Some(door) = scene.experience_door.as_ref() {
+                door.request_settled();
+            }
+            let _ = reply.send(verdict);
+        }
+        Request::EstateExperienceDoor { door, reply } => {
+            scene.experience_door = door;
+            let _ = reply.send(());
         }
         Request::EstateFlagWrite { input, reply } => {
             let _ = reply.send(scene.estate_flag_write(input));
@@ -13776,6 +13966,18 @@ fn answer(
             // half and must not leave the base behind it, or the next write
             // would store the pre-reload experience lists and sun columns.
             scene.estate_base = row;
+            let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::ExperienceFlush { reply } => {
+            // Past the batch's own deadline whatever the last posted request set,
+            // so the flush runs here and now and not at the first tick the frame's
+            // clock reaches: the tests read what one flush sends, and the pin's
+            // worker reaches it on its `TryTake` timeout (1329) and not on a
+            // schedule a test can wait for cheaply.
+            scene.experience_flush_due(
+                Instant::now() + scene_estate_experiences::ExperienceBatch::IDLE,
+            );
             let _ = reply.send(());
         }
         #[cfg(test)]
@@ -42120,6 +42322,7 @@ mod tests {
     mod environment_replay;
     mod estate_access;
     mod estate_bans;
+    mod estate_experiences;
     mod estate_flag_write;
     mod estate_groups;
     mod forced_link_refusals;
@@ -42466,6 +42669,8 @@ mod tests {
             http_in_flight_throttle: true,
             instant_message: None,
             off_region_send: None,
+            experience_door: None,
+            experience_batch: scene_estate_experiences::ExperienceBatch::default(),
             frame_tx,
             dialog_door: None,
             dialog_seats: Arc::new(crate::dialog_seats::ViewerSeats::default()),
@@ -65498,6 +65703,10 @@ mod tests {
                 // delta request, never on an arrival, like the Q616a region
                 // info packet.
                 | AvatarPacket::EstateAccessList(_)
+                // The estate experience lists reply (Q720) falls on the
+                // manager's own `estateexperiencedelta` request, never on an
+                // arrival, like the estate access list above.
+                | AvatarPacket::EstateExperienceList(_)
                 | AvatarPacket::Descendents(_)
                 | AvatarPacket::ParcelDwellReply(_)
                 // The resent region handshake (Q621) falls on a viewer's own
@@ -67622,6 +67831,8 @@ mod tests {
             http_in_flight_throttle: true,
             instant_message: None,
             off_region_send: None,
+            experience_door: None,
+            experience_batch: scene_estate_experiences::ExperienceBatch::default(),
             frame_tx,
             dialog_door: None,
             dialog_seats: Arc::new(crate::dialog_seats::ViewerSeats::default()),
