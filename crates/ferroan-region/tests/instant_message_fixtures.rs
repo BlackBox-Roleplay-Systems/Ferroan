@@ -1,18 +1,32 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 //! Digest and literal lines from `tools/instant-message-oracle` on .NET 10.0.14.
+//!
+//! Four kinds, and two stances. `wire` and `route` are recorded from a model of
+//! the pin, because the outbound send reaches services a fixture cannot supply.
+//! `inbound` and `deliver` are recorded from the pin's own assemblies: the
+//! recorder runs `processXMLRPCGridInstantMessage`, subscribes the pin's text
+//! module to the scene event manager the way `RegionLoaded` does, and puts a
+//! recording client on every seated root. This file recomputes all four from the
+//! port and compares, so the two stances are held to one standard and the second
+//! is a check on the first rather than a restatement of it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
 use ferroan_region::instant_message::{
-    Bound, Delivery, GridInstantMessage, InboundFields, InboundStop, MessageTransfer, RemoteCaller,
-    SceneAgent, SendReport, caller_address, on_incoming, xmlrpc_fields,
+    Bound, Delivery, GridInstantMessage, InboundFields, InboundStop, Incoming, MessageTransfer,
+    RemoteCaller, SceneAgent, SendReport, caller_address, on_incoming, xmlrpc_fields,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+/// The clock [`on_incoming`] reads. The recorded line names the branch 162-163
+/// took and not the second it took it in, so the value is only ever a witness
+/// that the branch ran.
+const CLOCK: u32 = 1_700_000_000;
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/instant-message/{name}"))
@@ -202,15 +216,6 @@ fn delivery_word(delivery: Delivery) -> &'static str {
     }
 }
 
-fn inbound_word(delivery: Delivery) -> &'static str {
-    match delivery {
-        Delivery::Root => "local",
-        Delivery::Unhandled => "unhandled",
-        Delivery::None => "none",
-        Delivery::Child | Delivery::Grid => "none",
-    }
-}
-
 fn result_word(result: Option<bool>) -> &'static str {
     match result {
         None => "none",
@@ -221,16 +226,6 @@ fn result_word(result: Option<bool>) -> &'static str {
 
 fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
-}
-
-fn stop_word(stop: InboundStop) -> &'static str {
-    match stop {
-        InboundStop::Missing => "missing",
-        InboundStop::Key => "key",
-        InboundStop::Privilege => "privilege",
-        InboundStop::Parse => "parse",
-        InboundStop::Done => "done",
-    }
 }
 
 fn join_ids(ids: &[Uuid]) -> String {
@@ -316,49 +311,106 @@ fn route_from(id: &str, report: &SendReport) -> String {
     )
 }
 
+/// What `InstantMessageModule` did to the message, and only when the loop raised.
+///
+/// `EventManager.cs` 2125-2144 invokes the subscription once per raise, so a case
+/// the loop at `MessageTransferModule.cs` 402-411 raised on nowhere never reaches
+/// `OnInstantMessage`, and neither the switch at 146-156 nor the clock at 162-163
+/// touches it. Calling [`on_incoming`] anyway would stamp a message nobody raised
+/// on and report the stamp as a delivery.
+fn subscription(raised: bool, message: &mut GridInstantMessage) -> Incoming {
+    let mut incoming = Incoming {
+        passed: false,
+        offline: message.offline,
+        timestamp: message.timestamp,
+        stamped: false,
+    };
+    if raised {
+        incoming = on_incoming(message, CLOCK);
+    }
+    incoming
+}
+
+/// One inbound case, read back from the port. The recorder wrote this line from
+/// the pin's own assemblies, so the two have to agree field for field.
+///
+/// `stop` and `delivery` are not in the recorded line, and the port still computes
+/// both. The pin's observable answer to a refusal is `success=FALSE` with nothing
+/// raised, whatever the refusal was, so a stop vocabulary would be the harness's
+/// opinion rather than a record: `in-missing`, `in-key`, `in-script`, `in-250`,
+/// `in-bad` and `in-empty-scenes` answer the same line. `raise` and `unhandled`
+/// are what the pin did instead, and the distinctions the handler's security
+/// rests on survive them, because they change the answer: a trusted caller of
+/// dialog 25 raises and a script's or an untrusted one does not.
+///
+/// Every field after `scenes` is `-` when nothing was parsed. A refusal before
+/// 379-400 leaves no `GridInstantMessage` at all and the exception paths lose the
+/// one that was built, so a zero there would be a value nobody parsed.
 fn inbound_line(case: &Value) -> String {
     let transfer = transfer_of(case);
-    let report = transfer
-        .accept(&inbound_of(case), caller_of(case).as_ref())
+    let (report, mut message) = transfer
+        .accept_message(&inbound_of(case), caller_of(case).as_ref())
         .unwrap();
-    let success = if report.success { "TRUE" } else { "FALSE" };
+    let incoming = subscription(report.raises() > 0, &mut message);
+    let parsed = report.stop == InboundStop::Done;
+    let shown = |value: String| if parsed { value } else { "-".to_owned() };
     format!(
-        "IN {id} success={success} stop={} delivery={} scenes={} pos={},{},{} dialog={} offline={} timestamp={} estate={} group={} from={} to={} message={} bucket={}",
-        stop_word(report.stop),
-        inbound_word(report.delivery),
+        "IN {id} success={} raise={} unhandled={} scenes={} pos={},{},{} dialog={} offline={} timestamp={} estate={} group={} from={} to={} message={} bucket={}",
+        if report.success { "TRUE" } else { "FALSE" },
+        report.raises(),
+        if report.delivery == Delivery::Unhandled {
+            1
+        } else {
+            0
+        },
         join_scenes(&report.scenes),
-        report.position[0],
-        report.position[1],
-        report.position[2],
-        report.dialog,
-        report.offline,
-        report.timestamp,
-        report.parent_estate_id,
-        if report.from_group { "TRUE" } else { "FALSE" },
-        report.from_agent_id,
-        report.to_agent_id,
-        report.message.len(),
-        report.bucket_len,
+        shown(report.position[0].clone()),
+        shown(report.position[1].clone()),
+        shown(report.position[2].clone()),
+        shown(report.dialog.to_string()),
+        shown(report.offline.to_string()),
+        if parsed && incoming.stamped {
+            "filled".to_owned()
+        } else {
+            shown(incoming.timestamp.to_string())
+        },
+        shown(report.parent_estate_id.to_string()),
+        if !parsed {
+            "-".to_owned()
+        } else if report.from_group {
+            "TRUE".to_owned()
+        } else {
+            "FALSE".to_owned()
+        },
+        shown(report.from_agent_id.to_string()),
+        shown(report.to_agent_id.to_string()),
+        shown(report.message.len().to_string()),
+        shown(report.bucket_len.to_string()),
         id = case["id"].as_str().unwrap(),
     )
 }
 
+/// One deliver case, read back from the port.
+///
+/// `filter` means something different on the two sides of this comparison, and
+/// the fixture is where the difference is settled. The recorder sets it from a
+/// recording `IClientAPI` that `MessageTransferModule.SendInstantMessage` 168 or
+/// 177 handed the packet to, so it witnesses the whole local delivery chain. The
+/// port does not deliver, so it sets it from the subscription's switch and the
+/// loop's raise count, which is the chain's first two links. On all eleven
+/// recorded cases the two agree, and that agreement is the claim; a mute, or a
+/// presence the chain cannot reach, would read `none` on both sides for a reason
+/// the port does not model.
+///
+/// `unhandled` counts the event 412-422 raises, which the pin raises only when
+/// nothing raised, so it and `raise` cannot both be non-zero on one line.
 fn deliver_line(case: &Value) -> String {
     let transfer = transfer_of(case);
     let (report, mut message) = transfer
         .accept_message(&inbound_of(case), caller_of(case).as_ref())
         .unwrap();
-    // The clock `InstantMessageModule.cs` 162-163 reads is not recorded, so a
-    // still one stands in: the line says whether that branch ran and not the
-    // second it ran in.
-    //
-    // `filter` is the subscription's switch and `raise` is the loop's, and the
-    // pin runs the switch only when the loop raised: `OnInstantMessage` is
-    // reached from `OnGridInstantMessage` 196-204, which `EventManager.cs`
-    // 2125-2144 invokes per raise. A case with no raise therefore shows `none`
-    // whatever its dialog, which is what the recorded file has always carried.
     let raised = report.raises() > 0;
-    let incoming = on_incoming(&mut message, 1_700_000_000);
+    let incoming = subscription(raised, &mut message);
     let parsed = report.stop == InboundStop::Done;
     let stamp = if !parsed {
         "-".to_owned()
@@ -369,8 +421,14 @@ fn deliver_line(case: &Value) -> String {
     };
     let shown = |value: String| if parsed { value } else { "-".to_owned() };
     format!(
-        "DEL {id} raise={} filter={} dialog={} offline={} stamp={} to={}",
+        "DEL {id} success={} raise={} unhandled={} filter={} dialog={} offline={} stamp={} to={}",
+        if report.success { "TRUE" } else { "FALSE" },
         report.raises(),
+        if report.delivery == Delivery::Unhandled {
+            1
+        } else {
+            0
+        },
         if raised && incoming.passed {
             "pass"
         } else {
@@ -401,13 +459,17 @@ fn instant_messages_match_dotnet_digest_and_literals() {
     let digest_file: Value =
         serde_json::from_str(&fs::read_to_string(fixture("digest.json")).unwrap()).unwrap();
     assert_eq!(digest_file["runtime"], "10.0.14");
+    // The revision the recorder builds and runs, which `docs/REFERENCES.md`'s main
+    // row reserves for everything but the Jolt oracles. The four files the port
+    // names in its notice are byte-identical at the older pin too, and the three
+    // that differ are off the message path; `fixtures/instant-message/README.md`
+    // records the comparison.
     assert_eq!(
         digest_file["pin"],
-        "41f18f983bb2bfc82e033fed410d361ba57d5aa4"
+        "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
     );
     assert_eq!(digest_file["culture"], "en-US");
     assert_eq!(digest_file["dialogs"], "0,19,25");
-    assert_eq!(digest_file["filter"], "0,41,42,20,19");
     assert_eq!(digest_file["cases"], cases.len());
     let mut canonical = String::new();
     for case in &cases {
@@ -446,6 +508,21 @@ fn instant_messages_match_dotnet_digest_and_literals() {
                 .find(|case| case["id"].as_str() == Some(row["id"].as_str().unwrap()))
                 .is_some_and(|case| case["kind"].as_str() == Some(*kind))),
             "no literal case records the {kind} kind"
+        );
+    }
+    // The two kinds the recorder runs from the pin's assemblies carry every case:
+    // their lines are the observations, so a reader comparing the port against the
+    // pin has to be able to see all of them and not a selection. `route` and
+    // `wire` are the transcribed ones and the sample carries eight and two.
+    for case in &cases {
+        let kind = case["kind"].as_str().unwrap();
+        if kind != "inbound" && kind != "deliver" {
+            continue;
+        }
+        let id = case["id"].as_str().unwrap();
+        assert!(
+            rows.iter().any(|row| row["id"].as_str() == Some(id)),
+            "{id} is {kind} and the literal sample does not carry it"
         );
     }
     for row in rows {
