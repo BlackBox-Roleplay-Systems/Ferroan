@@ -741,3 +741,66 @@ fn a_promoted_child_is_measured_from_its_landing_point_unless_the_crossing_was_d
          1636's"
     );
 }
+
+/// Six metres from [`LANDING`], along X and still inside the 256 m region: where
+/// the viewer's own update puts the camera between the two arrivals below, far
+/// enough that a reset to the landing point is a different number and not one
+/// this test could reach by accident.
+const CAMERA_MOVED: [f32; 3] = [135.0, 128.0, 25.0];
+
+/// `MakeRootAgent`'s first line, `if (!IsChildAgent) return false;`
+/// (`ScenePresence.cs` 1441), and the half of the gate the other test cannot
+/// see: 1636 sits **behind** 1441, so an arrival for a presence that is already
+/// root reaches neither branch and writes no camera.
+///
+/// The promotion is the normal case and that test carries it, because a hop
+/// always interleaves a `Complete` and `hold_for_arrival` marks the record a
+/// child again. This is the other one, and `TerrainFrame::arrive`'s own doc
+/// names it: "an existing record keeps its position". The pin runs
+/// `CompleteMovement` for that agent too, finds it root at 1441 and returns
+/// before 1615, so a camera the viewer moved with an `AgentUpdate` in between
+/// survives the second arrival. A port that gated the reset on the flags alone
+/// overwrites what the viewer sent here, and so does one that reset on every
+/// arrival whatever the record was.
+#[test]
+fn a_rearrival_on_a_root_presence_keeps_the_camera_the_viewer_sent() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let hopper = Uuid::from_u128(HOP);
+    let hop_feed = viewer_returning(&frame, hopper, EAST_OF_SENDER, VIA_LOGIN);
+    drain(&[&hop_feed]);
+
+    // The promotion itself: a child whose teleport was not `Default`, arriving
+    // at the landing point with its camera reset to it (1633-1636).
+    let hop_pose = complete(&frame, hopper, standing_return(LANDING));
+    frame
+        .arrive(hopper, hop_pose, EAST)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    wait_frames(&frame, 2);
+    assert_eq!(
+        camera_of(&frame, hopper),
+        LANDING,
+        "the promotion the other test carries did not run, so this one has no \
+         root presence to refuse a second arrival on"
+    );
+
+    // The viewer's own update, which moves the camera off the body.
+    camera(&frame, hopper, CAMERA_MOVED);
+    assert_eq!(camera_of(&frame, hopper), CAMERA_MOVED);
+
+    // A second arrival on the same record, with the same flags still on its
+    // link. 1441 refuses it, so the camera stays where the viewer put it.
+    frame
+        .arrive(hopper, hop_pose, EAST)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    wait_frames(&frame, 2);
+    assert_eq!(
+        camera_of(&frame, hopper),
+        CAMERA_MOVED,
+        "a second arrival reset the camera of a presence that was already root, \
+         so 1441's guard is not the gate `promoted` reads as"
+    );
+}
