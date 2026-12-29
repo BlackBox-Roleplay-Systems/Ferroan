@@ -7695,6 +7695,65 @@ fn bridge_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(bytes)
 }
 
+// ── The statistics element's conversion (Q877) ──────────────────────────────
+//
+// The one entry `executor.cpp`'s `llListStatistics` collection pass calls, for
+// a string-shaped element and for a key-shaped element alike. The pin converts
+// every element with `Convert.ToDouble` inside a `try` whose `catch` drops the
+// failure (`LSLSystemAPI.cs` 16405-16406) and returns `nums.Count` for
+// `LIST_STAT_NUM_COUNT` (16425), so the entry answers that conversion — the
+// same body the prim rules read through `convert_to_double` — and the digit
+// count the `script.stat-digits` bound reads. The bound itself stays on the
+// shim's side of the boundary, with the reporter the shim installs.
+
+/// `Convert.ToDouble` over one `llListStatistics` element's text, with the
+/// digit count the grammar collected.
+///
+/// The status is 1 with `value` and `digits` written when the text converts,
+/// and 0 with neither written when the pin's `catch` drops it: a `FormatException`
+/// from either arm of the conversion, which is the only thing the pin's empty
+/// `catch` turns into a dropped element. `digits` is the mantissa's collected
+/// digit count, the grouping commas and the exponent's digits aside and before
+/// any zero trim, which `script.stat-digits` bounds and the shim reports.
+///
+/// The text is the element's own bytes, decoded as [`bridge_text`] decodes
+/// every text this boundary takes; a key element arrives as the text the
+/// engine's list cast produced, so the arm reads the same conversion a string
+/// does. The work is linear in the element's length and the parse allocates in
+/// memory of its own, which it frees before answering: no Lua allocation runs
+/// here, so no memory raise can land inside the call.
+///
+/// # Safety
+/// `text` points at `text_len` bytes per [`list_text_arg`]'s contract, and
+/// `value` and `digits` are valid for writing when the return is 1. The shim
+/// calls this on the script thread; the function holds no shared state, so the
+/// call is reentrant and thread-safe regardless.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_stat_convert(
+    text: *const u8,
+    text_len: usize,
+    value: *mut f64,
+    digits: *mut usize,
+) -> c_int {
+    use crate::functions::convert_to_double_counted;
+    if text.is_null() || value.is_null() || digits.is_null() {
+        return 0;
+    }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
+    let bytes = unsafe { list_text_arg(text, text_len) };
+    let Some((converted, collected)) = convert_to_double_counted(&bridge_text(bytes)) else {
+        return 0;
+    };
+    // SAFETY: the caller passes both pointers for writing when the return is
+    // 1, and each is written exactly once, here, before the return.
+    unsafe {
+        *value = converted;
+        *digits = collected;
+    }
+    1
+}
+
 // ── The P4.F2.1 list accessors' value conversions (Q354) ───────────────────
 //
 // The eight named entries `executor.cpp`'s list-accessor handlers call. Each
