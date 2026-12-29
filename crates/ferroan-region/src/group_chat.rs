@@ -813,15 +813,21 @@ impl GroupChat {
     pub async fn from_group_session(&self, packet: &GroupChatPacket) -> Outcome {
         // One message arrives here, so one stamp: the grid path at 541 and
         // every caller outside the file. The fan-out takes its stamp once for
-        // the whole line and reaches [`Self::from_line`] instead, so that its
-        // two delivery sites cannot disagree about when the line was written.
-        self.from_line(packet, &self.stamp()).await
+        // the whole line and reaches [`Self::process_line`] instead, so that
+        // its two delivery sites cannot disagree about when the line was
+        // written.
+        self.process_line(packet, &self.stamp()).await
     }
 
     /// [`Self::from_group_session`] over a stamp its caller took, which is what
     /// lets every delivery of one line carry one `timestamp` and one
     /// `parent_estate_id` as the pin's one `GridInstantMessage` does.
-    async fn from_line(&self, packet: &GroupChatPacket, stamp: &Stamp) -> Outcome {
+    ///
+    /// Named `process_*` and not `from_*`: it handles a packet that arrived, it
+    /// does not build a [`GroupChatPacket`] out of one, and clippy's
+    /// `wrong_self_convention` reads a `from_*` name that takes `self` as the
+    /// mistake it is not. The public entry keeps the pin's own name.
+    async fn process_line(&self, packet: &GroupChatPacket, stamp: &Stamp) -> Outcome {
         if !self.active() {
             return Outcome::Off;
         }
@@ -1055,7 +1061,7 @@ impl GroupChat {
         // time, after 327, and the pin's own test measures this delivery
         // (`GroupsMessagingSessionSendTests.cs` 144-157).
         line.to_agent = line.from_agent;
-        self.from_line(&line, stamp).await;
+        self.process_line(&line, stamp).await;
 
         // 347: the one list the member loop reads. 346's `regions` is the grid
         // forward's own dedup key (399-402) and is not ported: with no forward
@@ -1111,7 +1117,7 @@ impl GroupChat {
                     member.agent
                 );
             }
-            self.from_line(&line, stamp).await;
+            self.process_line(&line, stamp).await;
         }
         // 423-426: the debug line, without its elapsed figure. Its two counts are
         // the cut list's — the store's own unless `MAX_FANOUT` cut it, which is
