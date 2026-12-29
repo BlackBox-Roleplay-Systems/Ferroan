@@ -724,19 +724,52 @@ pub fn convert_to_single(text: &str) -> Option<f32> {
 /// The word arm answers only the two words. A text that trims to digits falls
 /// through to the digit arm rather than being answered here, because the trim it
 /// used is wider than the digit arm's boundary and carrying its digits would
-/// accept `"\u{202F}5"`, which the pin throws on. The fall-through costs nothing:
-/// the digit arm re-reads the same grammar over the narrower body.
+/// accept `"\u{202F}5"`, which the pin throws on.
+///
+/// The word arm is asked directly and not by running [`parse_number_trimmed`]
+/// over the text and keeping the answer only when it was a word. That walk
+/// normalizes the whole text into a `String` before the caller can ask, so every
+/// plain decimal — every element the statistics arm carries, and every prim-rule
+/// text that is not a word — paid for a normalized string it threw away and then
+/// paid the digit arm to build the same one again. It is the same test over the
+/// same bytes: [`word_form`] is what [`parse_number_trimmed`] runs for itself, so
+/// the grammar keeps one definition and the word arm costs a compare.
 fn convert_number(text: &str) -> Option<NumberText> {
-    if let Some(number) = parse_number_trimmed(text.trim(), true, true)
-        && matches!(number, NumberText::Nan | NumberText::Infinity { .. })
-    {
-        return Some(number);
+    let (negative, rest) = split_sign(text.trim());
+    if let Some(word) = word_form(rest, negative) {
+        return Some(word);
     }
     let body = convert_to_number_body(text)?;
     // `words` is false here on purpose: a word the boundary hands back is the
     // `FormatException` the NUL rows record, `"NaN\0"` among them, and the word
     // arm above has already answered the texts that carry.
     parse_number_trimmed(body, true, false)
+}
+
+/// The one leading ASCII sign [`parse_number_trimmed`] takes off a text: `+`
+/// reads positive and `-` negative, and a text without one — an empty one among
+/// them — reads positive with the whole text left.
+fn split_sign(text: &str) -> (bool, &str) {
+    match text.as_bytes().first() {
+        Some(b'+') => (false, &text[1..]),
+        Some(b'-') => (true, &text[1..]),
+        _ => (false, text),
+    }
+}
+
+/// The word arm over a text whose sign [`split_sign`] has already taken: `nan`
+/// case-insensitively, or the en-US PositiveInfinitySymbol "∞" (U+221E), which
+/// with the sign answers the two infinities. The word `infinity` is not a symbol
+/// under en-US and .NET rejects it (the en-US probe; the invariant shape kept the
+/// word until the recording's culture moved), so it is not carried here either.
+fn word_form(rest: &str, negative: bool) -> Option<NumberText> {
+    if rest.eq_ignore_ascii_case("nan") {
+        return Some(NumberText::Nan);
+    }
+    if rest == "\u{221E}" {
+        return Some(NumberText::Infinity { negative });
+    }
+    None
 }
 
 /// The component parse the OpenMetaverse `TryParse` walkers make
@@ -781,28 +814,10 @@ fn parse_number(text: &str, allow_thousands: bool, words: bool) -> Option<Number
 /// refused by the grammar below rather than carried, because
 /// [`convert_to_number_body`] is the boundary .NET 10 measured for `Convert`.
 fn parse_number_trimmed(t: &str, allow_thousands: bool, words: bool) -> Option<NumberText> {
-    let bytes = t.as_bytes();
-    let mut i = 0;
-    let mut neg = false;
-    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
-        neg = bytes[i] == b'-';
-        i += 1;
-    }
-    let rest = &t[i..];
+    let (neg, rest) = split_sign(t);
     let rb = rest.as_bytes();
-    if words {
-        let lower = rest.to_ascii_lowercase();
-        if lower == "nan" {
-            return Some(NumberText::Nan);
-        }
-        // The en-US PositiveInfinitySymbol is "∞" (U+221E), and the sign
-        // above is already consumed: "∞", "+∞" and "-∞" answer the two
-        // infinities. The word "infinity" is not a symbol under en-US and
-        // .NET rejects it (the en-US probe; the invariant shape kept the
-        // word until the recording's culture moved).
-        if rest == "\u{221E}" {
-            return Some(NumberText::Infinity { negative: neg });
-        }
+    if words && let Some(word) = word_form(rest, neg) {
+        return Some(word);
     }
     if rb.is_empty() {
         return None;
