@@ -75,7 +75,7 @@ Run it with `cargo xtask local-teleport generate` (writes
 `fixtures/local-teleport/local-teleport.txt`) or `cargo xtask local-teleport verify`
 (compares against the committed file; the header names the pin revision, so a pin
 move fails the gate until someone re-runs and confirms the figures). CI runs
-`verify` in the `scenarios_parcel` job beside the other scene oracles. The build
+`verify` in the `scenarios_scene` job beside the other scene oracles. The build
 needs `FERROAN_REF` at the reference checkouts root and compiles the pin's
 `OpenSim.Tests.Common` - no source is copied into the repository.
 
