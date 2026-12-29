@@ -760,41 +760,43 @@ mod tests {
         );
     }
 
-    /// The four corners the review of 29 December 2026 planted: four copies of
-    /// the `trivial` script at the x and y coordinates 24 and 224, all at
-    /// z = 26.5 as the review has them, each with its own ids and its own line,
-    /// under the ids `fixtures/scripted-objects/corners/set.json` carries.
-    ///
-    /// This const transcribes that fixture and does not read it, because
-    /// `tools/bot` carries no JSON dependency and adding one for a test would
-    /// be the wrong trade. In `xtask/src/scripted_objects.rs`,
-    /// `the_committed_sets_load_and_their_scripts_agree_with_them` is the test
-    /// that reads the fixture and holds these same four ids, positions and
-    /// lines against it, so an edit to the set fails there rather than quietly
-    /// leaving this const describing a set the tree no longer commits.
-    const CORNERS: [[f32; 3]; 4] = [
-        [24.0, 24.0, 26.5],
-        [24.0, 224.0, 26.5],
-        [224.0, 24.0, 26.5],
-        [224.0, 224.0, 26.5],
-    ];
+    // The four corners the review of 29 December 2026 planted, which `CORNERS`
+    // holds and the helpers below read: four copies of the `trivial` script at
+    // the x and y coordinates 24 and 224, all at z = 26.5 as the review has
+    // them, each with its own id and its own line, under the ids
+    // `fixtures/scripted-objects/corners/set.json` carries.
+    //
+    // The const is public and sits below this module because
+    // `the_committed_sets_load_and_their_scripts_agree_with_them` in
+    // `xtask/src/scripted_objects.rs` holds it against the fixture it parses,
+    // and a const inside `#[cfg(test)]` is invisible to that test. What the
+    // move buys is the tie these helpers lacked: the ids and the lines were
+    // built from the index the set names them in, so an edit to either half of
+    // the fixture left every test here green over a set the tree no longer
+    // commits, and the positions were tied to nothing but a sentence naming a
+    // test. All three fields are the fixture's own now.
 
+    /// The uuid one corner carries, read from the const and not built from it.
+    fn corner_id(corner: &Corner) -> Uuid {
+        Uuid::parse_str(corner.id).unwrap()
+    }
+
+    /// The corner the set names `n`, by the uuid it carries.
     fn corner(n: u8) -> Uuid {
-        Uuid::parse_str(&format!("89500003-0000-4000-8000-00000000000{n}")).unwrap()
+        corner_id(&CORNERS[(n - 1) as usize])
     }
 
+    /// The line the corner the set names `n` says.
     fn corner_line(n: u8) -> String {
-        format!("ferroan scripted corner {n} started")
+        CORNERS[(n - 1) as usize].line.to_owned()
     }
 
+    /// The four corners as the witness's own pairs, in the order the set names
+    /// them, which is the order `visit` walks them in.
     fn corner_witnesses() -> Vec<Expected> {
         CORNERS
             .iter()
-            .enumerate()
-            .map(|(index, position)| {
-                let name = (index + 1) as u8;
-                expected(corner(name), &corner_line(name), *position)
-            })
+            .map(|corner| expected(corner_id(corner), corner.line, corner.position))
             .collect()
     }
 
@@ -942,7 +944,7 @@ mod tests {
         let here = Vec3::new(128.5, 130.25, 30.0);
         let corners: Vec<Vec3> = CORNERS
             .iter()
-            .map(|position| Vec3::new(position[0], position[1], position[2]))
+            .map(|corner| Vec3::new(corner.position[0], corner.position[1], corner.position[2]))
             .collect();
         for (index, target) in corners.iter().enumerate() {
             assert!(
@@ -1016,3 +1018,68 @@ mod tests {
         );
     }
 }
+
+// The committed corners, placed after the test module that walks them and where
+// `xtask` can read them: a const inside `#[cfg(test)]` is invisible to
+// `the_committed_sets_load_and_their_scripts_agree_with_them`, and the tie
+// between `fixtures/scripted-objects/corners/set.json` and the data the bot's
+// corners tests hold is only a tie if that test can see both halves.
+
+/// One corner of the committed `fixtures/scripted-objects/corners/set.json`:
+/// the object the set installs, where it puts it, and the line its script says.
+#[derive(Clone, Copy, Debug)]
+pub struct Corner {
+    /// The object's `prims.UUID`, as the set's `objects[].id` carries it.
+    pub id: &'static str,
+    /// Where the set puts the object, x, y and z in metres, as
+    /// `objects[].position` carries it: the region-local coordinate both chat
+    /// bounds measure in, and the place the witness walks to when its line has
+    /// not arrived.
+    pub position: [f32; 3],
+    /// The line the object's script says from its `state_entry` and again on
+    /// [`ASK`], as the set's `scripts[].witness` carries it.
+    pub line: &'static str,
+}
+
+/// The four corners the review of 29 December 2026 planted, in the order
+/// `fixtures/scripted-objects/corners/set.json` names them: four copies of the
+/// `trivial` script at the x and y coordinates 24 and 224, all at z = 26.5 as
+/// the review has them, each with its own id and its own line.
+///
+/// The three fields are transcribed and not derived, because the corners tests
+/// walk this set and a pattern that produced them would say nothing about it.
+/// `corner_id`, `corner` and `corner_line` in the test module read these four,
+/// so the ids, the positions and the lines those tests use are the fixture's
+/// own and not an index the set happens to number its objects with.
+///
+/// Nothing in `tools/bot` reads the fixture - the crate carries no JSON
+/// dependency, and adding one for a test would be the wrong trade - so
+/// `the_committed_sets_load_and_their_scripts_agree_with_them` in
+/// `xtask/src/scripted_objects.rs` parses it and holds this const against it.
+/// That is a comparison and not a cross-reference: an edit to the set or to
+/// this const fails that test, so the two halves cannot drift while it is
+/// green. A run's own witness has never read this const - `run_bot` loads the
+/// set `--scripted` names and waits for the pairs it carries - so nothing here
+/// changes what a live run hears.
+pub const CORNERS: [Corner; 4] = [
+    Corner {
+        id: "89500003-0000-4000-8000-000000000001",
+        position: [24.0, 24.0, 26.5],
+        line: "ferroan scripted corner 1 started",
+    },
+    Corner {
+        id: "89500003-0000-4000-8000-000000000002",
+        position: [24.0, 224.0, 26.5],
+        line: "ferroan scripted corner 2 started",
+    },
+    Corner {
+        id: "89500003-0000-4000-8000-000000000003",
+        position: [224.0, 24.0, 26.5],
+        line: "ferroan scripted corner 3 started",
+    },
+    Corner {
+        id: "89500003-0000-4000-8000-000000000004",
+        position: [224.0, 224.0, 26.5],
+        line: "ferroan scripted corner 4 started",
+    },
+];

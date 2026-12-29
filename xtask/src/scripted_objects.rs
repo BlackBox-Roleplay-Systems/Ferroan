@@ -1529,12 +1529,13 @@ mod tests {
             }
             // The four corners are the review's set and no other, and this is
             // the test that reads them off the committed fixture. `tools/bot`
-            // holds the same four ids, positions and lines in a `CORNERS` const
-            // because the bot crate carries no JSON dependency to read the
-            // fixture with, so without this the fixture could be edited and
-            // both would stay green while the bot's claim about "the committed
-            // set" was about a set the tree does not carry. The bot's own doc
-            // names this test, which is the other half of the tie.
+            // holds the same four ids, positions and lines in a public `CORNERS`
+            // const because the bot crate carries no JSON dependency to read the
+            // fixture with, so without this the fixture could be edited and both
+            // would stay green while the bot's claim about "the committed set"
+            // was about a set the tree does not carry. The bot's own doc names
+            // this test, and the const's four triples are read below: naming the
+            // test is not the tie, comparing against it is.
             if name == "corners" {
                 let actual: BTreeSet<(String, String, String)> = witnesses
                     .iter()
@@ -1581,6 +1582,33 @@ mod tests {
                     "corners/set.json is not the four-corner set the bot's witness \
                      tests are written against, so those tests would be holding a \
                      set this tree does not commit"
+                );
+                // The bot's half of the tie, read and not recalled: the corners
+                // tests in `tools/bot` walk the bot crate's public `CORNERS`
+                // const, so an edit to that const has to fail here too, or the
+                // module would hold a set this tree does not commit with every
+                // test in it green. Both halves are held against the literals
+                // above, which is the anchor neither of them moves with.
+                let bot: BTreeSet<(String, String, String)> =
+                    ferroan_bot::scripted_objects::CORNERS
+                        .iter()
+                        .map(|corner| {
+                            (
+                                corner.id.to_string(),
+                                format!(
+                                    "{}/{}/{}",
+                                    corner.position[0], corner.position[1], corner.position[2],
+                                ),
+                                corner.line.to_string(),
+                            )
+                        })
+                        .collect();
+                assert_eq!(
+                    bot, wanted,
+                    "the bot crate's CORNERS const is not the four-corner set \
+                     fixtures/scripted-objects/corners/set.json commits, so the \
+                     corners tests in tools/bot are written against a set this \
+                     tree does not carry"
                 );
             }
         }
