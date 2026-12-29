@@ -360,6 +360,92 @@ public static class Program
             Op("duplicate-missing-prim", "duplicate", ("agent", S("owner")), ("local", D(999999)),
                 ("offset", Arr(D(3), D(0), D(0))), ("flags", D(0)), ("group", S("zero")))));
 
+        // ---- drag and turn (Q859) -------------------------------------------
+        //
+        // Every part here is non-physical and carries no script, which is the
+        // half of the row this recording closes: a physical root has a
+        // PhysActor and takes the steer branch instead
+        // (SceneObjectGroup.cs 4904, 5286), and a scripted one is refused by
+        // NonPhysicalSpinMovement's ScriptCount (5315).
+
+        // The viewer's own drag on a root it may move: the group goes to the
+        // position the packet carries and every client is left holding the
+        // terse update ProcessObjectGrabUpdate scheduled outside the gate
+        // (Scene.PacketHandlers.cs 371–375). The initial offset is the
+        // packet's GrabOffsetInitial, which GrabMovement does not read, so it
+        // rides here only to show it changes nothing.
+        cases.Add(Case(W(G("a", P("a-root", 120))),
+            Op("drag-own-solo", "drag", ("agent", S("owner")), ("part", S("a-root")),
+                ("initial", Arr(D(1.5), D(-2.5), D(3.5))),
+                ("positions", Arr(Arr(D(123), D(64), D(25)))))));
+
+        // A stranger's drag. CanMoveObject refuses, so the group does not
+        // move, and the terse update still goes to every client: the pin's own
+        // comment at Scene.PacketHandlers.cs 371–374 says a moving user's
+        // client must learn the simulator's position even when the object is
+        // locked, so that it snaps back.
+        cases.Add(Case(W(G("a", P("a-root", 120))),
+            Op("drag-stranger-refused", "drag", ("agent", S("stranger")), ("part", S("a-root")),
+                ("positions", Arr(Arr(D(123), D(64), D(25)))))));
+
+        // BlockGrab, refused at SceneObjectGroup.cs 4896–4900 before the
+        // physics branch, so the group neither moves nor schedules from the
+        // movement; the handler's own terse update still follows.
+        cases.Add(Case(W(G("a", P("a-root", 120, blockGrab: true))),
+            Op("drag-block-grab-refused", "drag", ("agent", S("owner")), ("part", S("a-root")),
+                ("positions", Arr(Arr(D(123), D(64), D(25)))))));
+
+        // A child's drag moves the whole group. GrabMovement takes the packet's
+        // position as the group's own absolute place and UpdateGroupPosition
+        // writes the root's (5881), so the child travels with it and ends up
+        // six metres past where the viewer asked: the pin keeps no grabbed
+        // point for a non-physical group, unlike the steer branch's anchor at
+        // 4964.
+        cases.Add(Case(W(G("a", P("a-root", 120), P("a-child", 126))),
+            Op("drag-child-moves-root", "drag", ("agent", S("owner")), ("part", S("a-child")),
+                ("positions", Arr(Arr(D(123), D(64), D(25)))))));
+
+        // The degrab after a drag. ReleaseGrab and ReleaseSpin (408–409) end a
+        // hold, and a non-physical group holds none — m_grabbed is set only
+        // behind pa.IsPhysical at 4904 and m_spinning only at 5250 — so the
+        // group keeps the place the drag left it and the wire holds only what
+        // the drag scheduled.
+        cases.Add(Case(W(G("a", P("a-root", 120))),
+            Op("drag-then-degrab", "drag", ("agent", S("owner")), ("part", S("a-root")),
+                ("positions", Arr(Arr(D(123), D(64), D(25)))), ("end", S("degrab")))));
+
+        // The viewer's turn on a non-physical root with no script. SpinMovement
+        // reaches NonPhysicalSpinMovement (5300–5303) and UpdateGroupRotationR,
+        // so the group takes the rotation the packet carries, normalised as the
+        // part's own setter normalises it (SceneObjectPart.cs 1012–1016).
+        cases.Add(Case(W(G("a", P("a-root", 120))),
+            Op("turn-own-solo", "turn", ("agent", S("owner")), ("part", S("a-root")),
+                ("rotations", Arr(Arr(D(z90.X), D(z90.Y), D(z90.Z), D(z90.W)))))));
+
+        // A stranger's turn: the gate at Scene.PacketHandlers.cs 460 refuses,
+        // the group does not turn, and ProcessSpinObject's terse update still
+        // goes to every client (464–468).
+        cases.Add(Case(W(G("a", P("a-root", 120))),
+            Op("turn-stranger-refused", "turn", ("agent", S("stranger")), ("part", S("a-root")),
+                ("rotations", Arr(Arr(D(z90.X), D(z90.Y), D(z90.Z), D(z90.W)))))));
+
+        // BlockGrab on the root, refused twice on the turn: SpinStart returns at
+        // SceneObjectGroup.cs 5137 before the release that follows it, and
+        // SpinMovement at 5276–5280 before EndSpin and NonPhysicalSpinMovement,
+        // so the group neither ends a hold nor takes the rotation. The terse
+        // update still goes to every client, ProcessSpinObject sending it at
+        // Scene.PacketHandlers.cs 468 outside SpinMovement altogether.
+        cases.Add(Case(W(G("a", P("a-root", 120, blockGrab: true))),
+            Op("turn-block-grab-refused", "turn", ("agent", S("owner")), ("part", S("a-root")),
+                ("rotations", Arr(Arr(D(z90.X), D(z90.Y), D(z90.Z), D(z90.W)))))));
+
+        // The spin stop after a turn: ReleaseSpin ends a hold the group never
+        // took, so the turn stands.
+        cases.Add(Case(W(G("a", P("a-root", 120))),
+            Op("turn-then-spinstop", "turn", ("agent", S("owner")), ("part", S("a-root")),
+                ("rotations", Arr(Arr(D(z90.X), D(z90.Y), D(z90.Z), D(z90.W)))),
+                ("end", S("spinstop")))));
+
         return cases;
     }
 
@@ -414,7 +500,7 @@ public static class Program
 
     static PartSpec P(string name, float x, string owner = "owner", bool mesh = false,
         bool anim = false, byte sale = 0, int price = 0, Quaternion? rot = null,
-        LinksetData linksetData = null) => new()
+        LinksetData linksetData = null, bool blockGrab = false) => new()
     {
         Name = name,
         X = x,
@@ -425,6 +511,7 @@ public static class Program
         SalePrice = price,
         Rotation = rot,
         LinksetData = linksetData,
+        BlockGrab = blockGrab,
     };
 
     static JsonObject DescribeWorld(WorldSetup setup, World world)
@@ -451,6 +538,11 @@ public static class Program
                     ["sale_type"] = part.SaleType,
                     ["sale_price"] = part.SalePrice,
                 };
+                // Only when set: the thirty-two link, delink and duplicate
+                // cases recorded before Q859 name no part that blocks a grab,
+                // and a field every row carried would churn the whole fixture.
+                if (part.BlockGrab)
+                    row["block_grab"] = true;
                 if (part.Rotation is { } rotation)
                     row["rotation"] = Quat(rotation);
                 UUID? groupId = part.Group ?? (part.Owner == "deed" ? DeedId : null);
@@ -503,6 +595,7 @@ public static class Program
         public int SalePrice;
         public Quaternion? Rotation;
         public LinksetData LinksetData;
+        public bool BlockGrab;
     }
 
     sealed class GroupSpec
@@ -665,6 +758,7 @@ public static class Program
             part.GroupMask = ps.GroupMask;
             part.EveryoneMask = ps.EveryoneMask;
             part.NextOwnerMask = ps.NextOwnerMask;
+            part.BlockGrab = ps.BlockGrab;
             part.LastOwnerID = FixtureLastOwner;
             part.RezzerID = FixtureRezzer;
             part.Rezzed = FixtureRezzed;
@@ -780,9 +874,102 @@ public static class Program
                     Scene.DuplicateObject(
                         Local(input["local"]), Offset(input), Flags(input), Agent(input), GroupOf(input));
                     break;
+                case "drag":
+                    Drag(input);
+                    break;
+                case "turn":
+                    Turn(input);
+                    break;
                 default:
                     throw new InvalidOperationException("unknown op " + input["op"]);
             }
+        }
+
+        /// <summary>
+        /// The viewer's drag, in the order the circuit raises it:
+        /// <c>ProcessObjectGrab</c> (<c>Scene.PacketHandlers.cs</c> 315–353)
+        /// and then one <c>ProcessObjectGrabUpdate</c> per recorded position
+        /// (355–397). <c>offset</c> is the grab packet's <c>GrabOffset</c> and
+        /// <c>initial</c> its <c>GrabOffsetInitial</c>, which
+        /// <c>GrabMovement</c> never reads (<c>SceneObjectGroup.cs</c> 4878);
+        /// both default to zero. The optional <c>end</c> of <c>"degrab"</c>
+        /// runs <c>ProcessObjectDeGrab</c> (400–429) afterwards, the release a
+        /// degrab raises at 408–409.
+        /// </summary>
+        void Drag(JsonObject input)
+        {
+            var client = ClientFor(Agent(input));
+            var part = Named(input["part"]);
+            Scene.ProcessObjectGrab(part.LocalId, Offset(input), client, null);
+            foreach (var position in Positions(input))
+                Scene.ProcessObjectGrabUpdate(part.UUID, ReadVector(input["initial"]), position, client, null);
+            if (input["end"]?.GetValue<string>() == "degrab")
+                Scene.ProcessObjectDeGrab(part.LocalId, client, null);
+        }
+
+        /// <summary>
+        /// The viewer's turn, in the order the circuit raises it:
+        /// <c>ProcessSpinStart</c> (<c>Scene.PacketHandlers.cs</c> 437–447) and
+        /// then one <c>ProcessSpinObject</c> per recorded rotation (455–469).
+        /// The optional <c>end</c> of <c>"spinstop"</c> runs
+        /// <c>ProcessSpinObjectStop</c> (475–478), the release a rotate-drag's
+        /// stop raises.
+        /// </summary>
+        void Turn(JsonObject input)
+        {
+            var client = ClientFor(Agent(input));
+            var part = Named(input["part"]);
+            Scene.ProcessSpinStart(part.UUID, client);
+            var rotations = input["rotations"]?.AsArray()
+                ?? throw new InvalidOperationException("a turn records its rotations");
+            foreach (var rotation in rotations)
+                Scene.ProcessSpinObject(part.UUID, ReadQuaternion(rotation), client);
+            if (input["end"]?.GetValue<string>() == "spinstop")
+                Scene.ProcessSpinObjectStop(part.UUID, client);
+        }
+
+        SceneObjectPart Named(JsonNode node) =>
+            partNames.TryGetValue(node.GetValue<string>(), out var part)
+                ? part
+                : throw new InvalidOperationException("the fixture names no part " + node);
+
+        List<Vector3> Positions(JsonObject input)
+        {
+            var array = input["positions"]?.AsArray()
+                ?? throw new InvalidOperationException("a drag records its positions");
+            var positions = new List<Vector3>();
+            foreach (var position in array)
+                positions.Add(ReadVector(position));
+            return positions;
+        }
+
+        /// <summary>
+        /// One recorded vector, or zero when the case names none. The drag's
+        /// <c>initial</c> is optional for that reason: only one of the five
+        /// drag cases names it, and <c>GrabMovement</c> never reads
+        /// <c>GrabOffsetInitial</c> — it takes its offset from the first update
+        /// (<c>SceneObjectGroup.cs</c> 4878) — so the field witnesses what the
+        /// pin ignores rather than what it uses.
+        /// </summary>
+        static Vector3 ReadVector(JsonNode node)
+        {
+            if (node is null)
+                return Vector3.Zero;
+            var array = node.AsArray();
+            return new Vector3(
+                (float)array[0].GetValue<double>(),
+                (float)array[1].GetValue<double>(),
+                (float)array[2].GetValue<double>());
+        }
+
+        static Quaternion ReadQuaternion(JsonNode node)
+        {
+            var array = node.AsArray();
+            return new Quaternion(
+                (float)array[0].GetValue<double>(),
+                (float)array[1].GetValue<double>(),
+                (float)array[2].GetValue<double>(),
+                (float)array[3].GetValue<double>());
         }
 
         UUID Agent(JsonObject input) => (input["agent"]?.GetValue<string>() ?? "owner") switch

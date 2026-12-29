@@ -307,11 +307,7 @@ pub(super) fn avatar_notes_update(
 /// field has no counterpart in [`ProfileCache`], which holds the list the (42)
 /// is built from and not the records behind it, so only `classifieds_lists` is
 /// cleared here.
-pub(super) fn classified_delete(
-    services: Services,
-    agent: Uuid,
-    classified: Uuid,
-) -> SceneAnswer {
+pub(super) fn classified_delete(services: Services, agent: Uuid, classified: Uuid) -> SceneAnswer {
     if !services.profiles().registered() {
         return SceneAnswer::Ready(Ok(SceneReply::Missing));
     }
@@ -783,9 +779,7 @@ mod tests {
         );
         assert_eq!(
             bodies[0],
-            format!(
-                "VERSIONMIN=1&VERSIONMAX=1&METHOD=getaccount&ScopeID={scope}&UserID={agent}"
-            ),
+            format!("VERSIONMIN=1&VERSIONMAX=1&METHOD=getaccount&ScopeID={scope}&UserID={agent}"),
             "the locality read is `grid::account_name`'s post, as `set_home_drive.rs` \
              856-860 pins for the same call"
         );
@@ -987,7 +981,9 @@ mod tests {
 
         assert!(
             matches!(
-                classified_delete(services.clone(), agent, classified).reply().await,
+                classified_delete(services.clone(), agent, classified)
+                    .reply()
+                    .await,
                 Ok(SceneReply::Missing)
             ),
             "860: a delete that landed sends no packet"
@@ -1035,7 +1031,9 @@ mod tests {
 
         assert!(
             matches!(
-                classified_delete(services.clone(), agent, gone).reply().await,
+                classified_delete(services.clone(), agent, gone)
+                    .reply()
+                    .await,
                 Ok(SceneReply::Missing)
             ),
             "860: a delete that landed sends no packet"
@@ -1046,12 +1044,15 @@ mod tests {
         let before = Instant::now() + std::time::Duration::from_secs(30);
         let held = locked(&cache, |cache| cache.get(agent, before));
         assert_eq!(
-            held.as_ref().and_then(|entry| entry.classifieds_lists.as_ref()),
+            held.as_ref()
+                .and_then(|entry| entry.classifieds_lists.as_ref()),
             None,
             "851-859 cleared the list"
         );
         assert_eq!(
-            held.as_ref().and_then(|entry| entry.picks_list.as_ref()).map(Vec::len),
+            held.as_ref()
+                .and_then(|entry| entry.picks_list.as_ref())
+                .map(Vec::len),
             Some(2),
             "the flush left the picks it has nothing to do with"
         );

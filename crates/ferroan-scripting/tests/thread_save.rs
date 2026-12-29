@@ -32,7 +32,7 @@ use ferroan_scripting::scene_ids::SCENE_GET_TIME;
 use ferroan_scripting::{
     BoundedSave, CHANGED_REGION_START, DEFAULT_MEMORY_LIMIT, EngineLayout, HostSay, RegionNote,
     RegionSink, STATE_BYTES, SavedLifecycle, SavedScript, SceneAnswer, SceneBridge, SceneCall,
-    SceneValue, ScheduleError, ScriptThread, StartRouting,
+    SceneValue, ScheduleError, ScriptThread, SharedRuntime, StartRouting,
 };
 use uuid::Uuid;
 
@@ -462,6 +462,133 @@ fn a_stopped_scripts_saved_row_restores_frozen() {
         says.iter().map(|s| s.message.clone()).collect::<Vec<_>>(),
         vec![b"b".to_vec()],
         "the same payload with a fresh figure resumes inside the handler"
+    );
+
+    thread.stop().unwrap();
+}
+
+/// Q859's review FIX, the restore half: the word a region restart publishes
+/// for a restored row is the row's own **effective** subscription and not the
+/// one its source declares, so a script the owner stopped before the save
+/// comes back advertising nothing and the group it sits in is draggable from
+/// the first frame of the restart.
+///
+/// The pin's restore runs through the load path, whose
+/// `interp.SetScriptEventFlags()` (`PhloxExecutionScheduler.cs` 374) sits after
+/// the state came back out of the payload and so reads the row's own
+/// `GeneralEnable`, and `LSLSystemAPI.cs` 562-569 answers zero when that flag
+/// is off. Ferroan's frame reads the published word through
+/// [`SharedRuntime::subscription_mask`] and refuses a grab for a group whose
+/// mask carries `ANYTOUCH`, so a restore that published the declared word
+/// anyway would leave a stopped row's group holding still for a script nobody
+/// is running, while the viewer's Running checkbox above it reads off.
+///
+/// The source declares all three of the touch handlers and nothing else, so
+/// the declared word is `SharedRuntime::ANYTOUCH` exactly: the frozen
+/// assertion below cannot pass on a source that declares nothing, and the live
+/// control cannot pass on a restore that publishes nothing at all.
+///
+/// Both restores are routed, and they have to be. An unrouted restore seats no
+/// run-time mark and `publish_subscription` writes into no mark, so an
+/// unrouted pair would answer zero on both sides and prove nothing either way.
+#[test]
+fn a_restored_row_publishes_the_subscription_its_own_enable_allows() {
+    let src = b"default {\
+        touch_start(integer n) { llSay(0, \"start\"); }\
+        touch(integer n) { llSay(0, \"touch\"); }\
+        touch_end(integer n) { llSay(0, \"end\"); }\
+    }"
+    .to_vec();
+    let mut thread = ScriptThread::start().unwrap();
+    let runtime = thread.shared_runtime();
+    let item = Uuid::from_u128(0x28820);
+    let (sink, notes) = channel_sink();
+    thread
+        .region_start(
+            item,
+            asset(30),
+            &src,
+            CHANGED_REGION_START,
+            true,
+            sink,
+            test_routing(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        runtime.subscription_mask(&[item]),
+        SharedRuntime::ANYTOUCH,
+        "the declared word is the touch trio and nothing else"
+    );
+    no_notes(&notes);
+
+    // The owner stops it through the door the viewer's Running box uses, and
+    // the save writes the row with the flag off.
+    assert!(
+        thread.region_set_enabled(item, false).unwrap(),
+        "the session was there to stop"
+    );
+    let stopped = wait_lifecycle(&thread, item, |lifecycle| !lifecycle.general_enable);
+    assert!(!stopped.general_enable, "the stop took");
+    let saved = thread.save_scripts().unwrap();
+    assert_eq!(saved.len(), 1, "the one held script is saved");
+    assert!(
+        !saved[0].lifecycle.general_enable,
+        "the row carries the stop"
+    );
+
+    // The restart restores that row onto a routed item, which is the shape the
+    // frame's own restart arm rides.
+    let frozen_item = Uuid::from_u128(0x28821);
+    let (sink2, notes2) = channel_sink();
+    thread
+        .restore_script(
+            frozen_item,
+            asset(31),
+            &src,
+            &saved[0].state,
+            saved[0].lifecycle.clone(),
+            saved[0].sleep_rest_ms,
+            sink2,
+            Some(ferroan_scripting::RestoreRouting {
+                object: Uuid::from_u128(0x28822),
+                facts: None,
+                local: None,
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        runtime.subscription_mask(&[frozen_item]),
+        0,
+        "a stopped row restores advertising no subscription"
+    );
+    no_notes(&notes2);
+
+    // The positive control: the same payload, the same routing and a live
+    // figure, so the zero above is the row's flag and not the routing or the
+    // source.
+    let live_item = Uuid::from_u128(0x28823);
+    let (sink3, _notes3) = channel_sink();
+    thread
+        .restore_script(
+            live_item,
+            asset(32),
+            &src,
+            &saved[0].state,
+            SavedLifecycle::fresh(),
+            None,
+            sink3,
+            Some(ferroan_scripting::RestoreRouting {
+                object: Uuid::from_u128(0x28824),
+                facts: None,
+                local: None,
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        runtime.subscription_mask(&[live_item]),
+        SharedRuntime::ANYTOUCH,
+        "an enabled row restores with its declared word"
     );
 
     thread.stop().unwrap();
