@@ -89,7 +89,7 @@ use super::HypergridLinker;
 use super::{HYPERLINK_FLAGS, LinkError, SHORT_MAX_VALUE, map_xloc};
 use crate::grid::wire::{region_to_world_loc, uints_to_long};
 use crate::grid::{GridRegion, HG_MAP_IMAGE, HypergridCommand, HypergridConsole, RegionUri};
-use crate::regions::{RegionData, RegionFlag, RegionFuture, RegionStore};
+use crate::regions::{RegionData, RegionFlag, RegionFuture, RegionStore, like_matcher};
 
 /// Grid a's own region, as the fixture names it.
 const OWN_A: &str = "9f2c6a81-3d47-4e59-b862-1c7f0a95e2d4";
@@ -341,10 +341,19 @@ fn console_words(command: &str) -> Vec<String> {
 /// borrows them for the `&[&str]` `run` takes, the way the pin's `host:port`
 /// arm rebuilds the array at 627–629.
 fn console_args(command: &str) -> Vec<String> {
+    command_words(command, "link-region")
+}
+
+/// The words a recorded command splits into behind `head`, which is what
+/// [`HypergridConsole::run`] is given. The two commands this module replays are
+/// `link-region` and `unlink-region`, and the head word is asserted rather than
+/// assumed so a command the replay does not dispatch reddens the test instead of
+/// reaching the handler as its arguments.
+fn command_words(command: &str, head: &str) -> Vec<String> {
     let words = console_words(command);
     assert_eq!(
         words.first().map(String::as_str),
-        Some("link-region"),
+        Some(head),
         "{command:?} names no command this replay dispatches"
     );
     words[1..].to_vec()
@@ -445,6 +454,83 @@ fn recorded_cells(row: &DumpRow) -> BTreeMap<String, String> {
         .collect()
 }
 
+// # The linking section (Q906)
+
+/// The three points the run records for the linking grid, in the order it
+/// recorded them. The name is in the fixture and asserted, so a phase read by
+/// index cannot be read as another.
+const PHASES: [&str; 3] = ["before the link", "after the link", "after the unlink"];
+
+/// Grid a's `hyperlink` section: the three phases of lookups and console
+/// tables, the `unlink-region` step and the store dump after it. Grid b carries
+/// no such key — the run unlinks on grid a alone — and the assertion below says
+/// so rather than a panic on a missing field.
+fn hyperlink(grid: usize) -> serde_json::Value {
+    let value = fixture()["grids"][grid]["hyperlink"].clone();
+    assert!(
+        !value.is_null(),
+        "grid {grid} recorded no linking section; the run unlinks on grid a alone"
+    );
+    value
+}
+
+/// One phase, by index, with its recorded name asserted.
+fn phase(grid: usize, index: usize) -> serde_json::Value {
+    let section = hyperlink(grid);
+    let phases = section["phases"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the linking section records phases"));
+    assert_eq!(phases.len(), PHASES.len(), "the item's three phases");
+    let value = phases[index].clone();
+    assert_eq!(value["phase"].as_str(), Some(PHASES[index]));
+    value
+}
+
+/// One phase's `show hyperlinks` lines, as the run's console log carried them.
+fn show_lines(grid: usize, index: usize) -> Vec<String> {
+    let value = phase(grid, index);
+    value["show"]["lines"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the phase records a console table"))
+        .iter()
+        .map(|line| line.as_str().expect("a line").to_owned())
+        .collect()
+}
+
+/// One phase's console table in the shape the handler answers it: the three
+/// header lines as they stand, and the row as the one string `HandleShow`
+/// (536–541) writes in a single `Output` call — the name, a newline, the
+/// location cell, a space, the UUID and the trailing newline the console's own
+/// line then adds again. The recording stores the log's lines, so the row's two
+/// are joined here rather than compared as they stand.
+fn handler_lines(grid: usize, index: usize) -> Vec<String> {
+    let lines = show_lines(grid, index);
+    if lines.len() == 1 {
+        // `No hyperlinks`, which the handler answers as one line too.
+        return lines;
+    }
+    assert_eq!(lines.len(), 5, "a header of three and one row of two");
+    let mut out = lines[..3].to_vec();
+    out.push(format!("{}\n{}\n", lines[3], lines[4]));
+    out
+}
+
+/// The recording's `unlink-region` step.
+fn unlink_step(grid: usize) -> serde_json::Value {
+    hyperlink(grid)["unlink"].clone()
+}
+
+/// The store dump after the unlink, every row of it.
+fn dump_after_unlink(grid: usize) -> Vec<DumpRow> {
+    let section = hyperlink(grid);
+    section["regionsAfterUnlink"]
+        .as_str()
+        .expect("the dump after the unlink")
+        .lines()
+        .map(|line| DumpRow(line.split('\t').map(str::to_owned).collect()))
+        .collect()
+}
+
 // # The doubles
 
 /// What one programmed send answers.
@@ -508,6 +594,13 @@ impl GatekeeperSender for Recording {
 /// `get_at` answers the first row that contains the point, which is what
 /// `MySQLRegionData.cs` 105–137 narrows to after its box query; the box itself
 /// cannot change which row contains the point, so the double need not widen.
+///
+/// `get_by_name`, `delete` and `get_flagged` answer for real because the
+/// recorded replays drive them — the link stores through the first and third,
+/// the unlink searches by the first and removes by the second, and the console
+/// table reads the third. `get_specific` and `get_range` keep the empty answers
+/// they were carried with: neither the linker nor the console calls them, and a
+/// double that answers a call nothing makes is a second rule to keep in step.
 #[derive(Default)]
 struct RowStore(Mutex<Vec<Arc<RegionData>>>);
 
@@ -566,12 +659,29 @@ impl RegionStore for RowStore {
 
     fn get_by_name<'a>(
         &'a self,
-        _pattern: &'a str,
+        pattern: &'a str,
         _scope: Uuid,
     ) -> RegionFuture<'a, Option<Vec<Arc<RegionData>>>> {
-        // The linker never calls it: the map search that does belongs to
-        // `GridService`, whose tests are in `service.rs`.
-        Box::pin(async { Ok(None) })
+        // `MySQLRegionData.Get(string regionName, UUID scopeID)` (63–82):
+        // `where regionName like ?regionName escape x'5C'` ordered by
+        // `regionName`, and the list is never null. `TryUnlinkRegion` (418–445)
+        // is the reader, and the comment this double carried while Q37a2b's
+        // replay was written — that the linker never calls it — was already
+        // false of the port: a replayed unlink could neither find the row nor
+        // remove it, because `delete` answered `false` beside it. The match is
+        // the crate's one reading of a LIKE pattern. The statement's order is
+        // not reproduced, and with the one row the recording unlinks it cannot
+        // decide which row `regions[0]` names.
+        let matches = like_matcher(pattern);
+        let found: Vec<Arc<RegionData>> = self
+            .0
+            .lock()
+            .expect("the rows")
+            .iter()
+            .filter(|row| matches(&row.region_name()))
+            .cloned()
+            .collect();
+        Box::pin(async move { Ok(Some(found)) })
     }
 
     fn get_specific<'a>(
@@ -615,8 +725,19 @@ impl RegionStore for RowStore {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    fn delete(&self, _region_id: Uuid) -> RegionFuture<'_, bool> {
-        Box::pin(async { Ok(false) })
+    fn delete(&self, region_id: Uuid) -> RegionFuture<'_, bool> {
+        // `MySQLRegionData.Delete(UUID)` (365–376): `delete from <realm> where
+        // uuid = ?UUID`, answered with whether a row went. The double removed
+        // nothing, so the store a replayed unlink left behind was the store
+        // before it. `remove_hyperlink_region` ignores the answer as at the
+        // pin, so what the recording witnesses is the store after the call.
+        let removed = {
+            let mut rows = self.0.lock().expect("the rows");
+            let before = rows.len();
+            rows.retain(|row| row.region_id() != region_id);
+            rows.len() != before
+        };
+        Box::pin(async move { Ok(removed) })
     }
 
     fn get_flagged(
@@ -1035,6 +1156,159 @@ async fn the_recorded_hyperlink_row_is_the_row_the_linker_stores() {
              the remote gatekeeper put between its URI and the name"
         );
     }
+}
+
+// # The recorded unlink (Q906)
+
+/// The linking grid at the three points its recording names, the recorded
+/// `unlink-region` and the store after it, replayed through
+/// [`HypergridConsole::run`] over a store that really removes the row.
+///
+/// Grid a's `hyperlink` section records the grid that links before the link,
+/// after it and after `unlink-region`, each with the three region lookups over
+/// its private port and the `show hyperlinks` table beside them. This replays
+/// the console half of all three and the unlink itself, and compares every line
+/// against the recording.
+///
+/// The removal is the witness, and it is only a witness because the store can
+/// perform one. The double behind it answered `get_by_name` with `None` and
+/// `delete` with `false` while Q37a2b's replay was written, on a comment saying
+/// the linker never calls the first; the port of `TryUnlinkRegion` made that
+/// false, and with both answers standing a replayed unlink could neither find
+/// the row nor remove it and the table would have stood unchanged. Both now
+/// answer what `MySQLRegionData.cs` 63–82 and 365–376 answer.
+///
+/// Grid a's own region is planted beside the link, so the store holds what the
+/// recording's two dumps hold — two rows before the unlink and the own region
+/// alone after it — and the survivor is compared against the post-unlink dump's
+/// row by UUID and not by position, the way the harness compares them.
+///
+/// What this does not witness is the three lookups. They are the grid service's
+/// and not the console's: replaying them needs a service over this store and
+/// the harness's value fold over the reply, and neither is reachable from here.
+/// They are recorded, and replayed nowhere yet.
+#[tokio::test]
+async fn the_recorded_unlink_removes_the_row_the_table_shows() {
+    const GRID: usize = 0;
+    let partner = 1 - GRID;
+    let own_id = Uuid::parse_str(OWN_A).expect("the fixture's uuid");
+
+    let (x, y, descriptor, name) = recorded_command(GRID, success_step(GRID));
+    let (linker, store, _recording) = build(GRID, vec![answer_for(partner, &name)]);
+    let console = HypergridConsole::new(Arc::new(linker), Arc::clone(&store));
+
+    // The store starts holding what the recording's first dump holds minus the
+    // hyperlink: grid a's own region, at the two coordinates that dump names.
+    let own = dump(GRID)
+        .into_iter()
+        .find(|row| row.uuid() == OWN_A)
+        .expect("the pair fixture records grid a's own region");
+    let pos_x: i32 = own.cell("locX").parse().expect("a position");
+    let pos_y: i32 = own.cell("locY").parse().expect("a position");
+    store.plant(own_id, pos_x, pos_y, own.cell("regionName"));
+
+    // Before the link: the table is the empty one, over a store that holds the
+    // planted region and no hyperlink.
+    assert_eq!(
+        console.run(HypergridCommand::ShowHyperlinks, &[]).await,
+        handler_lines(GRID, 0),
+        "before the link the console answers the empty table the run recorded"
+    );
+    assert_eq!(store.rows().len(), 1, "the planted region and no hyperlink");
+
+    // The recorded successful link, through the operator surface, with the
+    // coordinates the recording typed and the name it quoted.
+    let success = &steps(GRID)[success_step(GRID)];
+    let words = console_args(&success.command);
+    let args: Vec<&str> = words.iter().map(String::as_str).collect();
+    assert_eq!(
+        console.run(HypergridCommand::LinkRegion, &args).await,
+        vec![success.output.clone()],
+        "the recorded command answers through the console handler"
+    );
+    assert_eq!(
+        store
+            .rows()
+            .iter()
+            .find(|row| row.region_id() != own_id)
+            .map(|row| {
+                let fields = row.fields();
+                (fields.pos_x, fields.pos_y)
+            }),
+        Some((x, y)),
+        "the link stored the hyperlink at the world coordinates the command's \
+         region coordinates convert to"
+    );
+
+    // After the link: the table carries the row, and the store carries it too.
+    assert_eq!(
+        console.run(HypergridCommand::ShowHyperlinks, &[]).await,
+        handler_lines(GRID, 1),
+        "after the link the console answers the table the run recorded"
+    );
+    assert_eq!(store.rows().len(), 2, "the own region and the hyperlink");
+
+    // The unlink, over the name the recording commands with — the URI form the
+    // store holds and not the remote region's plain name, which is the one
+    // `TryUnlinkRegion`'s LIKE search can match.
+    let unlink = unlink_step(GRID);
+    let words = command_words(
+        unlink["command"].as_str().expect("the recorded command"),
+        "unlink-region",
+    );
+    let args: Vec<&str> = words.iter().map(String::as_str).collect();
+    assert_eq!(
+        args.len(),
+        1,
+        "the recorded name reaches the handler as one word"
+    );
+    assert_eq!(
+        args[0], descriptor,
+        "and it is the address-and-name the recorded link was driven with, which \
+         is the cell the store holds under and so the one the LIKE search matches"
+    );
+    assert_eq!(
+        console.run(HypergridCommand::UnlinkRegion, &args).await,
+        vec![
+            unlink["output"]
+                .as_str()
+                .expect("the recorded output")
+                .to_owned()
+        ],
+        "the recorded unlink answers the text the pin printed"
+    );
+
+    // The row is gone: the store holds what it held before the link, the table
+    // is the empty one again, and the recording's own post-unlink dump agrees —
+    // one row, and it is the region that survived.
+    let rows = store.rows();
+    assert_eq!(rows.len(), 1, "the unlink removed the hyperlink row");
+    assert_eq!(
+        rows[0].region_id(),
+        own_id,
+        "and left the region it planted"
+    );
+    assert_eq!(
+        console.run(HypergridCommand::ShowHyperlinks, &[]).await,
+        handler_lines(GRID, 2),
+        "after the unlink the console answers the empty table the run recorded"
+    );
+    let after = dump_after_unlink(GRID);
+    assert_eq!(
+        after.len(),
+        1,
+        "the recording's store after the unlink holds one row"
+    );
+    assert_eq!(
+        after[0].uuid(),
+        OWN_A,
+        "and it is the row that survived here"
+    );
+    assert_eq!(
+        after[0].cell("regionName"),
+        own.cell("regionName"),
+        "under the name the pre-unlink dump held it under"
+    );
 }
 
 /// The handle a reply carries is `uints_to_long` of the remote region's own
