@@ -26,7 +26,10 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.CoreModules/Avatar/UserProfiles/UserProfileModule.cs
 //     (425-451 with the four write registrations at 436, 442, 446 and 450;
-//     828-860; 1352-1383; 1440-1470; 1487-1507)
+//     828-860; 1352-1383; 1440-1470; 1487-1507; 1918-1934; 1957-1964)
+//   Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs
+//     (893-950 and 1312-1335, the two calls 1920 and 1922 make for the sender's
+//     locality and endpoint)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs (3232-3244,
 //     9556-9568, 12323-12329, 12371-12375, 12408-12414)
 //   Source/OpenSim.Framework/Constants.cs (84-85)
@@ -558,14 +561,40 @@ mod tests {
     /// owner-lookups run records it (`fixtures/owner-lookups/README.md`: "An
     /// unknown id is `result` `null`"), and `grid.rs` 820-823 reads that as the
     /// miss 1333's `IsLocalGridUser` answers false on: `u != null && …` with `u`
-    /// null. A sender it answers for is local, and the pair below is the only
-    /// difference between the two locality tests.
-    const ACCOUNT_UNKNOWN: &str = "<ServerResponse><result>null</result></ServerResponse>";
+    /// null.
+    const ACCOUNT_UNKNOWN: (u16, &str) = (
+        200,
+        "<ServerResponse><result>null</result></ServerResponse>",
+    );
 
-    /// The account service's one route, answering `reply` and recording every
-    /// request body, so a locality test witnesses the read that was made and not
-    /// only the write that was not.
-    async fn account_stub(reply: &'static str) -> (String, Arc<Mutex<Vec<String>>>, Server) {
+    /// The same read answered with a row: `result` as a map, the one shape
+    /// `get_account` keeps, carrying the two names `account_name` reads. The
+    /// committed witness for that shape is `set_home_drive.rs` 530-538, the
+    /// sibling port of the same 1312-1335 question, and 1329's `GetUserAccount`
+    /// answers a non-null account from it, which is what makes 1333 true.
+    const ACCOUNT_ROW: (u16, &str) = (
+        200,
+        "<ServerResponse><result type=\"List\"><FirstName>Ann</FirstName>\
+         <LastName>Smith</LastName></result></ServerResponse>",
+    );
+
+    /// A read that failed rather than missed: a non-2xx status.
+    /// `UserAccountServicesConnector.cs` 383-386 catches the throw and
+    /// `GetUserAccount` returns null, so 1333 answers false and 1923-1924 blanks
+    /// the URI exactly as a miss does. The sibling port's test for the same leg is
+    /// `set_home_drive.rs` 920-944.
+    const ACCOUNT_FAILED: (u16, &str) = (500, "<ServerResponse/>");
+
+    /// The account service's one route, answering `(status, reply)` and recording
+    /// every request body, so a locality test witnesses the read that was made and
+    /// not only the write that was not. The status is a parameter and not always
+    /// 200 because [`Services::endpoint`] has a third outcome: a failed call is
+    /// `Err` where a miss is `Ok(None)`, and both answer the blank URI. Bind
+    /// before serve, as `set_home_drive.rs` 560-563 states.
+    async fn account_stub(
+        answer: (u16, &'static str),
+    ) -> (String, Arc<Mutex<Vec<String>>>, Server) {
+        let (status, reply) = answer;
         let calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&calls);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -578,7 +607,7 @@ mod tests {
                 async move {
                     recorded.lock().expect("the calls").push(body);
                     (
-                        axum::http::StatusCode::OK,
+                        axum::http::StatusCode::from_u16(status).expect("the status"),
                         [(axum::http::header::CONTENT_TYPE, "text/xml")],
                         reply.to_owned(),
                     )
@@ -782,6 +811,118 @@ mod tests {
             format!("VERSIONMIN=1&VERSIONMAX=1&METHOD=getaccount&ScopeID={scope}&UserID={agent}"),
             "the locality read is `grid::account_name`'s post, as `set_home_drive.rs` \
              856-860 pins for the same call"
+        );
+    }
+
+    /// 1329's `GetUserAccount` answering a row, which is the one outcome
+    /// [`Services::endpoint`] reaches that no other test configures: [`services`]
+    /// hands every account URI the empty string, so 1323-1324 answers local with no
+    /// read at all and the stranger's test above answers a miss. A row makes 1333
+    /// true, 1928-1932 resolves the region's own `ProfileServerUri` and the write
+    /// goes to it carrying the members 1452-1457 builds — the locality read decides
+    /// *whether* a write is made and never *what* it carries, which is the claim
+    /// this leg exists to witness.
+    #[tokio::test]
+    async fn an_account_row_makes_the_sender_local_and_the_write_lands() {
+        let (addr, calls, _profiles) = stub(SUCCESS).await;
+        let (account, account_calls, _account) = account_stub(ACCOUNT_ROW).await;
+        let scope = Uuid::from_u128(0x861a_0001);
+        let services = Services::new(registered(addr), account, scope, empty_frame());
+        let agent = Uuid::from_u128(0x861a_0002);
+        let target = Uuid::from_u128(0x861a_0003);
+
+        avatar_notes_update(
+            services,
+            agent,
+            SceneAvatarNotes {
+                target,
+                notes: "a note".to_owned(),
+            },
+        )
+        .reply()
+        .await
+        .expect("the call was made");
+
+        let bodies: Vec<Value> = calls
+            .lock()
+            .expect("the calls")
+            .iter()
+            .map(|body| serde_json::from_str(body).expect("the envelope"))
+            .collect();
+        assert_eq!(
+            bodies.len(),
+            1,
+            "1928-1932 resolved the region's own URI for a local sender, so the \
+             write reached the connector"
+        );
+        assert_eq!(
+            bodies[0]["method"],
+            json!("avatar_notes_update"),
+            "the connector's own method name, as 1464's registration reaches it"
+        );
+        assert_eq!(
+            bodies[0]["params"],
+            json!({"UserId": agent.to_string(), "TargetId": target.to_string(), "Notes": "a note"}),
+            "1452-1457: the row decides nothing about the members"
+        );
+        assert_eq!(
+            account_calls.lock().expect("the calls").len(),
+            1,
+            "1920's locality read ran once for the one write"
+        );
+    }
+
+    /// 1326's failed read, which leaves [`Services::endpoint`] `Blank` through its
+    /// `Err` arm and not through the `Ok(None)` one the stranger's test takes. The
+    /// pin's connector catches the throw at 383-386 and hands `GetUserAccount` a
+    /// null account, so 1333 answers false, 1923-1924 blanks the URI and all four
+    /// return with no packet and no service call: the same silence a stranger gets,
+    /// reached the other way. What the arm owes beyond that is the warning and the
+    /// guarantee that a body the account service refused is refused here rather
+    /// than unwrapped, which is the whole of the outside input this port reads.
+    #[tokio::test]
+    async fn a_failed_account_read_writes_nothing_for_any_of_the_four() {
+        let (addr, calls, _profiles) = stub(SUCCESS).await;
+        let (account, account_calls, _account) = account_stub(ACCOUNT_FAILED).await;
+        let scope = Uuid::from_u128(0x861a_0011);
+        let services = Services::new(registered(addr), account, scope, empty_frame());
+        let agent = Uuid::from_u128(0x861a_0012);
+        let target = Uuid::from_u128(0x861a_0013);
+        let answers = [
+            avatar_notes_update(
+                services.clone(),
+                agent,
+                SceneAvatarNotes {
+                    target,
+                    notes: "a note".to_owned(),
+                },
+            ),
+            classified_delete(services.clone(), agent, target),
+            pick_delete(services.clone(), agent, target),
+            update_user_info(
+                services,
+                agent,
+                SceneUserInfo {
+                    im_via_email: true,
+                    visible: true,
+                },
+            ),
+        ];
+        for answer in answers {
+            assert!(
+                matches!(answer.reply().await, Ok(SceneReply::Missing)),
+                "a failed locality read answered something other than nothing"
+            );
+        }
+        assert!(
+            calls.lock().expect("the calls").is_empty(),
+            "the endpoint a failed read left blank is the empty string all four \
+             test with, so none reached the service"
+        );
+        assert_eq!(
+            account_calls.lock().expect("the calls").len(),
+            4,
+            "1920 runs once per write and each of the four reads failed"
         );
     }
 

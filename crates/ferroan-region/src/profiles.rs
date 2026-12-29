@@ -58,12 +58,19 @@
 //! `GetUserProfileServerURI` (1918-1934) has two halves. The local one returns
 //! the configured `ProfileServerUri` and `false`; the foreign one asks the user
 //! management module for the avatar's own `ProfileServerURI` and returns `true`.
-//! Ferroan reads the local half only — `IsLocalGridUser` and `GetUserServerURL`
-//! are the user management module's, and that module is not ported for profiles
-//! — so [`ProfilesClient::server_uri`] is the configured endpoint and
-//! [`ProfilesClient::is_local`] is true while the connector is registered.
-//! [docs/found/Q860.md](../../../docs/found/Q860.md) records the split, and the
-//! hypergrid leg of `PickInfoRequest` (1071-1107) is on the far side of it.
+//! This connector reads the local half only, so [`ProfilesClient::server_uri`] is
+//! the configured endpoint and [`ProfilesClient::is_local`] is true while the
+//! connector is registered. The four profile writes read **both** halves:
+//! `profile_writes.rs`'s `Services::endpoint` is 1920's `IsLocalGridUser`
+//! (`UserManagementModule.cs` 1312-1335) read over `grid::account_name`, the call
+//! 1329 makes, with 1323-1324's empty-URI answer as its empty-URI branch, beside
+//! 1922-1924's resolution — and a stranger's endpoint comes out blank because
+//! Ferroan keeps no `m_userCacheByID` and no `UserAgentServiceConnector` for 1922
+//! to read. `UserManagementModule` is itself still not ported, which is what
+//! leaves 834-838's modal unreachable; [docs/found/Q861.md](../../../docs/found/Q861.md)
+//! records that, and [docs/found/Q860.md](../../../docs/found/Q860.md) records the
+//! split as this row left it. The hypergrid leg of `PickInfoRequest` (1071-1107)
+//! is on the far side of it.
 //!
 //! The cache is the pin's, with two bounds the pin does not have.
 //! `ExpiringCacheOS`'s constructor argument is a **purge interval in
