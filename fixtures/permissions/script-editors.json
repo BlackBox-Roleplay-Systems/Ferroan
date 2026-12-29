@@ -1,0 +1,579 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "cases": [
+    {
+      "input": {
+        "name": "key-absent"
+      },
+      "settings": {
+        "allowed_script_editors": null,
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "all"
+      },
+      "settings": {
+        "allowed_script_editors": "All",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "all-lower"
+      },
+      "settings": {
+        "allowed_script_editors": "all",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "all-padded"
+      },
+      "settings": {
+        "allowed_script_editors": " all ",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "gods"
+      },
+      "settings": {
+        "allowed_script_editors": "gods",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "gods-upper"
+      },
+      "settings": {
+        "allowed_script_editors": "GODS",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "gods-padded"
+      },
+      "settings": {
+        "allowed_script_editors": " gods ",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "gods-padded-tab"
+      },
+      "settings": {
+        "allowed_script_editors": "\tgods\t",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "administrators"
+      },
+      "settings": {
+        "allowed_script_editors": "Administrators",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "administrators-lower"
+      },
+      "settings": {
+        "allowed_script_editors": "administrators",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "administrators-padded"
+      },
+      "settings": {
+        "allowed_script_editors": " Administrators ",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "administrators-trailing-nbsp"
+      },
+      "settings": {
+        "allowed_script_editors": "Administrators\u00A0",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-one"
+      },
+      "settings": {
+        "allowed_script_editors": "1",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-one-padded"
+      },
+      "settings": {
+        "allowed_script_editors": " 1 ",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-one-signed"
+      },
+      "settings": {
+        "allowed_script_editors": "\u002B1",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-one-leading-zeros"
+      },
+      "settings": {
+        "allowed_script_editors": "01",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-one-wide-zeros"
+      },
+      "settings": {
+        "allowed_script_editors": "0000000000000000000001",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-one-leading-nbsp"
+      },
+      "settings": {
+        "allowed_script_editors": "\u00A01",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-zero"
+      },
+      "settings": {
+        "allowed_script_editors": "0",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-two"
+      },
+      "settings": {
+        "allowed_script_editors": "2",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-negative-one"
+      },
+      "settings": {
+        "allowed_script_editors": "-1",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-overflow"
+      },
+      "settings": {
+        "allowed_script_editors": "2147483648",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-fraction"
+      },
+      "settings": {
+        "allowed_script_editors": "1.0",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-exponent"
+      },
+      "settings": {
+        "allowed_script_editors": "1e0",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-hex"
+      },
+      "settings": {
+        "allowed_script_editors": "0x1",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-thousands-separator"
+      },
+      "settings": {
+        "allowed_script_editors": "1_0",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-one-trailing-nbsp"
+      },
+      "settings": {
+        "allowed_script_editors": "1\u00A0",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "word-maybe"
+      },
+      "settings": {
+        "allowed_script_editors": "maybe",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "empty"
+      },
+      "settings": {
+        "allowed_script_editors": "",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "comma-all-administrators"
+      },
+      "settings": {
+        "allowed_script_editors": "All, Administrators",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "comma-administrators-all"
+      },
+      "settings": {
+        "allowed_script_editors": "Administrators, All",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "comma-all-administrators-lower"
+      },
+      "settings": {
+        "allowed_script_editors": "all, administrators",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "comma-all-administrators-padded"
+      },
+      "settings": {
+        "allowed_script_editors": " All , Administrators ",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "comma-administrators-twice"
+      },
+      "settings": {
+        "allowed_script_editors": "Administrators, Administrators",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": false,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "comma-all-all"
+      },
+      "settings": {
+        "allowed_script_editors": "All, All",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "comma-all-unknown"
+      },
+      "settings": {
+        "allowed_script_editors": "All, Maybe",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "comma-numeric"
+      },
+      "settings": {
+        "allowed_script_editors": "1, 1",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "comma-trailing"
+      },
+      "settings": {
+        "allowed_script_editors": "All,",
+        "region_owner_is_god": false
+      },
+      "expected": {
+        "owner": true,
+        "administrator": null,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "administrators-estate-owner-admin"
+      },
+      "settings": {
+        "allowed_script_editors": "Administrators",
+        "region_owner_is_god": true
+      },
+      "expected": {
+        "owner": false,
+        "administrator": true,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "numeric-one-estate-owner-admin"
+      },
+      "settings": {
+        "allowed_script_editors": "1",
+        "region_owner_is_god": true
+      },
+      "expected": {
+        "owner": false,
+        "administrator": true,
+        "stranger": false
+      }
+    },
+    {
+      "input": {
+        "name": "all-estate-owner-admin"
+      },
+      "settings": {
+        "allowed_script_editors": "All",
+        "region_owner_is_god": true
+      },
+      "expected": {
+        "owner": true,
+        "administrator": true,
+        "stranger": false
+      }
+    }
+  ]
+}
