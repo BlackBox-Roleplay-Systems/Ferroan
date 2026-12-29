@@ -573,11 +573,23 @@ struct LetGo {
 /// One item's outstanding posted loads, and the two things about the mark under
 /// [`SharedRuntime::marks`] that the reclaim has to know (Q841's review FIX 1 and
 /// FIX 2, with the flag the third self-review pass added, the bit the fourth
-/// added, and the tenth's rule that a poster joining an existing entry can still
-/// raise it). The three fields answer three questions, and none is derivable from
-/// the others: the count says how many postings are still to be settled, the
-/// placeholder says whether the standing mark is one these postings put there,
-/// and the latch says whether one of them became a session.
+/// added, the tenth's rule that a poster joining an existing entry can still
+/// raise it, and the fifteenth's that both are statements about the mark
+/// standing **now**). The three fields answer three questions, and none is
+/// derivable from the others: the count says how many postings are still to be
+/// settled, the placeholder says whether the standing mark is one these postings
+/// put there, and the latch says whether one of them became a session.
+///
+/// The two flags are kept true of the standing mark by the two calls that change
+/// what stands — [`SharedRuntime::mark`] publishing a session's record over it
+/// and [`SharedRuntime::forget`] taking it back — and not by the postings'
+/// history, which is what the count carries. A posting entry outlives the session
+/// it admitted whenever a sibling's count still stands, so a claim read as a
+/// memory of what happened reads one thing about a mark that is gone and another
+/// about the one a replacement put in; [`Self::retire_mark_claims`] names both
+/// halves and the probe
+/// `a_failed_replacement_under_a_remembered_admission_takes_its_own_placeholder_back`
+/// reddens on the latch kept past the session it was raised for.
 struct PostedLoads {
     /// Loads posted and not yet counted out. Two posters can stand behind one
     /// item, so the first to leave must not read the second's absence as its
@@ -586,10 +598,10 @@ struct PostedLoads {
     /// A poster for this item found no mark standing under
     /// [`SharedRuntime::marks`], so the mark there is a placeholder these
     /// postings put and not a session's own record. Raised by any poster that
-    /// finds the cell vacant and never lowered by one that finds it standing:
-    /// only a poster that finds the cell vacant can tell a session's record from
-    /// a sibling's, which is why the answer is kept on the entry rather than read
-    /// off the poster that leaves last.
+    /// finds the cell vacant and never lowered by another that finds it
+    /// standing: only a poster that finds the cell vacant can tell a session's
+    /// record from a sibling's, which is why the answer is kept on the entry
+    /// rather than read off the poster that leaves last.
     ///
     /// It is **not** answered once at creation, which is what the tenth
     /// self-review pass found and the probe below reddens. The entry can be
@@ -603,7 +615,19 @@ struct PostedLoads {
     /// [`SharedRuntime::marks`] per such event.
     ///
     /// An admitted load makes the statement false in effect, and
-    /// [`Self::admitted`] is what says so.
+    /// [`Self::admitted`] is what says so. What lowers the bit outright is the
+    /// mark and not the postings: [`SharedRuntime::mark`] publishes a session's
+    /// record over whatever stood, so the bit is false of that mark from then
+    /// on, and [`SharedRuntime::forget`] takes the mark back, so the bit is
+    /// false of nothing; both hold [`SharedRuntime::marks`]'s guard across the
+    /// call to [`Self::retire_mark_claims`], which also lowers
+    /// [`Self::admitted`] on the second and not on the first. Without the first,
+    /// a session admitted over a placeholder these postings raised reads
+    /// `placeholder` for a live session's record, which is the case the fourth
+    /// pass found and the latch answers too; without the second, a replacement
+    /// posted behind a departed session's entry raises the bit again and the
+    /// last refusal reads the remembered latch instead of it, which is the
+    /// fifteenth pass's finding.
     placeholder: bool,
     /// A posting for this item was admitted, so a session stands and the mark
     /// under [`SharedRuntime::marks`] is that session's own record and not a
@@ -630,9 +654,22 @@ struct PostedLoads {
     /// three async posters as the completion and waits on it, so it posts and
     /// settles exactly as its async form does, and `admit_posted` stands behind
     /// that one caller and no other. The holder therefore raises the latch on
-    /// the entry it shares with every sibling poster, `|=` never takes it down
+    /// the entry it shares with every sibling poster, no count-out takes it down
     /// while the entry stands, and a count-out reading `placeholder` last reads
     /// the latch the holder raised.
+    ///
+    /// The enumeration answers the question for a session that stands, and the
+    /// latch is lowered when the record leaves by
+    /// [`SharedRuntime::forget`] and by no count-out (Q841's review FIX at
+    /// `8575615eb1`). That is a different question, and the entry outlives the
+    /// session wherever a sibling poster's count still stands. A latch kept
+    /// past the session it was raised for reads `true` of whatever mark stands
+    /// next — a replacement's placeholder, put in after
+    /// [`SharedRuntime::forget`] took the session's record back — and the last
+    /// refusal skips the reclaim on the strength of it, leaving that
+    /// placeholder in [`SharedRuntime::marks`] with no session and no posting
+    /// behind it and [`SharedRuntime::let_go`] reading the entry as an
+    /// admission for an item the thread never held.
     admitted: bool,
 }
 
@@ -681,6 +718,55 @@ impl SharedRuntime {
         self.clock.now_ms()
     }
 
+    /// Retire what [`PostedLoads::placeholder`] and [`PostedLoads::admitted`]
+    /// claim about the mark standing under `item`, the two claims the reclaim in
+    /// [`Self::un_admit_posted`] reads (Q841's review FIX at `8575615eb1`).
+    ///
+    /// Both claims are about the mark that stands **now** and not about the
+    /// history of the postings that stood behind it, and these are the two
+    /// calls that change what stands, so they are where the claims are kept
+    /// true:
+    ///
+    /// - `replaced_by_session` — [`Self::mark`] published a session's own
+    ///   record over whatever stood, so the mark is no longer a placeholder a
+    ///   poster put for one and [`PostedLoads::placeholder`] is lowered. The
+    ///   admission's own count-out raises [`PostedLoads::admitted`] beside
+    ///   this, the two together saying the standing mark is a session's record
+    ///   these postings admitted; between the two the mark is claimed by
+    ///   neither, which retires nothing and is the safe direction.
+    /// - otherwise — [`Self::forget`] took the mark back, so no mark stands and
+    ///   neither claim is about anything: both go down. This is the half the
+    ///   review's finding turned on. A posting entry outlives the session it
+    ///   admitted, because a sibling's count keeps it standing, and an entry
+    ///   that remembers a session's admission past that session's end reads
+    ///   `admitted` for a mark that is gone. A replacement posted behind it
+    ///   then finds the cell vacant, puts a placeholder of its own in, and the
+    ///   last refusal reads the remembered admission instead of the placeholder
+    ///   and skips the reclaim — one entry of growth in [`Self::marks`] per
+    ///   departed item, and [`Self::let_go`] reading the standing entry as an
+    ///   admission for an item the thread never held.
+    ///
+    /// The caller holds [`Self::lock_marks`] across this, which is what makes
+    /// each claim atomic with the mark's own change and keeps the one lock
+    /// order this cell reads in: [`Self::marks`] before [`Self::posted`], the
+    /// order [`Self::admit_posted`]'s two separate takes, [`Self::let_go`]'s
+    /// three and [`Self::clear`]'s six already follow and no path inverts. It
+    /// is **not** taken in [`Self::admit_posted`] instead, where a poster that
+    /// finds the cell vacant could answer for the mark it is putting in: that
+    /// call drops the marks guard before it takes this one, so a clearing there
+    /// could land after a sibling admission had raised the latch and retire a
+    /// live session's claim, which is the fourth self-review pass's finding
+    /// wearing a different hat.
+    fn retire_mark_claims(&self, item: Uuid, replaced_by_session: bool) {
+        let mut posted = self.lock_posted();
+        if let Some(loads) = posted.get_mut(&item) {
+            loads.placeholder = false;
+            if !replaced_by_session {
+                loads.admitted = false;
+            }
+        }
+    }
+
     /// Publish a session's mark at `start_ms`: the session started its
     /// run time now, as the pin's fresh `RuntimeState` does
     /// (`RuntimeState.cs` 403). A mark already under the id is replaced —
@@ -702,6 +788,15 @@ impl SharedRuntime {
                 subscription: 0,
             },
         );
+        // The record standing under an item is now a session's own and not a
+        // poster's placeholder, whatever the entry claimed while the
+        // placeholder stood (Q841's review FIX at `8575615eb1`). A `Rez` id
+        // has no posting behind it — the three async posters are the region
+        // start, the document start and the restore, each of which names an
+        // item — so only an item's entry is read.
+        if let SessionId::Item(item) = id {
+            self.retire_mark_claims(item, true);
+        }
     }
 
     /// Record an admission the script thread has not taken yet (Q841's review
@@ -806,6 +901,15 @@ impl SharedRuntime {
     /// [`Self::forget`] only where the latch is still false **and**
     /// [`PostedLoads::placeholder`] still says the mark is these postings' own.
     ///
+    /// Both readings are of the mark standing when this runs and not of the
+    /// postings' history, which is why [`SharedRuntime::mark`] and
+    /// [`SharedRuntime::forget`] keep them true and not the count-outs (Q841's
+    /// review FIX at `8575615eb1`): a session admitted over a placeholder
+    /// lowers the second, and a session's record leaving lowers both, so the
+    /// last refusal of a replacement's two postings reads the placeholder that
+    /// replacement put in and takes it back rather than reading the entry's
+    /// memory of the session that went before it.
+    ///
     /// Both halves are needed, and each pass that added one is named here
     /// because reading the other alone is what it found. The latch is the third
     /// pass's, and reading *which* poster put the mark in instead left the growth
@@ -904,9 +1008,30 @@ impl SharedRuntime {
     /// posted-load count here and [`PostedLoads::placeholder`] in
     /// [`Self::un_admit_posted`] — were both dead in exactly the case they were
     /// built for, which is what the fourth round's second finding read.
+    ///
+    /// The two claims [`PostedLoads::placeholder`] and
+    /// [`PostedLoads::admitted`] make about the mark **do** go with it (Q841's
+    /// review FIX at `8575615eb1`), and they are not the let-go record: the
+    /// record is the pin's own and nothing but an unload lowers it, while the
+    /// two claims are this crate's reading of what stands under the id and are
+    /// false the moment the mark is taken back. An entry outlives the session
+    /// it admitted whenever a sibling poster's count still stands, and a claim
+    /// kept past the session's end is what makes the last refusal read a
+    /// remembered admission instead of the placeholder a replacement put in —
+    /// [`Self::retire_mark_claims`] names the shape and the probe
+    /// `a_failed_replacement_under_a_remembered_admission_takes_its_own_placeholder_back`
+    /// reddens on it.
     pub fn forget(&self, id: SessionId) {
         let mut marks = self.lock_marks();
         marks.remove(&id);
+        // No mark stands under the id, so neither claim is about anything and
+        // both go down. The marks guard is held across this so the retirement
+        // is atomic with the removal: taken after it, a replacement posted in
+        // between would have its own fresh placeholder claimed away and left
+        // standing with no posting behind it.
+        if let SessionId::Item(item) = id {
+            self.retire_mark_claims(item, false);
+        }
         let mut depths = self.lock_depths();
         depths.remove(&id);
         // Q494's published detect array goes with the mark: the two maps
@@ -2017,6 +2142,98 @@ mod tests {
              behind it, and nothing is left that would call `forget` for the \
              item: a sweep clears the retirement entry and `end_session` returns \
              early with no session to end"
+        );
+    }
+
+    /// The review's overlap with the probe above: a failed replacement under
+    /// an admission the entry still remembers (Q841's review FIX at
+    /// `8575615eb1`).
+    ///
+    /// The probe above leaves the record and the posting's count in the same
+    /// order, and the entry it leaves behind has never been admitted, so its
+    /// latch is false and the reclaim reads the bit alone. This adds the one
+    /// step the review at `8575615eb1` names: an admission **did** run for the
+    /// item and counted out while a sibling poster still stood, so the entry
+    /// keeps standing with the latch raised — and then the session it admitted
+    /// ends,
+    /// a replacement finds the cell vacant and puts a placeholder of its own
+    /// in, and the sibling's refusal and the replacement's refusal are the
+    /// last two count-outs. The entry then reads `placeholder` for a mark its
+    /// own posters put and `admitted` for a session that is gone, and the
+    /// reclaim takes the second half's word over the first's: the placeholder
+    /// stands with no session and no posting behind it, which is one entry of
+    /// growth in [`SharedRuntime::marks`] per departed item, and
+    /// [`SharedRuntime::let_go`] reads it as an admission and so records an
+    /// end for an item the thread never held.
+    ///
+    /// The four steps are ordered here rather than left to a worker's command
+    /// order, for the reason the probe above gives and for one this adds: the
+    /// overlap needs a posting's count to be raised by the frame thread while
+    /// a *later* command on the worker's one channel is still to be taken up,
+    /// and a post's raise and its command share one submission, so no order of
+    /// the channel puts a sibling's refusal after a replacement's posting. The
+    /// review's own run reached the state through the thread; what it reached
+    /// it in is the reading below, and this cell is where that reading is
+    /// decided.
+    #[test]
+    fn a_failed_replacement_under_a_remembered_admission_takes_its_own_placeholder_back() {
+        let runtime = frozen_runtime(1_000_000);
+        let item = Uuid::from_u128(0x841_0b15);
+        let id = SessionId::Item(item);
+
+        // Two posters stand behind the item before the worker takes either up:
+        // the load that is admitted, and its sibling, whose refusal is the
+        // count-out that keeps the entry standing past the admission.
+        runtime.admit_posted(item, 1_000_000);
+        runtime.admit_posted(item, 1_000_000);
+        assert!(
+            runtime.posted_load_outstanding(item),
+            "both posters stand behind the item"
+        );
+
+        // The worker takes the first up and admits it. The session's own record
+        // replaces the placeholder, the latch goes in, and the sibling's count
+        // is what leaves the entry standing.
+        runtime.mark(id, 1_000_000);
+        runtime.un_admit_posted(item, true);
+        assert!(
+            runtime.runtime_s(id).is_some(),
+            "the admitted session's record is standing"
+        );
+        assert!(
+            runtime.posted_load_outstanding(item),
+            "the sibling's count keeps the entry standing past the admission"
+        );
+
+        // The object leaves and its unload runs: `end_session` retires the
+        // session's record and leaves the sibling's count standing, which is
+        // the window the probe above orders and this one adds the admission to.
+        runtime.forget(id);
+        assert_eq!(runtime.runtime_s(id), None, "the session's record left");
+
+        // A replacement is posted while the sibling is still queued. It finds
+        // the cell vacant and puts a placeholder of its own in behind an entry
+        // that remembers the admission above.
+        runtime.admit_posted(item, 1_000_000);
+        assert!(
+            runtime.runtime_s(id).is_some(),
+            "the replacement's placeholder is standing"
+        );
+
+        // The sibling's load and the replacement's are both refused — the
+        // held-session limit in the thread's form — and neither was admitted.
+        runtime.un_admit_posted(item, false);
+        runtime.un_admit_posted(item, false);
+        assert!(
+            !runtime.posted_load_outstanding(item),
+            "the entry the admission and the two refusals emptied is still in `posted`"
+        );
+        assert_eq!(
+            runtime.runtime_s(id),
+            None,
+            "the replacement's placeholder stands with no session and no posting \
+             behind it: the entry still remembers the earlier session's admission, \
+             and the reclaim reads that memory instead of the mark that stands"
         );
     }
 
