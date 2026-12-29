@@ -21,8 +21,21 @@
 //! an answer. The tests at the file's end cover both halves' answers: the
 //! free loop, the stopped thread, the bound that runs out with the wait given up,
 //! its writer landing the state, and the restore that returns while the loop is parked.
+//!
+//! Q878 (P4.G12.12a1) adds the third act that writes an item's stored Running
+//! flag, and it is the restore's: the row comes out of the region database with
+//! the flag at its default true because the database never stores it
+//! (`PhloxExecutionScheduler.cs` 485-488 at Pin10 `7dbaf74dd6`), so a row whose
+//! lifecycle says stopped has the flag written off behind it (488) or the
+//! session is correctly frozen while the viewer's checkbox still reads running.
+//! [`a_stopped_scripts_saved_row_restores_frozen`] holds it over a recording
+//! bridge, reading the figure a stopped row carries out of
+//! `fixtures/region-trace/trace.txt`'s `stopped` scenario rather than writing it
+//! here, and beside the positive control that restores the same payload fresh.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod trace_fixture;
 
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -34,6 +47,7 @@ use ferroan_scripting::{
     RegionSink, STATE_BYTES, SavedLifecycle, SavedScript, SceneAnswer, SceneBridge, SceneCall,
     SceneValue, ScheduleError, ScriptThread, SharedRuntime, StartRouting,
 };
+use trace_fixture::{lifetime_flag, lifetime_word, scenario};
 use uuid::Uuid;
 
 /// The longest a test waits for the script thread's scheduler loop.
@@ -50,6 +64,12 @@ const SLEEP: &str = "0.3";
 /// than [`SLEEP`], so a restore born enabled would have woken inside it and
 /// said the second string.
 const FROZEN: Duration = Duration::from_millis(900);
+
+/// The part's local id a routed restore carries (Q878, P4.G12.12a1). The write
+/// the restore owes names the part it belongs to — `PhloxEngine.cs` 1002 at
+/// Pin10 `7dbaf74dd6` — and an unrouted restore has none to name, which the
+/// frame's guard refuses before the door does.
+const RESTORE_LOCAL: u32 = 0x0878;
 
 /// The engine's kill message, which the pin records as the script's
 /// `TerminatedReason` (`RuntimeState.cs` 342, `SerializedRuntimeState.cs` tag
@@ -166,6 +186,58 @@ impl SceneBridge for BlockingBridge {
         } else {
             SceneAnswer::Failed(format!("the blocking bridge has no {}", call.func).into())
         }
+    }
+}
+
+/// One write to an item's stored Running flag, as the script thread's door
+/// recorded it (Q878, P4.G12.12a1): the part's local id, the item, and the flag.
+/// The pin's door is `PhloxEngine.SetItemRunningFlag`
+/// (`PhloxEngine.cs` 1000-1008 at Pin10 `7dbaf74dd6`), which looks the part up at
+/// 1002, refuses a null one or an unchanged flag at 1004 and writes at 1005.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FlagWrite {
+    local: Option<u32>,
+    item: Uuid,
+    running: bool,
+}
+
+/// A bridge that records the flag writes and answers nothing else.
+///
+/// `call` refuses for [`BlockingBridge`]'s reason, with one narrowing: the script
+/// [`a_stopped_scripts_saved_row_restores_frozen`] runs makes no scene call at
+/// all, so nothing here can reach it. The override stands in for the frame's own,
+/// whose real half is `ferroan-scene`'s `FrameBridge`; `crates/ferroan-scene`
+/// holds that over a stored row, including the null part this recorder's `None`
+/// would stand for and the frame's guard for it.
+#[derive(Default)]
+struct FlagRecorder {
+    writes: Mutex<Vec<FlagWrite>>,
+}
+
+impl FlagRecorder {
+    /// Every write recorded so far, in order.
+    fn writes(&self) -> Vec<FlagWrite> {
+        self.writes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl SceneBridge for FlagRecorder {
+    fn call(&self, call: SceneCall) -> SceneAnswer {
+        SceneAnswer::Failed(format!("the flag recorder has no {}", call.func).into())
+    }
+
+    fn set_item_running(&self, local: Option<u32>, item: Uuid, running: bool) {
+        self.writes
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(FlagWrite {
+                local,
+                item,
+                running,
+            });
     }
 }
 
@@ -343,12 +415,30 @@ fn wait_lifecycle(
 /// The positive control is the same payload restored with a fresh figure: it
 /// resumes inside the handler and says `b`, so the payload, the source and the
 /// scheduling are all live and the lifecycle figure is the only difference.
+///
+/// Q878 (P4.G12.12a1) adds the write 483-489 describes, and with it the third of
+/// the three acts that move the item's stored Running flag. The row came out of
+/// the region database with the flag at its default true because the database
+/// never stores it — 485-487 in as many words — so the restore writes it off
+/// behind the frozen session or the checkbox still reads running. The two figures
+/// the stopped row carries are read out of `fixtures/region-trace/trace.txt`'s
+/// `stopped` scenario rather than written here, so the row this test saves and
+/// the row the pin's own harness stopped are compared and not merely described.
+///
+/// The frozen restore carries a routing with a local id, which an unrouted one
+/// does not: the write names the part it belongs to (`PhloxEngine.cs` 1002), and
+/// a session with no part is the pin's null part, which the door refuses at 1004
+/// and the frame's guard refuses before it. A restore outside a region restart
+/// therefore writes nothing, as it should.
 #[test]
 fn a_stopped_scripts_saved_row_restores_frozen() {
     let src = source(&format!(
         "{{ llSay(0, \"a\"); llSleep({SLEEP}); llSay(0, \"b\"); }}"
     ));
+    let recorder = Arc::new(FlagRecorder::default());
+    let bridge: Arc<dyn SceneBridge> = recorder.clone();
     let mut thread = ScriptThread::start().unwrap();
+    thread.set_scene_bridge(Arc::clone(&bridge)).unwrap();
     let item = Uuid::from_u128(0x28801);
     let (sink, _notes) = channel_sink();
     let start = thread
@@ -375,17 +465,29 @@ fn a_stopped_scripts_saved_row_restores_frozen() {
     let stopped = wait_lifecycle(&thread, item, |lifecycle| !lifecycle.general_enable);
     assert!(!stopped.running, "a stopped script is not running");
     assert!(!stopped.terminated, "a stop carries no reason");
+    // A stop is not one of the three acts that write the row, and the capture
+    // says so: `sibling-stopped`'s `stopped-item-flag yes` is a stop that left
+    // the flag where it was, and `reset-while-stopped`'s three `*-item-flag`
+    // facts agree.
+    assert!(
+        recorder.writes().is_empty(),
+        "a stop wrote the item's flag: {:?}",
+        recorder.writes()
+    );
 
-    // The save writes the figure the row carries beside the payload.
+    // The save writes the figure the row carries beside the payload, and the
+    // figure is the capture's: `stopped` records `general-enable=False`, which is
+    // what a row the owner stopped carries.
+    let stopped_row = scenario("stopped");
     let saved = thread.save_scripts().unwrap();
     assert_eq!(saved.len(), 1, "the one held script is saved");
     assert_eq!(
         saved[0].lifecycle,
         SavedLifecycle {
-            general_enable: false,
+            general_enable: lifetime_flag(&stopped_row, "general-enable"),
             terminated: None,
         },
-        "the stop's flag is what the row carries"
+        "the row does not carry the flag the capture's stopped item carries"
     );
 
     // The restart restores the row frozen: held, born stopped, and nothing on
@@ -401,7 +503,11 @@ fn a_stopped_scripts_saved_row_restores_frozen() {
             saved[0].lifecycle.clone(),
             saved[0].sleep_rest_ms,
             sink2,
-            None,
+            Some(ferroan_scripting::RestoreRouting {
+                object: Uuid::from_u128(0x28804),
+                facts: None,
+                local: Some(RESTORE_LOCAL),
+            }),
         )
         .unwrap();
     assert!(
@@ -427,11 +533,26 @@ fn a_stopped_scripts_saved_row_restores_frozen() {
         .unwrap()
         .expect("the frozen session is held");
     assert_eq!(
-        frozen_state.runstate,
-        ferroan_scripting::RunState::Waiting,
-        "a frozen restore is on no scheduler list"
+        frozen_state.runstate.name(),
+        lifetime_word(&stopped_row, "run-state"),
+        "a frozen restore is not on the scheduler list the capture's stopped \
+         item is on"
     );
     no_notes(&notes2);
+
+    // The third act, and the one the region's database cannot give: the row came
+    // out with the flag at its default true because no column stores it, so the
+    // restore writes it off behind the frozen session or the viewer's checkbox
+    // still reads running (483-491, the write at 488).
+    assert_eq!(
+        recorder.writes(),
+        vec![FlagWrite {
+            local: Some(RESTORE_LOCAL),
+            item: frozen_item,
+            running: false,
+        }],
+        "the restore of a stopped row did not write the item's flag off"
+    );
 
     // The positive control.
     let live_item = Uuid::from_u128(0x28803);
@@ -462,6 +583,14 @@ fn a_stopped_scripts_saved_row_restores_frozen() {
         says.iter().map(|s| s.message.clone()).collect::<Vec<_>>(),
         vec![b"b".to_vec()],
         "the same payload with a fresh figure resumes inside the handler"
+    );
+    // A fresh row writes nothing: the flag it restores with is the one the item
+    // already carries, and the door refuses an unchanged flag (1004).
+    assert_eq!(
+        recorder.writes().len(),
+        1,
+        "the fresh control wrote the item's flag: {:?}",
+        recorder.writes()
     );
 
     thread.stop().unwrap();
@@ -1724,6 +1853,7 @@ fn a_save_that_crossed_its_bound_gives_up_and_its_writer_lands_the_state() {
             false,
             0,
             true,
+            false,
             sink,
             test_routing(),
             None,
@@ -1861,6 +1991,7 @@ fn an_async_restore_returns_while_the_command_loop_is_parked() {
             false,
             0,
             true,
+            false,
             sink_b,
             test_routing(),
             None,

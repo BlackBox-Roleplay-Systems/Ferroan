@@ -35,6 +35,137 @@ const Z: std::ops::Range<usize> = 24..28;
 /// `Vector4.UnitW`, as the stand-in leaves it.
 const UNIT_W: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f];
 
+/// The pin's `MaxSlopeAngle`: the angle above which a contact is not a support.
+///
+/// The descriptor's `desc_max_slope` `3F5F66F3`, 0.8726646 rad (50 degrees),
+/// recorded at [Q199c](../../../docs/found/Q199c.md) 63 and read back by
+/// `crates/ferroan-physics/src/native/avatar.rs` 2499 through
+/// `JPH_CharacterBase_GetCosMaxSlopeAngle`. Q153d's table judges the slope
+/// verdict "exact against `MaxSlopeAngle`", so a comparator needs the number and
+/// not a tolerance around it.
+const MAX_SLOPE_ANGLE: f32 = f32::from_bits(0x3F5F_66F3);
+
+/// One recorded collision plane: the sixteen bytes an avatar block carried at
+/// [`PLANE`], read as the `Vector4` they are.
+///
+/// This is the shape Q834's comparator judges. It is separate from the block
+/// bytes themselves because a recording carries the plane on its own, in a text
+/// column, with no block around it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Plane {
+    /// The block's own bytes, kept so a comparison can say two planes differ
+    /// without claiming a reason for it.
+    raw: [u8; 16],
+    /// [`UNIT_W`]: the region computed no plane for this block. Two cases
+    /// collapse into it - an empty contact list, and contacts none of them under
+    /// the feet - and a falling avatar gets a third shape (`ScenePresence.cs`
+    /// 2014-2025), so "none" is a measurement and not an absence of one.
+    none: bool,
+    /// The normal as the block carries it, which is a unit vector at the pin and
+    /// is not renormalised here: the recording's own header says its plane column
+    /// is unnormalised, and renormalising would hide a block that is not.
+    normal: [f32; 3],
+    /// The distance term: the contact point dotted with the normal.
+    distance: f32,
+}
+
+impl Plane {
+    /// Whether the block carried no plane at all.
+    pub(crate) fn is_none(&self) -> bool {
+        self.none
+    }
+
+    /// The block's own bytes.
+    pub(crate) fn raw(&self) -> [u8; 16] {
+        self.raw
+    }
+
+    /// The normal and the distance term, or `None` when the block carried no
+    /// plane.
+    pub(crate) fn measured(&self) -> Option<([f32; 3], f32)> {
+        if self.none {
+            None
+        } else {
+            Some((self.normal, self.distance))
+        }
+    }
+
+    /// The signed distance from `point` to this plane, `normal · point - distance`.
+    ///
+    /// For a support under an avatar this is how far the avatar's own point sits
+    /// above the surface it is on, which is what Q153d's table calls the depth
+    /// against that face. It follows the normal the block carries, so on a ramp it
+    /// is a perpendicular distance and not a height.
+    pub(crate) fn above(&self, point: [f32; 3]) -> Option<f32> {
+        let (normal, distance) = self.measured()?;
+        Some(normal[0] * point[0] + normal[1] * point[1] + normal[2] * point[2] - distance)
+    }
+
+    /// The angle in degrees between this plane's normal and up.
+    pub(crate) fn tilt_degrees(&self) -> Option<f32> {
+        let (normal, _) = self.measured()?;
+        let length = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2])
+            .sqrt()
+            .max(f32::EPSILON);
+        Some((normal[2] / length).clamp(-1.0, 1.0).acos().to_degrees())
+    }
+
+    /// Whether the pin's [`MAX_SLOPE_ANGLE`] calls this plane a support, and so
+    /// whether Q153d's table reads it as walkable or unwalkable. That verdict is
+    /// exact in the table, so this is a comparison and not a band.
+    pub(crate) fn walkable(&self) -> Option<bool> {
+        let (normal, _) = self.measured()?;
+        let length = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2])
+            .sqrt()
+            .max(f32::EPSILON);
+        Some(normal[2] / length >= MAX_SLOPE_ANGLE.cos())
+    }
+}
+
+/// This module's second entry point, and the only one that accepts a collision
+/// plane: the sixteen bytes one recorded avatar block carried at [`PLANE`],
+/// decoded into the normal and the distance term that `Vector4` holds.
+///
+/// [`compare_avatars`] keeps its refusal, and it stays the entry point for that
+/// module's own caller: the captures it compares were recorded against
+/// `fixtures/avatars/avatars.cap`, whose avatars never touched anything, so a
+/// plane there is a bug and not a measurement. Q830's course is the opposite.
+/// Its watching circuit writes the bytes the region actually sent into one column
+/// of one file per side, the run passes on one metre of travel whatever the
+/// geometry did, and Q834 judges those planes. Reading them through here keeps
+/// the layout, the [`UNIT_W`] sentinel and the slope verdict in the one place
+/// that already owns them, instead of a second copy beside the comparator.
+///
+/// Every component is checked before it is returned: a block whose plane column
+/// decodes to a NaN or an infinity is refused by name rather than carried into a
+/// comparison, because an angle or a depth computed from it would be a number
+/// with no witness.
+pub(crate) fn recorded_plane(raw: [u8; 16]) -> Result<Plane, String> {
+    let word = |at: usize| -> Result<f32, String> {
+        let mut buffer = [0_u8; 4];
+        buffer.copy_from_slice(
+            raw.get(at..at + 4)
+                .ok_or("a plane column is not 16 bytes")?,
+        );
+        let value = f32::from_le_bytes(buffer);
+        if value.is_finite() {
+            Ok(value)
+        } else {
+            Err(format!(
+                "an avatar collision plane carries a non-finite component at byte {at}"
+            ))
+        }
+    };
+    let normal = [word(0)?, word(4)?, word(8)?];
+    let distance = word(12)?;
+    Ok(Plane {
+        none: raw == UNIT_W,
+        raw,
+        normal,
+        distance,
+    })
+}
+
 /// One avatar packet and its header flags.
 struct Seen<T> {
     flags: u8,

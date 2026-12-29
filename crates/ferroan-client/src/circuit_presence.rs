@@ -174,15 +174,15 @@ impl State {
         call: SceneCall,
         answer: impl FnOnce(SceneResult) -> Option<GenericAnswer> + Send + 'static,
     ) -> Result<(), CircuitError> {
-        // The worker and its queue are created together with the login scene, so
+        // The engine and its queue are created together with the login scene, so
         // a circuit without one has no bridges and no count, and this is the
         // whole of the test for both.
-        let Some(generic) = self.generic_requests.clone() else {
+        let Some(engine) = self.async_engine.clone() else {
             return Ok(());
         };
-        let waiting = generic.inflight.fetch_add(1, Ordering::AcqRel);
+        let waiting = engine.presence.fetch_add(1, Ordering::AcqRel);
         if waiting >= MAX_GENERIC_REQUESTS {
-            generic.inflight.fetch_sub(1, Ordering::AcqRel);
+            engine.presence.fetch_sub(1, Ordering::AcqRel);
             ferroan_diag::drop_bound(
                 ferroan_diag::CLIENT_GENERIC_REQUESTS,
                 Kind::Hard,
@@ -192,24 +192,24 @@ impl State {
             );
             return Ok(());
         }
-        let job = GenericJob {
+        let job = AsyncJob::Presence(Box::new(GenericJob {
             agent: expect.agent_id,
             call,
             answer: Box::new(answer),
-        };
-        match generic.jobs.try_send(job) {
+        }));
+        match engine.jobs.try_send(job) {
             Ok(()) => Ok(()),
             // The worker is gone, which is the circuit's: its serve loop has
             // dropped the answer channel and nothing is answered for.
             Err(mpsc::error::TrySendError::Closed(_)) => {
-                generic.inflight.fetch_sub(1, Ordering::AcqRel);
+                engine.presence.fetch_sub(1, Ordering::AcqRel);
                 Ok(())
             }
             // Unreachable while the count holds: every admitted job occupies a
             // slot of the same depth until the worker finishes it. Reported
             // rather than swallowed, as the answer channel's own full arm is.
             Err(mpsc::error::TrySendError::Full(_)) => {
-                generic.inflight.fetch_sub(1, Ordering::AcqRel);
+                engine.presence.fetch_sub(1, Ordering::AcqRel);
                 ferroan_diag::drop_bound(
                     ferroan_diag::CLIENT_GENERIC_REQUESTS,
                     Kind::Hard,
@@ -289,50 +289,13 @@ impl State {
     }
 }
 
-/// Start the circuit's one presence worker and hand back the channel its
-/// finished answers arrive on, for the serve loop's select arm.
-///
-/// One worker and not a task per request, because the pin's client queue is
-/// built with the single-worker default (`JobEngine.cs` 71 and 75) and runs each
-/// action to completion (246) before it takes the next: the order the requests
-/// arrived is the order the lookups finish in, and a slow first lookup cannot
-/// overwrite a newer answer for the same agent. The worker ends when the circuit
-/// drops its sender, and a closed answer channel ends nothing early — the serve
-/// loop may still be draining it — so that is checked per job and not waited on.
-pub(super) fn start_generic_worker(
-    state: &mut State,
-    scene: LoginScene,
-) -> Option<mpsc::Receiver<GenericAnswer>> {
-    let (tx, rx) = mpsc::channel(MAX_GENERIC_REQUESTS);
-    let (jobs, mut queued) = mpsc::channel(MAX_GENERIC_REQUESTS);
-    let inflight = Arc::new(AtomicUsize::new(0));
-    state.generic_requests = Some(GenericRequests {
-        jobs,
-        inflight: Arc::clone(&inflight),
-    });
-    tokio::spawn(async move {
-        while let Some(job) = queued.recv().await {
-            // A closed circuit is not answered for; its serve loop has gone.
-            if !tx.is_closed()
-                && let Some(answer) = (job.answer)(scene(job.agent, job.call).reply().await)
-            {
-                match tx.try_send(answer) {
-                    Ok(()) => {}
-                    // The serve loop has stopped draining the channel.
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        ferroan_diag::drop_bound(
-                            ferroan_diag::CLIENT_GENERIC_REQUESTS,
-                            Kind::Hard,
-                            MAX_GENERIC_REQUESTS as u64,
-                            MAX_GENERIC_REQUESTS as u64 + 1,
-                            "presence",
-                        );
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => {}
-                }
-            }
-            inflight.fetch_sub(1, Ordering::AcqRel);
-        }
-    });
-    Some(rx)
-}
+// The worker this row's queue needed is no longer this row's. Q860's fix put the
+// two halves of the pin's one generic-message dictionary on one queue and one
+// worker, because that is what `m_asyncPacketProcess` is (`LLClientView.cs` 555
+// and 8536, `JobEngine.cs` 71 and 75): a presence worker beside a profile worker
+// let a later `requestonlinenotification` start while an earlier classifieds call
+// was still pending at `UserProfileModule.cs` 563, and reach the viewer before
+// the reply that was asked for first. The engine is `super::spawn_async_engine`,
+// its queue is `super::AsyncEngine`, and this row's jobs arrive on it as
+// [`super::AsyncJob::Presence`]; what stays here is the method's own half — the
+// table lookup, the service call and the (322) and (323).
