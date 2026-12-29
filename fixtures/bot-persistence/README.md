@@ -12,15 +12,16 @@ engine; the first lines of `store.txt` record the pin, those packages, the two p
 files compiled in, the doubles and the pinned methods the run drove.
 
 `store.txt` holds one block per scenario, each a list of `key value` lines in the
-format `fixtures/npc` uses. Twenty-three scenarios, in this order: `error-codes`,
+format `fixtures/npc` uses. Twenty-four scenarios, in this order: `error-codes`,
 `section-missing`, `enabled-false`, `enabled-key-missing`, `section-lower-miss`,
 `defaults`, `explicit-values`, `dotfile-database`, `remove-persistent`,
-`row-columns`, `row-columns-tagged`, `tags-json-escape`, `file-name-split`,
-`connect-string`, `schema-columns`, `caps-defaults`, `caps-configured`, `ttl`,
-`appearance-data`, `cleanup-pass`, `save-positions`, `list-clear` and
-`respawn-pass`. Q638 added `row-columns-tagged` and `tags-json-escape`, the only
-two whose `tags` column is not SQL NULL; the last four were added to the fixture
-by an earlier item and the tool's README documents neither group, which
+`row-columns`, `row-columns-tagged`, `tags-json-escape`, `tags-cell-bound`,
+`file-name-split`, `connect-string`, `schema-columns`, `caps-defaults`,
+`caps-configured`, `ttl`, `appearance-data`, `cleanup-pass`, `save-positions`,
+`list-clear` and `respawn-pass`. Q638 added `row-columns-tagged`,
+`tags-json-escape` and `tags-cell-bound`, the only three whose `tags` column is
+not SQL NULL; the last four were added to the fixture by an earlier item and the
+tool's README documents neither group, which
 [tools/bot-persistence-oracle/README.md](../../tools/bot-persistence-oracle/README.md)
 records as a gap rather than a claim.
 
@@ -143,15 +144,19 @@ swapping `.bind(write.creator_script)` with `.bind(write.creator_object)` or
 `.bind(write.position.x)` with `.bind(write.rotation.x)` each turn it red on the
 one column that moved.
 
-`row-columns-tagged` and `tags-json-escape` are Q638's, and they are the only two
-scenarios in the file whose `tags` column carries text. 313–316 reads
-`m_botManager.GetBotTags(botID)` and serialises the list when it is non-empty, so
-the column is SQL NULL exactly when the bot holds no tags — which is what every
-scenario above recorded, the doubled `BotManager` having no tag map to answer
-from. The two below seed one list each, and `column_custom_data` is recorded
-beside `column_tags` in both to hold the other half of 355–357: `custom_data` is
-bound `DBNull.Value` on every insert, tagged or not, so a row whose `tags` is text
-still has a NULL neighbour.
+`row-columns-tagged`, `tags-json-escape` and `tags-cell-bound` are Q638's, and
+they are the only three scenarios in the file whose `tags` column carries text.
+313–316 reads `m_botManager.GetBotTags(botID)` and serialises the list when it is
+non-empty, so the column is SQL NULL exactly when the bot holds no tags — which is
+what every scenario above recorded, the doubled `BotManager` having no tag map to
+answer from. The three below seed one list each; `column_custom_data` is recorded
+beside `column_tags` in the first of them alone, to hold the other half of
+355–357 — `custom_data` is bound `DBNull.Value` on every insert, tagged or not, so
+a row whose `tags` is text still has a NULL neighbour. The column therefore appears
+three times in the file and not once per tagged scenario: `row-columns` NULL,
+`row-columns-tagged` NULL and the `schema-columns` type dump, and never inside
+`tags-json-escape`, which records `tag_count` and `column_tags` alone, or inside
+`tags-cell-bound`, which records a width and not a text.
 
 `row-columns-tagged`'s three tags are distinct, ordinary and deliberately not in
 alphabetical order, so the recorded text witnesses the order
@@ -173,10 +178,30 @@ only case left and DEL is not one — and a non-BMP character, which comes back 
 surrogate pair. `tag_count` is recorded beside `column_tags` in both scenarios so
 that editing one list and not the other fails on the count.
 
+`tags-cell-bound` is the review's first finding and the one scenario in the file
+that records a width rather than a text. It seeds 256 distinct printable ASCII
+tags — the first 252 bytes long and the other 255 exactly 253 — persists the bot
+through the pin's own `SetPersistent`, and records what the cell came to in bytes:
+65,536, which is the bound `docs/limits/region.bot-persistent-cell-bytes.md`
+states. It then repeats the run with the first tag one byte longer, which comes to
+65,537. `at_bound_code` and `one_above_code` carry the pin's own return, `BotPersistError.OK`
+for both, because 313–316 reads no cap and the pin stores both rows; they are
+recorded so the Rust test can tell "the pin stored this" from a width that happens
+to agree. The cell's text is not recorded, being 64 KiB of `"bound-…"` tags, and
+the test rebuilds it and compares against its own composition instead. What the
+two numbers witness is the encoder's charge: Ferroan charged six bytes for every
+UTF-16 unit rather than the piece each unit becomes, so over an all-ASCII list it
+stopped refusing as soon as 65,531 bytes were in the buffer — five short of the
+65,536 the pin stores — and left a bot unpersisted that the pin persists.
+
 `the_tags_column_matches_the_persistence_oracle` writes both lists through
 `set_persistent` and asserts each `tags` cell equals the recorded text
 character for character, and `a_tag_list_wider_than_the_cell_bound_refuses_the_write`
 holds the bound Ferroan puts on the column the pin writes uncapped.
+`a_tag_cell_at_the_bound_writes_and_a_byte_above_refuses` reads the two recorded
+widths and drives the write at both: the 65,536-byte cell stored and read back
+whole, the 65,537-byte one refused with `NotFound` and no row left behind, and the
+refusal reported under `region.bot-persistent-cell-bytes`.
 
 `file-name-split` is the 149–150 stem and extension split for the three names
 `dotfile-database` does not cover, each read off the file that run created:

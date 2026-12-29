@@ -124,6 +124,13 @@ column_custom_data <null>
 scenario tags-json-escape
 tag_count 11
 column_tags ["quote\u0022inside","back\\slash","lt\u003Camp\u0026","apos\u0027","plus\u002B","acute\u00E9","nl\nline","tab\there","ctl\u0001byte","del\u007Fbyte","emoji\uD83D\uDE00"]
+scenario tags-cell-bound
+at_bound_tag_count 256
+at_bound_code 0
+at_bound_cell_bytes 65536
+one_above_tag_count 256
+one_above_code 0
+one_above_cell_bytes 65537
 scenario file-name-split
 trailing_file trailing.
 trailing_created true

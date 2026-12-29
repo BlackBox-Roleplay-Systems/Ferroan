@@ -125,21 +125,21 @@ namespace, with a note at the type about what it leaves out:
   and Q638 gives the double a per-bot tag map for it to answer from, seeded by
   `SetTags` — which is **not** a pin member and no scenario calls through the
   manager's own doors: it is the harness putting a list into the double so the
-  two Q638 scenarios record a `tags` column that is not SQL NULL. The double
+  three Q638 scenarios record a `tags` column that is not SQL NULL. The double
   answers an empty list for a bot it has no entry for, so 314's `Count > 0` test
   still binds `null` in every other scenario, exactly as the pin's own empty
   `HashSet<string>` would.
 
 ## The scenarios
 
-`fixtures/bot-persistence/store.txt` holds 23. The list below documents 19 of
+`fixtures/bot-persistence/store.txt` holds 24. The list below documents 20 of
 them and stops at `appearance-data`; the four it does not cover — `cleanup-pass`,
 `save-positions`, `list-clear` and `respawn-pass` — were added to the fixture by
 an earlier item and this file was never updated for them, which is a gap Q638
 records rather than repairs, since none of the four is a scenario this row's
-bounds or columns touch. Q638 added the two it documents,
-`row-columns-tagged` and `tags-json-escape`, beside the `row-columns` bullet
-because that is where the fixture holds them.
+bounds or columns touch. Q638 added the three it documents,
+`row-columns-tagged`, `tags-json-escape` and `tags-cell-bound`, beside the
+`row-columns` bullet because that is where the fixture holds them.
 
 The six scenarios that hand the pin an ini — `section-missing`, `enabled-false`,
 `enabled-key-missing`, `section-lower-miss`, `defaults` and `explicit-values` — each
@@ -219,6 +219,20 @@ happens to agree with it.
   a control byte and DEL, which the ten before it do not settle, and a
   non-BMP character, which comes back as a surrogate pair. `tag_count` is
   recorded beside `column_tags` so a one-sided edit of either fails.
+- `tags-cell-bound` — the review's first finding, and the one scenario here that
+  records a width rather than a text. Two sub-runs of the real `SetPersistent`
+  (250–380), each over 256 distinct printable ASCII tags whose first is 252 or 253
+  bytes long and whose other 255 are exactly 253: the cell comes to 65,536 bytes at
+  the bound and to 65,537 a byte above, and both runs answer `BotPersistError.OK`
+  because 313–316 reads no cap. Only the two byte counts, the two tag counts and
+  the two codes are recorded. `length(CAST(tags AS BLOB))` is what measures the
+  cell, not `length(tags)`: the latter counts characters for a TEXT column, and
+  while this scenario's tags are ASCII so the two agree here, the number has to be
+  bytes for the bound it is compared against to be the bound
+  `region.bot-persistent-cell-bytes` states. The cell's own text is not recorded —
+  it is 64 KiB of `"bound-…"` tags and adds nothing the two widths do not — so
+  `a_tag_cell_at_the_bound_writes_and_a_byte_above_refuses` rebuilds it and
+  compares it against its own composition.
 - `file-name-split` — the 149–150 split for the three names `dotfile-database` does
   not cover: `trailing.`, `a..b` and `..`. Each is the `Path.GetFileName` of the
   file that run created. The first two are names where Ferroan and the pin agree;

@@ -338,6 +338,7 @@ static class BotPersistenceOracle
         RowColumns(lines);
         RowColumnsTagged(lines);
         TagsJsonEscape(lines);
+        TagsCellBound(lines);
         FileNameSplit(lines);
         ConnectString(lines);
         SchemaColumns(lines);
@@ -757,6 +758,109 @@ static class BotPersistenceOracle
         lines.Scenario("tags-json-escape");
         lines.Value("tag_count", tags.Count);
         lines.Value("column_tags", ColumnValue(row, "tags"));
+    }
+
+    /// <summary>
+    /// Scenario 7d-4 (Q638, the review's first finding): the width in bytes of the
+    /// `tags` cell at, and one byte above, the 65,536 that
+    /// `docs/limits/region.bot-persistent-cell-bytes.md` puts on it. 313-316 reads
+    /// no cap - `GetBotTags` answers whatever the bot's tag set holds
+    /// (`BotManager.cs` 67, 1729-1734) - so the pin writes both rows and stores both
+    /// cells, and the pair is the witness that Ferroan's bound is the narrower of
+    /// the two and not a number the pin's own output never reaches: a cell at the
+    /// bound is a cell the pin really produces, and one byte above it the pin really
+    /// stores what Ferroan refuses.
+    /// <para>
+    /// Only the byte counts are recorded, never the text: 64 KiB of ASCII tags in a
+    /// fixture would be a dump and not a witness, and the count is the only thing
+    /// the bound charges. The width is read the way the three region reads charge
+    /// it, `length(CAST(tags AS BLOB))`, the cast because the column is TEXT and
+    /// `length` of a TEXT value counts characters and not bytes.
+    /// </para>
+    /// <para>
+    /// The two lists differ in one tag's length and in nothing else, so the pair
+    /// isolates the bound from the list's shape. 256 distinct printable-ASCII tags
+    /// serialize to 769 plus the tag text's own bytes - the two brackets, the two
+    /// quotes each tag carries and the 255 commas between neighbours - and ASCII
+    /// takes no escape, so the first list's 252 + 255*253 = 64,767 bytes of text
+    /// give exactly 65,536 and the second's 253 + 255*253 = 64,768 give 65,537.
+    /// </para>
+    /// </summary>
+    static void TagsCellBound(Lines lines)
+    {
+        using Rig rig = NewRig(Defaults);
+        Require(
+            rig.Enabled && rig.Initialized,
+            "the cell-bound sub-run did not initialise the manager");
+        List<string> atBound = CellBoundTags(252);
+        rig.Bots.SetTags(BotId(3), atBound);
+        int atBoundCode = AddBotWith(
+            rig, 3, 3, 3, 600,
+            RowFirst, RowLast,
+            RowOffsetX, RowPositionY, RowPositionZ,
+            new Quaternion(RowRotationX, RowRotationY, RowRotationZ, RowRotationW));
+        Require(atBoundCode == BotPersistError.OK, "the at-bound sub-run did not persist its bot");
+
+        List<string> oneAbove = CellBoundTags(253);
+        rig.Bots.SetTags(BotId(4), oneAbove);
+        int oneAboveCode = AddBotWith(
+            rig, 4, 4, 4, 600,
+            RowFirst, RowLast,
+            RowOffsetX, RowPositionY, RowPositionZ,
+            new Quaternion(RowRotationX, RowRotationY, RowRotationZ, RowRotationW));
+        Require(oneAboveCode == BotPersistError.OK, "the one-above sub-run did not persist its bot");
+
+        lines.Scenario("tags-cell-bound");
+        lines.Value("at_bound_tag_count", atBound.Count);
+        lines.Value("at_bound_code", atBoundCode);
+        lines.Value("at_bound_cell_bytes", CellBytes(rig, BotId(3)));
+        lines.Value("one_above_tag_count", oneAbove.Count);
+        lines.Value("one_above_code", oneAboveCode);
+        lines.Value("one_above_cell_bytes", CellBytes(rig, BotId(4)));
+    }
+
+    /// <summary>
+    /// 256 distinct printable-ASCII tags whose serialized form is the cell the bound
+    /// is measured against: the first one <paramref name="firstBytes"/> long and the
+    /// other 255 exactly 253 bytes. Distinct because the pin's own record holds its
+    /// tags in a `HashSet<string>` (`BotManager.cs` 67), so a repeat would be one
+    /// tag and not two in the list 313 serializes.
+    /// </summary>
+    static List<string> CellBoundTags(int firstBytes)
+    {
+        List<string> tags = new() { PaddedTag("bound-first", firstBytes) };
+        for (int index = 0; index < 255; index++)
+        {
+            tags.Add(PaddedTag("bound-" + index.ToString("D3", CultureInfo.InvariantCulture), 253));
+        }
+        return tags;
+    }
+
+    /// <summary>
+    /// One tag of exactly <paramref name="width"/> ASCII bytes, distinct from every
+    /// other the same call builds by the prefix it carries.
+    /// </summary>
+    static string PaddedTag(string prefix, int width)
+    {
+        Require(width >= prefix.Length, "the tag width is below its own prefix");
+        return prefix + new string('a', width - prefix.Length);
+    }
+
+    /// <summary>
+    /// The stored `tags` cell's width in bytes for one bot, read the way the three
+    /// region reads charge it: `length(CAST(tags AS BLOB))`, the cast because the
+    /// column is TEXT and `length` of a TEXT value counts characters and not bytes.
+    /// </summary>
+    static long CellBytes(Rig rig, UUID botID)
+    {
+        using SQLiteConnection connection = OpenRead(rig.DbPath);
+        using SQLiteCommand command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT length(CAST(tags AS BLOB)) FROM persistent_bots WHERE bot_id = @id";
+        command.Parameters.AddWithValue("@id", botID.ToString());
+        object value = command.ExecuteScalar();
+        Require(value != null && value is not DBNull, "the bot stored no tags cell to measure");
+        return Number(value);
     }
 
     /// <summary>
