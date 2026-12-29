@@ -1527,7 +1527,10 @@ fn position_real_text(value: f32) -> String {
     let element = ferroan_llsd::Llsd::Array(vec![super::position_component(value)]);
     let text = String::from_utf8(ferroan_llsd::to_xml_builder(&element))
         .expect("the builder writes UTF-8");
-    let open = text.find("<real>").unwrap_or_else(|| panic!("no real in {text}")) + "<real>".len();
+    let open = text
+        .find("<real>")
+        .unwrap_or_else(|| panic!("no real in {text}"))
+        + "<real>".len();
     let close = open
         + text[open..]
             .find("</real>")
@@ -1555,7 +1558,11 @@ fn position_real_text(value: f32) -> String {
 #[test]
 fn each_position_component_is_written_as_the_pinned_overload_writes_it() {
     // The recorded row and the two whole numbers beside it.
-    assert_eq!(position_real_text(96.1), "96.1", "the component the fixture records");
+    assert_eq!(
+        position_real_text(96.1),
+        "96.1",
+        "the component the fixture records"
+    );
     assert_eq!(position_real_text(128.0), "128");
     assert_eq!(position_real_text(20.0), "20");
     // The overload's zero rule, which the widening does not reach: the assembly
