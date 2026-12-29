@@ -539,11 +539,18 @@ impl SharedRuntime {
     /// running. The thread is blocked in that call and cannot be asked, so the
     /// thread publishes here the way it publishes the marks and the depths.
     ///
-    /// The kinds of site are the ones that move a figure and no more: an
-    /// admission inserts a fresh lifecycle, a reset clears the termination and
-    /// rewrites the owner's flag, an applied enable or disable rewrites it, a
-    /// faulted script is terminated, and a queued start or stop is recorded
-    /// before the thread takes it up ([`Self::publish_pending_running`]).
+    /// The kinds of site are the ones that move a figure and no more, and
+    /// there are seven of them over five kinds; this crate's entry file
+    /// `entries/script-state-p4-g12-12b-q509a.md` names each with the
+    /// function it belongs to. An admission inserts a fresh lifecycle (the
+    /// region start's and the second admission's), a reset clears the
+    /// termination and rewrites the owner's flag, a faulted script publishes
+    /// its held-with-reason pair, a restored session publishes the row's own
+    /// enable and termination, and one queued `ChangeEnabledStatus`
+    /// publishes twice: the request recorded under the session's own
+    /// sequence, and the applied figure once the pass has taken it up.
+    /// [`Self::publish_pending_running`] is the frame's half of that last
+    /// one, writing the figure the thread's apply republishes.
     /// `RegionHeld::paused` is written only where a session is constructed, so
     /// no per-drive publication is needed for it and the map holds one entry
     /// per held session however long that session runs. Bounded by
