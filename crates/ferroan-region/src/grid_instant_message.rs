@@ -95,7 +95,7 @@ use crate::instant_message::{
     GridInstantMessage, InboundFields, Incoming, MessageTransfer, RemoteCaller, SceneAgent,
     on_incoming,
 };
-use crate::remote_admin::{MethodCall, Reply, Value, is_gzip, response, sample};
+use crate::remote_admin::{MethodCall, RemoteAdmin, Reply, Value, is_gzip, response, sample};
 
 /// The name `MessageTransferModule.PostInitialise` 108 registers, and the name
 /// `SendGridInstantMessageViaXMLRPCAsync` 489-602 posts. `god_kill.rs` carries
@@ -418,6 +418,46 @@ impl Handler {
                 "A delivered grid instant message could not be posted to the frame: {error}"
             );
         }
+    }
+}
+
+/// `MessageTransferModule.PostInitialise` 103-109 at Pin10
+/// 7dbaf74dd6d4c520d31875b7e37a31fade29323a, and the `[Messaging]` gate
+/// `Initialise` 77-80 puts in front of it.
+///
+/// A section naming another handler turns the module off at 80, `AddRegion`
+/// 90-101 then registers no module interface and this registers no name, which
+/// the pin answers as the not-found fault at `BaseHttpServer` 1262-1269; the
+/// router comes back unchanged and the region's port answers the post as it
+/// answered it before the module existed.
+///
+/// Where the mount goes follows the admin. Port 0 shares the admin onto the
+/// region's own port and `RemoteAdmin::middleware` owns `/`, so the name rides
+/// the admin's slot and its dispatch arm answers it before the plugin's password
+/// and address checks; any other port, off or refused, leaves this router
+/// without an XML-RPC dispatcher and the route is the only mount — which the
+/// shipped `[RemoteAdmin]`, off, makes the usual case.
+pub async fn attach(
+    app: Router,
+    messaging: &crate::config::Messaging,
+    terrain: &Option<Arc<TerrainFrame>>,
+    control_plane: &ControlPlaneAccess,
+    shared: Option<&Arc<RemoteAdmin>>,
+) -> Router {
+    if !messaging.enabled {
+        return app;
+    }
+    let grid = Arc::new(Handler::new(
+        terrain.clone(),
+        control_plane.clone(),
+        messaging.message_key.clone(),
+    ));
+    match shared {
+        Some(admin) => {
+            admin.set_grid_instant_message(Arc::clone(&grid)).await;
+            app
+        }
+        None => app.merge(router(grid)),
     }
 }
 

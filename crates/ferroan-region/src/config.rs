@@ -10587,4 +10587,79 @@ mod tests {
             other => panic!("the fixture records no {other} cap"),
         }
     }
+
+    /// `MessageTransferModule.Initialise` (70-88 at Pin10 `7dbaf74dd6`). The
+    /// module's `m_Enabled` starts **false** (50), so the section absent is the
+    /// one case that reaches 85 without a key: `if (cnf != null)` at 75 is
+    /// skipped and the log line and the flag both run. A section present takes
+    /// `GetString`'s default for `MessageTransferModule` (77), which is the same
+    /// name, and so reads `MessageKey` at 82; a section naming another handler
+    /// returns at 79 before either, and the key stays at its field initial of
+    /// `string.Empty` (51) even when the file carries one.
+    #[test]
+    fn the_messaging_section_gates_the_module_and_only_then_reads_the_key() {
+        let read = |messaging: &str| {
+            let mut text = String::from(
+                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                 [Map]\nGenerateMaptiles=false\n",
+            );
+            if !messaging.is_empty() {
+                text.push_str("[Messaging]\n");
+                text.push_str(messaging);
+                text.push('\n');
+            }
+            RegionConfig::from_configs(&Config::parse(&text).unwrap(), &regions())
+                .expect("a configuration the pin reads")
+                .messaging
+        };
+        // The shipped region: no `[Messaging]` section at all, so the module is
+        // on and holds no key, which is what makes 253-264's guard not run.
+        assert_eq!(
+            read(""),
+            Messaging {
+                enabled: true,
+                message_key: String::new(),
+            }
+        );
+        // The section present and empty: 77's default passes and 82 reads an
+        // absent key as `string.Empty`, so this is the same shape as no section
+        // at all and not the shape a disabled module has.
+        let empty_section = read("\n");
+        assert_eq!(
+            empty_section,
+            Messaging {
+                enabled: true,
+                message_key: String::new(),
+            }
+        );
+        assert_eq!(empty_section, read(""));
+        // The key absent and the name at its default: enabled, and no key.
+        assert_eq!(
+            read("MessageTransferModule=MessageTransferModule\n"),
+            Messaging {
+                enabled: true,
+                message_key: String::new(),
+            }
+        );
+        // Both keys: the shape a grid that checks its regions sends.
+        assert_eq!(
+            read("MessageTransferModule=MessageTransferModule\nMessageKey=secret\n"),
+            Messaging {
+                enabled: true,
+                message_key: "secret".to_owned(),
+            }
+        );
+        // A section naming another handler: 79 returns before 82, so the module
+        // is off and a key the file carries is not read.
+        assert_eq!(
+            read("MessageTransferModule=OtherTransferModule\nMessageKey=secret\n"),
+            Messaging {
+                enabled: false,
+                message_key: String::new(),
+            }
+        );
+    }
 }

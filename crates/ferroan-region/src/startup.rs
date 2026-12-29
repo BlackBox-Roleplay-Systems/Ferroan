@@ -2926,30 +2926,17 @@ async fn stage_http(
     }
     // `MessageTransferModule.PostInitialise` 103-109 at Pin10 `7dbaf74dd6` puts
     // `grid_instant_message` on the region's own server while the module is
-    // enabled, and `[Messaging] MessageTransferModule` 77-80 is the gate: a
-    // section naming another handler turns the module off at 80 and the name is
-    // not registered, which answers the pin's not-found fault at
-    // `BaseHttpServer` 1262-1269. Where the mount goes follows the admin. Port
-    // 0 shares the admin onto this port and `RemoteAdmin::middleware` owns `/`,
-    // so the name rides the admin's slot; port non-zero, off or refused leaves
-    // this port without an XML-RPC dispatcher, and the route is the only mount
-    // — which the shipped `[RemoteAdmin]`, off, makes the usual case.
-    let app = if config.messaging.enabled {
-        let grid = Arc::new(ferroan_region::grid_instant_message::Handler::new(
-            terrain.clone(),
-            config.control_plane.clone(),
-            config.messaging.message_key.clone(),
-        ));
-        match remote_admin_shared {
-            Some(admin) => {
-                admin.set_grid_instant_message(Arc::clone(&grid)).await;
-                app
-            }
-            None => app.merge(ferroan_region::grid_instant_message::router(grid)),
-        }
-    } else {
-        app
-    };
+    // enabled, and the mount — including the `[Messaging] MessageTransferModule`
+    // 77-80 gate in front of it — is `grid_instant_message::attach`, whose own
+    // doc names the two shapes and the fault a disabled module leaves.
+    let app = ferroan_region::grid_instant_message::attach(
+        app,
+        &config.messaging,
+        terrain,
+        &config.control_plane,
+        remote_admin_shared.as_ref(),
+    )
+    .await;
     let service = shared_http_service(app, remote_admin_shared.clone(), meters.clone());
     let (stop_http, stopped) = oneshot::channel();
     let http = tokio::spawn(async move {

@@ -18,16 +18,19 @@
 //! `viewer_message` directly except where a caller address the loopback socket
 //! cannot present is the point, and that case says so.
 //!
-//! Four things are proved that a unit test cannot. The name is answered on the
-//! region's own root with no password and no address check, which is the pin's
-//! dictionary lookup at `BaseHttpServer.cs` 1209-1213 running before
-//! `RemoteAdminPlugin.InvokeXmlRpcMethod` 215-242 and not after it. The dialog
+//! What a unit test cannot prove is what these are for. The name is answered on
+//! the region's own root with no password and no address check, which is the
+//! pin's dictionary lookup at `BaseHttpServer.cs` 1209-1213 running before
+//! `RemoteAdminPlugin.InvokeXmlRpcMethod` 215-242 and not after it; the
+//! `[Messaging]` gate decides which of the two mounts carries it, and a module
+//! the gate turned off leaves the port answering as it did before. The dialog
 //! filter at `InstantMessageModule.cs` 146-156 refuses a dialog the viewer
 //! never shows while the reply still says `"TRUE"`, because the pin raises the
 //! event and the event's subscriber returns. `im.offline` reaches the packet as
 //! the body left it, because 158-159 needs a client and `OnGridInstantMessage`
-//! 196-204 passes null. And the body bound answers 413 on both mounts, the
-//! shared one being handed a body the admin's wider cap already admitted.
+//! 196-204 passes null. The key `[Messaging] MessageKey` holds is compared
+//! before the object is built, and the body bound answers 413 on both mounts,
+//! the shared one being handed a body the admin's wider cap already admitted.
 //!
 //! The pin is `7dbaf74dd6d4c520d31875b7e37a31fade29323a` (REFERENCES.md). The
 //! two files this ports are `MessageTransferModule.cs` and
@@ -40,7 +43,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_http::control_plane::ControlPlaneAccess;
-use ferroan_region::config::RemoteAdminSettings;
+use ferroan_region::config::{Messaging, RemoteAdminSettings};
 use ferroan_region::grid_instant_message::{self, Handler};
 use ferroan_region::remote_admin::{RemoteAdmin, Reply};
 use ferroan_scene::terse::ViewerFeed;
@@ -136,6 +139,20 @@ fn named(name: &str) -> String {
     call("AA==", "AA==", "1", RECIPIENT).replace("grid_instant_message", name)
 }
 
+/// The same call carrying the sixteenth member `MessageTransferModule.cs`
+/// 253-264 reads while the module holds a key. The pin's `ContainsKey` test at
+/// 243-251 does not reach it, so [`call`] leaves it out and every case that
+/// needs one adds it here rather than posting a body the other cases do not.
+fn keyed(body: &str, key: &str) -> String {
+    body.replace(
+        "</struct></value></param></params></methodCall>",
+        &format!(
+            "<member><name>message_key</name><value><string>{key}</string></value></member>\
+             </struct></value></param></params></methodCall>"
+        ),
+    )
+}
+
 /// A running region with no stored objects: the presences are all the pin's
 /// loop at 402-411 searches for.
 async fn region() -> Arc<TerrainFrame> {
@@ -207,42 +224,14 @@ async fn wait_for_message(
     None
 }
 
-/// A listener on an ephemeral loopback port serving the route mount, which is
-/// what `startup.rs` takes when `[RemoteAdmin]` is off or refused and this port
-/// has no XML-RPC dispatcher of its own.
-async fn route_listener(handler: Handler) -> String {
+/// A listener on an ephemeral loopback port, served the way `main.rs` serves
+/// one: with connect info, because the pin compares the caller's address against
+/// the published set and a server started without it has none to compare.
+async fn serve(app: axum::Router) -> String {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind an ephemeral port");
     let address = socket.local_addr().expect("the bound address");
-    tokio::spawn(async move {
-        axum::serve(
-            socket,
-            grid_instant_message::router(Arc::new(handler))
-                .into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .expect("the listener serves");
-    });
-    format!("http://{address}/")
-}
-
-/// A listener serving the shared server the way `main.rs` serves one when
-/// `port = 0` puts the admin on the region's own port: `RemoteAdmin`'s
-/// middleware owns `/`, and the dispatch answers the name before the plugin's
-/// password and address checks.
-async fn shared_listener(admin: Arc<RemoteAdmin>, handler: Handler) -> String {
-    admin.set_grid_instant_message(Arc::new(handler)).await;
-    let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind an ephemeral port");
-    let address = socket.local_addr().expect("the bound address");
-    let app = axum::Router::new()
-        .fallback(not_found)
-        .layer(axum::middleware::from_fn_with_state(
-            admin,
-            RemoteAdmin::middleware,
-        ));
     tokio::spawn(async move {
         axum::serve(
             socket,
@@ -252,6 +241,30 @@ async fn shared_listener(admin: Arc<RemoteAdmin>, handler: Handler) -> String {
         .expect("the listener serves");
     });
     format!("http://{address}/")
+}
+
+/// A listener serving the route mount, which is what `startup.rs` takes when
+/// `[RemoteAdmin]` is off or refused and this port has no XML-RPC dispatcher of
+/// its own.
+async fn route_listener(handler: Handler) -> String {
+    serve(grid_instant_message::router(Arc::new(handler))).await
+}
+
+/// A listener serving the shared server the way `main.rs` serves one when
+/// `port = 0` puts the admin on the region's own port: `RemoteAdmin`'s
+/// middleware owns `/`, and the dispatch answers the name before the plugin's
+/// password and address checks.
+async fn shared_listener(admin: Arc<RemoteAdmin>, handler: Handler) -> String {
+    admin.set_grid_instant_message(Arc::new(handler)).await;
+    serve(
+        axum::Router::new()
+            .fallback(not_found)
+            .layer(axum::middleware::from_fn_with_state(
+                admin,
+                RemoteAdmin::middleware,
+            )),
+    )
+    .await
 }
 
 async fn not_found() -> (axum::http::StatusCode, String) {
@@ -597,5 +610,217 @@ async fn an_oversized_body_is_refused_before_it_is_parsed() {
             .await
             .is_none(),
         "a body refused before the parse delivered nothing"
+    );
+}
+
+/// `MessageTransferModule.PostInitialise` 103-109 at Pin10 registers the name
+/// only while the module is on, and `[Messaging] MessageTransferModule` 77-80
+/// is the gate in front of it: `m_Enabled` starts false (50), so a section
+/// naming another handler returns at 79 and the name never reaches the
+/// dictionary `BaseHttpServer.cs` 1209-1213 looks up. `attach` is the one place
+/// that decides, so this drives it over a real socket in all three shapes and
+/// requires the disabled one to leave the port answering as it did before.
+#[tokio::test]
+async fn the_messaging_gate_decides_which_mount_answers_the_name() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let client = reqwest::Client::new();
+    let body = call("AA==", "AA==", &STAMP.to_string(), RECIPIENT);
+    let on = Messaging {
+        enabled: true,
+        message_key: String::new(),
+    };
+    let off = Messaging {
+        enabled: false,
+        message_key: String::new(),
+    };
+
+    // The module off: the router comes back unchanged, so nothing serves the
+    // name and the post is answered as the region's port answered it before the
+    // module existed.
+    let disabled = grid_instant_message::attach(
+        axum::Router::new().fallback(not_found),
+        &off,
+        &Some(Arc::clone(&frame)),
+        &ControlPlaneAccess::default(),
+        None,
+    )
+    .await;
+    let base = serve(disabled).await;
+    let posted = client
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(body.clone())
+        .send()
+        .await
+        .expect("the port answers");
+    assert_eq!(posted.status().as_u16(), 404);
+    assert!(
+        wait_for_message(&feed, Instant::now() + QUIET)
+            .await
+            .is_none(),
+        "a module the gate turned off delivered nothing"
+    );
+
+    // The route mount: the port with no XML-RPC dispatcher of its own carries
+    // the route, and the name is answered on it.
+    let routed = grid_instant_message::attach(
+        axum::Router::new().fallback(not_found),
+        &on,
+        &Some(Arc::clone(&frame)),
+        &ControlPlaneAccess::default(),
+        None,
+    )
+    .await;
+    let base = serve(routed).await;
+    let posted = client
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(body.clone())
+        .send()
+        .await
+        .expect("the port answers");
+    assert_eq!(posted.status().as_u16(), 200);
+    assert_eq!(
+        String::from_utf8_lossy(&posted.bytes().await.expect("the reply")),
+        reply_word(true)
+    );
+    assert_eq!(
+        wait_for_message(&feed, Instant::now() + ARRIVAL)
+            .await
+            .expect("the route mount delivered")
+            .message_block
+            .to_agent_id,
+        RECIPIENT
+    );
+
+    // The shared mount: the app comes back unchanged and the handler rides the
+    // admin's slot, its dispatch arm answering the name before the plugin's
+    // password check.
+    let admin = Arc::new(RemoteAdmin::new(&settings()).expect("a listener"));
+    let shared = grid_instant_message::attach(
+        axum::Router::new(),
+        &on,
+        &Some(Arc::clone(&frame)),
+        &ControlPlaneAccess::default(),
+        Some(&admin),
+    )
+    .await;
+    // The app `attach` handed back carries no route of its own: `RemoteAdmin`'s
+    // middleware owns `/` on this port and a route beside it would shadow the
+    // admin's slot rather than ride it, so serving this app alone answers
+    // nothing the handler would have answered.
+    let bare = serve(shared).await;
+    let posted = client
+        .post(&bare)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(body.clone())
+        .send()
+        .await
+        .expect("the port answers");
+    assert_eq!(posted.status().as_u16(), 404);
+    let base = serve(axum::Router::new().fallback(not_found).layer(
+        axum::middleware::from_fn_with_state(Arc::clone(&admin), RemoteAdmin::middleware),
+    ))
+    .await;
+    let posted = client
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(body)
+        .send()
+        .await
+        .expect("the port answers");
+    assert_eq!(posted.status().as_u16(), 200);
+    assert_eq!(
+        String::from_utf8_lossy(&posted.bytes().await.expect("the reply")),
+        reply_word(true),
+        "the name rode the admin's slot and was answered with no password"
+    );
+}
+
+/// The key the module holds is compared before anything else runs: 253-264
+/// answers the pin's `error_resp`, whose bytes are `InstantMessageResponse`
+/// 441-448's, when the body carries no `message_key` or carries another.
+/// `[Messaging] MessageKey` 82 is the reader and `attach` is what puts it on the
+/// handler, so this drives the whole leg over a socket rather than building a
+/// `MessageTransfer` by hand the way the fixture replay does.
+#[tokio::test]
+async fn a_body_that_does_not_carry_the_module_key_is_refused() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let base = serve(
+        grid_instant_message::attach(
+            axum::Router::new().fallback(not_found),
+            &Messaging {
+                enabled: true,
+                message_key: "secret".to_owned(),
+            },
+            &Some(Arc::clone(&frame)),
+            &ControlPlaneAccess::default(),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let client = reqwest::Client::new();
+    let body = call("AA==", "AA==", &STAMP.to_string(), RECIPIENT);
+
+    // A key that is not the module's: 262's comparison fails and 263 answers.
+    let posted = client
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(keyed(&body, "nope"))
+        .send()
+        .await
+        .expect("the port answers");
+    assert_eq!(posted.status().as_u16(), 200);
+    assert_eq!(
+        String::from_utf8_lossy(&posted.bytes().await.expect("the reply")),
+        reply_word(false),
+        "253-264 answered before the object was built"
+    );
+
+    // No key member at all: 260's `Contains` fails and the answer is the same.
+    let posted = client
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(body.clone())
+        .send()
+        .await
+        .expect("the port answers");
+    assert_eq!(posted.status().as_u16(), 200);
+    assert_eq!(
+        String::from_utf8_lossy(&posted.bytes().await.expect("the reply")),
+        reply_word(false)
+    );
+    assert!(
+        wait_for_message(&feed, Instant::now() + QUIET)
+            .await
+            .is_none(),
+        "neither refusal delivered"
+    );
+
+    // The key the module holds: the guard passes and the message is delivered.
+    let posted = client
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(keyed(&body, "secret"))
+        .send()
+        .await
+        .expect("the port answers");
+    assert_eq!(posted.status().as_u16(), 200);
+    assert_eq!(
+        String::from_utf8_lossy(&posted.bytes().await.expect("the reply")),
+        reply_word(true)
+    );
+    assert_eq!(
+        wait_for_message(&feed, Instant::now() + ARRIVAL)
+            .await
+            .expect("the keyed body was delivered")
+            .message_block
+            .to_agent_id,
+        RECIPIENT
     );
 }
