@@ -197,6 +197,12 @@ pub struct RezInventoryAnswer {
 ///   and `PostOnRez` **false**, so no `on_rez` either — the one fact that
 ///   tells it apart from the rez above, and the reason it needs a door of
 ///   its own. [`NEW_SCRIPT_ARRIVAL`].
+/// - the remote load's copy (`Scene.Inventory.cs` 2849,
+///   `CreateScriptInstance(destTaskItem, start_param, false,
+///   DefaultScriptEngine, 1)`): the same `NewRez` state source and so no
+///   arrival change, `PostOnRez` false — `on_rez` does not run — and the
+///   call's own parameter, which the instance keeps —
+///   [`remote_load_arrival`].
 ///
 /// The string parameter is not one of the facts: the agent-inventory rez
 /// nulls `RezStringParameter` before the call that starts the scripts
@@ -257,6 +263,25 @@ pub(crate) const NEW_SCRIPT_ARRIVAL: StartArrival = StartArrival {
     post_on_rez: false,
     start_parameter: 0,
 };
+
+/// The remote load's arrival shape with the call's start parameter (Q452,
+/// moved off the one-shot rez door by Q275's third ruling): the pin's
+/// `RezScriptFromPrim` starts the copy with
+/// `CreateScriptInstance(destTaskItem, start_param, false, DefaultScriptEngine,
+/// 1)` (`Scene.Inventory.cs` 2849 at Pin10), so the load is a `NewRez` —
+/// `StateSource.NewRez` is 1 (`IScriptInstance.cs` 37-46) — with
+/// `PostOnRez` false. `ArrivalChange` has no `NewRez` arm and answers its
+/// default 0 (`PhloxExecutionScheduler.cs` 619-638), so no arrival changed is
+/// posted; the instance keeps the parameter for `llGetStartParameter` (368),
+/// and `on_rez` does not run — the one figure this door and the
+/// agent-inventory rez differ on.
+pub(crate) const fn remote_load_arrival(start_parameter: i32) -> StartArrival {
+    StartArrival {
+        change: 0,
+        post_on_rez: false,
+        start_parameter,
+    }
+}
 
 /// What the frame answered for one item at the fresh region start.
 #[derive(Debug, PartialEq)]

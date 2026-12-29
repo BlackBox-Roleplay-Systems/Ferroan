@@ -192,7 +192,8 @@ mod tests {
                 ..Default::default()
             };
             let mut bytes = Vec::new();
-            ferroan_protocol::build_packet(&message, sequence, true, false, &[], &mut bytes);
+            ferroan_protocol::build_packet(&message, sequence, true, false, &[], &mut bytes)
+                .unwrap();
             Record {
                 kind: Kind::UdpOut,
                 time_ms: 0,
