@@ -39,6 +39,16 @@
 //! in for, and the reply is compared against the pin's bytes with no substitution
 //! at all.
 //!
+//! # One test, and the listener at the end of it
+//!
+//! One recorded case is also driven from a real HTTP POST to the axum router the
+//! region mounts, over a socket, so the router's own bounds, its `ConnectInfo` and
+//! its status sit inside the evidence and not only the dispatch's. That leg is a
+//! helper of the one test below and not a second `#[tokio::test]` in this file:
+//! the log comparison loses lines when another thread fires the same callsites
+//! with no subscriber of its own, and the comment where the subscriber is
+//! installed gives the mechanism and what was measured.
+//!
 //! Regenerate with `cargo xtask remote-admin generate`.
 
 use std::collections::HashMap;
@@ -654,11 +664,25 @@ async fn the_recorded_update_user_cases_answer_what_the_pin_answers() {
         // install its own; a global install would be process-wide state shared
         // with every other test in this binary.
         //
+        // This file has one `#[tokio::test]` and not two, and the reason is that
+        // a second one here lost log lines. `Dispatch::new` registers every
+        // subscriber it builds with a process-global list of registrars and
+        // rebuilds every registered callsite's cached `Interest` against that list
+        // (`tracing-core` 0.1.36, `dispatcher.rs` 479 and `callsite.rs` 484–506),
+        // and a callsite whose interest is `never` drops its event without
+        // dispatching it at all — so a thread that fires one of this body's
+        // callsites while that list is empty poisons it for every thread, and the
+        // poison lasts until the next registration rebuilds it. A second test
+        // driving the same body through the router did exactly that from this
+        // file's own process, and the comparison below lost the lines of whatever
+        // callsite it reached first; [the helper at the end of this test] drives
+        // that same request instead, on this thread, under this subscriber.
+        //
         // `with_max_level` is not decoration here. `tracing_subscriber::fmt()`
         // defaults to `Subscriber::DEFAULT_MAX_LEVEL`, which is INFO, so a run
         // under it captures no `Debug` line at all — and this body writes two that
         // the recording carries: 1411's "updating password for avatar" and 1436's
-        // "Set home region". Without it the comparison below would pass over a run
+        // "Set home region". Without it the comparison would pass over a run
         // that logged neither, which is the vacuity `docs/found/Q694d.md` records
         // for the create replay's absence check on the same two lines.
         let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -813,15 +837,25 @@ async fn the_recorded_update_user_cases_answer_what_the_pin_answers() {
                     .to_owned()
             })
             .collect();
-        let captured = {
+        // The parsed messages and the bytes they were parsed out of, both read under
+        // one lock: a comparison that fails over the parsed half alone cannot say
+        // whether the run wrote a line the parser did not recognise or wrote no line
+        // at all, and the two are different defects.
+        let (captured, written) = {
             let buffer = lines.lock().unwrap_or_else(|poison| poison.into_inner());
-            captured_messages(&buffer)
+            (
+                captured_messages(&buffer),
+                String::from_utf8_lossy(&buffer).into_owned(),
+            )
         };
         assert!(
             !captured.is_empty(),
             "{label}: the run logged at the remote-admin target"
         );
-        assert_eq!(captured, expected_logs, "{label}: the log lines");
+        assert_eq!(
+            captured, expected_logs,
+            "{label}: the log lines\nthe run wrote:\n{written}"
+        );
         // The recording's `body_ran`, cross-checked against the run's own lines
         // rather than taken on trust: 1347's request line is the first thing the
         // body writes and the first thing the plugin's password check at 227 keeps
@@ -876,34 +910,54 @@ async fn the_recorded_update_user_cases_answer_what_the_pin_answers() {
         with_password, 8,
         "the fixture carries the eight cases whose request names a password member"
     );
+    through_the_region_s_own_listener(&recorded, cases).await;
 }
 
 /// The recorded request from one end of the region's remote-admin door to the
 /// other: a real HTTP POST to the axum router the region mounts, over a socket,
 /// against the loopback stub, and the pin's reply bytes back.
 ///
-/// Every case above drives `RemoteAdmin::handle` directly, which is the dispatch
-/// the listener reaches but not the listener: the router's own bounds, its
-/// `ConnectInfo` and the reply's status and headers sit between a caller and the
-/// body, and Q694a recorded that a link appended after the witness's needle is
-/// outside it. This is the case whose request names a password and a position, so
-/// the run posts three calls — two account lookups at two scopes, the position and
-/// the home — and the stub holds all three by the time the reply is read.
-#[tokio::test]
-async fn the_recorded_update_travels_the_region_s_own_listener() {
-    let recorded = fixture();
-    let cases = recorded["cases"].as_array().expect("the cases");
-    let case = cases
+/// Every case the caller drives reaches `RemoteAdmin::handle` directly, which is
+/// the dispatch the listener reaches but not the listener: the router's own
+/// bounds, its `ConnectInfo` and the reply's status and headers sit between a
+/// caller and the body, and Q694a recorded that a link appended after the
+/// witness's needle is outside it. The case driven here is the one that names a
+/// password and a position and is answered with a home, so the run makes four
+/// calls — the account lookup at the scene's scope, the one `ChangeUserPassword`
+/// makes at `UUID.Zero`, the position and the home — and the stub holds all four
+/// by the time the reply is read.
+///
+/// A helper of the test above and not a second `#[tokio::test]` in this file, for
+/// the reason the comment inside that test's loop gives: a second test here drove
+/// this same body from another thread with no subscriber of its own, and
+/// `tracing`'s process-global callsite interest cache dropped the log lines the
+/// comparing test then required. This one compares no log lines, so it needs no
+/// subscriber, and running it on the test's own thread is what keeps the other
+/// half's comparison whole.
+async fn through_the_region_s_own_listener(recorded: &Value, cases: &[Value]) {
+    // Counted and not merely found, so a fixture that grew a second case naming a
+    // password, a position and a home reddens here rather than quietly driving a
+    // different one and leaving the comment above describing neither.
+    let homes: Vec<&Value> = cases
         .iter()
-        .find(|case| {
-            case["service_calls"].as_array().is_some_and(|calls| {
-                calls.iter().any(|call| {
-                    call.as_str()
-                        .is_some_and(|call| call.starts_with("SetHome "))
+        .filter(|case| {
+            case["request"]
+                .as_str()
+                .is_some_and(|request| request.contains("<member><name>user_password</name>"))
+                && case["service_calls"].as_array().is_some_and(|calls| {
+                    calls.iter().any(|call| {
+                        call.as_str()
+                            .is_some_and(|call| call.starts_with("SetHome "))
+                    })
                 })
-            })
         })
-        .expect("a case that homes the account");
+        .collect();
+    assert_eq!(
+        homes.len(),
+        1,
+        "the fixture carries one case that names a password, a position and a home"
+    );
+    let case = homes[0];
     let label = case["label"].as_str().expect("a label");
     let scope: Uuid = recorded["scope_id"]
         .as_str()
