@@ -225,7 +225,9 @@ does.
   JSON dependency to read this file with; `the_committed_sets_load_and_their_scripts_agree_with_them`
   in `xtask/src/scripted_objects.rs` parses the fixture and holds that const
   against it, so neither half can drift from the set the tree commits while the
-  tests are green.
+  tests are green. The same test asserts that the set names it loads and the
+  folders this directory commits are the same, which is what keeps
+  `corners/` from being renamed out from under that check.
 
 The later way to put a script into an object is the viewer's own messages: the
 bot rez a prim and `RezScript` it, which needs a handler Ferroan does not have

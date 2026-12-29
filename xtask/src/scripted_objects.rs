@@ -1453,7 +1453,8 @@ mod tests {
 
     #[test]
     fn the_committed_sets_load_and_their_scripts_agree_with_them() {
-        for name in ["trivial", "collision-plate", "corners"] {
+        let names = ["trivial", "collision-plate", "corners"];
+        for name in names {
             let set = load(name).unwrap_or_else(|error| panic!("{name}: {error}"));
             assert!(!set.objects.is_empty());
             let mut lines = BTreeSet::new();
@@ -1612,6 +1613,44 @@ mod tests {
                 );
             }
         }
+        // The list is a claim about which sets the tree commits, and nothing
+        // held it against the folder until now. Deleting or renaming a set is
+        // already loud, because `load` answers an error and the panic above
+        // names it; what was silent was the list. A set dropped from it stops
+        // being loaded and this test stays green over a tree whose committed
+        // sets and whose loaded sets are no longer the same, which is how the
+        // corners tie inside the loop could be skipped without reddening: it
+        // runs only while the loop happens to meet `corners`. The folder is
+        // the anchor and the list the claim, so the two are asserted equal and
+        // a set can neither join the tree untested nor leave it unremarked.
+        let committed: BTreeSet<String> = std::fs::read_dir(crate::repo_root().join(FOLDER))
+            .unwrap_or_else(|error| {
+                panic!(
+                    "{}: cannot be read: {error}",
+                    crate::repo_root().join(FOLDER).display()
+                )
+            })
+            .filter_map(|entry| {
+                let entry =
+                    entry.unwrap_or_else(|error| panic!("{FOLDER}: cannot be read: {error}"));
+                if !entry.path().is_dir() {
+                    return None;
+                }
+                Some(
+                    entry
+                        .file_name()
+                        .into_string()
+                        .unwrap_or_else(|name| panic!("{FOLDER}: {name:?} is not UTF-8")),
+                )
+            })
+            .collect();
+        let loaded: BTreeSet<String> = names.into_iter().map(String::from).collect();
+        assert_eq!(
+            committed, loaded,
+            "the sets this test loads are not the sets {FOLDER} commits, so a \
+             set the tree carries is never loaded and never checked, and the \
+             corners tie inside the loop runs or does not with nothing saying so"
+        );
     }
 
     #[test]
