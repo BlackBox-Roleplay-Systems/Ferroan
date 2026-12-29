@@ -17632,23 +17632,62 @@ print(ll.UnescapeURL(\"%FF%41\"))
         // The crowd: [`EVENT_QUEUE_DEPTH`] misses, the cap exactly. A state with
         // no handler for them is not offered a slot, so the queue stays empty
         // and the 65th post below is not the one the cap would refuse.
+        //
+        // The crowd travels in two observed halves, because a crowd of the cap
+        // is also [`COMMAND_QUEUE`] long and those are two bounds that happen to
+        // hold the same number. A post reserves a command slot and the thread
+        // releases it only when it dequeues the command — `release_slot` on the
+        // receive side, just above the `match` — so [`EVENT_QUEUE_DEPTH`] posts
+        // the thread has not reached leave no slot for the read that would
+        // observe them, and the read comes back [`ScheduleError::Backlog`]
+        // instead of an empty queue. That is measured, not imagined: on this
+        // clean tree the burst-then-read shape failed 8 times in 20 standalone
+        // release runs and once in 10 debug runs, every time at that read, and
+        // the two red gate legs — release and release with overflow checks —
+        // both failed on it while the debug leg passed by luck.
+        //
+        // A read blocks until the thread answers it, and the channel is FIFO for
+        // this test's one producer, so the thread must have dequeued the whole
+        // half before it answers: each half's read leaves the command queue
+        // drained and the next half free to go. The halves are an artefact of
+        // the second bound; what the assertions witness is the first.
         let miss = || SensorPost {
             event: SensorEvent::NoSensor,
             detect: DetectVars::empty(),
         };
-        for _ in 0..EVENT_QUEUE_DEPTH {
-            thread.post_sensor(item_id, miss()).unwrap();
-        }
-        let state = thread
-            .session_state(item_id)
-            .unwrap()
-            .expect("the session is held");
+        let halves = [
+            EVENT_QUEUE_DEPTH / 2,
+            EVENT_QUEUE_DEPTH - EVENT_QUEUE_DEPTH / 2,
+        ];
         assert!(
-            state.queue.is_empty(),
-            "{} miss(es) the state has no handler for took a posted slot each, \
-             so the hit behind them is the post the depth cap refuses",
-            state.queue.len()
+            halves.iter().all(|count| *count < COMMAND_QUEUE),
+            "a half of the crowd is not under the command queue, so the read that \
+             observes it would itself be the command the backlog refuses"
         );
+        let mut posted = 0;
+        for (index, count) in halves.into_iter().enumerate() {
+            for _ in 0..count {
+                thread.post_sensor(item_id, miss()).unwrap();
+            }
+            posted += count;
+            let state = match thread.session_state(item_id) {
+                Ok(Some(state)) => state,
+                Ok(None) => panic!("the session is not held after miss half {}", index + 1),
+                Err(err) => panic!(
+                    "the read after miss half {} came back {err}: that half took \
+                     every command slot before the thread reached one",
+                    index + 1
+                ),
+            };
+            assert!(
+                state.queue.is_empty(),
+                "{} of the {} misses posted so far, every one of them a kind the \
+                 state has no handler for, took a posted slot each, so the hit \
+                 behind them is the post the depth cap refuses",
+                state.queue.len(),
+                posted
+            );
+        }
 
         // The hit, and the queue holding exactly it.
         thread
