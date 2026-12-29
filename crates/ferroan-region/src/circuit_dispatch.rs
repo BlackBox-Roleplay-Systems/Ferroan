@@ -18,7 +18,10 @@
 //! it. The measurement behind the split and the rest of the map are
 //! in [docs/found/Q795.md](../../../docs/found/Q795.md).
 
-use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
+use super::group_bridge::{
+    group_accept_notices, group_activate, group_create, group_names, group_profile, group_titles,
+    group_update,
+};
 use super::presence_bridge::presence_notifications;
 use super::profile_bridge::generic_message;
 use super::scene_call::{scene_call, scene_call_with_address};
@@ -324,6 +327,39 @@ pub(super) async fn dispatch_circuits(
             }
             if let SceneCall::GroupTitles(group) = call {
                 return group_titles(groups.clone(), agent, group);
+            }
+            // Q759: the (339) create, the (341) update and the (370)
+            // accept-notices flags join the same bridge and the same module
+            // test. Of the three, the create alone is not the module's: it
+            // reads the staff gate for the `LevelGroupCreate` test
+            // (`GroupsModule.cs` 985-987), the way Q758's profile reads it for
+            // the god override above, and the other two are the connector's.
+            if let SceneCall::CreateGroup { name, settings } = call {
+                return group_create(
+                    groups.clone(),
+                    Arc::clone(&grid_names),
+                    Arc::clone(&frame),
+                    agent,
+                    name,
+                    settings,
+                );
+            }
+            if let SceneCall::UpdateGroupInfo { group, settings } = call {
+                return group_update(groups.clone(), agent, group, settings);
+            }
+            if let SceneCall::SetGroupAcceptNotices {
+                group,
+                accept_notices,
+                list_in_profile,
+            } = call
+            {
+                return group_accept_notices(
+                    groups.clone(),
+                    agent,
+                    group,
+                    accept_notices,
+                    list_in_profile,
+                );
             }
             // Q862: the `GenericMessage` (261) method `requestonlinenotification`,
             // which `PresenceModule.OnNewClient` (`PresenceModule.cs` 113)

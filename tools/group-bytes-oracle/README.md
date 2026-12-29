@@ -1,0 +1,21 @@
+# Group bytes oracle
+
+Runs `OpenMetaverse.Utils.BytesToString` and the `ToBytes()` of five packet classes from the `UtopiaSkye.OpenMetaverse` 1.2.9 package (assembly version 1.2.0.0) — the assembly the pin's `Directory.Build.props` 30 references — over the wire behind [Q759](../../docs/found/Q759.md): the (339) `CreateGroupRequest`, the (341) `UpdateGroupInfo` and the (370) `SetGroupAcceptNotices` a viewer sends, the (340) `CreateGroupReply` and the (135) `AgentAlertMessage` the region sends back, and the one text decoder the handlers apply to every string field. It records every case's exact bytes in [fixtures/group-bytes/group-bytes.txt](../../fixtures/group-bytes/README.md). It does not run Ferroan, builds no Tranquillity source and needs no pin checkout: the package version is the whole stack, as [tools/alert-bytes-oracle](../alert-bytes-oracle/README.md) and [tools/dialog-bytes-oracle](../dialog-bytes-oracle/README.md) established. Ordinary `cargo xtask check` does not run it.
+
+```sh
+dotnet run --project tools/group-bytes-oracle -c Release -- fixtures/group-bytes
+```
+
+Two of the five are the region's own senders, and neither can run here: `LLClientView.SendCreateGroupReply` (4469-4481) and `SendAgentAlertMessage` (3232-3244) are methods on a client that needs a whole stack to construct. What the assembly witnesses is the packet's bytes for given field values, which is the whole of the comparison — so the oracle fills each packet's blocks and calls `ToBytes()`, and the five message texts are read verbatim from `GroupsModule.cs` (974, 987, 999, 1013, 1019) and transcribed into `Program.cs` rather than produced. `ToBytes()` writes the six-byte transport header — the flags, the sequence and a zero extra length — then the message number, which is **four** bytes for these Low templates (`FF FF` and a big-endian u16), then the body; and it sets the ZEROCODED **flag** on the two `Zerocoded` templates without zero-coding the body, so a body compared against what Ferroan queues needs no uncoding step.
+
+The version check refuses any assembly other than 1.2.0.0. The recording is runtime-independent — both the decoder and the encoders are the package's own code, not runtime tables — so the fixture carries no runtime line and regenerates identically on any machine; the output is plain ASCII hex with explicit LF, no timestamps and no paths.
+
+What consumes the fixture:
+
+- `crates/ferroan-client/src/circuit_groups.rs` — `the_create_reply_is_the_bytes_the_assembly_sends` compares the (340) Ferroan queues against the seven comparable `reply-` cases and checks each one's zero-coded and reliable flags against the recorded header byte; `the_update_alert_is_the_bytes_the_assembly_sends` does the same for `alert-update-reason`; `the_decoder_reads_a_field_the_way_the_handler_reads_it` checks `ferroan_protocol::bytes_to_string` against all fifteen `bs` rows; `the_three_requests_carry_what_the_assembly_put_on_the_wire` decodes the seven request cases and asserts the `SceneCall` the circuit hands the region carries the packet's own fields; `a_reply_past_the_field_is_cut_where_the_pin_overflowed` holds TB298's uncapped shape and Ferroan's cut side by side; `a_circuit_the_region_has_not_armed_sends_nothing` feeds three of the recorded requests to a circuit with no login scene and asserts it posts nothing.
+
+## Regenerating the fixture
+
+1. Move nothing: the package version is pinned above and in `GroupBytesOracle.csproj`, and the oracle refuses any other assembly.
+2. Run the command above; it overwrites `fixtures/group-bytes/group-bytes.txt`.
+3. Run `cargo test -p ferroan-client`. A changed verdict fails a test where the port and the assembly now disagree; investigate before touching any expectation. The case list lives in `Program.cs`; adding a case is an edit there, in the fixture README's list, and in the two counts the tests pin — `the_decoder_reads_a_field_the_way_the_handler_reads_it`'s fifteen decoder rows and `the_create_reply_is_the_bytes_the_assembly_sends`'s `COMPARABLE_REPLIES` — which is what notices when a regenerated fixture changes shape.

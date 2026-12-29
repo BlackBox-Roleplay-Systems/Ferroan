@@ -29,6 +29,7 @@ use super::*;
 
 use crate::event_queue::EventQueueError;
 use ferroan_llsd::Llsd;
+use ferroan_protocol::bytes_to_string;
 
 /// The `AgentGroupDataUpdate` event
 /// `EventQueueGetHandlers.GroupMembershipData`
@@ -300,6 +301,100 @@ impl State {
             (group, now.checked_sub(GROUP_PROFILE_REWIND).unwrap_or(now));
     }
 
+    /// `HandleCreateGroupRequest` (`LLClientView.cs` 12070-12086): the eight
+    /// `GroupData` fields, with the requester's agent id the circuit's own —
+    /// `valid_packet_ids` has already required the packet's `AgentData` to
+    /// agree with it — and the two text fields read the way the handler reads
+    /// them, `Utils.BytesToString` (`UtilsConversions.cs` 1894-1902 at
+    /// libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`), not
+    /// `field_str`'s cut at the first NUL. The module's two checks and its
+    /// service call are the region's bridge. Registered async at 8686, so the
+    /// bridge runs off this loop.
+    ///
+    /// Neither text field needs a bound of this circuit's: a `Variable 1` field
+    /// carries at most 255 bytes and a `Variable 2` at most 65535, and both are
+    /// smaller than the packet that carries them, which `udp.datagram` has
+    /// already refused past `MAX_DATAGRAM`. The pin allocates the same lengths
+    /// from the same packet.
+    pub(super) fn request_group_create(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &CreateGroupRequest,
+    ) -> Result<(), CircuitError> {
+        let data = &request.group_data;
+        self.request_group(
+            expect,
+            SceneCall::CreateGroup {
+                name: bytes_to_string(&data.name),
+                settings: SceneGroupSettings {
+                    charter: bytes_to_string(&data.charter),
+                    show_in_list: data.show_in_list,
+                    insignia_id: data.insignia_id,
+                    membership_fee: data.membership_fee,
+                    open_enrollment: data.open_enrollment,
+                    allow_publish: data.allow_publish,
+                    mature_publish: data.mature_publish,
+                },
+            },
+            |result| match result {
+                Ok(SceneReply::CreateGroup(reply)) => Some(GroupRequest::Create(reply)),
+                _ => None,
+            },
+        )
+    }
+
+    /// `HandleUpdateGroupInfo` (12088-12103): the same eight fields with the
+    /// `GroupID` in place of the `Name`, registered async at 8687.
+    pub(super) fn request_group_update(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &UpdateGroupInfo,
+    ) -> Result<(), CircuitError> {
+        let data = &request.group_data;
+        self.request_group(
+            expect,
+            SceneCall::UpdateGroupInfo {
+                group: data.group_id,
+                settings: SceneGroupSettings {
+                    charter: bytes_to_string(&data.charter),
+                    show_in_list: data.show_in_list,
+                    insignia_id: data.insignia_id,
+                    membership_fee: data.membership_fee,
+                    open_enrollment: data.open_enrollment,
+                    allow_publish: data.allow_publish,
+                    mature_publish: data.mature_publish,
+                },
+            },
+            |result| match result {
+                Ok(SceneReply::UpdateGroup(alert)) => Some(GroupRequest::Update(alert)),
+                _ => None,
+            },
+        )
+    }
+
+    /// `HandleSetGroupAcceptNotices` (12105-12115): the group and the two flags
+    /// the packet's `Data` and `NewData` blocks carry, which
+    /// `GroupsModule.SetGroupAcceptNotices` (960-966) stores through
+    /// `UpdateMembership` and answers with no packet. The bridge exists for the
+    /// async registration at 8688 and for the in-flight bound, not for an
+    /// answer, so no reply produces a `GroupRequest` and the serve loop queues
+    /// nothing for it. Registered async, like the other two.
+    pub(super) fn request_group_accept_notices(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &SetGroupAcceptNotices,
+    ) -> Result<(), CircuitError> {
+        self.request_group(
+            expect,
+            SceneCall::SetGroupAcceptNotices {
+                group: request.data.group_id,
+                accept_notices: request.data.accept_notices,
+                list_in_profile: request.new_data.list_in_profile,
+            },
+            |_| None,
+        )
+    }
+
     /// The membership half of `LLClientView.SendAgentGroupDataUpdate`
     /// (4216-4247), in the order the pin takes its two branches.
     ///
@@ -468,6 +563,141 @@ impl State {
         };
         Ok(queued)
     }
+
+    /// `GroupsModule.SendAgentGroupDataUpdate` (1529-1556) in full: the 387,
+    /// the title post that lands between the two packets, and the membership
+    /// rows. The (368) (798) and a create that took (1013) both end here, so
+    /// the serve loop's two arms call this rather than repeating the three
+    /// sends in the order the pin takes them.
+    pub(super) fn send_group_data_update(
+        &mut self,
+        expect: &CircuitExpect,
+        update: SceneGroupUpdate,
+    ) -> Result<(), CircuitError> {
+        let SceneGroupUpdate {
+            agent_data,
+            title,
+            memberships,
+        } = update;
+        // `SendAgentGroupDataUpdate` runs `SendDataUpdate` — the 387 and, inside
+        // it at 1645, `SendScenePresenceUpdate` — and then the membership
+        // packet, so the title lands between the two. The frame post is queued
+        // rather than run on this loop (D6), so its broadcast can reach a viewer
+        // after the 389; what the order does guarantee, and the pin's gives too,
+        // is that the actor's own 387 never follows the broadcast of its own
+        // title.
+        self.send_agent_data_update(expect, agent_data)?;
+        self.post_scene(expect.agent_id, SceneCall::GroupTitle(title));
+        self.send_group_memberships(expect, memberships)?;
+        Ok(())
+    }
+
+    /// `LLClientView.SendCreateGroupReply` (4469-4481): the (340) carrying the
+    /// circuit's own agent id, the group id the module got back — zero on every
+    /// refusal, the pin passing `UUID.Zero` with it (974, 987, 999) — the success
+    /// flag and the message. Reliable and not zero-coded, on the task category,
+    /// as the template marks it.
+    ///
+    /// The pin writes the message through the one-argument `Utils.StringToBytes`
+    /// overload, which caps nothing; Ferroan cuts it to the width the template's
+    /// `Variable 1` field gives and reports the cut under
+    /// `client.group-reply-bytes`
+    /// ([docs/limits/client.group-reply-bytes.md](../../../../docs/limits/client.group-reply-bytes.md)),
+    /// the decision `client.profile-text-bytes` records for the two profile
+    /// replies whose fields have the same shape.
+    pub(super) fn send_create_group_reply(
+        &mut self,
+        expect: &CircuitExpect,
+        reply: SceneGroupReply,
+    ) -> Result<(), CircuitError> {
+        let mut packet = CreateGroupReply::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.reply_data.group_id = reply.group_id;
+        packet.reply_data.success = reply.success;
+        packet.reply_data.message = group_reply_text(&reply.message);
+        if let Err(error) = self.enqueue_task(&packet)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// `LLClientView.SendAgentAlertMessage` (3232-3244) with `modal` false: the
+    /// (135) carrying the circuit's own agent id, the message through
+    /// `Util.StringToBytes256` and the flag. The slash rule and the bound are
+    /// [`agent_alert`]'s, which the (42) no-match alert already rides; the text
+    /// `GroupsModule.UpdateGroupInfo` (955-958) raises is the empty string, so
+    /// what reaches the wire is the single byte "/" the rule adds.
+    pub(super) fn send_agent_alert(
+        &mut self,
+        expect: &CircuitExpect,
+        text: &str,
+    ) -> Result<(), CircuitError> {
+        let alert = agent_alert(expect.agent_id, text, false);
+        if let Err(error) = self.enqueue_task(&alert)
+            && !matches!(error, CircuitError::TooLarge)
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+/// The (340) `ReplyData.Message`: the one-argument `Utils.StringToBytes(str)`
+/// cut to the field's own `Variable 1` width and reported, as
+/// `client.group-reply-bytes` records
+/// ([docs/limits/client.group-reply-bytes.md](../../../../docs/limits/client.group-reply-bytes.md)).
+///
+/// A field that holds no U+0000 and no more than 254 bytes of UTF-8 encodes
+/// exactly as the pin does, which is every message the module composes itself.
+/// A longer one loses its tail on a character boundary, and a NUL ends the field
+/// there — where the library's own array would carry on zero-filled to the whole
+/// input's UTF-8 length plus one, the array
+/// [`ferroan_protocol::string_to_bytes_uncapped`] answers and `teleport_name` in
+/// `crates/ferroan-scene`'s `dialog_wire.rs` ports. Ferroan cuts to the field's
+/// width instead: the shape `profile_text` in `circuit_profiles.rs` runs for the
+/// two profile replies under `client.profile-text-bytes` and
+/// `text_field_for_snapshot` in `crates/ferroan-scene`'s `parcels/info.rs` runs
+/// for the region's, and this is the third copy of it. One per field family,
+/// because each family's bound is reported against its own id.
+fn group_reply_text(text: &str) -> Vec<u8> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let room = GROUP_REPLY_TEXT_MAX - 1;
+    let mut out = Vec::new();
+    let mut cut = false;
+    let mut stopped_at_nul = false;
+    for ch in text.chars() {
+        if ch == '\0' {
+            stopped_at_nul = true;
+            break;
+        }
+        let mut buf = [0_u8; 4];
+        let encoded = ch.encode_utf8(&mut buf);
+        if out.len() + encoded.len() > room {
+            cut = true;
+            break;
+        }
+        out.extend_from_slice(encoded.as_bytes());
+    }
+    if cut || stopped_at_nul {
+        ferroan_diag::hit(&ferroan_diag::Hit {
+            id: ferroan_diag::CLIENT_GROUP_REPLY_BYTES,
+            kind: ferroan_diag::Kind::Hard,
+            configured: GROUP_REPLY_TEXT_MAX as u64,
+            observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
+            action: ferroan_diag::Action::Truncate,
+            route: "groups",
+            agent_id: None,
+        });
+    }
+    if out.is_empty() {
+        return Vec::new();
+    }
+    out.push(0);
+    out
 }
 
 #[cfg(test)]
@@ -826,5 +1056,570 @@ mod tests {
         let (id, len) = MsgId::decode(&payload.bytes).unwrap();
         assert_eq!(id, AgentGroupDataUpdate::ID);
         AgentGroupDataUpdate::decode(&payload.bytes[len..]).unwrap()
+    }
+
+    /// The recording `tools/group-bytes-oracle` wrote from the
+    /// `UtopiaSkye.OpenMetaverse` 1.2.9 assembly (version 1.2.0.0) the pin's
+    /// `Directory.Build.props` 30 binds: fifteen `Utils.BytesToString` cases
+    /// and the sixteen packet cases behind Q759's three requests, the (340)
+    /// and the (135) alert. The package is the whole of it — no Tranquillity
+    /// sources and no client stack, as `tools/alert-bytes-oracle` and
+    /// `tools/dialog-bytes-oracle` established.
+    struct GroupBytes {
+        env: String,
+        decoder: Vec<(String, Vec<u8>, Vec<u8>)>,
+        packets: Vec<GroupPacket>,
+    }
+
+    struct GroupPacket {
+        name: String,
+        inputs: Vec<(String, String)>,
+        /// The whole packet `ToBytes()` wrote: the six-byte transport header,
+        /// then the message number and the body.
+        bytes: Vec<u8>,
+    }
+
+    impl GroupPacket {
+        fn input(&self, key: &str) -> &str {
+            self.inputs
+                .iter()
+                .find(|(found, _)| found == key)
+                .unwrap_or_else(|| panic!("case {} carries no {key} input", self.name))
+                .1
+                .as_str()
+        }
+
+        fn uuid(&self, key: &str) -> Uuid {
+            let text: String = self.input(key).chars().filter(|ch| *ch != '-').collect();
+            Uuid::from_u128(u128::from_str_radix(&text, 16).unwrap_or_else(|error| {
+                panic!("case {}: {key} {text} is not a uuid: {error}", self.name)
+            }))
+        }
+
+        fn flag(&self, key: &str) -> bool {
+            self.input(key) == "1"
+        }
+
+        /// One of the packet's own text fields, as the bytes the assembly put
+        /// on the wire and not as a string.
+        fn field(&self, key: &str) -> Vec<u8> {
+            unhex(&self.name, self.input(key))
+        }
+
+        /// The body: the message number and everything past it, which is what
+        /// [`crate::circuit::encode_payload`] writes and what a circuit queues.
+        /// The header in front of it is [`packet::HEADER_SIZE`] bytes — the
+        /// flags, the sequence and a zero extra length — and the number itself
+        /// is **four** bytes here, `FF FF` then a big-endian u16, because a Low
+        /// template number goes on the wire that way (`docs/PROTOCOL.md`,
+        /// "Message numbers"). Counting it as two puts every field offset below
+        /// it two bytes out.
+        fn body(&self) -> &[u8] {
+            &self.bytes[packet::HEADER_SIZE..]
+        }
+    }
+
+    fn group_bytes() -> GroupBytes {
+        let recording = include_str!("../../../fixtures/group-bytes/group-bytes.txt");
+        let mut env = String::new();
+        let mut decoder = Vec::new();
+        let mut packets = Vec::new();
+        let mut open: Option<(String, Vec<(String, String)>)> = None;
+        for line in recording.lines() {
+            if let Some(rest) = line.strip_prefix("env ") {
+                assert!(env.is_empty(), "the recording carries two env lines");
+                env = rest.to_owned();
+            } else if let Some(rest) = line.strip_prefix("bs ") {
+                let (name, fields) = rest
+                    .split_once(" in=")
+                    .unwrap_or_else(|| panic!("decoder line without an input field: {rest}"));
+                let (input, out) = fields
+                    .split_once(" out=")
+                    .unwrap_or_else(|| panic!("decoder {name} without an output field"));
+                let input = if input.is_empty() {
+                    Vec::new()
+                } else {
+                    unhex(name, input)
+                };
+                let out = if out == "-" {
+                    Vec::new()
+                } else {
+                    unhex(name, out)
+                };
+                decoder.push((name.to_owned(), input, out));
+            } else if let Some(name) = line.strip_prefix("pkt ") {
+                assert!(
+                    open.is_none(),
+                    "the recording opens case {name} inside another"
+                );
+                open = Some((name.to_owned(), Vec::new()));
+            } else if let Some(rest) = line.strip_prefix("in ") {
+                let (name, inputs) = open.as_mut().expect("an in line before any pkt line");
+                for pair in rest.split(' ').filter(|pair| !pair.is_empty()) {
+                    let (key, value) = pair
+                        .split_once('=')
+                        .unwrap_or_else(|| panic!("case {name}: input {pair} carries no value"));
+                    inputs.push((key.to_owned(), value.to_owned()));
+                }
+            } else if let Some(rest) = line.strip_prefix("out ") {
+                let (name, inputs) = open.take().expect("an out line before any in line");
+                let bytes = unhex(&name, rest);
+                packets.push(GroupPacket {
+                    name,
+                    inputs,
+                    bytes,
+                });
+            } else {
+                panic!("the recording carries a line this reader does not know: {line}");
+            }
+        }
+        assert!(open.is_none(), "the recording ends inside a packet case");
+        GroupBytes {
+            env,
+            decoder,
+            packets,
+        }
+    }
+
+    fn packet<'a>(recording: &'a GroupBytes, name: &str) -> &'a GroupPacket {
+        recording
+            .packets
+            .iter()
+            .find(|case| case.name == name)
+            .unwrap_or_else(|| panic!("the recording carries no case {name}"))
+    }
+
+    /// The process-global count of one bound's readouts, read before and after
+    /// a call so a sibling's refusal landing between the two reads cannot
+    /// redden either.
+    fn limit_hits(id: &str, action: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"{action}\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// A circuit with the region's bridges armed: a login scene that records
+    /// what it was handed and answers the module-off `Missing`, and a request
+    /// channel the serve loop would drain.
+    ///
+    /// The third element is that channel's receiver, and the caller has to hold
+    /// it: `request_group` tests `tx.is_closed()` before it calls the scene, and
+    /// `&&` short-circuits, so a dropped receiver means the scene never runs,
+    /// nothing reaches the second element, and a test awaiting it waits for a
+    /// post that was never made.
+    fn armed(
+        agent: Uuid,
+    ) -> (
+        super::super::State,
+        tokio::sync::mpsc::UnboundedReceiver<SceneCall>,
+        tokio::sync::mpsc::Receiver<GroupRequest>,
+    ) {
+        let mut state = state(agent);
+        let (calls, rx) = tokio::sync::mpsc::unbounded_channel();
+        let scene: LoginScene = Arc::new(move |_agent, call| {
+            let _ = calls.send(call);
+            SceneAnswer::Ready(Ok(SceneReply::Missing))
+        });
+        state.login_scene = Some(scene);
+        let (tx, bridges) = tokio::sync::mpsc::channel::<GroupRequest>(MAX_GROUP_REQUESTS);
+        state.group_requests = Some(GroupRequests {
+            tx,
+            inflight: Arc::new(AtomicUsize::new(0)),
+        });
+        (state, rx, bridges)
+    }
+
+    /// The seven (340) cases whose message the field carries whole: the
+    /// success, the module's two refusals, the service's reason, the funds text
+    /// the pin cannot reach, and the empty one. `reply-message-past-the-field`
+    /// is the eighth and is not comparable — see its own test below.
+    const COMPARABLE_REPLIES: [&str; 7] = [
+        "reply-created",
+        "reply-duplicate-name",
+        "reply-level-zero",
+        "reply-level-five",
+        "reply-insufficient-funds",
+        "reply-service-reason",
+        "reply-empty-message",
+    ];
+
+    /// FIX 1's evidence for the (340): the bytes ferroan queues for each reply
+    /// are the bytes `SendCreateGroupReply` (4469-4481) produced from the same
+    /// fields. The template marks the packet `Unencoded` (7499), so the
+    /// assembly sets no ZEROCODED flag and zero-codes nothing, and the body
+    /// compares directly against what the circuit queued.
+    #[test]
+    fn the_create_reply_is_the_bytes_the_assembly_sends() {
+        let recording = group_bytes();
+        assert_eq!(
+            recording.env, "openmetaverse=1.2.0.0",
+            "the recording is not the 1.2.9 assembly's"
+        );
+        let agent = Uuid::from_u128(0x1111_1111_2222_3333_4444_5555_5555_5555);
+        let mut sent = 0;
+        for name in COMPARABLE_REPLIES {
+            let case = packet(&recording, name);
+            assert_eq!(case.uuid("agentid"), agent, "{name}: another agent's reply");
+            let mut state = state(agent);
+            state
+                .send_create_group_reply(
+                    &expect(agent),
+                    SceneGroupReply {
+                        group_id: case.uuid("groupid"),
+                        success: case.flag("success"),
+                        message: String::from_utf8_lossy(&case.field("message")).into_owned(),
+                        update: None,
+                    },
+                )
+                .unwrap();
+            let payload = &state.pending_task[0];
+            assert_eq!(
+                payload.bytes.as_slice(),
+                case.body(),
+                "{name}: the body is not the assembly's"
+            );
+            assert_eq!(
+                case.bytes[0] & 0x80 == 0,
+                !matches!(payload.coding, Coding::Zero),
+                "{name}: the zero-coded flag and the coding disagree"
+            );
+            assert_eq!(
+                payload.reliable,
+                case.bytes[0] & 0x40 != 0,
+                "{name}: the reliable flag and the payload disagree"
+            );
+            sent += 1;
+        }
+        assert_eq!(sent, COMPARABLE_REPLIES.len());
+    }
+
+    /// The (135) the false update raises. `SendAgentAlertMessage` (3232-3244)
+    /// with `modal` false and the empty text `UpdateGroupInfo` (955-958) hands
+    /// it: the slash rule turns the empty string into "/" and
+    /// `Util.StringToBytes256` writes it with its terminator.
+    #[test]
+    fn the_update_alert_is_the_bytes_the_assembly_sends() {
+        let recording = group_bytes();
+        let case = packet(&recording, "alert-update-reason");
+        let agent = Uuid::from_u128(0x1111_1111_2222_3333_4444_5555_5555_5555);
+        assert_eq!(case.uuid("agentid"), agent);
+        assert!(
+            !case.flag("modal"),
+            "the recording is not the non-modal alert"
+        );
+        let mut state = state(agent);
+        state.send_agent_alert(&expect(agent), "").unwrap();
+        let payload = &state.pending_task[0];
+        assert_eq!(
+            payload.bytes.as_slice(),
+            case.body(),
+            "the alert is not the assembly's"
+        );
+        assert_eq!(payload.reliable, case.bytes[0] & 0x40 != 0);
+    }
+
+    /// FIX 2's evidence, and the reason the circuit does not use
+    /// [`ferroan_protocol::field_str`] for these two fields: the fifteen rows
+    /// `Utils.BytesToString` gives at the edges. The interior NUL and the bytes
+    /// after it survive, one trailing NUL is dropped and no more, and a field
+    /// that is not UTF-8 decodes lossily to one U+FFFD per undecodable byte.
+    #[test]
+    fn the_decoder_reads_a_field_the_way_the_handler_reads_it() {
+        let recording = group_bytes();
+        assert_eq!(
+            recording.decoder.len(),
+            15,
+            "the recording's decoder rows moved: a case was added or dropped"
+        );
+        for (name, input, out) in &recording.decoder {
+            assert_eq!(
+                bytes_to_string(input).as_bytes(),
+                out.as_slice(),
+                "{name}: the decoder is not the assembly's"
+            );
+        }
+        // The three rows the packet cases below reuse, named so a reader can
+        // follow the chain from a wire field to a string the bridge is handed.
+        for (name, input, out) in &recording.decoder {
+            if name == "row-name" || name == "row-charter" || name == "row-charter-nul" {
+                assert_eq!(
+                    String::from_utf8_lossy(out).as_bytes(),
+                    out.as_slice(),
+                    "{name}: the recorded reading is not UTF-8"
+                );
+                assert!(!input.is_empty());
+            }
+        }
+    }
+
+    /// The field's own bound, and the readout it leaves. `GROUP_REPLY_TEXT_MAX`
+    /// is the `Variable 1` width the template gives `ReplyData.Message` (7508),
+    /// so a text that fits is encoded exactly as the pin does and one that does
+    /// not loses its tail on a character boundary under
+    /// `client.group-reply-bytes`.
+    #[test]
+    fn the_reply_text_stops_at_the_field_width_and_reports_it() {
+        let before = limit_hits(ferroan_diag::CLIENT_GROUP_REPLY_BYTES, "truncate");
+        // The whole field: 254 bytes of text and the terminator.
+        let exact = group_reply_text(&"a".repeat(GROUP_REPLY_TEXT_MAX - 1));
+        assert_eq!(exact.len(), GROUP_REPLY_TEXT_MAX);
+        assert_eq!(exact[GROUP_REPLY_TEXT_MAX - 1], 0);
+        // One byte past it, the tail is lost and nothing else changes.
+        assert_eq!(group_reply_text(&"a".repeat(GROUP_REPLY_TEXT_MAX)), exact);
+        // A NUL ends the text where the pin's copy stops.
+        assert_eq!(group_reply_text("abc\0def"), b"abc\0".to_vec());
+        // A two-byte character is dropped whole rather than split.
+        let wide = format!("{}é", "a".repeat(GROUP_REPLY_TEXT_MAX - 2));
+        assert_eq!(group_reply_text(&wide).len(), GROUP_REPLY_TEXT_MAX - 1);
+        let fits = format!("{}é", "a".repeat(GROUP_REPLY_TEXT_MAX - 3));
+        assert_eq!(group_reply_text(&fits).len(), GROUP_REPLY_TEXT_MAX);
+        assert!(
+            limit_hits(ferroan_diag::CLIENT_GROUP_REPLY_BYTES, "truncate") > before,
+            "the cut left no readout"
+        );
+    }
+
+    /// TB298 inside a real packet, and Ferroan's departure from it. The
+    /// assembly's one-argument `Utils.StringToBytes` is uncapped: 300 characters
+    /// go out as 301 bytes and the `Variable 1` count byte wraps to 45. The
+    /// circuit cuts at the field's own width and reports it, so the two answers
+    /// are held side by side here rather than one being called wrong.
+    #[test]
+    fn a_reply_past_the_field_is_cut_where_the_pin_overflowed() {
+        let recording = group_bytes();
+        let case = packet(&recording, "reply-message-past-the-field");
+        let text = String::from_utf8_lossy(&case.field("message")).into_owned();
+        assert_eq!(text.chars().count(), 300);
+        let body = case.body();
+        // The four-byte Low message number, the two uuids and the success flag
+        // come before the message field's own count byte.
+        let count = 4 + 16 + 16 + 1;
+        // `Variable 1`'s count is one byte and the assembly wrote 301, so the
+        // byte that goes out is that length truncated: 45. TB298 is the
+        // truncation, and the truncated byte is what the field really carries.
+        let written = text.len() + 1;
+        assert_eq!(
+            body[count],
+            u8::try_from(written % 256).unwrap(),
+            "the assembly's count byte is not the length it wrote, truncated"
+        );
+        let pin = &body[count + 1..];
+        assert_eq!(
+            pin.len(),
+            301,
+            "the assembly wrote past the one-byte field's width"
+        );
+        let ours = group_reply_text(&text);
+        assert_eq!(ours.len(), GROUP_REPLY_TEXT_MAX);
+        // Ferroan's field is the pin's truncated at the width: the same bytes up
+        // to the cut, then the terminator, and none of the overflow.
+        assert_eq!(
+            &ours[..GROUP_REPLY_TEXT_MAX - 1],
+            &pin[..GROUP_REPLY_TEXT_MAX - 1]
+        );
+        assert_eq!(ours[GROUP_REPLY_TEXT_MAX - 1], 0);
+        assert_ne!(
+            ours.len(),
+            pin.len(),
+            "the cut and the overflow agree, so one of them has changed"
+        );
+    }
+
+    /// The three requests read off the wire the assembly wrote: the recorded
+    /// bytes decode, and the `SceneCall` the circuit hands the region carries
+    /// the packet's own fields, with the two text fields read the way
+    /// `HandleCreateGroupRequest` (12078-12079) reads them and
+    /// `HandleUpdateGroupInfo` (12096) reads the charter alone.
+    #[tokio::test]
+    async fn the_three_requests_carry_what_the_assembly_put_on_the_wire() {
+        let recording = group_bytes();
+        let agent = Uuid::from_u128(0x1111_1111_2222_3333_4444_5555_5555_5555);
+        for (name, id) in [
+            ("create-request-basic", CreateGroupRequest::ID),
+            ("create-request-empty-texts", CreateGroupRequest::ID),
+            ("create-request-utf8-texts", CreateGroupRequest::ID),
+        ] {
+            let case = packet(&recording, name);
+            assert_eq!(case.uuid("agentid"), agent);
+            let request = decode::<CreateGroupRequest>(case, id);
+            let (mut state, mut rx, _bridges) = armed(agent);
+            state
+                .request_group_create(&expect(agent), &request)
+                .unwrap();
+            match rx
+                .recv()
+                .await
+                .expect("the circuit asked the region nothing")
+            {
+                SceneCall::CreateGroup {
+                    name: read,
+                    settings,
+                } => {
+                    assert_eq!(
+                        read,
+                        match name {
+                            "create-request-utf8-texts" => "Grüße",
+                            "create-request-empty-texts" => "",
+                            _ => "Test Group",
+                        },
+                        "{name}: the name is not what the handler reads"
+                    );
+                    assert_eq!(
+                        settings.charter,
+                        match name {
+                            "create-request-utf8-texts" => "Ünicode çharter",
+                            "create-request-empty-texts" => "",
+                            _ => "A charter for the group",
+                        },
+                        "{name}: the charter is not what the handler reads"
+                    );
+                    if name == "create-request-utf8-texts" {
+                        // `Variable 1` and `Variable 2` count bytes, not
+                        // characters. The name is five characters and seven bytes
+                        // of UTF-8, the charter fifteen and seventeen, and the
+                        // packet counts each past its terminator: eight, then a
+                        // little-endian eighteen.
+                        assert_eq!((read.chars().count(), read.len()), (5, 7));
+                        assert_eq!(
+                            (settings.charter.chars().count(), settings.charter.len()),
+                            (15, 17)
+                        );
+                        assert_eq!(
+                            case.body()[36],
+                            8,
+                            "the name's count is not its byte length"
+                        );
+                        assert_eq!(
+                            case.body()[45],
+                            0x12,
+                            "the charter's count is not its byte length"
+                        );
+                        assert_eq!(
+                            case.body()[46],
+                            0x00,
+                            "the charter's count is not little-endian"
+                        );
+                    }
+                    assert_settings(case, &settings);
+                }
+                other => panic!("{name}: the circuit sent {other:?}"),
+            }
+        }
+        for name in ["update-request-basic", "update-request-empty-charter"] {
+            let case = packet(&recording, name);
+            let request = decode::<UpdateGroupInfo>(case, UpdateGroupInfo::ID);
+            let (mut state, mut rx, _bridges) = armed(agent);
+            state
+                .request_group_update(&expect(agent), &request)
+                .unwrap();
+            match rx
+                .recv()
+                .await
+                .expect("the circuit asked the region nothing")
+            {
+                SceneCall::UpdateGroupInfo { group, settings } => {
+                    assert_eq!(group, case.uuid("groupid"), "{name}: the group moved");
+                    assert_eq!(
+                        settings.charter,
+                        if name == "update-request-empty-charter" {
+                            ""
+                        } else {
+                            "An updated charter"
+                        },
+                        "{name}: the charter is not what the handler reads"
+                    );
+                    assert_settings(case, &settings);
+                }
+                other => panic!("{name}: the circuit sent {other:?}"),
+            }
+        }
+        for name in ["accept-notices-on", "accept-notices-off"] {
+            let case = packet(&recording, name);
+            let request = decode::<SetGroupAcceptNotices>(case, SetGroupAcceptNotices::ID);
+            let (mut state, mut rx, _bridges) = armed(agent);
+            state
+                .request_group_accept_notices(&expect(agent), &request)
+                .unwrap();
+            match rx
+                .recv()
+                .await
+                .expect("the circuit asked the region nothing")
+            {
+                SceneCall::SetGroupAcceptNotices {
+                    group,
+                    accept_notices,
+                    list_in_profile,
+                } => {
+                    assert_eq!(group, case.uuid("groupid"), "{name}: the group moved");
+                    assert_eq!(accept_notices, case.flag("acceptnotices"), "{name}");
+                    assert_eq!(list_in_profile, case.flag("listinprofile"), "{name}");
+                }
+                other => panic!("{name}: the circuit sent {other:?}"),
+            }
+        }
+    }
+
+    /// The seven fields both `GroupData` blocks carry past the one each has
+    /// alone, read off the recording's own input lines.
+    fn assert_settings(case: &GroupPacket, settings: &SceneGroupSettings) {
+        assert_eq!(settings.show_in_list, case.flag("showinlist"));
+        assert_eq!(settings.insignia_id, case.uuid("insignia"));
+        assert_eq!(
+            settings.membership_fee,
+            case.input("fee").parse::<i32>().expect("a signed fee")
+        );
+        assert_eq!(settings.open_enrollment, case.flag("openenrollment"));
+        assert_eq!(settings.allow_publish, case.flag("allowpublish"));
+        assert_eq!(settings.mature_publish, case.flag("maturepublish"));
+    }
+
+    /// One recorded packet decoded through the message number the assembly
+    /// wrote, so a case that is not the packet its name claims reddens here.
+    fn decode<M: ferroan_protocol::Msg>(case: &GroupPacket, id: MsgId) -> M {
+        let body = case.body();
+        let (found, len) =
+            MsgId::decode(body).expect("the recorded packet carries no message number");
+        assert_eq!(
+            found, id,
+            "{}: the message number is not the case's",
+            case.name
+        );
+        M::decode(&body[len..]).expect("the recorded body does not decode")
+    }
+
+    /// A circuit the region has not armed: no login scene and no request
+    /// channel, so all three requests answer `Ok` and post nothing. This is the
+    /// shipped region's shape — `GroupsClient::default` registers no connector,
+    /// and a circuit that never saw `UseCircuitCode`'s scene has neither field.
+    #[tokio::test]
+    async fn a_circuit_the_region_has_not_armed_sends_nothing() {
+        let recording = group_bytes();
+        let agent = Uuid::from_u128(0x1111_1111_2222_3333_4444_5555_5555_5555);
+        let mut state = state(agent);
+        assert!(state.login_scene.is_none());
+        assert!(state.group_requests.is_none());
+        let create = decode::<CreateGroupRequest>(
+            packet(&recording, "create-request-basic"),
+            CreateGroupRequest::ID,
+        );
+        let update = decode::<UpdateGroupInfo>(
+            packet(&recording, "update-request-basic"),
+            UpdateGroupInfo::ID,
+        );
+        let notices = decode::<SetGroupAcceptNotices>(
+            packet(&recording, "accept-notices-on"),
+            SetGroupAcceptNotices::ID,
+        );
+        state.request_group_create(&expect(agent), &create).unwrap();
+        state.request_group_update(&expect(agent), &update).unwrap();
+        state
+            .request_group_accept_notices(&expect(agent), &notices)
+            .unwrap();
+        assert!(
+            state.pending_task.is_empty(),
+            "an unarmed circuit posted a packet"
+        );
     }
 }

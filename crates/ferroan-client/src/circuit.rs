@@ -107,10 +107,10 @@ use ferroan_protocol::msgs::{
     AbortXfer, ActivateGroup, AgentAnimation, AgentCachedTexture, AgentDataUpdate,
     AgentDataUpdateRequest, AgentGroupDataUpdate, AgentPause, AgentRequestSit, AgentResume,
     AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
-    ChatFromViewer, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, DeRezObject,
-    DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
-    EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
-    GetScriptRunning, GroupAccountDetailsRequest, GroupAccountSummaryRequest,
+    ChatFromViewer, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, CreateGroupReply,
+    CreateGroupRequest, DeRezObject, DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest,
+    EjectUser, EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser,
+    GenericMessage, GetScriptRunning, GroupAccountDetailsRequest, GroupAccountSummaryRequest,
     GroupAccountTransactionsRequest, GroupActiveProposalsRequest, GroupProfileReply,
     GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest,
     ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
@@ -129,11 +129,12 @@ use ferroan_protocol::msgs::{
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
     RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
     RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
-    SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
-    UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
-    force_object_select, group_profile_reply, group_titles_reply, logout_reply,
-    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
+    SetAlwaysRun, SetGroupAcceptNotices, SetScriptRunning, SetStartLocationRequest, SoundTrigger,
+    StartPingCheck, TeleportLocal, TeleportLocationRequest, TeleportLureRequest,
+    UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UpdateGroupInfo, UseCircuitCode,
+    agent_group_data_update, force_object_select, group_profile_reply, group_titles_reply,
+    logout_reply, offline_notification, online_notification, packet_ack, start_ping_check,
+    uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -353,6 +354,12 @@ const GROUP_PROFILE_QUIET: Duration = Duration::from_millis(10_000);
 /// goes back seven seconds, so what is left of the window runs three seconds
 /// from the reply rather than ten from the request.
 const GROUP_PROFILE_REWIND: Duration = Duration::from_millis(7_000);
+/// The (340) `ReplyData.Message` width: a `Variable 1` field's one-byte length
+/// over 254 text bytes and the NUL. `LLClientView.SendCreateGroupReply` (4469)
+/// writes the message through the one-argument `Utils.StringToBytes`, which caps
+/// nothing, so Ferroan cuts to the width the template gives and reports it under
+/// `client.group-reply-bytes`.
+const GROUP_REPLY_TEXT_MAX: usize = 255;
 /// Home reads one circuit may have in flight (Q482c). The seat queue bounds
 /// queued commands, but a drained command leaves the queue while its read
 /// runs, so the concurrent-read count needs its own bound — the
@@ -1172,6 +1179,37 @@ pub enum SceneCall {
     /// echoes the packet's own `GroupID` and `RequestID`, which the circuit
     /// keeps, so neither rides here.
     GroupTitles(Uuid),
+    /// `CreateGroupRequest` (339): the name
+    /// `HandleCreateGroupRequest` (`LLClientView.cs` 12070-12086) reads and
+    /// the seven settings both `GroupData` blocks carry.
+    /// `GroupsModule.CreateGroup` (968-1022) checks the duplicate name and
+    /// then the create level, calls the service, and answers with the (340)
+    /// `SendCreateGroupReply` (4469-4481) builds — and, on a create that took,
+    /// with the group data `SendAgentGroupDataUpdate` (1529-1556) sends next.
+    /// The packet's `AgentData.AgentID` is the circuit's own agent and does
+    /// not ride here, as `valid_packet_ids` already checked it.
+    CreateGroup {
+        name: String,
+        settings: SceneGroupSettings,
+    },
+    /// `UpdateGroupInfo` (341): the group
+    /// `HandleUpdateGroupInfo` (12088-12103) reads and the seven settings.
+    /// `GroupsModule.UpdateGroupInfo` (949-958) calls the service and alerts
+    /// only on a false return.
+    UpdateGroupInfo {
+        group: Uuid,
+        settings: SceneGroupSettings,
+    },
+    /// `SetGroupAcceptNotices` (370): the group and the two flags
+    /// `HandleSetGroupAcceptNotices` (12105-12115) reads.
+    /// `GroupsModule.SetGroupAcceptNotices` (960-966) stores both through
+    /// `UpdateMembership` and sends no packet, so the answer is the pin's own
+    /// silence and the circuit queues nothing for it.
+    SetGroupAcceptNotices {
+        group: Uuid,
+        accept_notices: bool,
+        list_in_profile: bool,
+    },
     /// `GroupAccountSummaryRequest` (353): the group the packet asks about.
     /// `HandleGroupAccountSummaryRequest` (`LLClientView.cs` 11833-11837)
     /// reads `AgentData.GroupID` alone — the `MoneyData` block's `RequestID`,
@@ -1801,6 +1839,51 @@ pub struct SceneGroupUpdate {
     pub memberships: Vec<SceneGroupMembership>,
 }
 
+/// The seven fields past the one each `GroupData` block has alone: the (339)
+/// carries `Name` and the (341) carries `GroupID`, and
+/// `Charter`, `ShowInList`, `InsigniaID`, `MembershipFee`, `OpenEnrollment`,
+/// `AllowPublish` and `MaturePublish` ride both in the same order, declared
+/// once in `message_template.msg` under each packet.
+///
+/// The charter is `Utils.BytesToString`'s read of the `Variable 2` field
+/// (libopenmetaverse `OpenMetaverse.Types/UtilsConversions.cs` 1894-1902 at
+/// `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`) — one trailing NUL dropped,
+/// everything before it kept, an embedded NUL and the bytes after it kept —
+/// which is `ferroan_protocol::bytes_to_string`, not
+/// `ferroan_protocol::field_str`, which cuts at the first NUL. The two differ
+/// on `"a\0bc"`: the first reads `a\0bc` and the second reads `a`, and the
+/// pin's handlers read the first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneGroupSettings {
+    pub charter: String,
+    pub show_in_list: bool,
+    pub insignia_id: Uuid,
+    pub membership_fee: i32,
+    pub open_enrollment: bool,
+    pub allow_publish: bool,
+    pub mature_publish: bool,
+}
+
+/// `GroupsModule.CreateGroup` (968-1022 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) answered: the (340)
+/// `SendCreateGroupReply` (`LLClientView.cs` 4469-4481) builds, and — when the
+/// create took — the group data `SendAgentGroupDataUpdate` (1529-1556) sends
+/// immediately after it (1013-1016).
+///
+/// `group_id` is the id the service returned, which the pin passes to
+/// `SendCreateGroupReply` unchanged: zero on every refusal, because the
+/// module's duplicate-name and create-level checks (972-990) answer before the
+/// service is called and the service's own failure answers `UUID.Zero` with its
+/// reason. `update` is `None` on a refusal, the pin sending the data update
+/// only inside the `if (!groupID.IsZero())` branch (1008-1017).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneGroupReply {
+    pub group_id: Uuid,
+    pub success: bool,
+    pub message: String,
+    pub update: Option<SceneGroupUpdate>,
+}
+
 /// `PresenceModule.OnRequestOnlineNotification` (116-146 at Pin10
 /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) answered: the two lists the
 /// handler builds and hands to `SendAgentOnline` (3446-3462) and
@@ -1857,6 +1940,16 @@ pub enum SceneReply {
     /// `GroupsModule.ActivateGroup` (788-799) answered: the 387 for the viewer
     /// and the membership rows that follow it (Q758).
     GroupUpdate(SceneGroupUpdate),
+    /// `GroupsModule.CreateGroup` (968-1022) answered: the (340) for the
+    /// viewer, and the 387 and membership rows that follow it when the create
+    /// took (Q759).
+    CreateGroup(SceneGroupReply),
+    /// `GroupsModule.UpdateGroupInfo` (949-958) answered on a false return:
+    /// the text `SendAgentAlertMessage` raises, which is empty because neither
+    /// connector ever assigns the out `reason`
+    /// (`GroupsServiceRemoteConnectorModule.cs` 171-179). An update that took
+    /// answers [`SceneReply::Applied`] and sends nothing.
+    UpdateGroup(String),
     /// `GroupsModule.HandleUUIDGroupNameRequest` (323-340) answered: one name
     /// per id the request asked for, in the packet's own order, a group with no
     /// row answering `Unknown` as the pin's does.
@@ -1981,7 +2074,9 @@ struct GroupUpdates {
 
 /// One circuit's group request bridges (Q758): the 368, 237, 375 and 351, on
 /// the same slot-and-task shape as [`GroupUpdates`] and counting against
-/// [`MAX_GROUP_REQUESTS`] rather than [`MAX_GROUP_UPDATES`].
+/// [`MAX_GROUP_REQUESTS`] rather than [`MAX_GROUP_UPDATES`]. Q759 puts the 339,
+/// the 341 and the 370 on the same shape; all three are registered async at
+/// `LLClientView.cs` 8686-8688.
 #[derive(Clone)]
 struct GroupRequests {
     tx: mpsc::Sender<GroupRequest>,
@@ -2012,6 +2107,11 @@ enum GroupRequest {
         group: Uuid,
         profile: SceneGroupProfile,
     },
+    /// `CreateGroupRequest` (339): the (340)'s three fields and, on a create
+    /// that took, the group data the module sends after it (Q759).
+    Create(SceneGroupReply),
+    /// `UpdateGroupInfo` (341): the alert text a false return raises (Q759).
+    Update(String),
 }
 
 /// One circuit's `m_asyncPacketProcess` engine (Q862's bridge, Q860's fix): the
@@ -6153,6 +6253,37 @@ impl State {
             if let Ok(request) = packet.decode::<UUIDGroupNameRequest>() {
                 self.request_group_names(expect, &request)?;
             }
+        } else if packet.id == CreateGroupRequest::ID {
+            // `HandleCreateGroupRequest` (LLClientView.cs 12070-12086): the
+            // module's null test is the region's, which answers no packet when
+            // no connector is registered, and the handler reads the eight
+            // `GroupData` fields and hands the requester's own agent id from
+            // the circuit. `AgentData` carries both ids, so `valid_packet_ids`
+            // ran above as it does for every message C# `Packet.ValidIDs`
+            // covers. Registered async at 8686, so the bridge runs off this
+            // loop. The name is a `Variable 1` field and the charter a
+            // `Variable 2` one, so each is bounded by the packet that carries
+            // it and no bound of this circuit's own is needed — as the (261)
+            // arm below records for its own `Variable` list.
+            if let Ok(request) = packet.decode::<CreateGroupRequest>() {
+                self.request_group_create(expect, &request)?;
+            }
+        } else if packet.id == UpdateGroupInfo::ID {
+            // `HandleUpdateGroupInfo` (12088-12103): the same shape with the
+            // `GroupID` in place of the `Name`, registered async at 8687. The
+            // charter is a `Variable 2` field, bounded by the packet as above.
+            if let Ok(request) = packet.decode::<UpdateGroupInfo>() {
+                self.request_group_update(expect, &request)?;
+            }
+        } else if packet.id == SetGroupAcceptNotices::ID {
+            // `HandleSetGroupAcceptNotices` (12105-12115): the three fields
+            // the module stores, registered async at 8688. The packet is
+            // `Unencoded` and carries no variable field, and the module sends
+            // no packet for it, so the bridge's answer is the pin's own
+            // silence and the serve loop queues nothing.
+            if let Ok(request) = packet.decode::<SetGroupAcceptNotices>() {
+                self.request_group_accept_notices(expect, &request)?;
+            }
         } else if packet.id == GroupAccountDetailsRequest::ID {
             // `HandleGroupAccountDetailsRequest` (LLClientView.cs
             // 11827-11831): the handler reads `AgentData.GroupID` and
@@ -10238,23 +10369,26 @@ async fn serve_socket_reporting(
             }, if group_request_rx.is_some() => {
                 match group_request_answer {
                     Some(GroupRequest::Activate(update)) => {
-                        let SceneGroupUpdate {
-                            agent_data,
-                            title,
-                            memberships,
-                        } = update;
-                        // `GroupsModule.SendAgentGroupDataUpdate` (1537-1556)
-                        // runs `SendDataUpdate` — the 387 and, inside it at
-                        // 1644, `SendScenePresenceUpdate` — and then the
-                        // membership packet, so the title lands between the two.
-                        // The frame post is queued rather than run on this loop
-                        // (D6), so its broadcast can reach a viewer after the
-                        // 389; what the order does guarantee, and the pin's
-                        // gives too, is that the actor's own 387 never follows
-                        // the broadcast of its own title.
-                        state.send_agent_data_update(&expect, agent_data)?;
-                        state.post_scene(expect.agent_id, SceneCall::GroupTitle(title));
-                        state.send_group_memberships(&expect, memberships)?;
+                        state.send_group_data_update(&expect, update)?;
+                    }
+                    Some(GroupRequest::Create(mut reply)) => {
+                        // `GroupsModule.CreateGroup` (1013-1016) sends the
+                        // reply and then the group data, and sends the data only
+                        // inside the `!groupID.IsZero()` branch, so a refusal
+                        // queues the 340 and nothing else.
+                        let update = reply.update.take();
+                        state.send_create_group_reply(&expect, reply)?;
+                        if let Some(update) = update {
+                            state.send_group_data_update(&expect, update)?;
+                        }
+                    }
+                    Some(GroupRequest::Update(alert)) => {
+                        // `GroupsModule.UpdateGroupInfo` (955-958) alerts only on
+                        // a false return, and both connectors leave the out
+                        // `reason` empty, so the text is empty and
+                        // `SendAgentAlertMessage`'s slash rule (3232-3243) turns
+                        // it into "/". A successful update queues nothing.
+                        state.send_agent_alert(&expect, &alert)?;
                     }
                     Some(GroupRequest::Names(names)) => state.send_group_names(names)?,
                     Some(GroupRequest::Titles {
@@ -11262,6 +11396,12 @@ mod tests {
                 SceneCall::GetScriptRunning { .. }
                 | SceneCall::SetScriptRunning { .. }
                 | SceneCall::ScriptReset { .. } => Ok(SceneReply::Applied),
+                // Q759's three group writes. No packet this stub's circuits post
+                // reaches them; the arm answers what the region's own fall-through
+                // answers a group call it does not route.
+                SceneCall::CreateGroup { .. }
+                | SceneCall::UpdateGroupInfo { .. }
+                | SceneCall::SetGroupAcceptNotices { .. } => Ok(SceneReply::Missing),
             };
             result.into()
         }));

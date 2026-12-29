@@ -1322,6 +1322,11 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             SceneCall::GetScriptRunning { .. }
             | SceneCall::SetScriptRunning { .. }
             | SceneCall::ScriptReset { .. } => Ok(SceneReply::Applied),
+            // Q759's three group writes, answered as the region's own
+            // fall-through answers a group call it does not route.
+            SceneCall::CreateGroup { .. }
+            | SceneCall::UpdateGroupInfo { .. }
+            | SceneCall::SetGroupAcceptNotices { .. } => Ok(SceneReply::Missing),
         };
         result.into()
     })

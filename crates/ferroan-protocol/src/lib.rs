@@ -682,6 +682,37 @@ pub fn field_str(b: &[u8]) -> String {
     String::from_utf8_lossy(&b[..end]).into_owned()
 }
 
+/// Helper: decode a string field the way `Utils.BytesToString` reads one —
+/// libopenmetaverse `OpenMetaverse.Types/UtilsConversions.cs` 1894-1902 at
+/// `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`, the same range
+/// `notice/q616-region-info-write.md` and `tools/region-write-oracle`'s
+/// `param260` rows already cite, and the assembly the pin links is
+/// `UtopiaSkye.OpenMetaverse` 1.2.9 (version 1.2.0.0). It is the reader the
+/// packet handlers apply to every text field they hand a module,
+/// `HandleCreateGroupRequest` (`LLClientView.cs` 12070-12086 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) among them; TB394 records one
+/// such read, the (260) `upload filename` parameter at 11252-11255.
+///
+/// This is **not** [`field_str`], and the difference is the whole point. The
+/// reference drops at most **one trailing** NUL and decodes everything before
+/// it, so an embedded NUL stays in the string and the bytes after it survive.
+/// [`field_str`] cuts at the **first** NUL, which is `Util.CleanString`'s rule
+/// (`OpenSim.Framework/Util.cs` 2323-2331) and a different function answering
+/// a different question. A field with no trailing NUL is decoded whole by both.
+///
+/// Measured, not inferred: `tools/group-bytes-oracle` runs the assembly the pin
+/// binds and `fixtures/group-bytes/group-bytes.txt` records its answer at each
+/// edge — empty, a lone NUL, `"abc"`, `"abc\0"`, `"a\0bc"`, `"a\0bc\0"` (the
+/// interior NUL and the text after it both kept, the trailing one dropped), a
+/// multi-byte character with and without its terminator, and two fields whose
+/// bytes are not UTF-8. The lossy conversion is the reference's
+/// `Encoding.UTF8.GetString`, which replaces each undecodable byte with U+FFFD;
+/// `ff fe` therefore decodes to two of them, not to one.
+pub fn bytes_to_string(b: &[u8]) -> String {
+    let bytes = b.strip_suffix(&[0]).unwrap_or(b);
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 /// Helper: read a variable-length field the way `Util.FieldToString` reads it
 /// (`OpenSim.Framework/Util.cs` 1680-1740 at Pin10
 /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, through the one-argument

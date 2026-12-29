@@ -171,6 +171,24 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
+/// The text one `CreateGroupReply` (340) message field carries (Q759, row
+/// P5.24c). `LLClientView.SendCreateGroupReply` (4469-4481 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) writes the message through the
+/// one-argument `Utils.StringToBytes` overload, which has no cap of its own, and
+/// the field is `Variable 1` in the template, so the pin writes a one-byte
+/// length over text that can be longer and the reader takes the rest of the
+/// packet for the next field — the shape `client.profile-text-bytes` records for
+/// the (42) and the (184), which TB354 captured. Five call sites feed it in
+/// `GroupsModule.CreateGroup` (968-1022): four are its own literals or one of
+/// them with the configured `LevelGroupCreate` appended (974, 987, 999 and
+/// 1013), all far under the width, and the fifth (1019) is the groups service's
+/// own refusal reason, which on a remote connector is text from the grid.
+/// Ferroan cuts the field to the width the template gives — 254 text bytes and
+/// the NUL, on a character boundary — and reports the cut, the same decision
+/// `client.profile-text-bytes` records for the same library behaviour. The
+/// configured count is the bound and the observed count is the text's length in
+/// bytes before the cut.
+pub const CLIENT_GROUP_REPLY_BYTES: &str = "client.group-reply-bytes";
 /// The `GenericMessage` (261) bridges one circuit may have in flight (Q862).
 /// C# registers 261 async (`LLClientView.cs` 8536) and runs every method on the
 /// client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per client and

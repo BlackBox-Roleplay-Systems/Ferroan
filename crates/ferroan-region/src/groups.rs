@@ -163,15 +163,26 @@ pub struct GroupsClient {
     /// `GroupsModule.NoticesEnabled`, read only once a connector answered
     /// every setup gate, as the C# module reads it after its gates.
     notices_enabled: bool,
+    /// `GroupsModule.m_levelGroupCreate`, the second of the two settings
+    /// `Initialise` reads after its gates (61-92). `CreateGroup` (985-987)
+    /// compares the requester's staff level against it and refuses below it.
+    /// The field initialiser is `0` (57), and `Initialise` returns at three
+    /// points before it reads the key — no `[Groups]` section (65-69),
+    /// `Enabled` false (73-76) and `Module` not `Name` (78-83) — so a
+    /// configuration that registers no module keeps the initialiser.
+    level_group_create: i32,
 }
 
 impl Default for GroupsClient {
-    /// The shipped default: no connector registered, and notices on
-    /// (`RegionServerDefaults.ini`).
+    /// The shipped default: no connector registered, notices on and the create
+    /// gate at zero — `LevelGroupCreate` is commented out at
+    /// `RegionServerDefaults.ini` 2756, so the shipped configuration takes the
+    /// read's own default of 0.
     fn default() -> Self {
         Self {
             source: None,
             notices_enabled: true,
+            level_group_create: 0,
         }
     }
 }
@@ -238,6 +249,22 @@ fn ban_time_of(text: &str) -> i32 {
     parse_i32(text).unwrap_or(0)
 }
 
+/// `[Groups] key` as the module's `Initialise` reads it —
+/// `groupsConfig.GetInt(key, default)` (`GroupsModule.cs` 89) — through the
+/// same signed-32-bit text the region's other `[Groups]` readers take. Absent
+/// answers `default`; a text the parse refuses stops startup, as
+/// `boolean_or` does for the section's two booleans and `economy_int` does for
+/// `[Economy]`. The parse is `csharp_int`'s, so the six whitespace characters,
+/// trailing NULs and optional sign .NET allows are allowed here too.
+fn groups_int(config: &Config, key: &'static str, default: i32) -> Result<i32, RegionConfigError> {
+    match config.get("Groups", key) {
+        None => Ok(default),
+        Some(text) => {
+            parse_i32(text).ok_or_else(|| value("Groups", key, "expected a signed 32-bit integer"))
+        }
+    }
+}
+
 impl GroupsClient {
     pub fn from_config(config: &Config) -> Result<Self, RegionConfigError> {
         if config.get("Modules", "Setup_GroupsModule") == Some("disabled")
@@ -271,6 +298,7 @@ impl GroupsClient {
             return Ok(Self {
                 source: Some(Source::PendingLocal),
                 notices_enabled: boolean_or(config, "Groups", "NoticesEnabled", true)?,
+                level_group_create: groups_int(config, "LevelGroupCreate", 0)?,
             });
         }
         if connector == Some(crate::hg_groups::NAME) {
@@ -331,6 +359,7 @@ impl GroupsClient {
                 http,
             })),
             notices_enabled: boolean_or(config, "Groups", "NoticesEnabled", true)?,
+            level_group_create: groups_int(config, "LevelGroupCreate", 0)?,
         })
     }
 
@@ -417,6 +446,17 @@ impl GroupsClient {
     /// `GroupsModule.NoticesEnabled`, true unless the configuration says false.
     pub fn notices_enabled(&self) -> bool {
         self.notices_enabled
+    }
+
+    /// `GroupsModule.m_levelGroupCreate` (`GroupsModule.cs` 57, read at 89),
+    /// the staff level `CreateGroup` (986) requires. Zero in every
+    /// configuration that registers no module, because the C# field
+    /// initialiser is zero and `Initialise` returns before 89 in each of those
+    /// cases — so the shipped `[Groups] Enabled` false and an unknown
+    /// `Module` both leave the gate at zero rather than at a default read
+    /// from the file.
+    pub fn level_group_create(&self) -> i32 {
+        self.level_group_create
     }
 
     /// The agent's active group, or `None` when no principal row, no active
@@ -4556,6 +4596,46 @@ mod tests {
         // Past the gates, junk notices text refuses the region's startup.
         let mut config = local_ini(&connection(&db), &connection(&user));
         config.set("Groups", "NoticesEnabled", "not-a-bool");
+        assert!(GroupsClient::from_config(&config).is_err());
+    }
+
+    #[tokio::test]
+    async fn level_group_create_follows_the_config() {
+        let scratch = Scratch::new();
+        let db = scratch.groups("groups.db");
+        let user = scratch.griduser();
+        // Absent: `RegionServerDefaults.ini` 2756 carries the key commented
+        // out, so the shipped configuration reads the default.
+        let mut config = local_ini(&connection(&db), &connection(&user));
+        let client = GroupsClient::open(&config).await.unwrap();
+        assert!(client.registered());
+        assert_eq!(client.level_group_create(), 0);
+        client.close().await;
+        config.set("Groups", "LevelGroupCreate", "5");
+        let client = GroupsClient::open(&config).await.unwrap();
+        assert_eq!(client.level_group_create(), 5);
+        client.close().await;
+        // The remote connector reads the same key through the same read.
+        let mut config = groups();
+        config.set("Groups", "GroupsServerURI", "http://groups.invalid");
+        config.set("Groups", "LevelGroupCreate", "7");
+        assert_eq!(
+            GroupsClient::from_config(&config)
+                .unwrap()
+                .level_group_create(),
+            7
+        );
+        // The gates short-circuit before the key is read, as they do for
+        // notices: a disabled module with junk text neither registers nor
+        // errors, and keeps the field initialiser's zero.
+        config.set("Groups", "Enabled", "false");
+        config.set("Groups", "LevelGroupCreate", "not-a-number");
+        let client = GroupsClient::from_config(&config).unwrap();
+        assert!(!client.registered());
+        assert_eq!(client.level_group_create(), 0);
+        // Past the gates, junk text refuses the region's startup.
+        let mut config = local_ini(&connection(&db), &connection(&user));
+        config.set("Groups", "LevelGroupCreate", "not-a-number");
         assert!(GroupsClient::from_config(&config).is_err());
     }
 

@@ -654,6 +654,16 @@ pub(super) fn scene_call_with_address(
         | SceneCall::GroupNames(_)
         | SceneCall::GroupProfile(_)
         | SceneCall::GroupTitles(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q759's three group writes take the same routing as those four: the
+        // login-scene closure answers them from the groups bridge, which is
+        // where the pin's `GroupsModule` does it too, and the frame holds no
+        // group record of its own. Each arm answers with nothing if the call is
+        // reached directly, which is the pin's module-null shape
+        // (`LLClientView.cs` 12072-12073, 12090-12091 and 12107-12108): no
+        // packet, no error, and the viewer's request simply goes unanswered.
+        SceneCall::CreateGroup { .. }
+        | SceneCall::UpdateGroupInfo { .. }
+        | SceneCall::SetGroupAcceptNotices { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // Q866's five group finance and vote requests take no routing: the
         // circuit posts them and the answer is this arm. The pin's five
         // handlers (`LLClientView.cs` 11815-11844) invoke events that no
