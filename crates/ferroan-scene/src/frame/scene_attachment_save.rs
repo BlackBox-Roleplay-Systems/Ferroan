@@ -175,6 +175,13 @@ impl Scene {
         // retires the runtime maps the next root's presence entry resolves
         // through, and the pin's own list is a copy too.
         let attachments = self.attachments_of(agent);
+        // Every group's part UUIDs, read before the loop for the reason
+        // `retire_task_inventory_files` gives: the map resolves through the
+        // runtime maps this loop retires one root at a time.
+        let part_uuids: HashSet<Uuid> = attachments
+            .iter()
+            .flat_map(|attachment| self.part_uuids_of_group(attachment.root_local_id))
+            .collect();
         for attachment in &attachments {
             // 588 is the two-argument `DeleteSceneObject`, whose `removeScripts`
             // is true (`Scene.cs` 2923-2926), so the group's `Control` records
@@ -183,6 +190,7 @@ impl Scene {
             self.objects.remove_group(attachment.root_local_id);
             self.retire_control_records(&leaving);
         }
+        self.retire_task_inventory_files(&part_uuids);
         // 591: `sp.ClearAttachments()`.
         self.clear_attachments(agent);
     }
@@ -239,8 +247,10 @@ impl Scene {
         worn: AttachmentAtDelete,
     ) {
         // 1045's read, taken before the group leaves: `FromItemID` rides on
-        // `runtime.link_meta`, which `remove_group` retires.
+        // `runtime.link_meta`, which `remove_group` retires. The contents cache
+        // is keyed by the same parts, so their UUIDs are read here too.
         let from_item = self.objects.group_meta(root).0;
+        let part_uuids = self.part_uuids_of_group(root);
         // 1257 and 1262 and 1269, in the order Ferroan can run them: the
         // snapshot with the un-attach writes already on it. A save the wearer
         // is not saved for takes no snapshot, because 1265's gate would refuse
@@ -260,6 +270,7 @@ impl Scene {
         // hides the parts.
         let leaving = self.leaving_group_items(root);
         self.objects.remove_group(root);
+        self.retire_task_inventory_files(&part_uuids);
         self.retire_control_records(&leaving);
         // 1265–1272: the save, only when the wearer is saved for and the group
         // came from the inventory.
@@ -445,8 +456,11 @@ impl Scene {
                 self.queue_appearance_save(agent, now);
             }
             // The state 945's delete reads, taken before the lift below, for
-            // the reason `AttachmentAtDelete` gives.
+            // the reason `AttachmentAtDelete` gives. The parts' UUIDs are read
+            // before that same delete, for the reason
+            // `retire_task_inventory_files` gives.
             let worn = self.attachment_at_delete(root);
+            let part_uuids = self.part_uuids_of_group(root);
             self.remove_attachment(agent, root);
             // 945: `m_scene.DeleteSceneObject(so, false, false)` — its
             // broadcast at 3039–3047, and no storage delete for the reason
@@ -459,6 +473,7 @@ impl Scene {
             // read before the removal hides the parts.
             let leaving = self.leaving_group_items(root);
             self.objects.remove_group(root);
+            self.retire_task_inventory_files(&part_uuids);
             self.retire_control_records(&leaving);
             return;
         }
