@@ -2139,10 +2139,14 @@ fn estate_access_delta(
 /// side effect (`RemoteConnectorCacheWrapper.cs` 397, `Put` over the agent's own
 /// key), and the object-permission checks read that entry directly. Ferroan's
 /// frame thread does no I/O (D39) and holds its own copy of the entry, so this
-/// read is that copy's refresh and the post is the cache write — one of the four
-/// doors `Scene::note_group_powers` names, and the one that keeps a role change
-/// from reaching the viewer's 387 while every object check keeps reading the old
-/// role. A read that fails posts nothing and the frame keeps the copy it has,
+/// read is that copy's refresh and the post is the cache write — the push door
+/// `Scene::note_group_powers` names, and the one that keeps a role change from
+/// reaching the viewer's 387 while every object check keeps reading the old
+/// role. It is the door a revalidation does not use: nothing in the frame asked
+/// for this post, so it lands whatever generation the copy carries and supersedes
+/// a revalidation in flight, where the worker's answer
+/// (`TerrainFrame::group_powers_revalidated`) lands only on the copy it was asked
+/// for. A read that fails posts nothing and the frame keeps the copy it has,
 /// which is the pin's own answer to a connector that threw: its entry is left
 /// untouched, because the delegate call and the `Put` after it (396-397) sit
 /// inside the `try`, and the `finally` at 400-405 releases the in-flight key
@@ -2168,7 +2172,7 @@ fn agent_data_update(
         // left untouched (`RemoteConnectorCacheWrapper.cs` 396-397 inside the
         // `try`, the `finally` at 400-405 releasing the key without a write).
         if let Ok(rows) = rows
-            && let Err(error) = frame.group_powers_updated(agent, Some(rows))
+            && let Err(error) = frame.group_powers_updated(agent, rows)
         {
             tracing::warn!(
                 "ferroan-region: the group-powers copy was not refreshed for {agent}: {error}"

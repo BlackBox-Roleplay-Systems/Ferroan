@@ -828,21 +828,36 @@ fn a_copy_past_its_age_still_answers_and_reports_once() {
 /// posted (Q876).
 ///
 /// No region worker runs in these scenes, so a job the frame posted stays where
-/// it landed and draining is how a case reads what the frame asked for. The
-/// queue is the hand-built scene's own `_group_powers_hold` — the receiver a
+/// it landed and draining is how a case reads what the frame asked for — and a
+/// drained job is how a case *replays* one, which is what the two cases that
+/// deliver an answer out of band need: the job carries the generation of the copy
+/// it was asked for, and an answer for a copy a push has replaced must be dropped.
+/// The queue is the hand-built scene's own `_group_powers_hold` — the receiver a
 /// production `TerrainFrame` holds and hands to its worker once
 /// (`frame/scene_open.rs`'s `group_powers_inbox`) — kept here so a `try_send`
 /// meets an open channel and not a closed one.
-fn queued_jobs(scene: &mut Scene) -> Vec<Uuid> {
+fn queued_jobs(scene: &mut Scene) -> Vec<GroupPowersJob> {
     let rx = scene
         ._group_powers_hold
         .as_mut()
         .expect("the hand-built scene holds the group-powers queue");
-    let mut agents = Vec::new();
+    let mut jobs = Vec::new();
     while let Ok(job) = rx.try_recv() {
-        agents.push(job.agent);
+        jobs.push(job);
     }
-    agents
+    jobs
+}
+
+/// The agents the queue holds jobs for, in the order they were posted (Q876).
+///
+/// What most cases assert, and the reason this helper exists beside
+/// [`queued_jobs`]: the job's other half is the generation of the copy it was
+/// asked for, which only a case replaying an answer out of band reads.
+fn queued_agents(scene: &mut Scene) -> Vec<Uuid> {
+    queued_jobs(scene)
+        .into_iter()
+        .map(|job| job.agent)
+        .collect()
 }
 
 /// The refusals counted for the revalidation queue's own id (Q876), read across
@@ -911,7 +926,7 @@ fn a_stale_copy_asks_the_region_once_per_cache_life() {
         "a stale copy still answers rather than refusing every group right"
     );
     assert_eq!(
-        queued_jobs(&mut scene),
+        queued_agents(&mut scene),
         vec![AGENT],
         "the first read past the bound did not ask the region exactly once"
     );
@@ -920,7 +935,7 @@ fn a_stale_copy_asks_the_region_once_per_cache_life() {
         assert!(scene.can_rez_at(AGENT, SEAT));
     }
     assert!(
-        queued_jobs(&mut scene).is_empty(),
+        queued_agents(&mut scene).is_empty(),
         "every read until an answer landed asked again, which is one job per \
          check and not the pin's one per cache life"
     );
@@ -939,6 +954,13 @@ fn a_stale_copy_asks_the_region_once_per_cache_life() {
 /// check reads afterwards is the service's new answer, a read of it posts nothing
 /// because the age went back to zero, and the next read past that age posts
 /// again because the mark went back to clear.
+///
+/// This is the push door and not the revalidation's: nothing in the frame asked
+/// for the (386)'s read, so it lands whatever generation the copy carries and
+/// issues a fresh one, which is what supersedes a revalidation in flight
+/// (`a_late_refresh_does_not_undo_a_newer_revocation` is the other half). The
+/// premise below therefore witnesses that the push lands *while* one is out, not
+/// that one had to be.
 #[test]
 fn the_answer_door_replaces_the_copy_and_releases_the_mark() {
     let _limits = crate::parcels::limits_lock();
@@ -946,25 +968,26 @@ fn the_answer_door_replaces_the_copy_and_releases_the_mark() {
     assert!(scene.can_rez_at(AGENT, SEAT));
     // The premise rather than this case's subject -- the ask is witnessed in
     // full by `a_stale_copy_asks_the_region_once_per_cache_life` -- and asserted
-    // here because the door below answers a revalidation that is in flight. It
-    // carries a message for that reason: a frame that stopped asking would leave
-    // nothing in flight to answer, and the bare comparison fails with `left: []`
-    // and no word about it.
+    // here because a push has to land while a revalidation is out, which is the
+    // state the finding below is about. It carries a message for that reason: a
+    // frame that stopped asking would leave nothing in flight to supersede, and
+    // the bare comparison fails with `left: []` and no word about it.
     assert_eq!(
-        queued_jobs(&mut scene),
+        queued_agents(&mut scene),
         vec![AGENT],
-        "no revalidation is in flight, so this door has no answer to land"
+        "no revalidation is in flight, so this push supersedes nothing"
     );
 
     // An empty answer, which is the pin's null: `GroupMemberPowers` answers false
     // when `GroupsModule` is null (549–550) and the parcel's group then holds no
     // rez right however the masks read.
-    // No reply channel: the request carries no answer, because neither producer
-    // of the post waits on its delivery (`frame.rs`'s `GroupPowersUpdated` arm).
+    // No reply channel: the request carries no answer, because the producer of
+    // the post does not wait on its delivery (`frame.rs`'s
+    // `GroupPowersUpdated` arm).
     assert!(answer(
         Request::GroupPowersUpdated {
             agent: AGENT,
-            powers: Some(BTreeMap::new()),
+            powers: BTreeMap::new(),
         },
         &mut scene,
         None,
@@ -978,7 +1001,7 @@ fn the_answer_door_replaces_the_copy_and_releases_the_mark() {
         "the check kept reading the copy the service's answer had replaced"
     );
     assert!(
-        queued_jobs(&mut scene).is_empty(),
+        queued_agents(&mut scene).is_empty(),
         "the replaced copy is fresh again, so the read after it asked a second \
          time inside the same cache life"
     );
@@ -987,7 +1010,7 @@ fn the_answer_door_replaces_the_copy_and_releases_the_mark() {
     assert!(scene.age_group_powers(AGENT, aged));
     assert!(!scene.can_rez_at(AGENT, SEAT));
     assert_eq!(
-        queued_jobs(&mut scene),
+        queued_agents(&mut scene),
         vec![AGENT],
         "the answer did not release the mark, so no later read asks again"
     );
@@ -1011,9 +1034,11 @@ fn the_answer_door_replaces_the_copy_and_releases_the_mark() {
 /// the two halves are the same two: the failure releases the mark, so the next
 /// read asks again rather than waiting out a cache life, and it marks the entry,
 /// so a read that finds it past the age answers nothing while the service is
-/// down. A copy still inside its age is left alone, because a failure that lands
-/// after a fresh push belongs to the push before it and not to the copy now
-/// standing.
+/// down. A copy a push has replaced since the ask is left alone, because a
+/// failure that lands after a fresh push belongs to the push before it and not to
+/// the copy now standing; the generation the job carries is what says so, and it
+/// covers the case the age could not — a viewer who left and came back inside the
+/// flight, whose new copy is fresh whatever the clock says.
 ///
 /// Red on the code beneath this commit, which cleared only the mark and went on
 /// serving the expired grant: the assertion after the failure read
@@ -1024,16 +1049,21 @@ fn a_failed_refresh_stops_the_expired_copy_answering() {
     let mut scene = stale_rezzing_viewer();
     assert!(scene.can_rez_at(AGENT, SEAT));
     // The premise, as above: the door below answers a fetch that failed, and a
-    // frame that stopped asking would leave no fetch to fail.
+    // frame that stopped asking would leave no fetch to fail. The queue is kept
+    // in a variable rather than compared, because the answer below carries the
+    // job's generation back and that is the number the copy is tested against.
+    let jobs = queued_jobs(&mut scene);
     assert_eq!(
-        queued_jobs(&mut scene),
+        jobs.iter().map(|job| job.agent).collect::<Vec<_>>(),
         vec![AGENT],
         "no revalidation is in flight, so this door has no failure to land"
     );
+    let generation = jobs[0].generation;
 
     assert!(answer(
-        Request::GroupPowersUpdated {
+        Request::GroupPowersRevalidated {
             agent: AGENT,
+            generation,
             powers: None,
         },
         &mut scene,
@@ -1050,10 +1080,156 @@ fn a_failed_refresh_stops_the_expired_copy_answering() {
          authorising group-only rez"
     );
     assert_eq!(
-        queued_jobs(&mut scene),
+        queued_agents(&mut scene),
         vec![AGENT],
         "the failure did not release the mark, so the copy's next stale read \
          waits out a cache life instead of asking again"
+    );
+
+    // The retry stays bounded by the mark rather than stopping with the answer,
+    // and an answer that lands clears the mark the failure set: the pin's `Put`
+    // over the entry the failed fetch left untouched (397). The generation is the
+    // same one, because a failure does not stamp the copy — only a write does.
+    assert!(answer(
+        Request::GroupPowersRevalidated {
+            agent: AGENT,
+            generation,
+            powers: Some(rezzing().into_iter().collect()),
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert!(
+        scene.can_rez_at(AGENT, SEAT),
+        "a refresh that answered did not clear the failure the copy was \
+         carrying, so the outage outlasts it"
+    );
+    assert!(
+        queued_agents(&mut scene).is_empty(),
+        "the replaced copy is fresh again, so nothing is out"
+    );
+}
+
+/// A late refresh must not undo a newer revocation (Q876, the third review
+/// round's second finding).
+///
+/// Red on the code beneath this commit, and red for the reason the finding names:
+/// the frame has no way to tell the two deliveries apart, because both name the
+/// agent and nothing else. The revalidation the stale read posted is in flight, a
+/// newer revocation lands while it is out and refuses group-only rez, and then the
+/// worker's older grant lands and permits it again — having also restarted the
+/// sixty-second lifetime, so the revocation is refused for another cache life at
+/// most. The pin cannot reach this state, because it serialises per cache key
+/// through `m_ActiveRequests`: a reader that finds the key held starts no second
+/// fetch and sleeps 50 ms and loops (`RemoteConnectorCacheWrapper.cs` 52, held at
+/// 385–387, 407–408), so only one answer can ever be in flight for one agent and
+/// a `Put` at 397 cannot land between the ask and its own answer. Ferroan's frame
+/// does no I/O (D39) and its two producers post independently, so the tie the pin
+/// gets from the set has to be carried instead.
+///
+/// The tie is the generation: every write issues a fresh one, a job carries the
+/// copy's, and an answer lands only while the copy still carries the number the
+/// job named. The counter is scene-wide and never reset, which is the relog half
+/// — a departure drops the copy and the re-attach stamps one above every
+/// generation already issued, so a fetch in flight across it cannot land on the
+/// copy the viewer comes back with. The case's last half witnesses the other
+/// direction, that an answer for the copy now standing does land, because a frame
+/// that dropped every answer would pass the three assertions above it too.
+#[test]
+fn a_late_refresh_does_not_undo_a_newer_revocation() {
+    let _limits = crate::parcels::limits_lock();
+    let mut scene = stale_rezzing_viewer();
+    assert!(scene.can_rez_at(AGENT, SEAT));
+    // The revalidation in flight, and the generation it names: the worker's
+    // answer carries that number back, and this case replays it after a push has
+    // replaced the copy.
+    let jobs = queued_jobs(&mut scene);
+    assert_eq!(
+        jobs.iter().map(|job| job.agent).collect::<Vec<_>>(),
+        vec![AGENT],
+        "no revalidation is in flight, so there is no late answer to land"
+    );
+    let superseded = jobs[0].generation;
+
+    // The newer revocation: the (386) data update's own read, which nothing in
+    // the frame asked for and which therefore lands whatever generation the copy
+    // carries.
+    assert!(answer(
+        Request::GroupPowersUpdated {
+            agent: AGENT,
+            powers: BTreeMap::new(),
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert!(
+        !scene.can_rez_at(AGENT, SEAT),
+        "the newer revocation did not refuse group-only rez"
+    );
+
+    // The worker's older answer, fetched before the revocation and delivered
+    // after it. Its generation is the number of the copy the revocation replaced.
+    assert!(answer(
+        Request::GroupPowersRevalidated {
+            agent: AGENT,
+            generation: superseded,
+            powers: Some(rezzing().into_iter().collect()),
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert!(
+        !scene.can_rez_at(AGENT, SEAT),
+        "a late refresh undid a newer revocation, so a grant the service has \
+         since withdrawn authorises group-only rez again and restarts its \
+         sixty-second lifetime"
+    );
+
+    // The other direction: a revalidation asked for by the copy now standing
+    // carries its generation and lands.
+    let aged = super::super::scene_permission_facts::GROUP_POWERS_MAX_AGE + Duration::from_secs(1);
+    assert!(scene.age_group_powers(AGENT, aged));
+    assert!(
+        !scene.can_rez_at(AGENT, SEAT),
+        "the revoked copy holds no membership, so the read that asks must still \
+         answer nothing from it"
+    );
+    let jobs = queued_jobs(&mut scene);
+    assert_eq!(jobs.len(), 1, "the aged copy did not ask the region again");
+    assert!(
+        jobs[0].generation > superseded,
+        "the copy the revocation wrote did not issue a generation above the one \
+         the superseded job carried, so the tie would not survive a relog"
+    );
+    assert!(answer(
+        Request::GroupPowersRevalidated {
+            agent: AGENT,
+            generation: jobs[0].generation,
+            powers: Some(rezzing().into_iter().collect()),
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert!(
+        scene.can_rez_at(AGENT, SEAT),
+        "the revalidation the copy now standing asked for did not land, so the \
+         tie refuses every answer and not only the superseded one"
     );
 }
 
@@ -1061,21 +1237,32 @@ fn a_failed_refresh_stops_the_expired_copy_answering() {
 ///
 /// A revalidation is in flight across a departure more often than any other
 /// push: the fetch is a round trip to the group service and the viewer can leave
-/// inside it. `note_group_powers`' viewer guard is the same one the rights push
-/// carries, so a copy never outlives the viewer it was pushed for and a late
-/// answer is dropped rather than stored for an agent who is gone.
+/// inside it. The two doors drop it for different reasons and this case is the
+/// revalidation's: a departure removes the copy, so there is nothing for the
+/// generation the job carries to match and [`Scene::note_group_powers_revalidated`]
+/// writes nothing. The push's is [`Scene::note_group_powers`]'s viewer guard, the
+/// same one the rights push carries, and
+/// `the_group_powers_copy_dies_with_its_viewer` witnesses that half.
+///
+/// The generation is what carries the tie across the relog as well: the counter
+/// is scene-wide and never reset, so the copy a re-attach stamps is above every
+/// generation already issued and a fetch in flight when the viewer left cannot
+/// land on it.
 #[test]
 fn an_answer_that_lands_after_the_departure_is_dropped() {
     let _limits = crate::parcels::limits_lock();
     let mut scene = stale_rezzing_viewer();
     assert!(scene.can_rez_at(AGENT, SEAT));
     // The premise, as above: the case drops a viewer while its revalidation is
-    // in flight, so the flight is what has to exist before it can be dropped.
+    // in flight, so the flight is what has to exist before it can be dropped, and
+    // the job is kept because the answer below carries its generation back.
+    let jobs = queued_jobs(&mut scene);
     assert_eq!(
-        queued_jobs(&mut scene),
+        jobs.iter().map(|job| job.agent).collect::<Vec<_>>(),
         vec![AGENT],
         "no revalidation is in flight, so the departure has nothing to drop"
     );
+    let generation = jobs[0].generation;
 
     let (reply, _stored) = pending();
     assert!(answer(
@@ -1094,8 +1281,9 @@ fn an_answer_that_lands_after_the_departure_is_dropped() {
     assert!(!scene.group_powers.contains_key(&AGENT));
 
     assert!(answer(
-        Request::GroupPowersUpdated {
+        Request::GroupPowersRevalidated {
             agent: AGENT,
+            generation,
             powers: Some(rezzing().into_iter().collect()),
         },
         &mut scene,
@@ -1136,7 +1324,13 @@ fn a_full_queue_reports_the_bound_and_asks_again_when_room_frees() {
         assert!(
             scene
                 .group_powers_tx
-                .try_send(GroupPowersJob { agent: OTHER_AGENT })
+                .try_send(GroupPowersJob {
+                    agent: OTHER_AGENT,
+                    // A filler is never answered, and `0` is the generation no
+                    // copy carries, so even if one were its answer could not
+                    // land on a copy this scene wrote.
+                    generation: 0,
+                })
                 .is_ok(),
             "the queue took fewer than its bound"
         );
@@ -1172,7 +1366,7 @@ fn a_full_queue_reports_the_bound_and_asks_again_when_room_frees() {
         before + 1,
         "a freed slot made the read ask again, which raised the bound twice"
     );
-    let queued = queued_jobs(&mut scene);
+    let queued = queued_agents(&mut scene);
     assert_eq!(
         queued.len(),
         GROUP_POWERS_JOBS,

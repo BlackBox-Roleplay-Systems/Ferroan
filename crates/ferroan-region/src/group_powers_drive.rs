@@ -4,7 +4,8 @@
 //! The region's group-powers worker (Q876): one task drains the queue a
 //! permission check posts onto when it finds a viewer's copy of the group
 //! service's answer past its age, reads the service again for that viewer, and
-//! posts the answer back through [`TerrainFrame::group_powers_updated`].
+//! posts the answer back through [`TerrainFrame::group_powers_revalidated`],
+//! carrying the generation of the copy the job named.
 //!
 //! The pin needs no such worker. `PermissionsModule.GroupMemberPowers`
 //! (`Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs`
@@ -27,6 +28,17 @@
 //! every group the agent holds, and it is the same call the region's arrival
 //! walk makes (`circuit_dispatch.rs` 712–724), so the copy a revalidation
 //! refreshes is keyed and shaped exactly as the copy the arrival filled.
+//!
+//! The answer carries the job's generation back and the frame drops it when the
+//! copy no longer carries that generation (Q876's third review round, second
+//! finding). The pin has no such condition, because its read *is* the fetch and
+//! holds the cache key for the whole flight (`m_ActiveRequests`, 52, held at
+//! 385-387 and released at 400-405), so nothing else can write the entry while
+//! this worker's fetch runs; Ferroan's frame posts the ask and keeps serving the
+//! copy, and the region's (386) handler reads the service on its own and pushes
+//! what it got, so a push can land inside this flight. That push is the newer
+//! answer, and letting this one replace the copy would undo a revocation and
+//! restart the sixty-second lifetime on top of it.
 //!
 //! A failed fetch posts `None`, which is the pin's `finally` at 400-405: the key
 //! leaves `m_ActiveRequests` whether the delegate answered or threw, the entry
@@ -80,7 +92,7 @@ pub fn spawn(
 async fn run(frame: Arc<TerrainFrame>, mut inbox: Receiver<GroupPowersJob>, groups: GroupsClient) {
     while let Some(job) = inbox.recv().await {
         let answer = memberships(&groups, job.agent).await;
-        if let Err(error) = frame.group_powers_updated(job.agent, answer) {
+        if let Err(error) = frame.group_powers_revalidated(job.agent, job.generation, answer) {
             // The frame is stopped, so there is no scene left to refresh and no
             // copy left to leave stale: the post is dropped and the worker goes
             // on to the queue's next job, of which there will not be one.
@@ -100,9 +112,12 @@ async fn run(frame: Arc<TerrainFrame>, mut inbox: Receiver<GroupPowersJob>, grou
 /// in-flight mark and lets the next read ask again
 /// (`RemoteConnectorCacheWrapper.cs` 400-405's `finally`) and marks the copy, so
 /// a read past its age answers nothing until a fetch does, while `Some` replaces
-/// the entry, re-stamps it and clears that mark. A region with no groups
-/// connector answers `Some` with an empty map, which is `GroupsModule` null at
-/// `PermissionsModule.cs` 549–550 and the pin's own null for a check.
+/// the entry, re-stamps it and clears that mark. Either way the frame lands it
+/// only on the copy whose generation the job carried, because a push may have
+/// replaced the copy inside this fetch and that push is the newer answer. A
+/// region with no groups connector answers `Some` with an empty map, which is
+/// `GroupsModule` null at `PermissionsModule.cs` 549–550 and the pin's own null
+/// for a check.
 async fn memberships(groups: &GroupsClient, agent: Uuid) -> Option<BTreeMap<Uuid, u64>> {
     match groups.memberships(agent).await {
         Ok(rows) => Some(rows),

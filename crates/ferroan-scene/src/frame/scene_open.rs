@@ -489,6 +489,7 @@ impl TerrainFrame {
             allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             group_powers: HashMap::new(),
+            group_powers_generation: 0,
             remote_data: None,
             // `PhloxEngine.Initialise` reads the caps and the chat ranges from
             // the region's config before the engine runs

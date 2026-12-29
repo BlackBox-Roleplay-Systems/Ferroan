@@ -3658,23 +3658,42 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<Option<BTreeMap<Uuid, u64>>>,
     },
-    /// One viewer's group-service answer, fresh or failed (Q876). Two producers
-    /// post it and the frame treats both alike, because both are the pin's own
-    /// `GetAgentGroupMemberships` answering: the region's (386)
-    /// `AgentDataUpdateRequest` handler, whose read fills the pin's cache as a
-    /// side effect of the lookup `GroupsModule.SendDataUpdate` (`GroupsModule.cs`
-    /// 1608-1650) makes anyway, and the group-powers worker fetching a copy the
-    /// frame found past `GROUP_POWERS_MAX_AGE`. `None` is a failed fetch: the
-    /// pin's cache entry is left as it was, the frame clears its one-fetch mark,
-    /// which is `RemoteConnectorCacheWrapper.cs` 400-405's `finally` removing the
-    /// key from `m_ActiveRequests` whether the delegate answered or threw, and it
-    /// marks the entry, so a read that finds it past its age answers nothing until
-    /// a fetch answers. That second half is the pin's own: an entry it purged is a
-    /// miss (378), the miss runs the fetch (396), a throw leaves nothing `Put`
-    /// (397), and the exception reaches `GroupsModule.GetMembershipData`
-    /// (933-940) as null. No answer: neither producer waits on the delivery.
+    /// One viewer's group-service answer from a push that asked for nothing
+    /// (Q876). One producer posts it: the region's (386) `AgentDataUpdateRequest`
+    /// handler, whose read fills the pin's cache as a side effect of the lookup
+    /// `GroupsModule.SendDataUpdate` (`GroupsModule.cs` 1608-1650) makes anyway.
+    /// It always lands, because nothing asked for it and what the service said
+    /// when the region read it for the reply is newer than any copy the frame
+    /// holds; the frame stamps it with a fresh generation, which supersedes any
+    /// revalidation in flight. A revalidation answers through
+    /// [`Self::GroupPowersRevalidated`] and not here, because it must land only on
+    /// the copy that asked for it. No answer: the producer does not wait on the
+    /// delivery.
     GroupPowersUpdated {
         agent: Uuid,
+        powers: BTreeMap<Uuid, u64>,
+    },
+    /// A revalidation's answer for one viewer, tied to the copy that asked for it
+    /// (Q876). One producer posts it: the group-powers worker fetching a copy the
+    /// frame found past `GROUP_POWERS_MAX_AGE`, carrying the generation the job
+    /// named. `None` is a failed fetch: the pin's cache entry is left as it was,
+    /// the frame clears its one-fetch mark, which is
+    /// `RemoteConnectorCacheWrapper.cs` 400-405's `finally` removing the key from
+    /// `m_ActiveRequests` whether the delegate answered or threw, and it marks the
+    /// entry, so a read that finds it past its age answers nothing until a fetch
+    /// answers. That second half is the pin's own: an entry it purged is a miss
+    /// (378), the miss runs the fetch (396), a throw leaves nothing `Put` (397),
+    /// and the exception reaches `GroupsModule.GetMembershipData` (933-940) as
+    /// null. The pin needs no tie and this variant carries one because the pin's
+    /// read *is* the fetch and holds the cache key for the whole flight
+    /// (`m_ActiveRequests`, 52, held at 385-387 and released at 400-405), so only
+    /// one answer is ever in flight for one agent; Ferroan's frame posts the ask
+    /// and keeps serving while it runs (D39), so a push can land inside the flight
+    /// and an answer whose generation the copy no longer carries is dropped. No
+    /// answer: the worker does not wait on the delivery.
+    GroupPowersRevalidated {
+        agent: Uuid,
+        generation: u64,
         powers: Option<BTreeMap<Uuid, u64>>,
     },
     /// One agent's activated group title (Q758), posted by the region's
@@ -8353,22 +8372,44 @@ impl TerrainFrame {
         self.request(Request::GroupTitle { agent, title })
     }
 
-    /// One viewer's group-service answer, fresh or failed (Q876). Two callers,
-    /// and the frame treats them alike because the pin does: the (386)
-    /// `AgentDataUpdateRequest` handler behind [`Self::group_title`]'s own module
-    /// (`ferroan-region`'s `agent_data_update`, `main.rs`), whose read of the
-    /// agent's memberships is the pin's cache fill, and the region's
-    /// group-powers worker fetching a copy the frame found past
-    /// `GROUP_POWERS_MAX_AGE`. `None` is a failed fetch: the frame clears its
-    /// one-fetch mark so the next read asks again, and marks the entry, so a read
-    /// that finds it past its age answers nothing until a fetch does. A stopped
-    /// frame refuses the post.
+    /// One viewer's group-service answer from a push that asked for nothing
+    /// (Q876). One caller: the (386) `AgentDataUpdateRequest` handler behind
+    /// [`Self::group_title`]'s own module (`ferroan-region`'s `agent_data_update`,
+    /// `main.rs`), whose read of the agent's memberships is the pin's cache fill
+    /// (`GroupsModule.SendDataUpdate`, 1608–1650). It always lands, because
+    /// nothing asked for it and what the service said when the region read it for
+    /// the reply is newer than any copy the frame holds; the frame stamps it with
+    /// a fresh generation, which supersedes any revalidation in flight. A
+    /// revalidation answers through [`Self::group_powers_revalidated`] and not
+    /// here. A stopped frame refuses the post.
     pub fn group_powers_updated(
         &self,
         agent: Uuid,
-        powers: Option<BTreeMap<Uuid, u64>>,
+        powers: BTreeMap<Uuid, u64>,
     ) -> Result<(), TerrainError> {
         self.request(Request::GroupPowersUpdated { agent, powers })
+    }
+
+    /// A revalidation's answer for one viewer, tied to the copy that asked for it
+    /// (Q876). One caller: the region's group-powers worker fetching a copy the
+    /// frame found past `GROUP_POWERS_MAX_AGE`, which carries back the generation
+    /// the job named. `None` is a failed fetch: the frame clears its one-fetch
+    /// mark so the next read asks again, and marks the entry, so a read that finds
+    /// it past its age answers nothing until a fetch does. An answer whose
+    /// generation the copy no longer carries is dropped, because a push landed
+    /// inside the flight and is the newer answer. A stopped frame refuses the
+    /// post.
+    pub fn group_powers_revalidated(
+        &self,
+        agent: Uuid,
+        generation: u64,
+        powers: Option<BTreeMap<Uuid, u64>>,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::GroupPowersRevalidated {
+            agent,
+            generation,
+            powers,
+        })
     }
 
     /// The memberships the frame's group-powers copy holds for one viewer, or
@@ -12840,21 +12881,39 @@ fn answer(
             // been served.
             let _ = reply.send(scene.group_powers_memberships(agent));
         }
-        Request::GroupPowersUpdated { agent, powers } => match powers {
+        Request::GroupPowersUpdated { agent, powers } => {
             // The pin's cache write: `Put(cacheKey, memberships, …)` at
             // `RemoteConnectorCacheWrapper.cs` 397, which replaces the agent's
-            // whole entry and so re-stamps its age and clears its in-flight mark
-            // and its failure mark.
+            // whole entry and so re-stamps its age, issues it a fresh generation
+            // and clears its in-flight mark and its failure mark. Nothing asked
+            // for this push, so it lands whatever generation the copy carries and
+            // supersedes any revalidation in flight.
+            let copy: HashMap<Uuid, u64> = powers.into_iter().collect();
+            scene.note_group_powers(agent, &copy);
+        }
+        Request::GroupPowersRevalidated {
+            agent,
+            generation,
+            powers,
+        } => match powers {
+            // The pin's `Put` over the entry this fetch was for (397), landing
+            // only while the copy still carries the generation the job named: a
+            // push that replaced the copy inside the flight is the newer answer,
+            // and letting this one through would undo a revocation and restart
+            // the sixty-second lifetime on top of it.
             Some(rows) => {
                 let copy: HashMap<Uuid, u64> = rows.into_iter().collect();
-                scene.note_group_powers(agent, &copy);
+                scene.note_group_powers_revalidated(agent, generation, &copy);
             }
             // The pin's `finally` at 400-405: a fetch that answered nothing leaves
             // the entry as it was and clears the mark, so the next read past the
             // age asks again rather than waiting out a cache life — and marks the
             // entry, because a read of an entry the cache purged whose fetch threw
-            // returns no membership at all (378-397).
-            None => scene.note_group_powers_failed(agent),
+            // returns no membership at all (378-397). The generation test is the
+            // one the answer carries: a failure for a copy a push has replaced
+            // belongs to the push before it, and marking the replacement would
+            // refuse rights the service did answer for.
+            None => scene.note_group_powers_failed(agent, generation),
         },
         Request::GroupTitle { agent, title } => {
             scene.group_title(agent, title);
@@ -41011,6 +41070,7 @@ mod tests {
             allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             group_powers: HashMap::new(),
+            group_powers_generation: 0,
             remote_data: None,
             http_request: None,
             http_shard: "OpenSim".to_owned(),
@@ -66170,6 +66230,7 @@ mod tests {
             allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
             group_powers: HashMap::new(),
+            group_powers_generation: 0,
             remote_data: None,
             http_request: None,
             http_shard: "OpenSim".to_owned(),

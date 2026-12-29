@@ -593,6 +593,32 @@ pub(super) struct Scene {
     /// [D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md)
     /// carries the age, the refresh triggers and the two gaps.
     pub(super) group_powers: HashMap<Uuid, crate::frame::scene_permission_facts::GroupPowersCopy>,
+    /// How many group-service copies this scene has written, one more than the
+    /// highest generation any of them carries (Q876).
+    ///
+    /// The stand-in for the pin's cache-key hold: `m_ActiveRequests`
+    /// (`RemoteConnectorCacheWrapper.cs` 52) keeps one fetch per key in flight,
+    /// so an older answer can never `Put` over a newer one, while Ferroan's
+    /// frame posts the ask and the region's (386) handler fetches on its own and
+    /// the two post independently. Every write stamps the copy with the next
+    /// generation and a revalidation job carries the copy's, so an answer lands
+    /// only on the copy that asked for it.
+    ///
+    /// Scene-wide and **never reset**, which is what makes the tie hold across a
+    /// relog: a departure drops the copy (`frame.rs`'s `Remove` arm) and the
+    /// re-attach stamps a generation above every one already issued, so a fetch
+    /// that was in flight when the viewer left cannot land on the new copy. A
+    /// per-copy counter would restart at one and match. `0` is reserved for "no
+    /// copy", so the counter starts at zero and the first copy carries one.
+    ///
+    /// A plain `u64` incremented on the frame thread and never read from another
+    /// one, so it needs no atomics. Its bound is the number of writes this scene
+    /// makes over its life — one per push and per landing refresh, against a
+    /// region that lives for weeks — and 2^64 of them is unreachable; the
+    /// overflow profiles are the witness that a wrap would not be silent, since
+    /// debug and `-C overflow-checks=on` both panic rather than letting a stale
+    /// generation match a fresh copy.
+    pub(super) group_powers_generation: u64,
     /// A water height a `WaterHeight` request stored that the worker has not
     /// taken yet. The hand-off pushes it, as `SetWaterLevel`
     /// (`JoltScene.cs` 3691-3695) pushes the backend.
