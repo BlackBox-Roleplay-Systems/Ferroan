@@ -463,6 +463,90 @@ static class Program
         },
     ];
 
+    /// <summary>
+    /// Q854 (P5.101): one move the viewer's own packet raised, recorded at
+    /// <c>Scene.MoveInventoryItem</c> — the method
+    /// <c>Scene.SubscribeToClientInventoryEvents</c> (3670-3690) binds
+    /// <c>OnMoveInventoryItem</c> to — over a fake inventory service and a fake
+    /// viewer.
+    ///
+    /// The recording starts where the pin's packet handler ends.
+    /// <c>LLClientView.HandleMoveInventoryItem</c>
+    /// (<c>Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs</c>
+    /// 10525-10545) has already built one <c>InventoryItemBase</c> per
+    /// <c>InventoryData</c> block with <c>c.m_agentId</c> as its owner, the
+    /// block's <c>FolderID</c> and <c>Util.FieldToString(datablock.NewName)</c>,
+    /// and raised the event once for the whole list; the decode from the wire to
+    /// that list is Ferroan's circuit's and is proved by
+    /// <c>an_inventory_move_packet_posts_the_scene_call</c>, not here. What
+    /// follows is the scene's half, which is the half Ferroan's region ports:
+    /// the one <c>MoveItems</c> call, the read-backs in packet order, and one
+    /// <c>SendBulkUpdateInventory</c> per row that came back.
+    /// </summary>
+    record MoveCase(
+        string Name,
+        /// The blocks the packet carried, in packet order.
+        MoveBlock[] Items,
+        /// The item ids the service has nothing for, so the read-back answers
+        /// null and the pin sends nothing for that block (1697).
+        string[] Missing,
+        /// <c>MoveItems</c> answers false, so 1692 warns and the read-backs run
+        /// whatever it said.
+        bool MoveRefused = false);
+
+    /// <summary>One <c>InventoryData</c> block: what the handler reads off it.</summary>
+    record MoveBlock(string Id, string Folder, string Name);
+
+    // Q854's ids. Every one is declared above `Moves` because a static field's
+    // initialiser runs before the next one's in textual order: an id declared
+    // below the array would read as `UUID.Zero` inside it and the recording
+    // would carry zeros without failing.
+    static readonly UUID MoveAsset = new("00000000-0000-4000-8000-000000000090");
+    static readonly UUID MoveFolderA = new("00000000-0000-4000-8000-000000000091");
+    static readonly UUID MoveFolderB = new("00000000-0000-4000-8000-000000000092");
+    static readonly UUID MoveItemA = new("00000000-0000-4000-8000-000000000093");
+    static readonly UUID MoveItemB = new("00000000-0000-4000-8000-000000000094");
+
+    static readonly MoveCase[] Moves =
+    [
+        // The mover's two items in one packet: one call for the whole list, two
+        // read-backs in packet order, two elements.
+        new(
+            "move-two-items",
+            [
+                new(MoveItemA.ToString(), MoveFolderA.ToString(), "First"),
+                new(MoveItemB.ToString(), MoveFolderB.ToString(), "Second"),
+            ],
+            []),
+        // A block the service has nothing for: 1697's null test skips that
+        // element, so the recording carries one and not two.
+        new(
+            "move-missing-row",
+            [
+                new(MoveItemA.ToString(), MoveFolderA.ToString(), "First"),
+                new(MoveItemB.ToString(), MoveFolderB.ToString(), "Second"),
+            ],
+            [MoveItemB.ToString()]),
+        // The service refusing the move: 1692 warns and the read-backs run
+        // whatever it said, so this row records exactly what `move-two-items`
+        // records — the refusal is a log line and nothing else, and a
+        // implementation that skips the read-backs on a refusal differs here.
+        new(
+            "move-refused",
+            [
+                new(MoveItemA.ToString(), MoveFolderA.ToString(), "First"),
+                new(MoveItemB.ToString(), MoveFolderB.ToString(), "Second"),
+            ],
+            [],
+            MoveRefused: true),
+        // No blocks at all. The handler builds `items` outside its `foreach`
+        // (10532-10543) and raises the event whatever the packet carried, so
+        // the scene still makes the one call — with no ids in it — and loops
+        // zero times. Ferroan skips that call; the divergence is recorded here
+        // and in docs/found/Q854.md, and the replay asserts it.
+        new("move-no-blocks", [], []),
+    ];
+
     /// <summary>The run's start in unix seconds, for the creation date check.</summary>
     static readonly int Now = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
@@ -478,6 +562,12 @@ static class Program
         Directory.SetCurrentDirectory(AppContext.BaseDirectory); // ScenePresenceAnimator loads data/avataranimations.xml.
         var rows = Cases.Select(input => new { input, expected = Observe(input) }).ToArray();
         var responseRows = Responses.Select(input => new { input, expected = ObserveResponse(input) }).ToArray();
+        // Q854: the viewer's own inventory moves. These run before the JSON is
+        // built because their elements go through the same real
+        // `EventQueueGetModule`, and `Crc()` below counts the elements it has
+        // seen: a move element the CRC check did not cover would leave
+        // `crc.element.elements` short of the recording's own elements.
+        var moveRows = Moves.Select(input => new { input, expected = ObserveMove(input) }).ToArray();
         var options = new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
         string json = JsonSerializer.Serialize(
                 new
@@ -502,6 +592,13 @@ static class Program
                     // Q665: the accept and decline arms' recordings, each an
                     // input case beside what the pinned module produced.
                     responses = responseRows,
+                    // Q854: the viewer's own inventory moves, each an input case
+                    // beside what the pinned scene produced.
+                    moves = moveRows,
+                    // Q854: the inventory events the pinned scene subscribes a
+                    // client's, which is what tells the move packet's live
+                    // handler from the flags packet's dead one.
+                    inventorySubscriptions = InventorySubscriptions(),
                 },
                 options)
             .ReplaceLineEndings("\n") + "\n";
@@ -534,7 +631,8 @@ static class Program
                 return 1;
             }
         }
-        Console.WriteLine($"give: {rows.Length} cases + {responseRows.Length} responses {args[0]} passed");
+        Console.WriteLine(
+            $"give: {rows.Length} cases + {responseRows.Length} responses + {moveRows.Length} moves {args[0]} passed");
         return 0;
     }
 
@@ -553,9 +651,14 @@ static class Program
                 if (!observed.TryGetProperty(field.Name, out _)) return $"{path}.{field.Name} (extra)";
             return null;
         }
-        if (path is "fixture.cases" or "fixture.responses")
+        if (path is "fixture.cases" or "fixture.responses" or "fixture.moves")
         {
-            string kind = path == "fixture.cases" ? "case" : "response case";
+            string kind = path switch
+            {
+                "fixture.cases" => "case",
+                "fixture.responses" => "response case",
+                _ => "move case",
+            };
             int index = 0;
             foreach (var row in observed.EnumerateArray())
             {
@@ -569,9 +672,34 @@ static class Program
         return JsonElement.DeepEquals(observed, stored) ? null : path;
     }
 
+    /// <summary>
+    /// The rig's scene, and the one field the rig has to install by hand.
+    ///
+    /// A region builds its scene through the six-argument
+    /// <c>Scene(regionInfo, circuitManager, simDataService, estateDataService,
+    /// config, version)</c> (<c>OpenSimBase.cs</c> 831-835,
+    /// <c>Scene.cs</c> 858), and that constructor sets
+    /// <c>m_asyncInventorySender = new AsyncInventorySender(this);</c> (885).
+    /// The rig derives from the one-argument <c>Scene(regInfo)</c> (1243), which
+    /// does not, so the field is null and
+    /// <c>SubscribeToClientInventoryEvents</c> (3670-3690) throws
+    /// <c>ArgumentException: Delegate to an instance method cannot have null
+    /// 'this'</c> at 3678, the one line in the method that reads a field rather
+    /// than binding a method of <c>this</c>.
+    ///
+    /// <see cref="FixtureScene.SeedAsyncInventorySender"/> installs the field
+    /// the way 885 does. That is scaffolding and not a change of behaviour:
+    /// <c>AsyncInventorySender</c>'s constructor
+    /// (<c>AsyncInventorySender.cs</c> 87-90) stores the scene and starts no
+    /// thread, and nothing in this recording fetches inventory.
+    /// </summary>
     sealed class FixtureScene(RegionInfo info, IConfigSource config) : Scene(info)
     {
         protected override IConfigSource GetConfig() => config;
+
+        /// <summary>Install the <c>Scene.cs</c> 885 field on the rig's scene.</summary>
+        public void SeedAsyncInventorySender() =>
+            m_asyncInventorySender = new AsyncInventorySender(this);
     }
 
     /// <summary>What one offer produced, and the fakes it ran against.</summary>
@@ -772,6 +900,183 @@ static class Program
             folderItems = rig.FolderItems.Select(i => DescribeFolderItem(i)).ToArray(),
             bulkFolder = rig.BulkFolder,
         };
+    }
+
+    /// <summary>
+    /// Q854 (P5.101): what <c>Scene.MoveInventoryItem</c>
+    /// (<c>Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs</c>
+    /// 1685-1700) does with the list <c>HandleMoveInventoryItem</c> raised, over
+    /// a fake inventory service and a fake viewer — the one <c>MoveItems</c>
+    /// call for the whole list, one <c>GetItem</c> read-back per block in packet
+    /// order, and one <c>SendBulkUpdateInventory</c> element for every row that
+    /// came back.
+    ///
+    /// The recording starts where the pin's packet handler ends.
+    /// <c>LLClientView.HandleMoveInventoryItem</c>
+    /// (<c>Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs</c>
+    /// 10525-10545) has already built one <c>InventoryItemBase</c> per
+    /// <c>InventoryData</c> block with <c>c.m_agentId</c> as its owner, the
+    /// block's <c>FolderID</c> and <c>Util.FieldToString(datablock.NewName)</c>,
+    /// and raised <c>OnMoveInventoryItem</c> once for the whole list; the decode
+    /// from the wire to that list is Ferroan's circuit's and is proved by
+    /// <c>an_inventory_move_packet_posts_the_scene_call</c>, not here. What
+    /// follows is the scene's half, which is the half Ferroan's region ports.
+    ///
+    /// The scene and the event queue are the pinned ones; the inventory service
+    /// and the mover's viewer are recording fakes, and an unstubbed method fails
+    /// the run. The store is pre-seeded with each block already in the folder
+    /// the packet asked for, because at the pin the service — not the scene —
+    /// writes it, behind the connector.
+    /// </summary>
+    static object ObserveMove(MoveCase c)
+    {
+        var config = new IniConfigSource();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.RegionSettings.RegionUUID = RegionId;
+        info.EstateSettings.ParentEstateID = EstateId;
+        var scene = new FixtureScene(info, config);
+
+        var rig = new Rig { Scene = scene };
+
+        var items = new Dictionary<UUID, InventoryItemBase>();
+        foreach (var block in c.Items)
+        {
+            if (c.Missing.Contains(block.Id)) continue;
+            var id = UUID.Parse(block.Id);
+            items[id] = new InventoryItemBase(id, Sender)
+            {
+                AssetID = MoveAsset,
+                AssetType = (int)AssetType.Object,
+                InvType = (int)InventoryType.Object,
+                Folder = UUID.Parse(block.Folder),
+                Name = block.Name,
+                Description = "a description",
+                CurrentPermissions = FullPerm,
+                BasePermissions = FullPerm,
+                NextPermissions = (uint)(Mask.Move | Mask.Transfer),
+                EveryOnePermissions = 0,
+                GroupPermissions = 0,
+                Flags = 0,
+                SaleType = 0,
+                SalePrice = 0,
+                CreatorId = Creator.ToString(),
+                CreationDate = FixedDate,
+                GroupID = UUID.Zero,
+                GroupOwned = false,
+            };
+        }
+
+        var inventoryService = InputProxy.For<IInventoryService>((m, a) => m switch
+        {
+            "MoveItems" => MoveItemsCall(rig, (UUID)a[0], (List<InventoryItemBase>)a[1], c.MoveRefused),
+            "GetItem" => GetItem(rig, items, (UUID)a[1]),
+            _ => Unexpected(rig, m),
+        });
+        rig.Inventory = inventoryService;
+        scene.RegisterModuleInterface<IInventoryService>(inventoryService);
+        rig.Events = new EventQueueGetModule();
+        rig.Queue = NewQueue(rig);
+
+        // The mover. `Scene.MoveInventoryItem` reads `remoteClient.AgentId`
+        // (1686) and sends the read-backs to that same client, so the agent the
+        // recording carries is the circuit's and not one the packet named: the
+        // packet's own `AgentData.AgentID` is never read past
+        // `NeedValidateIDs`, which dropped a mismatched packet before the
+        // handler ran.
+        var mover = Client(rig, Sender, "Fixture Mover", "Fixture");
+
+        // The list `HandleMoveInventoryItem` raises (10532-10543): one
+        // `InventoryItemBase` per block, and nothing else on it — no asset id, no
+        // masks, no creation date. That is why the read-back and not this list is
+        // what the element carries, and why the pin's `MoveItems` gets a row it
+        // cannot rename from.
+        var raised = new List<InventoryItemBase>();
+        foreach (var block in c.Items)
+        {
+            raised.Add(new InventoryItemBase(UUID.Parse(block.Id), Sender)
+            {
+                Folder = UUID.Parse(block.Folder),
+                Name = block.Name,
+            });
+        }
+
+        scene.MoveInventoryItem(mover, raised);
+
+        return new
+        {
+            calls = rig.Calls.ToArray(),
+            moved = rig.Moved.ToArray(),
+            bulkUpdates = rig.BulkUpdates.Select(i => DescribeFolderItem(i)).ToArray(),
+            elements = rig.Elements.ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// `InventoryService.MoveItems(agentId, items)` (1691): one call for the
+    /// whole list, and the recording keeps the two facts apart — one
+    /// <c>moveItems</c> entry in <c>calls</c> for the call itself and one
+    /// <c>moveItems:&lt;principal&gt;:&lt;id&gt;:&lt;folder&gt;</c> entry in
+    /// <c>moved</c> per pair — so a reader can tell one call for N pairs from a
+    /// call per pair. The principal is `remoteClient.AgentId` (1686).
+    ///
+    /// The pin's connector
+    /// (<c>Source/OpenSim.Services.Connectors/Inventory/XInventoryServicesConnector.cs</c>
+    /// 487-514) reads only <c>item.ID</c> and <c>item.Folder</c> off each row and
+    /// sends two parallel lists, so the name the handler built never reaches the
+    /// service: a viewer that renames an item by moving it does not rename it
+    /// here either. <c>moved</c> carries no name, which is what Ferroan's
+    /// <c>MOVEITEMS</c> request carries.
+    /// </summary>
+    static bool MoveItemsCall(Rig rig, UUID principal, List<InventoryItemBase> items, bool refused)
+    {
+        rig.Calls.Add("moveItems");
+        foreach (var item in items)
+        {
+            rig.Moved.Add($"moveItems:{principal}:{item.ID}:{item.Folder}");
+        }
+        return !refused;
+    }
+
+    /// <summary>
+    /// Q854 (P5.101): the events <c>Scene.SubscribeToClientInventoryEvents</c>
+    /// (<c>Source/OpenSim.Region.Framework/Scenes/Scene.cs</c> 3670-3690) binds a
+    /// client's inventory handlers to, sorted, each without its <c>add_</c>
+    /// prefix. This is the recording behind the row's flags packet.
+    ///
+    /// <c>ChangeInventoryItemFlags</c> (271) is declared on <c>IClientAPI</c>
+    /// (<c>Source/OpenSim/Framework/Interfaces/IClientAPI.cs</c> 1018) and
+    /// invoked by <c>LLClientView.HandleChangeInventoryItemFlags</c>
+    /// (11647-11655), which returns when the event has no subscriber — and
+    /// nothing in the pin subscribes it, the eighteen events listed here being
+    /// the whole of <c>SubscribeToClientInventoryEvents</c>. So the packet is
+    /// dead at the pin and no viewer is told, and Ferroan's parity answer is no
+    /// arm for it. Recording the subscription list rather than leaving that to a
+    /// grep is what makes the claim checkable: a pin move that subscribes the
+    /// event changes this array and fails the replay.
+    /// </summary>
+    static string[] InventorySubscriptions()
+    {
+        var bound = new List<string>();
+        var config = new IniConfigSource();
+        var info = new RegionInfo { RegionName = "Fixture" };
+        info.RegionSettings.RegionUUID = RegionId;
+        var scene = new FixtureScene(info, config);
+        // The field a real region's constructor installs (Scene.cs 885) and the
+        // rig's one-argument base does not; see FixtureScene.
+        scene.SeedAsyncInventorySender();
+        var client = InputProxy.For<IClientAPI>((m, a) =>
+        {
+            if (m.StartsWith("add_", StringComparison.Ordinal))
+            {
+                bound.Add(m["add_".Length..]);
+                return null;
+            }
+            if (m.StartsWith("remove_", StringComparison.Ordinal)) return null;
+            throw new InvalidOperationException(
+                "the inventory subscription read something other than an event: " + m);
+        });
+        scene.SubscribeToClientInventoryEvents(client);
+        return [.. bound.OrderBy(x => x, StringComparer.Ordinal)];
     }
 
     /// <summary>The packet's binary bucket: the asset type byte and the item id.</summary>

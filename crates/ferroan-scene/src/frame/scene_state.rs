@@ -118,6 +118,25 @@ pub(super) struct Scene {
     /// points it at the recipient's own event queue, as it does
     /// [`Self::parcel_out`]. A missing sink logs and drops the element.
     pub(super) give_out: Option<GiveSender>,
+    /// The sink a `ScriptRunningReply` element is queued through (Q846). The
+    /// region points it at the recipient's own event queue, as it does
+    /// [`Self::give_out`], and its presence is the pin's test: `SendScriptRunningReply`
+    /// (`LLClientView.cs` 3697–3717 at Pin10) sends the event whenever
+    /// `Scene.RequestModuleInterface<IEventQueue>()` answers a module and the UDP
+    /// packet only when it answers null, so `None` here is that null and the read
+    /// falls back to the packet. Unlike [`Self::give_out`] a missing sink is not
+    /// a mis-wired region and logs nothing.
+    pub(super) script_out: Option<ScriptSender>,
+    /// The question `LLClientView.WantsScriptEngines` asks of the region's caps
+    /// module (Q846): `SendScriptRunningReply` (`LLClientView.cs` 3697-3717 at
+    /// Pin10) builds the seven-field element only for a viewer whose caps carry
+    /// `Caps.CapsFlags.ScriptEngineChoice`, set by listing `SetScriptEngine` in
+    /// its seed request (`BunchOfCaps.cs` 322-323, 410), and the five-field one
+    /// otherwise. The region installs the probe over `CapsRegistry::seed_flags`
+    /// through `TerrainFrame::set_script_engines_wanted`, beside
+    /// [`Self::script_out`], and `None` is the pin's `CapsModule` null: no
+    /// viewer is told a script's engines.
+    pub(super) script_engines_wanted: Option<ScriptEnginesWanted>,
     /// The sink a server-initiated teleport is queued through (Q482c). The
     /// region points it at the agent's circuit seat, as it does
     /// [`Self::parcel_out`]. A missing sink, or a seat that is absent or full,

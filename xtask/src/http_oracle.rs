@@ -53,6 +53,16 @@ pub fn map_verify() -> ExitCode {
     run("map-verify", "map-upload", None)
 }
 
+/// What the pin's real `XInventoryServicesConnector` returns or throws for one
+/// injected `MOVEITEMS` or `GETITEM` reply, over a loopback responder (Q854).
+pub fn move_reply_generate() -> ExitCode {
+    run("move-reply-generate", "inventory-move-reply", None)
+}
+
+pub fn move_reply_verify() -> ExitCode {
+    run("move-reply-verify", "inventory-move-reply", None)
+}
+
 fn run(action: &str, suite: &str, fixture_dir: Option<PathBuf>) -> ExitCode {
     let root = crate::repo_root();
     let reference = match reference_root().and_then(crate::oracle_reference::prepare) {
