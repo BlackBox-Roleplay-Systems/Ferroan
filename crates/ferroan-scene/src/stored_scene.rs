@@ -11767,13 +11767,18 @@ impl StoredScene {
     /// `can_edit_object_inventory` in `scene_task_inventory_file.rs` — to read off
     /// `&root.clone()` and `&part.clone()`, and both gate cases and all seventeen
     /// Contents replay cases passed with it in place, because every one of those
-    /// nineteen supplies a callback of its own. What holds that copy is
-    /// [`crate::client_flags::named_part`] and [`crate::client_flags::named_root`],
-    /// which name the allocation each projection is handed, on the argument to
-    /// `TargetPart::from` itself, and
-    /// `the_contents_door_reads_its_words_off_the_store_s_own_allocation` in
-    /// `frame/tests/task_inventory_replay.rs`, which drives the door and reads those
-    /// names rather than an address delivered to a callback it wrote.
+    /// nineteen supplies a callback of its own. The review of 28 December 2026
+    /// then read each projection off a complete copy taken *inside* the naming —
+    /// `TargetPart::from(&named_root(root).clone())`, and the same for the part —
+    /// and the same nineteen passed again, because the naming records the
+    /// allocation a projection is **handed** and the copy is made one expression
+    /// after it. What holds that copy is the row and not the address: a clone of a
+    /// part carries its `items` with it, `crate::objects::item_copies` counts
+    /// every copy of one under `cfg(test)`, and
+    /// `a_refused_contents_request_copies_no_inventory_row` in
+    /// `frame/tests/task_inventory_replay.rs` posts a Contents request the gate
+    /// refuses across a root and an addressed child that each carry a row, and
+    /// holds the count where it was.
     ///
     /// [`crate::object_permissions::ActionTarget`] carries
     /// [`crate::client_flags::TargetPart`]s and not

@@ -179,7 +179,7 @@ use crate::avatars::{
     TriggeredSound, block_rotation,
 };
 use crate::cast_ray;
-use crate::client_flags::{LinksetPermissions, PermissionMode, TargetPart, named_part, named_root};
+use crate::client_flags::{LinksetPermissions, PermissionMode, TargetPart};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
 use crate::controls::ControlState;
@@ -39604,19 +39604,19 @@ impl Scene {
         // between its walk and this body answers a fresh allocation the body can
         // name. A copy taken *here* is past that channel: the body is handed the
         // store's borrows either way, so the addresses delivered to it say nothing
-        // about what it does next, and a copy answers the same four words. What
-        // holds a copy here is the two projections below, each naming the
-        // allocation it is handed on the argument to `TargetPart::from` under
-        // `cfg(test)`, so a copy reddens
-        // `the_contents_door_reads_its_words_off_the_store_s_own_allocation`, which
-        // drives this door and not a callback of its own.
+        // about what it does next, and a copy answers the same four words one
+        // expression later. What holds a copy here is the row rather than the
+        // address — a clone of a part carries its `items` with it, and
+        // `crate::objects::item_copies` counts every copy of one under
+        // `cfg(test)` — so `a_refused_contents_request_copies_no_inventory_row`
+        // reddens, and it drives this door and not a callback of its own.
         // The target owns nothing, so `body` runs after the store has let go of
         // both and the permission body behind it — `is_attachment` takes the
         // store's lock — never meets the runtime guard.
         self.objects
             .with_linkset_gate_target(local_id, |part, root, masks| ActionTarget {
-                root: TargetPart::from(named_root(root)),
-                part: TargetPart::from(named_part(part)),
+                root: TargetPart::from(root),
+                part: TargetPart::from(part),
                 masks,
                 // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
                 attachment,

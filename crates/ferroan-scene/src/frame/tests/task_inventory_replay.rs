@@ -79,8 +79,8 @@
 
 use super::*;
 
-use crate::client_flags::gate_projection;
 use crate::frame::scene_task_inventory_file::{InventoryFileCache, request_inventory_file};
+use crate::objects::item_copies;
 use ferroan_protocol::msgs;
 
 /// The revision the recording was made at, and the only one
@@ -1457,57 +1457,93 @@ fn worn_gate(
         .privileged
 }
 
-/// The contents door reads its four permission words off the store's own
-/// allocation of the part, and not off a copy of it (Q856's review of
-/// `bc471ffb88`).
+/// The contents door's permission lookup copies no inventory row (Q856's review
+/// of 28 December 2026).
 ///
-/// The review changed the two production field projections in
-/// `Scene::with_target_attachment` to read off `&root.clone()` and
-/// `&part.clone()` — a deep copy of both complete parts taken immediately before
-/// their permission fields — and both gate cases in `stored_scene.rs` and all
-/// seventeen of the cases in this file passed with the regression in place. They
-/// passed because each of those cases supplies its own callback to
-/// `StoredScene::with_linkset_gate_target` and reads the addresses delivered to
-/// *that* callback. The viewer's request does not: it goes through
-/// `can_edit_object_inventory` in `scene_task_inventory_file.rs` into the frame's
-/// own body, so the existing witness reached the walk and the store's hand-off
-/// and stopped at the door.
+/// The review's mutation read each of the two field projections in
+/// `Scene::with_target_attachment` off a complete copy of the part it was handed
+/// — `TargetPart::from(&named_root(root).clone())`, and the same for the part —
+/// and it was measured on this tree before the naming came out: all nineteen
+/// Contents replay cases and both gate cases passed with it in place. The address
+/// witness could not see it. `named_root` and `named_part` record the allocation
+/// each projection is *handed*, and the copy is made one expression later, on the
+/// way to `TargetPart::from`, so the name still points at the store's part while
+/// the four words come out of the copy. A witness on a conversion's argument
+/// reads that argument before the conversion reads its fields, and that hole is
+/// in every such witness rather than in this one's arrangement.
 ///
-/// This case drives the door rather than a lookalike callback, and reads the
-/// allocation the production projection named instead of an address delivered to
-/// a callback of its own. A copy reddens it whichever way it is written: as a
-/// bypass of the two projection functions a slot stays at zero rather than naming
-/// anything, and as an argument to them it records the copy's own address, which
-/// cannot share one with a part the store still holds.
+/// So the witness is the row rather than the address. A clone of a part carries
+/// its `items` with it, and `InventoryItem`'s `cfg(test)` `Clone` counts every
+/// copy of one (`crate::objects::item_copies`), which a part cloned inside the
+/// gate's own body cannot hide: the four words answer the same, the allocation is
+/// fresh, and the rows are copied.
 ///
-/// The closure is the same on both storage arms — the arm decides where the borrow
-/// comes from and not what is done with it — and this fixture admits the recorded
-/// group, so what is witnessed here is the admitted path. The runtime path's
-/// hand-off is `the_gate_target_shares_the_snapshot_a_viewer_opened`'s.
+/// The request is **refused**, and the group is a root and an addressed child
+/// that each carry a row. The refusal is what makes the count a bound and not a
+/// measurement — a refused request has no reason to copy a row at all, so zero is
+/// the whole of what the door owes — and the gate still runs, because it is the
+/// thing being witnessed and its answer decides what the build exposes rather
+/// than whether it happens. The child is addressed and the root carries a row of
+/// its own so that either projection alone reddens: a copy of the part counts the
+/// child's row and a copy of the root counts the root's, and neither carries the
+/// other. The two gate cases in `stored_scene.rs` stay green under all of it —
+/// they supply a callback of their own and never reach this door, which is the
+/// reason this case exists.
+///
+/// The probe before the request is the counter's own liveness: the scene's own
+/// copies are cleared out of the count first, then one row copied by hand is
+/// counted, so the zero after it is the request's and not a witness that never
+/// fires. The marks on the child's row are what a builder folding a member's text
+/// into another part's file would carry, and `replies` and the cache entry say the
+/// door answered and the gate refused rather than the request being dropped at
+/// 1884-1885.
 #[test]
-fn the_contents_door_reads_its_words_off_the_store_s_own_allocation() {
+fn a_refused_contents_request_copies_no_inventory_row() {
     let fixture = fixture();
     let case = notecard_case(&fixture, "task_inventory_notecard");
+    let child_uuid = Uuid::from_u128(0x856a_0000_0000_0000_0000_0000_0000_0041);
 
-    let (mut scene, feed, local_id) = task_inventory_scene(case, AGENT);
+    let mut group = task_inventory_group(case);
+    assert!(
+        !group.parts[0].items.is_empty(),
+        "the root carries the recording's rows, so a copy of the root counts them"
+    );
+    let mut child = crate::xml::blank_part();
+    child.uuid = child_uuid;
+    child.name = "Q856COPYCHILD".to_owned();
+    let mut item = crate::xml::blank_item(0);
+    item.item_id = Uuid::from_u128(0x856a_0000_0000_0000_0000_0000_0000_0042);
+    item.name = "Q856COPYCHILDITEM".to_owned();
+    item.description = "Q856COPYCHILDITEMDESC".to_owned();
+    child.items.push(item);
+    group.parts.push(child);
 
-    // The store's own allocation for each slot, out of the same hand-off the
-    // production gate resolves through.
-    let (store_part, store_root) = scene
+    let mut scene = object_scene(vec![group], interest());
+    scene.objects.set_bypass_permissions(false);
+    let local_id = scene
         .objects
-        .with_linkset_gate_target(local_id, |part, root, _| {
-            (
-                part as *const crate::ObjectPart as usize,
-                root as *const crate::ObjectPart as usize,
-            )
-        })
-        .expect("the recorded group is admitted");
+        .local_id_of_uuid(child_uuid)
+        .expect("the child is admitted and not hidden");
+    let feed = open_stored_viewer(&mut scene, STRANGER);
 
-    gate_projection::take(); // clears any projection a reused test thread left behind
+    // The counter is live. The scene above copies rows of its own — the group goes
+    // into a store snapshot and the viewer opens one — so the count is cleared
+    // first and one row copied by hand after it, which leaves the figure the probe
+    // reads as the probe's alone.
+    let probe = crate::xml::blank_item(0);
+    item_copies::take();
+    let copied = probe.clone();
+    assert_eq!(copied, probe, "the copy is the row it was made from");
+    assert_eq!(
+        item_copies::take(),
+        1,
+        "one hand-made copy is counted, so the figure after the request is a \
+         measurement"
+    );
 
     apply_inbound(
         Inbound::RequestTaskInventory {
-            agent: AGENT,
+            agent: STRANGER,
             local_id,
         },
         &mut scene,
@@ -1517,22 +1553,28 @@ fn the_contents_door_reads_its_words_off_the_store_s_own_allocation() {
     assert_eq!(
         replies(&feed).len(),
         1,
-        "the door answered, so the gate ran and projected rather than returning early"
+        "the door answered, so the gate ran and the build ran rather than the \
+         request being dropped at 1884-1885"
     );
-
-    let (projected_part, projected_root) = gate_projection::take();
+    let kept = scene
+        .task_inventory_files
+        .get(&child_uuid)
+        .expect("the addressed part's entry is kept");
     assert_eq!(
-        projected_part, store_part,
-        "the addressed part's four words are read off the store's allocation and not off a copy: \
-         a copy answers the same four words at a fresh one"
+        kept.privileged, 0,
+        "1565-1566: the gate refused the stranger, which is the arm the count is \
+         taken on"
     );
     assert_eq!(
-        projected_root, store_root,
-        "the root's four words are read off the store's allocation and not off a copy, and a \
-         projection bypassed leaves this slot at zero instead of naming anything"
+        item_copies::take(),
+        0,
+        "a refused Contents request copied no inventory row. The gate reads four \
+         scalars off each of the two parts and the mask fold reads three columns \
+         by reference, so a part cloned between the store's walk and \
+         `TargetPart::from` copied the child's row and the root's and left this \
+         figure above zero while answering the same four words"
     );
 }
-
 /// A worn prim's contents file leaves with the prim when the wearer's attachments
 /// come off. The pin's five fields ride on the `SceneObjectPart`
 /// (`SceneObjectPartInventory.cs` 44-49), so `DeleteAttachmentsFromScene`'s

@@ -325,7 +325,13 @@ pub struct ObjectPart {
 }
 
 /// One task-inventory row as the load leaves it. Nothing here is sent.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// The `Clone` is the derived one everywhere but under `cfg(test)`, where a
+/// hand-written impl below counts every copy of a row and copies the fields
+/// through a pattern that names all of them. `item_copies` says what that
+/// holds and why the address could not.
+#[cfg_attr(not(test), derive(Clone))]
+#[derive(Debug, PartialEq)]
 pub struct InventoryItem {
     pub item_id: Uuid,
     pub parent_part_id: Uuid,
@@ -374,6 +380,116 @@ pub struct InventoryItem {
     /// `ApiCallRig.Grant` writes it (`ApiCallRig.cs` 59-64).
     pub perms_granter: Uuid,
     pub perms_mask: i32,
+}
+
+/// The copy of one task-inventory row, counted under `cfg(test)` and derived
+/// everywhere else (Q856's review of 28 December 2026).
+///
+/// The review's mutation read each of the two field projections in
+/// `Scene::with_target_attachment` off a complete copy of the part it was
+/// handed, and all nineteen Contents replay cases and both gate cases passed
+/// with it in place: the address witness names the allocation each projection
+/// is *handed*, and the copy is made one expression later, on the way to
+/// `TargetPart::from`. The thing that must not be copied is the row. A clone
+/// of a part carries its `items` with it, so counting the copies of a row
+/// counts the part copies an address cannot see.
+///
+/// Three properties, and each is why the impl is written by hand:
+///
+/// * It adds one to a thread-local count. No allocator (`unsafe_code =
+///   "forbid"` refuses a `#[global_allocator]`), no clock (Q867 bars a timing
+///   bound), no `unsafe`, and nothing held past the call.
+/// * It copies the fields through a pattern that names all of them and carries
+///   no `..`, so a field added to [`InventoryItem`] fails to compile here
+///   until it is added to the pattern too. A derived `Clone` would go on
+///   counting a row the pattern no longer knows about.
+/// * It answers the copy the derived one answers, field for field, so no
+///   behaviour moves with it.
+#[cfg(test)]
+impl Clone for InventoryItem {
+    fn clone(&self) -> Self {
+        item_copies::bump();
+        let InventoryItem {
+            item_id,
+            parent_part_id,
+            asset_id,
+            parent_id,
+            inv_type,
+            asset_type,
+            name,
+            description,
+            creation_date,
+            creator_id,
+            xml_creator_data,
+            owner_id,
+            last_owner_id,
+            group_id,
+            next_permissions,
+            current_permissions,
+            base_permissions,
+            everyone_permissions,
+            group_permissions,
+            flags,
+            experience_id,
+            running,
+            perms_granter,
+            perms_mask,
+        } = self;
+        Self {
+            item_id: *item_id,
+            parent_part_id: *parent_part_id,
+            asset_id: *asset_id,
+            parent_id: *parent_id,
+            inv_type: *inv_type,
+            asset_type: *asset_type,
+            name: name.clone(),
+            description: description.clone(),
+            creation_date: *creation_date,
+            creator_id: creator_id.clone(),
+            xml_creator_data: xml_creator_data.clone(),
+            owner_id: *owner_id,
+            last_owner_id: *last_owner_id,
+            group_id: *group_id,
+            next_permissions: *next_permissions,
+            current_permissions: *current_permissions,
+            base_permissions: *base_permissions,
+            everyone_permissions: *everyone_permissions,
+            group_permissions: *group_permissions,
+            flags: *flags,
+            experience_id: *experience_id,
+            running: *running,
+            perms_granter: *perms_granter,
+            perms_mask: *perms_mask,
+        }
+    }
+}
+
+/// The count the hand-written [`Clone`] adds to, for the case that reads it.
+///
+/// Test-only, and a thread-local for the reason libtest reuses its threads:
+/// the request that drives the case runs on the calling thread, so `take`
+/// clears whatever a previous case on the same thread left behind.
+/// `a_refused_contents_request_copies_no_inventory_row` in
+/// `frame/tests/task_inventory_replay.rs` reads it across a Contents request
+/// the permission gate refuses.
+#[cfg(test)]
+pub(crate) mod item_copies {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COPIES: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Adds one. Every hand-written [`Clone`] for [`super::InventoryItem`]
+    /// under `cfg(test)` runs it.
+    pub(super) fn bump() {
+        COPIES.with(|slot| slot.set(slot.get().saturating_add(1)));
+    }
+
+    /// The copies since the last `take`, cleared.
+    pub(crate) fn take() -> u64 {
+        COPIES.with(|slot| slot.replace(0))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
