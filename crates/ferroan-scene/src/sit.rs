@@ -478,6 +478,28 @@ pub fn sit_seat_height(avatar_height: f32) -> f32 {
     box_z * 0.5
 }
 
+/// The avatar box `AddToPhysicalScene` passes to `AddAvatar`
+/// (`ScenePresence.cs` 5550-5552): `Appearance.AvatarBoxSize`, built by
+/// `AvatarAppearance.SetSize` (488-514) from the stored height. The width and
+/// depth are the appearance's 0.45 and 0.6; the box Z clamps the height to
+/// 0.1..32 (499-503), adds `AVBOXAJUST` 0.2 (506) and floors at `AVBOXMINZ`
+/// 1.2 (511-512). `JoltCharacter`'s constructor (108) computes
+/// `_mass = MassFor(size)` over that box, so the actor's mass varies with the
+/// wearer's stored height.
+///
+/// A zero height takes the 1.9 default the pin takes (5540-5542); a non-finite
+/// height also takes it (D210). The default 1.9 produces the box
+/// `[0.45, 0.6, 2.1]` which is [`ferroan_physics::DEFAULT_AVATAR_SIZE`].
+pub(crate) fn avatar_box_for_height(stored_height: f32) -> [f32; 3] {
+    let height = seated_avatar_height(stored_height);
+    // 499-503: SetSize clamps the height to 0.1..32.
+    let height = height.clamp(0.1, 32.0);
+    // 506, 511-512: the box adds AVBOXAJUST and floors at AVBOXMINZ.
+    let box_z = (height + AVATAR_BOX_ADJUST).max(AVATAR_BOX_MIN_Z);
+    // Width and depth are the appearance's defaults; AvatarLook stores only Z.
+    [0.45, 0.6, box_z]
+}
+
 /// The 0.65 m a stand steps along the yaw of the new body rotation, and the
 /// 0.1 it adds to half the sit height (`ScenePresence.cs` 3386).
 const STAND_STEP_FORWARD: f32 = 0.65;

@@ -12529,7 +12529,21 @@ fn answer(
             if let Some(rows) = scene.pending_attachments.remove(&agent) {
                 avatar.appearance_attachments.load(&rows);
             }
-            arrive_at_rest(avatar);
+            // `AddToPhysicalScene` (`ScenePresence.cs` 5550-5552) hands
+            // `AddAvatar` the appearance's box and `JoltCharacter`'s
+            // constructor (108) computes the actor's mass over it, so the
+            // arrival reads the wearer's stored height here, as `child_notice`
+            // and the sit paths do. An agent with no viewer takes the zero the
+            // pin's 1.9 default (5540-5542) turns into the default box, and a
+            // re-arrival reads the height its viewer carries, as the pin
+            // re-reads `Appearance.AvatarHeight` on every
+            // `AddToPhysicalScene`. Q465a's review round, FIX 1.
+            let stored_height = scene
+                .viewers
+                .get(&agent)
+                .map(|viewer| viewer.link.look.height)
+                .unwrap_or(0.0);
+            arrive_at_rest(avatar, stored_height);
             // `CompleteMovement` turns a non-crossing arrival to the look it
             // sends in `AgentMovementComplete` (`RotateToLookAt`).
             avatar
@@ -15538,12 +15552,18 @@ fn reprioritize_interest(
 /// [`Avatar::add_actor`] is `AddToPhysicalScene` (`ScenePresence.cs`
 /// 5527-5561), which `MakeRootAgent` calls at 1628 and 1633, so the mass the
 /// presence answers from here on is the actor's and not a create-time constant.
-/// Q465a's review round.
-fn arrive_at_rest(avatar: &mut Avatar) {
+/// `stored_height` is the wearer's `AvatarAppearance.AvatarHeight` (the Z of
+/// `AvatarSize`, carried by [`crate::avatars::AvatarLook::height`]): the pin
+/// hands `Appearance.AvatarBoxSize` to `AddAvatar` at 5550-5552 and
+/// `JoltCharacter`'s constructor (108) computes the actor's mass over that
+/// box, so a wearer with a non-default height gets a non-default mass on
+/// arrival. A zero height takes the pin's 1.9 default (5540-5542). Q465a's
+/// review round.
+fn arrive_at_rest(avatar: &mut Avatar, stored_height: f32) {
     avatar.pose.velocity = [0.0, 0.0, 0.0];
     avatar.body.halt_command();
     avatar.body.set_child(false);
-    avatar.add_actor();
+    avatar.add_actor(stored_height);
 }
 
 /// A hop completion: root and at rest, as `arrive_at_rest`, but the actor
@@ -18157,7 +18177,12 @@ impl Scene {
         // velocity test to the pin's fallback `(0.99, 0.042, 0)` (2360–2367)
         // and `RotateToLookAt` (2298–2315) turns it to a small yaw.
         if let Some(avatar) = self.presences.get_mut(&agent_id) {
-            arrive_at_rest(avatar);
+            // The NPC's stored height is the appearance the create took
+            // (`NPCModule.cs` 211's copy, stored in the seat's look above):
+            // `AddToPhysicalScene` reads `Appearance.AvatarHeight` the same way
+            // for an NPC as for a viewer, so the actor's mass is computed over
+            // that height's box. Q465a's review round, FIX 1.
+            arrive_at_rest(avatar, input.appearance.height);
             avatar
                 .body
                 .turn_to(look_rotation(NPC_LOOK_AT), &mut avatar.pose);
@@ -42113,8 +42138,8 @@ mod tests {
         assert_eq!(pose.draw_distance, 16.0);
         assert_eq!(scene.presences[&agent].body.view().draw_distance, 16.0);
         // The arrival runs through the door that runs it, not through the two
-        // fields it writes. `arrive_at_rest` (15542) is what `Request::Arrive`
-        // calls at 12532: `MakeRootAgent` clearing the constructor's
+        // fields it writes. `arrive_at_rest` (15562) is what `Request::Arrive`
+        // calls at 12546: `MakeRootAgent` clearing the constructor's
         // `IsChildAgent` (`ScenePresence.cs` 1185, cleared at 1484) and
         // `AddToPhysicalScene` adding the actor (1628, 1633) — the stage the
         // pin's own rig reaches at `SceneHelpers.cs` 558. Both halves are
@@ -42125,7 +42150,7 @@ mod tests {
         // `the_login_hold_is_a_child_agent_until_the_arrival_promotes_it` in
         // `frame/tests/velocity_mass_replay.rs` is the test that reads the flag
         // across the door.
-        arrive_at_rest(scene.presences.get_mut(&agent).unwrap());
+        arrive_at_rest(scene.presences.get_mut(&agent).unwrap(), 0.0);
         consider_culling(&mut scene);
         assert!(
             feed.take_update().is_none(),
@@ -67606,9 +67631,9 @@ mod tests {
         ));
         // `send_parcel_at` returns for `Body::is_child` (21158), so the pose
         // door's constructor child has to go before the send. It goes through
-        // `arrive_at_rest` (15542), the door `Request::Arrive` calls at 12532,
+        // `arrive_at_rest` (15562), the door `Request::Arrive` calls at 12546,
         // and not through the two fields it writes.
-        arrive_at_rest(scene.presences.get_mut(&agent).unwrap());
+        arrive_at_rest(scene.presences.get_mut(&agent).unwrap(), 0.0);
         scene.send_parcel_at(agent);
         let xml = String::from_utf8(sent.lock().unwrap()[0].clone()).unwrap();
         assert!(

@@ -1029,13 +1029,15 @@ pub(super) struct Avatar {
     /// constructor at 108 — `_mass = MassFor(size)` over the appearance's box
     /// size, which `AddToPhysicalScene` hands `AddAvatar` at
     /// `ScenePresence.cs` 5550-5552 — and again only by the `Size` setter
-    /// (411), which no path here reaches. Ferroan's avatar size is the constant
-    /// its own character create passes (`frame/character.rs`'s `MarkerRequest`),
-    /// so [`ferroan_physics::mass_for`] of [`ferroan_physics::DEFAULT_AVATAR_SIZE`]
-    /// is the number [`Self::add_actor`] writes, and [`Self::new`] writes
-    /// nothing because a fresh presence holds no actor: the pin answers `0` to
-    /// it until `AddToPhysicalScene` (1628, 1633) makes one. Q465a's review
-    /// round.
+    /// (411), which no path here reaches. [`Self::add_actor`] writes
+    /// [`ferroan_physics::mass_for`] of the box the wearer's stored height
+    /// builds ([`crate::sit::avatar_box_for_height`], the
+    /// `Appearance.AvatarBoxSize` `AddToPhysicalScene` hands `AddAvatar` at
+    /// `ScenePresence.cs` 5550-5552), which for the pin's default height is
+    /// [`ferroan_physics::DEFAULT_AVATAR_SIZE`] and the default mass, and
+    /// [`Self::new`] writes nothing because a fresh presence holds no actor:
+    /// the pin answers `0` to it until `AddToPhysicalScene` (1628, 1633) makes
+    /// one. Q465a's review round.
     pub(super) mass: f32,
     /// `ScenePresence.m_lastKnownMass` (`ScenePresence.cs` 569 at Pin10): the
     /// last positive mass the actor this presence held carried, and the answer
@@ -1901,21 +1903,26 @@ impl Avatar {
     /// `_mass = MassFor(size)` over the box `AddToPhysicalScene` hands
     /// `AddAvatar` at 5550-5552.
     ///
-    /// Ferroan's actor carries no box of its own — an avatar appearance is a
-    /// Q465a divergence this file does not model — so the box is
-    /// [`ferroan_physics::DEFAULT_AVATAR_SIZE`], the port of
-    /// `JoltCharacter.DefaultAvatarSize` (129, the appearance's 0.45 x 0.6 x 1.9
-    /// with `AVBOXAJUST`'s 0.2 m on the height, as the comment at 128-129 says)
-    /// and the size `frame/character.rs`'s `MarkerRequest` passes at 663. The
-    /// mass is therefore [`ferroan_physics::mass_for`] of that constant, which
-    /// is `MassFor` (134-138) over `DefaultAvatarMass` (125), and not a second
-    /// number. The pin's error branch — an actor already held is logged and
-    /// overwritten (5533-5538) — has no counterpart: [`Body::new_actor`] writes
-    /// the same flag twice and clears the contact, as a new actor's does.
-    /// Q465a's review round.
-    pub(super) fn add_actor(&mut self) {
+    /// `stored_height` is the wearer's `AvatarAppearance.AvatarHeight` (the Z of
+    /// `AvatarSize`, carried by [`crate::avatars::AvatarLook::height`]). The pin
+    /// passes `Appearance.AvatarBoxSize` to `AddAvatar`; that box is built by
+    /// `AvatarAppearance.SetSize` (488-514): the height clamps to 0.1..32, gains
+    /// `AVBOXAJUST` 0.2, and floors at `AVBOXMINZ` 1.2. [`crate::sit::
+    /// avatar_box_for_height`] reproduces that computation, and
+    /// [`ferroan_physics::mass_for`] of the resulting box is the pin's `MassFor`
+    /// (134-138) over `DefaultAvatarMass` (125). A zero or non-finite height
+    /// takes the 1.9 default the pin takes at 5540-5542 (D210 for non-finite),
+    /// producing the default box `[0.45, 0.6, 2.1]` and the default mass
+    /// 1.954922.
+    ///
+    /// The pin's error branch — an actor already held is logged and overwritten
+    /// (5533-5538) — has no counterpart: [`Body::new_actor`] writes the same
+    /// flag twice and clears the contact, as a new actor's does.
+    /// Q465a's review round, FIX 1.
+    pub(super) fn add_actor(&mut self, stored_height: f32) {
         self.body.new_actor();
-        self.mass = ferroan_physics::mass_for(ferroan_physics::DEFAULT_AVATAR_SIZE);
+        let box_size = crate::sit::avatar_box_for_height(stored_height);
+        self.mass = ferroan_physics::mass_for(box_size);
     }
 
     /// `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836 at Pin10): the

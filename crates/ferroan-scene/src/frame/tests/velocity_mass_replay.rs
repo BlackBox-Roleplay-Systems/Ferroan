@@ -1552,7 +1552,14 @@ fn velocity_mass_worn_viewer(groups: Vec<ObjectGroup>) -> (TerrainFrame, Arc<Vie
                     title: String::new(),
                     visual_params: ferroan_types::DEFAULT_VISUAL_PARAMS.to_vec(),
                     texture: Vec::new(),
-                    height: ferroan_physics::DEFAULT_AVATAR_SIZE[2],
+                    // The pin's default stored height. `AddToPhysicalScene`
+                    // builds the box `AddAvatar` gets from
+                    // `Appearance.AvatarHeight` (`ScenePresence.cs`
+                    // 5540-5552, `AvatarAppearance.SetSize` 488-514), and the
+                    // default height 1.9 with `AVBOXAJUST`'s 0.2 is
+                    // `DEFAULT_AVATAR_SIZE`'s 2.1 — the default mass's box,
+                    // which is what the recording's wearer was.
+                    height: 1.9,
                     hover: 0.0,
                 }),
                 teleport_flags: 0,
@@ -1978,13 +1985,13 @@ fn the_worn_child_section_matches_the_phlox_recording() {
 /// 145-158).
 ///
 /// The rig here cannot take the actor away, and not because no door does. Two
-/// do. `Request::MakeChild` (`frame.rs` 13547) marks the wearer a child with it,
+/// do. `Request::MakeChild` (`frame.rs` 13561) marks the wearer a child with it,
 /// and a child answers `0.01` to `llGetObjectMass` (2397) where the recording's
 /// second run answers the mass, so that door hides the section whatever the flag
-/// does. `hold_for_arrival` (`frame.rs` 15559) is the other, and the one whose
+/// does. `hold_for_arrival` (`frame.rs` 15579) is the other, and the one whose
 /// state would answer the mass — it takes the actor with the flag **cleared**
-/// (`set_child(false)` at 15562), so `get_mass` answers what `remove_actor`
-/// lifted at 1934 — but it is reached only from `Request::Complete` (12832), the
+/// (`set_child(false)` at 15582), so `get_mass` answers what `remove_actor`
+/// lifted at 1941 — but it is reached only from `Request::Complete` (12846), the
 /// door `TerrainFrame::complete_hop` (10656) sends, and that door lands a hop
 /// rather than seating a wearer. This rig arrives through `Request::Arrive` and
 /// never hops. So the rig's wearer arrives and holds its actor through both
@@ -2209,35 +2216,53 @@ fn worn_gone_the_presence_absent_state() {
 /// loses the update on the way out, both pass all six of them.
 ///
 /// `GetMass` (`ScenePresence.cs` 6281-6291) answers the actor's mass while the
-/// presence holds one and `m_lastKnownMass` (569) from then on, and the pin's
-/// own harness for the first arm is
-/// `MassScopeTests.AnAttachmentReportsTheWearersMass`
-/// (`Tests/InWorldz.Phlox.Tests/MassScopeTests.cs` 82-98): it installs
-/// `new Weighted(AvatarMass)` — `AvatarMass = 70f` at 29 — through the
-/// `PhysicsActor` property's private setter and asserts both `sp.GetMass()` and
-/// the script's `llGetMass`, with `llGetMassMKS` a hundred times it (31 and
-/// `LSLSystemAPI.cs` 2381). The recording's rig installs a stand-in through the
-/// same setter but never adds it to the physics scene, so taking it away
-/// remembers nothing and every worn section answers `1.954922`,
-/// `JoltCharacter.DefaultAvatarMass` (`JoltCharacter.cs` 125) — a number a
-/// handler can answer without reading anything (`VelocityMass.cs` 152-158).
-/// Seventy is the number that tells a read apart from a constant.
+/// presence holds one and `m_lastKnownMass` (569) from then on, and the
+/// actor's own mass is not a constant but its wearer's appearance's product:
+/// `AddToPhysicalScene` (5550-5552) hands `Appearance.AvatarBoxSize` to
+/// `AddAvatar`, and `JoltCharacter`'s constructor (108) computes
+/// `_mass = MassFor(size)` over that box. The pin's own harness for the first
+/// arm installs `new Weighted(AvatarMass)` — `AvatarMass = 70f` at
+/// `MassScopeTests.cs` 29 — through the `PhysicsActor` property's private
+/// setter (`MassScopeTests.AnAttachmentReportsTheWearersMass`, 82-98), which
+/// no production path can do; a production path's non-default mass is a
+/// wearer whose stored height is not the default's, and the number it answers
+/// is `MassFor` (`JoltCharacter.cs` 134) over the box
+/// `AvatarAppearance.SetSize` (488-514) builds from that height. This test
+/// arrives its wearer at 1.50 m and takes the review round's reference for the
+/// result — 1.5539124, computed by calling the pin's own `MassFor` — where a
+/// create that ignored the wearer's height would write the default `1.954922`
+/// (`JoltCharacter.DefaultAvatarMass`, 125) for every wearer. The recording's
+/// rig installs a stand-in through the same setter but never adds it to the
+/// physics scene, so taking it away remembers nothing and every worn section
+/// answers the default (`VelocityMass.cs` 152-158) — a number a handler can
+/// answer without reading anything.
 ///
 /// The scene is built by hand for the reason `worn-gone` is and one of its own:
 /// neither frame door that takes a wearer's actor away sets up what this test
-/// reads. `Request::MakeChild` (`frame.rs` 13547) marks the wearer a child with
+/// reads. `Request::MakeChild` (`frame.rs` 13561) marks the wearer a child with
 /// it, and a child answers `0.01` to `llGetObjectMass` (2397) — the arm beside
 /// the one under test, which would hide it. `hold_for_arrival` (`frame.rs`
-/// 15559) takes the actor with the flag cleared, so it does answer the mass
+/// 15579) takes the actor with the flag cleared, so it does answer the mass
 /// [`Avatar::add_actor`] installed, but it is reached only from
-/// `Request::Complete` (12832) and that door lands a hop rather than seating a
-/// wearer. The wearer here is set to the stage directly, which is also how its
-/// mass is made non-default.
+/// `Request::Complete` (12846) and that door lands a hop rather than seating a
+/// wearer. The wearer here is set to the constructor stage directly; the
+/// arrival itself runs through the door `Request::Arrive` uses, with the
+/// viewer attached at the non-default height — no appearance changes while the
+/// actor runs.
 #[test]
 fn the_non_default_actor_mass_survives_the_removal() {
-    /// `MassScopeTests.cs` 29's `AvatarMass`: the number the pin's own harness
-    /// puts on a `ScenePresence`'s actor and reads back through `GetMass`.
-    const AVATAR_MASS: f32 = 70.0;
+    /// The review round's reference for a 1.50 m wearer: `MassFor`
+    /// (`JoltCharacter.cs` 134) over the box `AvatarAppearance.SetSize`
+    /// (488-514) builds from the stored height — 1.5 with `AVBOXAJUST`'s 0.2
+    /// added, `AVBOXMINZ`'s 1.2 floor not reached, width and depth the
+    /// appearance's 0.45 and 0.6: `[0.45, 0.6, 1.7]`. The review computed it
+    /// by calling the pin's own `MassFor`; [`ferroan_physics::mass_for`] of
+    /// the same box agrees bit for bit, as the default box's `1.954922`
+    /// (`VELOCITY_MASS_AVATAR_MASS` above) does.
+    const SHORT_AVATAR_MASS: f32 = 1.5539124;
+    /// The stored height under test, `AvatarAppearance.AvatarHeight`, the Z of
+    /// `AvatarSize`: 1.50 m, a wearer the pin's default size does not describe.
+    const SHORT_AVATAR_HEIGHT: f32 = 1.5;
 
     let wearer = Uuid::from_u128(VELOCITY_MASS_WEARER_KEY);
     let worn = Uuid::from_u128(VELOCITY_MASS_ROOT_KEY);
@@ -2269,6 +2294,12 @@ fn the_non_default_actor_mass_survives_the_removal() {
             uuid: worn,
             point: crate::attachments::LEFT_HAND_POINT,
         });
+    // The wearer's viewer, attached at the stored height the pin's
+    // `AddToPhysicalScene` reads for the box it hands `AddAvatar`
+    // (`ScenePresence.cs` 5550-5552): 1.50 m, the review's non-default wearer.
+    // The attach precedes the arrival, as the login's does, and nothing changes
+    // the appearance while the actor runs.
+    open_stored_viewer_with_height(&mut scene, wearer, SHORT_AVATAR_HEIGHT);
 
     let call = |texts: Vec<Vec<u8>>| SceneCall {
         func: 0,
@@ -2303,9 +2334,9 @@ fn the_non_default_actor_mass_survives_the_removal() {
     // the pin's constructor and its login hold make are the ones this mirrors.
     // `llGetMass` of the attachment has no child arm and answers the presence's
     // own zero — no actor and no remembered mass (6281-6291) — while
-    // `llGetObjectMass` answers the child's `0.01` (2397). What the create used
-    // to carry, `mass_for(DEFAULT_AVATAR_SIZE)`, is the number this asserts
-    // against.
+    // `llGetObjectMass` answers the child's `0.01` (2397). No create-time
+    // constant is carried at this stage: the actor's mass is computed from the
+    // wearer's stored height when the arrival below runs.
     {
         let avatar = scene.presences.get_mut(&wearer).expect("the wearer");
         avatar.body.set_child(true);
@@ -2320,20 +2351,39 @@ fn the_non_default_actor_mass_survives_the_removal() {
 
     // `MakeRootAgent` (1435, the write at 1484 and the call `CompleteMovement`
     // makes at 2375) clearing the flag, and `AddToPhysicalScene` (5527-5561)
-    // whose mass is the actor's own, then the pin's harness overriding it:
-    // `Weighted(70)` through the property's setter.
-    let avatar = scene.presences.get_mut(&wearer).expect("the wearer");
-    avatar.body.set_child(false);
-    avatar.add_actor();
-    avatar.mass = AVATAR_MASS;
+    // installing the actor with the mass computed over the box `SetSize`
+    // (488-514) builds from the stored height — run through the door
+    // `Request::Arrive` uses: the arm reads the height off the attached
+    // viewer's look, `arrive_at_rest` hands it to [`Avatar::add_actor`], and
+    // the wearer answers the review's 1.50 m reference, not the default a
+    // create ignoring the height writes for every wearer.
+    let (reply, _pose) = pending();
+    assert!(answer(
+        Request::Arrive {
+            agent: wearer,
+            pose: pose_at([128.0, 128.0, 25.0]),
+            look_at: VELOCITY_MASS_LOOK_AT,
+            reply,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
     assert_eq!(
         reads(&scene),
-        [AVATAR_MASS, 100.0 * AVATAR_MASS, AVATAR_MASS],
+        [
+            SHORT_AVATAR_MASS,
+            100.0 * SHORT_AVATAR_MASS,
+            SHORT_AVATAR_MASS
+        ],
         "the attachment did not answer the actor's mass, or `llGetObjectMass` \
          answered the presence arm something other than it"
     );
     assert_ne!(
-        AVATAR_MASS, VELOCITY_MASS_AVATAR_MASS,
+        SHORT_AVATAR_MASS, VELOCITY_MASS_AVATAR_MASS,
         "the mass under test is the recording's default, so a handler answering \
          a constant passes this test too"
     );
@@ -2349,7 +2399,11 @@ fn the_non_default_actor_mass_survives_the_removal() {
         .remove_actor();
     assert_eq!(
         reads(&scene),
-        [AVATAR_MASS, 100.0 * AVATAR_MASS, AVATAR_MASS],
+        [
+            SHORT_AVATAR_MASS,
+            100.0 * SHORT_AVATAR_MASS,
+            SHORT_AVATAR_MASS
+        ],
         "the wearer lost the mass it had when its actor went"
     );
     assert!(

@@ -118,12 +118,15 @@
 //! `AttachedAvatar` (Q571a), and its mass is [`Avatar::get_mass`]:
 //! `ScenePresence.GetMass`'s two arms over [`Avatar::mass`], the actor's while
 //! it holds one, and [`Avatar::last_known_mass`], `m_lastKnownMass` (569), from
-//! then on. The actor's own number is [`ferroan_physics::mass_for`] of
-//! [`ferroan_physics::DEFAULT_AVATAR_SIZE`], which is the same number the pin's
-//! `JoltCharacter.DefaultAvatarMass` (`JoltCharacter.cs` 125) holds over the
-//! same box size. So the recording's wearer lines are matched **by value** and
-//! not by relation, the one place in this module where a recorded literal and a
-//! computed one meet.
+//! then on. The actor's own number is [`ferroan_physics::mass_for`] of the box
+//! the wearer's stored height builds ([`crate::sit::avatar_box_for_height`],
+//! `ScenePresence.cs` 5550-5552's `Appearance.AvatarBoxSize`), which for the
+//! pin's default 1.9 m height is [`ferroan_physics::DEFAULT_AVATAR_SIZE`] and
+//! the same number the pin's `JoltCharacter.DefaultAvatarMass`
+//! (`JoltCharacter.cs` 125) holds over that box. So the recording's wearer
+//! lines — a default avatar's — are matched **by value** and not by relation,
+//! the one place in this module where a recorded literal and a computed one
+//! meet.
 //!
 //! The wearer's velocity is [`Presence::velocity`] for a standing wearer and
 //! [`Scene::motion`] over the seat's root for a seated one, which is
