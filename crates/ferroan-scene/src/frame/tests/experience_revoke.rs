@@ -424,6 +424,52 @@ fn a_frame_with_no_cache_installed_revokes_every_grant_on_the_next_entry() {
     );
 }
 
+/// The avatar leaves during the lookup: the scene holds no presence for the
+/// agent by the time the walk is called. The pin guards this twice over, and
+/// [docs/found/Q721.md](../../../../../docs/found/Q721.md) records both —
+/// 380's `TryGetScenePresence(avatar_id, out scenePresence)` on the block path,
+/// and the walk's own first statement, which reads the position off the presence
+/// 658 asks and so cannot proceed without one. The pin is handed an
+/// `IScenePresence` and cannot meet the absence; Ferroan keys the walk on the
+/// agent and meets it at
+/// `frame/scene_experience_revoke.rs`'s `let Some(position) = … else { return }`.
+///
+/// The state around the walk is one that would end the grant **were it to run**:
+/// no parcel is installed, so 662 finds no access row; the estate's two lists are
+/// empty, so 660's union is empty; and the cache holds the Experience under
+/// another agent, so 664 answers nothing for this one and 666's intersection is
+/// empty. 675 then matches the mask and the granter, 677 finds the item's
+/// Experience excluded and 678 ends it. A port that dropped the guard ends the
+/// grant here and this case fails, which is the whole of what it witnesses: the
+/// absence stops the walk before it reads anything, and the grant stands.
+#[test]
+fn an_avatar_the_scene_does_not_hold_leaves_every_grant_standing() {
+    let mut scene = revoke_scene(
+        revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
+        None,
+        StubCache::row(other_uuid(), vec![experience_uuid()]),
+        agent_uuid(),
+        STILL,
+    );
+    estate(&mut scene, Vec::new(), Vec::new());
+    let agent = agent_uuid();
+    assert_eq!(
+        grant_of(&scene),
+        (agent, EXPERIENCE_GRANT_MASK),
+        "the grant stands before the avatar goes"
+    );
+    // 380's own state on the block path: the scene no longer holds the agent.
+    scene.presences.remove(&agent);
+    scene.update_script_experience_perms(agent, false, Uuid::nil());
+    assert_eq!(
+        grant_of(&scene),
+        (agent, EXPERIENCE_GRANT_MASK),
+        "the walk's first statement returns without reading anything, so the \
+         estate, the parcel and the cache's own row — every one of them a state \
+         that would end the grant — are never read"
+    );
+}
+
 /// 675 and 683's granter test: a grant another avatar gave is not this avatar's
 /// to end, on either path. The pin's `item.PermsGranter == avatar.UUID` appears
 /// in both branches and this is the case that would notice if either lost it.
