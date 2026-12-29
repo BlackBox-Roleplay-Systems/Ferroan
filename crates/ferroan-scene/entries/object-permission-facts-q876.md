@@ -216,9 +216,10 @@ the two slots apart, and `the_group_powers_copy_dies_with_its_viewer` is the
 regression the copy's own guard exists for: without the attach stamp every
 production check would read no service answer at all.
 
-Two batteries ran and a third replayed the first at the tip, and
+Two batteries ran, a third replayed the first at the tip, and a fourth of two
+ran the witnesses the review round's last two findings asked for, and
 [docs/found/Q876.md](../../../docs/found/Q876.md) records the site and the
-verdict of every mutation in all three. The first was the row's own, fifteen
+verdict of every mutation in all four. The first was the row's own, fifteen
 mutations: seven on the facts the door gathers, two on its accessors, one on the
 stamp that puts the group powers into the copy, and five on the age bound's gate,
 its once-latch and its readout, each driven red against the tree as it stood then
@@ -243,7 +244,15 @@ with `git checkout --` before the next runs — the restore that leaves an mtime
 newer than the mutant's artifacts, an mtime-preserving restore an earlier round
 used left a stale binary behind and produced a false red — and the patched files
 are read back clean after every one, which is a narrower check than the whole
-tree because a documentation edit beside a battery is not a failed revert.
+tree because a documentation edit beside a battery is not a failed revert. The
+fourth is narrower than the second and says so rather than claiming it. It is a
+shell script over one module filter, so it resolves no witness through `-- --list`
+and refuses no build failure as a verdict, and it carries the two properties that
+matter in other places instead: a no-mutation baseline of all twenty-two cases
+runs before either mutation, so a filter that selects nothing cannot read as a
+kill, and the three patched files' sha256 are read back before and after the last
+restore, so a failed revert is loud. Each mutation reddens exactly one case of
+the twenty-two, which is the property a mutation reddening three would not have.
 
 No viewer has run against this branch and the two-server compare stays pending,
 as [AGENTS.md](../../../AGENTS.md) §7 requires. What is left open is named in
