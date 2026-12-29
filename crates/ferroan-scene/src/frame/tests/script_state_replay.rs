@@ -112,8 +112,9 @@
 //!
 //! The reset's stopped gate (`LSLSystemAPI.cs` 2852) is the third, and it was
 //! the one mutation the earlier recording could not see: cut it then and every
-//! test passed — eight of them, the count before the review's second finding
-//! gave the rig its other two — because the thread's `ResetNow` `wasStopped` arm
+//! test passed — the eight the review counted, the rig's seven cases and this
+//! replay, before its second and third findings gave the rig two more — because
+//! the thread's `ResetNow` `wasStopped` arm
 //! (`crates/ferroan-scripting/src/thread.rs` 3307-3308 and 3345) declines the
 //! re-queue and the target said nothing either way. It does not pass now. Cut
 //! the gate and Ferroan says sixteen lines where the pin says fifteen, the extra
