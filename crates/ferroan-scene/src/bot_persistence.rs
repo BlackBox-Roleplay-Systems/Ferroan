@@ -48,8 +48,10 @@
 //! `DBNull.Value` on every insert (357). It stored SQL NULL in `tags` too until
 //! Q638 gave the bot session the tag set the pin reads at 313: the insert now
 //! binds [`tags_cell`]'s text for [`PersistentBotWrite::tags`] and SQL NULL for an
-//! empty list, which is what `row-columns-tagged` and `tags-json-escape` in
-//! `fixtures/bot-persistence/store.txt` record from the pin.
+//! empty list. The text half is what `row-columns-tagged` and `tags-json-escape`
+//! in `fixtures/bot-persistence/store.txt` record from the pin, and the NULL half
+//! is what `row-columns` in the same file records — `column_tags` and
+//! `column_custom_data` both NULL there.
 //!
 //! The three reads bound every stored cell the file holds. The pin reads them
 //! with no cap — `UUID.Parse(reader.GetString(...))` for the six ids (940–945),

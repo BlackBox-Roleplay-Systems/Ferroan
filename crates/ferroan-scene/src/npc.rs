@@ -1193,7 +1193,11 @@ pub enum BotSaveOutfitVerdict {
     /// "No outfit name" and the zero key. The test runs before the gate, so a
     /// stranger asking for a blank name is refused on the name and not on the
     /// permission. Ferroan's `&str` is never null, and `trim().is_empty()` is
-    /// the counterpart of the whitespace half of the pin's test.
+    /// the counterpart of the whitespace half of the pin's test. The two agree
+    /// at every code unit the dump over U+0000 to U+3000 settled: twenty-five
+    /// each, U+001C to U+001F not among them, so a name of U+001C alone passes
+    /// the name test at the pin and passes it here
+    /// (`linkset_store::is_blank`, `docs/found/Q600.md`).
     NoName,
     /// 1632–1633: `GetBotWithPermission` (276–282) answered null — the reason
     /// "Bot not found or no permission" and the zero key. The gate is the one

@@ -138,9 +138,12 @@ impl Scene {
     /// door's body.
     ///
     /// 1631 is the name test — `string.IsNullOrWhiteSpace`, whose counterpart
-    /// here is `trim().is_empty()`, the `&str` never being null — and it runs
-    /// before the gate, so a stranger asking for a blank name is refused on the
-    /// name. 1632–1633 is the gate. 1634–1635 is `GetBotSP` (317–321): the
+    /// here is `trim().is_empty()`, the `&str` never being null. The two agree
+    /// at every code unit the dump over U+0000 to U+3000 settled: twenty-five
+    /// each, U+001C to U+001F not among them, so a name of U+001C alone passes
+    /// the name test at the pin and passes it here (`linkset_store::is_blank`,
+    /// `docs/found/Q600.md`). The test runs before the gate, so a stranger
+    /// asking for a blank name is refused on the name. 1632–1633 is the gate. 1634–1635 is `GetBotSP` (317–321): the
     /// bot's own presence, and **no child test** — 1634 asks only that the
     /// presence exists, so a demoted bot saves exactly as a root one does, and
     /// `save-outfit-child-presence` records the asymmetry against the owner's
