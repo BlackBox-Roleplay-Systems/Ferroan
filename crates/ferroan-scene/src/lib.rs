@@ -144,6 +144,7 @@ pub mod inventory_rez;
 pub mod inventory_transfer;
 pub mod item_delete;
 mod keyframe;
+pub mod land_console;
 pub mod land_id;
 pub mod landmark_asset;
 pub mod light_share;

@@ -243,7 +243,11 @@ pub struct ObjectPart {
     /// `CollisionSound` setter derives it from the uuid (1693-1712): the
     /// invalid uuid answers -1, the zero uuid 0, any other 1. Runtime-only,
     /// as the pin's is: `[XmlIgnore]` with "runtime thing.. do not persist"
-    /// (1668-1670), no store column, and the field initialiser 0 (424).
+    /// (1668-1670) and no store column, so every reader in this file and
+    /// [`crate::xml_read`] calls
+    /// [`crate::collision_sounds::saved_collision_sound_type`] on the saved
+    /// uuid — the setter's own rule — and 0 is what a part built fresh carries,
+    /// the field initialiser (424).
     pub collision_sound_type: i8,
     pub collision_sound_volume: f32,
     pub volume_detect: bool,
@@ -371,9 +375,13 @@ pub struct InventoryItem {
     /// from it would be wrong on the first stopped script; `get_script_running`
     /// answers from the engine. Here the bool is the copy's to carry —
     /// `llRemoteLoadScriptPin`'s path is the one writer that lands it off, over
-    /// `remote_load.rs`'s `copy_item` — and the region start's walk and the
-    /// save's restore refusal to read. docs/found/Q846.md records the
-    /// correction.
+    /// `remote_load.rs`'s `copy_item` — and Q878 (P4.G12.12a1) adds the three
+    /// acts that write it from the engine, the kill, the crashed reset and the
+    /// stopped restore, over [`crate::StoredScene::set_item_running`], with
+    /// the region start's walk and the save's restore reading it to hold an
+    /// item whose flag is off instead of refusing it, as the pin's
+    /// loaded-and-held branch does (`PhloxExecutionScheduler.cs` 395–405).
+    /// docs/found/Q846.md records the correction.
     pub running: bool,
     /// `TaskInventoryItem.PermsGranter` and `PermsMask` (Q476): the grant the
     /// script's permission-gated calls read — the pin's `GetInventorySelf`
@@ -1023,6 +1031,10 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
     if flag_i16(row, "VolumeDetect")? {
         flags |= FLAG_VOLUME_DETECT;
     }
+    // SQLiteSimulationData.cs 1870 assigns the saved uuid through the
+    // `CollisionSound` property, and its setter (SceneObjectPart.cs 1693-1712)
+    // derives the type from it.
+    let collision_sound = required_uuid(row, "CollisionSound")?;
     Ok(ObjectPart {
         uuid,
         link_num: 0,
@@ -1108,10 +1120,8 @@ fn build_part(row: &SqliteRow) -> Result<ObjectPart, ()> {
         sale_price: required_i32(row, "SalePrice")?,
         sale_type: required_u8(row, "SaleType")?,
         material: required_u8(row, "Material")?,
-        collision_sound: required_uuid(row, "CollisionSound")?,
-        // Runtime-only, `[XmlIgnore]` in the pin: a restored part carries the
-        // field initialiser, 0 (SceneObjectPart.cs 424).
-        collision_sound_type: 0,
+        collision_sound,
+        collision_sound_type: crate::collision_sounds::saved_collision_sound_type(collision_sound),
         collision_sound_volume: required_f32(row, "CollisionSoundVolume")?,
         volume_detect: (flags & FLAG_VOLUME_DETECT) != 0,
         media_url: optional_text(row, "MediaURL").unwrap_or_default(),
@@ -1928,6 +1938,10 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         .filter(|value| *value != 0);
     let flags = mysql_u32(row, "ObjectFlags", 0)? & !(FLAG_TOUCH | FLAG_MONEY | FLAG_ALLOW_DROP);
     let creator = mysql_text(row, "CreatorID").ok_or(())?;
+    // MySQLSimulationData.cs 1198 assigns the saved uuid through the
+    // `CollisionSound` property, and its setter (SceneObjectPart.cs 1693-1712)
+    // derives the type from it.
+    let collision_sound = mysql_uuid(row, "CollisionSound").ok_or(())?;
     let part = ObjectPart {
         uuid,
         link_num: mysql_i32(row, "LinkNumber")?,
@@ -2039,8 +2053,8 @@ fn mysql_part(row: &MySqlRow, shapes: &HashMap<String, MySqlRow>) -> Result<Mysq
         sale_price: mysql_i32(row, "SalePrice")?,
         sale_type: mysql_i64(row, "SaleType").ok_or(())? as u8,
         material: mysql_i64(row, "Material").ok_or(())? as u8,
-        collision_sound: mysql_uuid(row, "CollisionSound").ok_or(())?,
-        collision_sound_type: 0,
+        collision_sound,
+        collision_sound_type: crate::collision_sounds::saved_collision_sound_type(collision_sound),
         collision_sound_volume: mysql_f32_required(row, "CollisionSoundVolume")?,
         volume_detect: (flags & FLAG_VOLUME_DETECT) != 0,
         media_url: mysql_text(row, "MediaURL").unwrap_or_default(),
@@ -2711,6 +2725,10 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
     let pseudo = (pseudo != 0).then_some(pseudo);
     let flags = pg_u32_req(row, "ObjectFlags")? & !(FLAG_TOUCH | FLAG_MONEY | FLAG_ALLOW_DROP);
     let creator = pg_text_req(row, "CreatorID")?;
+    // PGSQLSimulationData.cs 1422 assigns the saved uuid through the
+    // `CollisionSound` property, and its setter (SceneObjectPart.cs 1693-1712)
+    // derives the type from it.
+    let collision_sound = pg_uuid_required(row, "CollisionSound")?;
     let part = ObjectPart {
         uuid,
         link_num: 0,
@@ -2796,8 +2814,8 @@ fn pg_part(row: &PgRow, shapes: &HashMap<Uuid, PgRow>) -> Result<PgBuilt, ()> {
         sale_price: pg_i32_req(row, "SalePrice")?,
         sale_type: pg_u8_req(row, "SaleType")?,
         material: pg_u8_req(row, "Material")?,
-        collision_sound: pg_uuid_required(row, "CollisionSound")?,
-        collision_sound_type: 0,
+        collision_sound,
+        collision_sound_type: crate::collision_sounds::saved_collision_sound_type(collision_sound),
         collision_sound_volume: pg_f32_req(row, "CollisionSoundVolume")?,
         volume_detect: (flags & FLAG_VOLUME_DETECT) != 0,
         media_url: pg_text(row, "MediaURL").unwrap_or_default(),
@@ -3892,10 +3910,43 @@ mod tests {
             i64::from(part.material),
             json_i64(&take(&mut obj, "material"), "material")
         );
-        expect_uuid(
-            "collision_sound",
-            part.collision_sound,
-            &take(&mut obj, "collision_sound"),
+        let saved_sound = take(&mut obj, "collision_sound");
+        expect_uuid("collision_sound", part.collision_sound, &saved_sound);
+        // No store column carries the type, so no dump can hold it: each reader
+        // derives it from the saved uuid through the `CollisionSound` property's
+        // own rule (`saved_collision_sound_type`, `SceneObjectPart.cs`
+        // 1693-1712). The expectation is the literal the dump's own uuid implies
+        // and not a second call to the function under test — calling that one
+        // would let a derivation that answers wrong pass here, which is what
+        // makes this a witness of the wiring rather than of the rule. A third
+        // uuid means the fixture moved and this comparison owes it a literal
+        // rather than a pass. It witnesses the wiring on every backend whose
+        // load is compared here — SQLite in every run, MySQL and PostgreSQL
+        // under `FERROAN_REGIONSTORE_CROSS=1` with a live server answering,
+        // which is the one condition under which they load at all.
+        let saved_text = match saved_sound.as_str() {
+            Some(text) => text,
+            None => panic!("{label} collision_sound is not a uuid string"),
+        };
+        let saved = match Uuid::parse_str(saved_text) {
+            Ok(uuid) => uuid,
+            Err(error) => panic!("{label} collision_sound: {error}"),
+        };
+        let expected_type = if saved == Uuid::nil() {
+            // The zero uuid answers 0 (SceneObjectPart.cs 1693-1712).
+            0
+        } else if saved == Uuid::from_u128(0xbb) {
+            // The one saved sound the committed store holds, …0000000000bb.
+            1
+        } else {
+            panic!(
+                "{label}: the dump's saved collision sound {saved} is neither the zero \
+                 uuid nor the one this comparison carries a literal for"
+            );
+        };
+        assert_eq!(
+            part.collision_sound_type, expected_type,
+            "{label} collision_sound_type, saved {saved_sound}"
         );
         let volume = take(&mut obj, "collision_sound_volume").as_f64().unwrap() as f32;
         assert_eq!(volume.to_bits(), part.collision_sound_volume.to_bits());
@@ -4262,6 +4313,45 @@ mod tests {
         assert!(
             !loaded.contains(&Uuid::parse_str("b2222222-2222-2222-2222-222222222222").unwrap())
         );
+    }
+
+    /// No column carries a collision-sound type, so the reader derives it from
+    /// the saved uuid the way `SQLiteSimulationData.cs` 1870 does — that path
+    /// assigns through the `CollisionSound` property and the setter
+    /// (`SceneObjectPart.cs` 1693-1712) writes the type. The committed store
+    /// holds both halves of the rule: `showcase` saved
+    /// `00000000-0000-0000-0000-0000000000bb` at volume 0.25, the six other
+    /// loaded parts saved the zero uuid at 0.0.
+    #[tokio::test]
+    async fn the_sqlite_reader_derives_the_collision_sound_type_from_the_saved_uuid() {
+        let store = CopiedStore::new("regionstore/objects.db");
+        let groups = open_objects(
+            &store.connection(),
+            Uuid::parse_str(REGION).unwrap(),
+            ObjectStoreKind::Sqlite,
+        )
+        .await
+        .unwrap();
+        let saved = Uuid::parse_str("00000000-0000-0000-0000-0000000000bb").unwrap();
+        let mut selected = 0;
+        let mut zeroed = 0;
+        for group in &groups {
+            for part in &group.parts {
+                if part.collision_sound == saved {
+                    selected += 1;
+                    assert_eq!(part.name, "showcase");
+                    assert_eq!(part.collision_sound_type, 1, "a selected uuid");
+                    assert_eq!(part.collision_sound_volume, 0.25);
+                } else {
+                    zeroed += 1;
+                    assert_eq!(part.collision_sound, Uuid::nil(), "{}", part.name);
+                    assert_eq!(part.collision_sound_type, 0, "the zero uuid");
+                    assert_eq!(part.collision_sound_volume, 0.0);
+                }
+            }
+        }
+        assert_eq!(selected, 1, "the store's one saved sound");
+        assert_eq!(zeroed, 6, "the parts that saved nothing");
     }
 
     #[tokio::test]

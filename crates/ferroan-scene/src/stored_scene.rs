@@ -1276,6 +1276,19 @@ struct RuntimeObjects {
     /// the fields hold their defaults (inactive, zero), and the entry
     /// retires as [`Self::move_state`]'s does.
     hover_state: HashMap<u32, HoverState>,
+    /// The pin's `SceneObjectGroup.lastTouchTime` (Q859): the millisecond
+    /// instant a grab last blocked the group's drag, keyed by the root's local
+    /// id. `ObjectGrabHandler` (`SceneObjectGroup.cs` 2970–2987) stamps it when
+    /// the part the hand landed on, or the root, holds an `anytouch` script
+    /// event, and `GrabMovement`'s non-physical branch (4923–4936) reads it as
+    /// the 250 ms window and clears it to 0 when a drag is admitted. Absent
+    /// means the field holds its own initialiser 0 (4850), which the window
+    /// reads as "a long time ago" once the region has run for 250 ms and as
+    /// "just now" for the first 250 ms of one — the pin's own arithmetic on a
+    /// boot clock, reproduced. No column carries it, so a restored group reads
+    /// 0 again. It retires with the root's runtime state as the three above
+    /// do, for the reason `look_at` above names.
+    last_touch: HashMap<u32, i64>,
     /// The pin's root part `m_buoyancy` (Q466a), by root local id: the value
     /// `llSetBuoyancy` stored on the root whatever prim the script ran on
     /// (`SceneObjectPart.cs` 1730-1758's setter, which every part writes the
@@ -1810,26 +1823,38 @@ impl EditBack {
         }
     }
 
+    /// Paints the gathered links back onto the parts. The group position every
+    /// part takes is the group's own and not the root's alone: the pin's
+    /// `GroupPosition` getter answers a child with its root's and writes that
+    /// into the child's field before returning it (`SceneObjectPart.cs`
+    /// 873-897), and `UpdateGroupPosition` then restuffs the new value into
+    /// every child SOP of the linkset (`SceneObjectGroup.cs` 976-984), "because
+    /// physics may not have linksets but just loose SOPs in world". Ferroan has
+    /// no getter for its readers to fall back on — the prims row binds each
+    /// part's own column, the sit-target offset subtracts the field
+    /// (`ScenePresence.cs` 3917-3920, whose `part.GroupPosition` is the
+    /// getter's answer) and every update block reads it — so the writer keeps
+    /// the field true, the way the incoming-create path's placed-position loop
+    /// already does. A root takes its link's position and a child takes the
+    /// root's, which is the value the pin's getter would have answered and its
+    /// writer persisted.
     fn paint(&mut self, links: &[LinkPart]) {
+        let Some(root) = links.first() else {
+            return;
+        };
         match self {
-            Self::Runtime { part, .. } => {
-                if let Some(link) = links.first() {
-                    paint_part(part, link, true);
-                }
-            }
+            Self::Runtime { part, .. } => paint_part(part, root, root.position),
             Self::Stored { parts, .. } | Self::Linkset { parts, .. } => {
                 for (part, link) in parts.iter_mut().zip(links) {
-                    paint_part(part, link, part.local_id == links[0].local_id);
+                    paint_part(part, link, root.position);
                 }
             }
         }
     }
 }
 
-fn paint_part(part: &mut ObjectPart, link: &LinkPart, root: bool) {
-    if root {
-        part.group_position = link.position;
-    }
+fn paint_part(part: &mut ObjectPart, link: &LinkPart, group_position: [f32; 3]) {
+    part.group_position = group_position;
     part.offset = link.offset;
     part.rotation = link.rotation;
     part.shape.scale = link.scale;
@@ -3422,6 +3447,56 @@ impl StoredScene {
         }
     }
 
+    /// Whether the part has a physics actor that is physical — the pin's
+    /// `pa is not null && pa.IsPhysical`, where `pa` is the **root's**
+    /// `PhysActor` and the test selects the drag's branch
+    /// (`SceneObjectGroup.cs` 4902-4904) and the turn's (5284-5286) alike.
+    ///
+    /// The root's flags alone do not answer it. A part that clamps no scale has
+    /// no actor at all — a region with collidable prims off, an attachment, a
+    /// flexible root, a phantom that is neither physical nor a volume detector
+    /// (`actor_clamps_scale`, 461-481) — and an actor whose state stopped
+    /// following its flags is tracked where the edit made it
+    /// ([`Self::track_actor_edits`]): held nonphysical while `physical_prim`
+    /// is off, or removed by a cleared physics flag. An unresolvable or hidden
+    /// part answers false, the null actor's stand-in.
+    ///
+    /// The attachment half reads [`Self::is_attachment`] and not the root's
+    /// state byte, because the pin's half of the same question does: whether an
+    /// actor exists is `SceneObjectPart.cs` 4974–4983, whose attachment term is
+    /// `ParentGroup.IsAttachment` — the property (`m_isAttachment`,
+    /// `SceneObjectGroup.cs` 319–331), the one [`Self::is_attachment`] ports —
+    /// and not `IsAttachmentCheckFull` (816–820), whose shape half this reads.
+    /// The two differ for a group that arrived: an arriving group never carries
+    /// the property, since the deserializer does not set it and `ObjectAdd`
+    /// never does (`arrival.rs` 181–184, which is why `attachment_shaped` reads
+    /// the byte alone), so an archived attachment-shaped root answers attached
+    /// to the byte and not attached to the registry. The pin gives that root an
+    /// actor — 4974's term is false, so the else at 4987 adds one — and takes
+    /// the physical branch at 4904, which steers and writes no pose. Reading the
+    /// byte here would answer no actor for the same root and let both callers
+    /// take the direct write the branch selection exists to refuse.
+    ///
+    /// [`Self::track_actor_edits`] still reads the byte for its own attachment
+    /// term, and the divergence is inert: that reader only suppresses an
+    /// override, `keeps_actor` false taking the `forget` and `continue` at
+    /// 3223–3226, and `Actor::actor`'s gate is `!has_actor || removed` (708), so
+    /// a suppressed override leaves the flags to decide rather than contradicting
+    /// them.
+    pub(crate) fn has_physical_actor(&self, local_id: u32) -> bool {
+        let Some(root) = self.script_part(local_id) else {
+            return false;
+        };
+        let attachment = self.is_attachment(root.local_id);
+        let had_actor =
+            actor_clamps_scale(&root, true, root.flags, attachment, self.collidable_prims);
+        let overrides = self.actor_overrides();
+        matches!(
+            overrides.actor(&root, had_actor, root.flags),
+            Actor::Physical { .. }
+        )
+    }
+
     /// Link-order parts of every live group, for `CheckGroupsInView`.
     ///
     /// A hidden group is omitted. Restored groups have no sitters and no
@@ -4938,6 +5013,26 @@ impl StoredScene {
         self.runtime().buoyancy.get(&root).copied().unwrap_or(0.0)
     }
 
+    /// The pin's `lastTouchTime` stamp (Q859): `ObjectGrabHandler`
+    /// (`SceneObjectGroup.cs` 2970-2987) writes `Util.GetTimeStampMS()` when the
+    /// grabbed part — or, for a root grab, the root alone — holds an `anytouch`
+    /// script event, and `GrabMovement`'s non-physical branch (4923-4936) writes
+    /// the same reading when it refuses a drag inside the window and 0 when it
+    /// admits one. The clock is the one `Scene::collision_now_ms` reads, which
+    /// `frame/scene_state.rs` records as carrying the pin's `GetTimeStampMS` for
+    /// the group windows.
+    pub(crate) fn set_last_touch(&self, root: u32, when_ms: i64) {
+        self.runtime().last_touch.insert(root, when_ms);
+    }
+
+    /// One root's stored `lastTouchTime` (Q859), 0 for a root no grab stamped —
+    /// the field's own initialiser at 4850, which the window reads as "just now"
+    /// only while the region has run for less than 250 ms. `GrabMovement`'s
+    /// non-physical branch reads it on every drag update.
+    pub(crate) fn last_touch(&self, root: u32) -> i64 {
+        self.runtime().last_touch.get(&root).copied().unwrap_or(0)
+    }
+
     /// `UpdateRotation` (5188-5199) through the `RotationOffset` setter
     /// (1011-1042): the raw target is gated against the stored rotation with
     /// C#'s component `!=` — a NaN target differs from anything, a positive
@@ -5965,6 +6060,7 @@ impl StoredScene {
             runtime.move_state.remove(id);
             runtime.hover_state.remove(id);
             runtime.buoyancy.remove(id);
+            runtime.last_touch.remove(id);
             // The stored pair is not retired here (Q464): the pin
             // keeps `m_force` and `m_torque` on the part (`SceneObjectPart.cs`
             // 404-405) and the group never assigns them, so after a link the
@@ -6062,6 +6158,7 @@ impl StoredScene {
         runtime.move_state.remove(&id);
         runtime.hover_state.remove(&id);
         runtime.buoyancy.remove(&id);
+        runtime.last_touch.remove(&id);
         // The stored pair is not retired here (Q464): a delinked
         // part keeps the vector its own scripts wrote, the way it keeps its
         // linkset store below (Q440) — `m_force` and `m_torque` are fields of
@@ -8531,6 +8628,75 @@ impl StoredScene {
         Some(())
     }
 
+    /// `SetItemRunningFlag`'s write of the item's stored Running flag
+    /// (`PhloxEngine.cs` 1000-1008 at Pin10 `7dbaf74dd6`, Q878): the word the
+    /// viewer's checkbox and `llSetScriptState` persist, and the one the
+    /// pin's scheduler pushes off or on at the three acts that move a script's
+    /// running state — `TerminateWithError`'s kill
+    /// (`PhloxExecutionScheduler.cs` 3463), `ResetNow`'s crashed arm (866) and
+    /// the restore of a stopped row (488, whose own comment records that the
+    /// region database never stores the flag).
+    ///
+    /// The pin's three guards are its own and are here in its order: the part
+    /// `GetSceneObjectPart(localId)` cannot find (1002), the item its inventory
+    /// cannot find (1003), and the value already standing (1004) — the last of
+    /// the three before anything is written, so an act that finds the flag
+    /// where it wants it stamps nothing. Its two endings are
+    /// `ForceInventoryPersistence` and `ParentGroup.HasGroupChanged = true`
+    /// (1006-1007); Ferroan's counterpart of the persistence call is the
+    /// stamp, as [`Self::set_item_grant`]'s is (D222's reading,
+    /// docs/found/Q496.md), and the group flag has no aggregate here to flip.
+    /// The flag is not part of the part's update block, so the block is not
+    /// revised and the viewers are offered nothing, as the pin offers nothing.
+    ///
+    /// `None` is the part the scene no longer holds, the item it holds no row
+    /// for and the flag already at the value asked for: the pin's null item
+    /// writes nothing either, and a hidden part is the store's own reading of
+    /// a part the region has let go, which [`Self::set_item_grant`] refuses the
+    /// same way.
+    pub(crate) fn set_item_running(
+        &self,
+        local_id: u32,
+        item_id: Uuid,
+        running: bool,
+    ) -> Option<()> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let &root = self.group_local_ids(local_id)?.first()?;
+        let view = self.view(local_id)?;
+        let mut owned = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let item = owned
+            .items
+            .iter_mut()
+            .find(|item| item.item_id == item_id)?;
+        if item.running == running {
+            return None;
+        }
+        item.running = running;
+        // The runtime guard drops before `stamp_changed` re-locks: the mutex
+        // is not reentrant, and a second `self.runtime()` under the first
+        // guard deadlocks the frame thread, as
+        // [`Self::set_item_grant`]'s scopes itself.
+        {
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part = owned;
+            } else if self.by_local_id.contains_key(&local_id) {
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(owned),
+                        update: Arc::clone(&view.update),
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(())
+    }
+
     // ── The script field writes (Q506) ────────────────────────────────────
     //
     // The eight P4.G12.9 functions write part fields the pin's
@@ -10662,6 +10828,7 @@ impl StoredScene {
                     runtime.move_state.remove(id);
                     runtime.hover_state.remove(id);
                     runtime.buoyancy.remove(id);
+                    runtime.last_touch.remove(id);
                     runtime.script_forces.remove(id);
                     runtime.linkset.remove(id);
                     runtime.link_of.remove(id);
@@ -10698,6 +10865,7 @@ impl StoredScene {
             runtime.move_state.remove(&root_local_id);
             runtime.hover_state.remove(&root_local_id);
             runtime.buoyancy.remove(&root_local_id);
+            runtime.last_touch.remove(&root_local_id);
             runtime.script_forces.remove(&root_local_id);
             runtime.linkset.remove(&root_local_id);
             self.actor_overrides().forget(root_local_id);
@@ -10758,6 +10926,7 @@ impl StoredScene {
             runtime.move_state.remove(&id);
             runtime.hover_state.remove(&id);
             runtime.buoyancy.remove(&id);
+            runtime.last_touch.remove(&id);
             runtime.script_forces.remove(&id);
             runtime.linkset.remove(&id);
             runtime.attachments.remove(&id);
@@ -20387,5 +20556,254 @@ mod q504_omega_and_collision_sound_tests {
         // call is not behind the setters' marks, so the step is still one.
         let again = scene.apply_script_field(child_id, &edit);
         assert_eq!(again.crc_delta, vec![(child_id, 1)]);
+    }
+}
+
+#[cfg(test)]
+mod item_running_tests {
+    //! Q878 (P4.G12.12a1), the store half of `SetItemRunningFlag`
+    //! (`PhloxEngine.cs` 1000-1008 at Pin10 `7dbaf74dd6`): the three guards at
+    //! 1002-1004, the write at 1005, and the stamp the pin's
+    //! `ForceInventoryPersistence` (1006) leaves where Ferroan keeps a
+    //! persistence mark. The frame's entry to it — and the `None` a session with
+    //! no part carries, which the pin meets as the null part at 1002 and answers
+    //! by writing nothing at 1004 — is
+    //! `crates/ferroan-scene/src/frame/scene_item_running.rs`.
+    //!
+    //! The worn row is why this half is witnessed at the store and not through a
+    //! script session. Ferroan starts no script for a worn attachment, so the
+    //! hold `crates/ferroan-scripting` built has no session to hold on the
+    //! wearer's side; the write is item-shaped whatever wears the item, and the
+    //! store is the level that holds the row.
+    //!
+    //! Every admitted row starts at `running: true`, the bool's default and the
+    //! figure no store keeps — which is what makes the restore of a stopped row
+    //! write it off again (`PhloxExecutionScheduler.cs` 483-491). The pair the
+    //! first test below moves is the capture's own: `crashed-then-reset` records
+    //! `killed-item-flag no` and `restart-item-flag yes`.
+    use super::*;
+
+    /// The script row's id, the same in every case below.
+    fn script_row_id() -> Uuid {
+        Uuid::from_u128(0x8780_0001)
+    }
+
+    /// One LSL row carrying `running`, the type `AddInventoryItem` files under
+    /// `m_scripts` and the one the region's walk reads.
+    fn lsl_row(running: bool) -> InventoryItem {
+        let mut row = crate::xml::blank_item(0);
+        row.item_id = script_row_id();
+        row.inv_type = crate::region_start::INV_TYPE_LSL;
+        row.running = running;
+        row
+    }
+
+    /// A one-part group admitted with sequential local ids from 10.
+    fn admit_one(part: crate::ObjectPart) -> StoredScene {
+        let mut next = 10u32;
+        StoredScene::admit(
+            Arc::new(vec![ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        )
+    }
+
+    /// A solo part carrying the script row at `running`.
+    fn scene_with_script(running: bool) -> (StoredScene, u32) {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(0x8780_0000);
+        part.items.push(lsl_row(running));
+        let scene = admit_one(part);
+        let root = scene.groups[0].parts[0].local_id;
+        (scene, root)
+    }
+
+    /// A worn solo part carrying the same row: the attach point, the
+    /// temporary-on-rez flag and the shape state
+    /// [`StoredScene::attach_to_agent`] reads, as the detach fixture's own worn
+    /// group carries them.
+    fn scene_with_worn_script() -> (StoredScene, u32) {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(0x8780_0000);
+        part.shape.pcode = 4;
+        part.shape.state = 4;
+        part.flags = crate::prim_flags::TEMPORARY_ON_REZ;
+        part.items.push(lsl_row(true));
+        let scene = admit_one(part);
+        let root = scene.groups[0].parts[0].local_id;
+        (scene, root)
+    }
+
+    /// The row's flag as the store holds it now.
+    fn running_of(scene: &StoredScene, local_id: u32) -> bool {
+        scene
+            .view(local_id)
+            .expect("the part is live")
+            .part
+            .items
+            .iter()
+            .find(|row| row.item_id == script_row_id())
+            .expect("the admitted row is still there")
+            .running
+    }
+
+    /// The two acts the capture witnesses: the kill writes the row off
+    /// (`PhloxExecutionScheduler.cs` 3463) and the crashed reset writes it back
+    /// on (866). Each stamps the root, as the pin's persistence call leaves a
+    /// mark; 1004's guard — the value already standing — stamps nothing, being
+    /// ahead of the write.
+    #[test]
+    fn the_kill_writes_the_row_off_and_the_crashed_reset_writes_it_back_on() {
+        let (scene, root) = scene_with_script(true);
+        assert!(
+            running_of(&scene, root),
+            "a loaded row carries the default the stores never keep"
+        );
+        scene.take_physics_dirty();
+
+        assert_eq!(
+            scene.set_item_running(root, script_row_id(), false),
+            Some(()),
+            "the kill's write was refused"
+        );
+        assert!(
+            !running_of(&scene, root),
+            "the kill did not write the row off"
+        );
+        assert_eq!(
+            scene.take_physics_dirty(),
+            vec![(root, PhysicsDirty::Flags)],
+            "the kill's write did not stamp the root"
+        );
+
+        // The same act twice. The guard reads the value standing and refuses
+        // before anything is written, so the second kill leaves no mark either —
+        // which is what keeps a repeated kill from re-stamping the root's window
+        // on every frame the script stays dead.
+        assert_eq!(
+            scene.set_item_running(root, script_row_id(), false),
+            None,
+            "1004's guard did not refuse the value already standing"
+        );
+        assert!(
+            scene.take_physics_dirty().is_empty(),
+            "a refused write stamped the root"
+        );
+
+        assert_eq!(
+            scene.set_item_running(root, script_row_id(), true),
+            Some(()),
+            "the crashed reset's write was refused"
+        );
+        assert!(
+            running_of(&scene, root),
+            "the crashed reset did not write the row back on"
+        );
+    }
+
+    /// The pin's three guards and the store's own two refusals. 1002 is the part
+    /// `GetSceneObjectPart(localId)` cannot find, 1003 the item its inventory
+    /// cannot find, and behind both the zero local id and the part a remove left
+    /// the region with. None of the five writes, and none stamps: a guard that
+    /// answered `Some` would tell the frame's caller the row moved.
+    ///
+    /// The zero clause is the weaker of the two refusals and is named here
+    /// because a mutation of it survives. `id == 0 || self.hidden(id)` is this
+    /// file's standing guard, opening the other inventory and script-field writes
+    /// the same way, and the region's local-id allocator never yields zero; drop
+    /// the clause from this one write and `group_local_ids` refuses the id a
+    /// line later, so the outcome below is the same and only a part admitted at
+    /// local id 0 — a state no allocator here produces — could tell the two
+    /// guards apart.
+    #[test]
+    fn the_guards_write_nothing_and_stamp_nothing() {
+        let (scene, root) = scene_with_script(true);
+        scene.take_physics_dirty();
+
+        assert_eq!(
+            scene.set_item_running(root + 500, script_row_id(), false),
+            None,
+            "1002: a part the scene does not hold"
+        );
+        assert_eq!(
+            scene.set_item_running(0, script_row_id(), false),
+            None,
+            "the zero local id"
+        );
+        assert_eq!(
+            scene.set_item_running(root, Uuid::from_u128(0x8780_0009), false),
+            None,
+            "1003: an item the inventory holds no row for"
+        );
+        assert!(
+            scene.take_physics_dirty().is_empty(),
+            "a refused write stamped the root"
+        );
+        assert!(running_of(&scene, root), "a refused write moved the row");
+
+        assert!(scene.remove_group(root), "the part left the region");
+        // The removal is itself an edit and stamps the root, so its mark is
+        // taken before the write below is judged and not counted against it.
+        scene.take_physics_dirty();
+        assert_eq!(
+            scene.set_item_running(root, script_row_id(), false),
+            None,
+            "the part a remove left behind"
+        );
+        assert!(
+            scene.take_physics_dirty().is_empty(),
+            "a removed part stamped the root"
+        );
+    }
+
+    /// "for a worn one", the half a script session cannot carry: the wearer's row
+    /// takes the write the same way the region's does, because the door is keyed
+    /// by the item and not by where the item is worn. The wear goes through the
+    /// door that writes the wearer's local id (`AttachmentsModule.cs` 1144), so
+    /// the part is one the runtime holds rather than only the admitted snapshot.
+    #[test]
+    fn a_worn_row_takes_the_write_the_same_way() {
+        let (scene, root) = scene_with_worn_script();
+        let wearer = 900;
+        assert!(
+            scene.attach_to_agent(root, [1.0, 2.0, 3.0], wearer),
+            "the wear did not land"
+        );
+        assert_eq!(
+            scene
+                .view(root)
+                .expect("the worn part is live")
+                .part
+                .parent_id,
+            wearer,
+            "1144's write"
+        );
+        scene.take_physics_dirty();
+
+        assert_eq!(
+            scene.set_item_running(root, script_row_id(), false),
+            Some(()),
+            "the kill's write on a worn row was refused"
+        );
+        assert!(
+            !running_of(&scene, root),
+            "the worn row kept the flag the kill wrote off"
+        );
+        assert_eq!(
+            scene.take_physics_dirty(),
+            vec![(root, PhysicsDirty::Flags)],
+            "the worn write did not stamp the root"
+        );
     }
 }

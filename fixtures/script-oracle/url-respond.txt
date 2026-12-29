@@ -1,0 +1,229 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script 039d8312e28024290b35beaaae26b59031254b7509f336c9ffa48fadeb7a563c
+section respond
+module enabled host localhost http <http-port> https <https-port> total 1000
+owner present 00000000-0000-0000-0000-000000008442 viewer 203.0.113.7 root true deleted false
+said granted <code>
+request bad id 84400000-0000-4000-8000-000000000001 uri /lslhttp/<code>/probe query "" ua "SecondLife Viewer" sent "" remote "203.0.113.8" body "bad"
+said hit 84400000-0000-4000-8000-000000000001 [bad]
+said ua [SecondLife Viewer]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.8]
+said query []
+said path [/probe]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said bad-ua []
+said answered bad
+stored bad type "text/plain" code 200 body "body bad" sent true done true headers 5 ip "203.0.113.8" path "/probe" query "" url http://localhost:<http-port>/lslhttp/<code>
+request html id 84400000-0000-4000-8000-000000000002 uri /lslhttp/<code>/html query "" ua "Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)" sent "Content-Type" remote "203.0.113.8" body "html"
+said hit 84400000-0000-4000-8000-000000000002 [html]
+said ua [Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.8]
+said query []
+said path [/html]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered html
+stored html type "text/plain" code 200 body "<html>body html</html>" sent true done true headers 6 ip "203.0.113.8" path "/html" query "" url http://localhost:<http-port>/lslhttp/<code>
+request html id 84400000-0000-4000-8000-000000000003 uri /lslhttp/<code>/html query "a=1&b=two" ua "SecondLife Viewer" sent "content-type" remote "203.0.113.7" body "html"
+said hit 84400000-0000-4000-8000-000000000003 [html]
+said ua [SecondLife Viewer]
+said ct [text/xml]
+said ct-sent [text/xml]
+said miss []
+said remote [203.0.113.7]
+said query [a=1&b=two]
+said path [/html]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered html
+stored html type "text/html" code 200 body "body html" sent true done true headers 6 ip "203.0.113.7" path "/html" query "a=1&b=two" url http://localhost:<http-port>/lslhttp/<code>
+request none id 84400000-0000-4000-8000-000000000004 uri /lslhttp/<code> query "" ua "SecondLife Viewer" sent "" remote "203.0.113.7" body "none"
+said hit 84400000-0000-4000-8000-000000000004 [none]
+said ua [SecondLife Viewer]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.7]
+said query []
+said path []
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered none
+stored none type "text/plain" code 200 body "body none" sent true done true headers 5 ip "203.0.113.7" path "" query "" url http://localhost:<http-port>/lslhttp/<code>
+request 2 id 84400000-0000-4000-8000-000000000005 uri /lslhttp/<code>/t2 query "" ua "Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)" sent "" remote "203.0.113.8" body "2"
+said hit 84400000-0000-4000-8000-000000000005 [2]
+said ua [Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.8]
+said query []
+said path [/t2]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered 2
+stored 2 type "application/xml" code 200 body "body 2" sent true done true headers 5 ip "203.0.113.8" path "/t2" query "" url http://localhost:<http-port>/lslhttp/<code>
+request 3 id 84400000-0000-4000-8000-000000000006 uri /lslhttp/<code>/t3 query "" ua "Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)" sent "" remote "203.0.113.8" body "3"
+said hit 84400000-0000-4000-8000-000000000006 [3]
+said ua [Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.8]
+said query []
+said path [/t3]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered 3
+stored 3 type "application/xhtml+xml" code 200 body "body 3" sent true done true headers 5 ip "203.0.113.8" path "/t3" query "" url http://localhost:<http-port>/lslhttp/<code>
+request 4 id 84400000-0000-4000-8000-000000000007 uri /lslhttp/<code>/t4 query "" ua "Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)" sent "" remote "203.0.113.8" body "4"
+said hit 84400000-0000-4000-8000-000000000007 [4]
+said ua [Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.8]
+said query []
+said path [/t4]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered 4
+stored 4 type "application/atom+xml" code 200 body "body 4" sent true done true headers 5 ip "203.0.113.8" path "/t4" query "" url http://localhost:<http-port>/lslhttp/<code>
+request 5 id 84400000-0000-4000-8000-000000000008 uri /lslhttp/<code>/t5 query "" ua "Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)" sent "" remote "203.0.113.8" body "5"
+said hit 84400000-0000-4000-8000-000000000008 [5]
+said ua [Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.8]
+said query []
+said path [/t5]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered 5
+stored 5 type "application/json" code 200 body "body 5" sent true done true headers 5 ip "203.0.113.8" path "/t5" query "" url http://localhost:<http-port>/lslhttp/<code>
+request 6 id 84400000-0000-4000-8000-000000000009 uri /lslhttp/<code>/t6 query "" ua "Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)" sent "" remote "203.0.113.8" body "6"
+said hit 84400000-0000-4000-8000-000000000009 [6]
+said ua [Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.8]
+said query []
+said path [/t6]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered 6
+stored 6 type "application/llsd+xml" code 200 body "body 6" sent true done true headers 5 ip "203.0.113.8" path "/t6" query "" url http://localhost:<http-port>/lslhttp/<code>
+request 7 id 84400000-0000-4000-8000-000000000010 uri /lslhttp/<code>/t7 query "" ua "Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)" sent "" remote "203.0.113.8" body "7"
+said hit 84400000-0000-4000-8000-000000000010 [7]
+said ua [Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.8]
+said query []
+said path [/t7]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered 7
+stored 7 type "application/x-www-form-urlencoded" code 200 body "body 7" sent true done true headers 5 ip "203.0.113.8" path "/t7" query "" url http://localhost:<http-port>/lslhttp/<code>
+request 8 id 84400000-0000-4000-8000-000000000011 uri /lslhttp/<code>/t8 query "" ua "Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)" sent "" remote "203.0.113.8" body "8"
+said hit 84400000-0000-4000-8000-000000000011 [8]
+said ua [Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.8]
+said query []
+said path [/t8]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered 8
+stored 8 type "application/rss+xml" code 200 body "body 8" sent true done true headers 5 ip "203.0.113.8" path "/t8" query "" url http://localhost:<http-port>/lslhttp/<code>
+request 0 id 84400000-0000-4000-8000-000000000012 uri /lslhttp/<code>/t0 query "" ua "Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)" sent "" remote "203.0.113.8" body "0"
+said hit 84400000-0000-4000-8000-000000000012 [0]
+said ua [Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.8]
+said query []
+said path [/t0]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered 0
+stored 0 type "text/plain" code 200 body "<html>body 0</html>" sent true done true headers 5 ip "203.0.113.8" path "/t0" query "" url http://localhost:<http-port>/lslhttp/<code>
+request 99 id 84400000-0000-4000-8000-000000000013 uri /lslhttp/<code>/t99 query "" ua "Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)" sent "" remote "203.0.113.8" body "99"
+said hit 84400000-0000-4000-8000-000000000013 [99]
+said ua [Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.8]
+said query []
+said path [/t99]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered 99
+stored 99 type "text/plain" code 200 body "<html>body 99</html>" sent true done true headers 5 ip "203.0.113.8" path "/t99" query "" url http://localhost:<http-port>/lslhttp/<code>
+request 1 id 84400000-0000-4000-8000-000000000014 uri /lslhttp/<code>/t1 query "" ua "Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)" sent "" remote "203.0.113.8" body "1"
+said hit 84400000-0000-4000-8000-000000000014 [1]
+said ua [Mozilla/4.0 (compatible; MSIE 6.0; SecondLife Viewer)]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.8]
+said query []
+said path [/t1]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered 1
+stored 1 type "text/plain" code 200 body "<html>body 1</html>" sent true done true headers 5 ip "203.0.113.8" path "/t1" query "" url http://localhost:<http-port>/lslhttp/<code>
+request ossl id 84400000-0000-4000-8000-000000000015 uri /lslhttp/<code>/ossl query "" ua "SecondLife Viewer" sent "" remote "203.0.113.7" body "ossl"
+said hit 84400000-0000-4000-8000-000000000015 [ossl]
+said ua [SecondLife Viewer]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.7]
+said query []
+said path [/ossl]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered ossl
+stored ossl type "application/x-ferroan-probe" code 200 body "body ossl" sent true done true headers 5 ip "203.0.113.7" path "/ossl" query "" url http://localhost:<http-port>/lslhttp/<code>
+request first id 84400000-0000-4000-8000-000000000016 uri /lslhttp/<code>/first query "" ua "SecondLife Viewer" sent "" remote "203.0.113.7" body "first"
+said hit 84400000-0000-4000-8000-000000000016 [first]
+said ua [SecondLife Viewer]
+said ct []
+said ct-sent []
+said miss []
+said remote [203.0.113.7]
+said query []
+said path [/first]
+said url [http://localhost:<http-port>/lslhttp/<code>]
+said answered first
+stored first type "text/plain" code 501 body "body first" sent true done true headers 5 ip "203.0.113.7" path "/first" query "" url http://localhost:<http-port>/lslhttp/<code>
+queue 0
+runstate Waiting
+section gate-shipped
+config AllowOSFunctions true Allow_osSetContentType false
+part 00000000-0000-0000-0000-000000008442
+script 86caedb1c8cf9dfcc1416071d117257678d00bff555e8784147650f5fb162f09
+asset 00000000-0000-0000-0000-000000008444
+said 0 before
+said 2147483647 Script error: Script 00000000-0000-0000-0000-000000008444 encountered a problem and was stopped: OSSL Permission Error: osSetContentType disabled in region configuration
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osSetContentType disabled in region configuration
+on-run-queue false
+section gate-owner-listed
+config AllowOSFunctions true Allow_osSetContentType 00000000-0000-0000-0000-000000008442
+part 00000000-0000-0000-0000-000000008442
+script 86caedb1c8cf9dfcc1416071d117257678d00bff555e8784147650f5fb162f09
+asset 00000000-0000-0000-0000-000000008444
+said 0 before
+said 0 after
+status Found=True RunState=Waiting Enabled=True GeneralEnable=True LocalDisable=None queued=0 terminated=-
+on-run-queue false
+section gate-stranger
+config AllowOSFunctions true Allow_osSetContentType 00000000-0000-0000-0000-000000008445
+part 00000000-0000-0000-0000-000000008442
+script 86caedb1c8cf9dfcc1416071d117257678d00bff555e8784147650f5fb162f09
+asset 00000000-0000-0000-0000-000000008444
+said 0 before
+said 2147483647 Script error: Script 00000000-0000-0000-0000-000000008444 encountered a problem and was stopped: OSSL Permission Error: osSetContentType permission denied
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: osSetContentType permission denied
+on-run-queue false

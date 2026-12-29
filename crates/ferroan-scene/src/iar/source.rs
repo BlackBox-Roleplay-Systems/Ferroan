@@ -756,14 +756,18 @@ mod tests {
     fn an_existing_file_wins_over_a_uri_reading_of_the_same_text() {
         // The scratch file is named like a URI authority; `File.Exists` on
         // the raw text answers first (the fixture's `colon-named-file` case).
-        let dir = std::env::temp_dir().join("ferroan-iar-source-unit");
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("http:probe.iar");
+        // Q886: the folder is this run's own. The testkit guard names it with
+        // the process id, a nanosecond stamp and a sequence, and removes it
+        // with its contents when it drops, so the probe file needs no removal
+        // of its own. A fixed `ferroan-iar-source-unit` under one `TMPDIR` was
+        // shared by two runs of this binary: one removed the probe file the
+        // other had just written and was about to read.
+        let scratch = ferroan_testkit::TempDir::new("ferroan-iar-source-unit");
+        let path = scratch.path().join("http:probe.iar");
         std::fs::write(&path, b"probe").unwrap();
         let text = path.to_str().unwrap().to_owned();
         let bytes = open_load_path(&text, &mut ok_fetch()).unwrap();
         assert_eq!(bytes, b"probe");
-        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
