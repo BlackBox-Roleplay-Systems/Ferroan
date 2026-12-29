@@ -35,12 +35,15 @@
 //!
 //! `MessageTransferModule.PostInitialise` 103-109 at Pin10 puts one handler on
 //! the region's own server under that name while the module is enabled, and
-//! `BaseHttpServer` dispatches it by the method name in the body with no test of
-//! the path (659-690, 1209-1213), so a caller posts to the region's
-//! `ServerURI` verbatim. `crate::remote_admin` owns the region's root read, the
-//! gzip rule, the blank-name 404, the method-not-found fault and the CORS
-//! header for the admin names; this module is the first name a **region-wide
-//! module** registers, and it carries its own bounded read under
+//! `BaseHttpServer` reaches it at `/` and nowhere else: the root check at 639
+//! encloses the content-type switch at 659, whose `default` case at 675-692 sends
+//! every type but the two it names to `HandleXmlRpcRequests`, and the block
+//! returns at 701. The name in the body is then the whole of the dispatch
+//! (1209-1213), so a caller posts to the region's `ServerURI` verbatim.
+//! `crate::remote_admin` owns the region's root read, the gzip rule, the
+//! blank-name 404, the method-not-found fault and the CORS header for the admin
+//! names; this module is the first name a **region-wide module** registers, and
+//! it carries its own bounded read under
 //! [`MAX_REQUEST_BODY`] and `im.grid-inbound-body` rather than the admin's,
 //! because the pin bounds nothing here and the admin's 250 MiB cap would charge
 //! a grid message refusal to an admin limit id.
@@ -94,10 +97,12 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::extract::connect_info::ConnectInfo;
+use axum::http::HeaderMap;
+use axum::http::HeaderValue;
+use axum::http::Method;
 use axum::http::Request;
-use axum::http::header::CONTENT_LENGTH;
+use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use axum::response::Response;
-use axum::routing::post;
 use axum::{Router, body::Body, body::HttpBody};
 use flate2::read::GzDecoder;
 
@@ -108,7 +113,8 @@ use ferroan_scene::TerrainFrame;
 use crate::incoming_message::{Admission, Dispatch, TextSubscriber};
 use crate::instant_message::{InboundFields, MessageTransfer, RemoteCaller, SceneAgent};
 use crate::remote_admin::{
-    HttpCaller, MethodCall, RemoteAdmin, Reply, Value, is_gzip, response, sample,
+    HttpCaller, MethodCall, RemoteAdmin, Reply, SERVER_ERROR_METHOD, Value, fault, is_gzip,
+    response, sample,
 };
 
 /// The name `MessageTransferModule.PostInitialise` 108 registers, and the name
@@ -174,6 +180,13 @@ pub struct Handler {
     /// pin's loop at 402-411 raises on. Built here and not per request, as
     /// `InstantMessageModule.RegionLoaded` 96 subscribes once per scene.
     dispatch: Arc<Dispatch>,
+    /// `m_rpcHandlers` holding [`METHOD`], which `PostInitialise` 103-109 adds
+    /// while the module is on and never adds when `[Messaging]
+    /// MessageTransferModule` 77-80 names another handler. The dictionary is the
+    /// whole of the dispatch at 1209-1213: a name it does not hold answers the
+    /// fault at 1262-1269, this one included, so the flag is what tells a
+    /// region whose gate turned the module off from one whose gate left it on.
+    registered: bool,
     /// `im.grid-inflight`: the frame round trips this handler has outstanding.
     /// The presence read at 402-411 takes a slot and gives it back when the
     /// frame answers, and the text subscription's delivery post takes one and
@@ -185,17 +198,23 @@ pub struct Handler {
 
 impl Handler {
     /// Build the handler. `message_key` comes from `RegionConfig::messaging`,
-    /// which is `[Messaging]` as `Initialise` 70-88 reads it, and
+    /// which is `[Messaging]` as `Initialise` 70-88 reads it,
     /// `text_subscriber` is `RegionConfig::messaging.text_subscriber`, which is
     /// `[Messaging] InstantMessageModule` as `InstantMessageModule.Initialise`
     /// 54-64 reads it: a section naming another module leaves `m_enabled` false,
     /// `AddRegion` 68-74 then adds no scene, this subscription is never made, and
     /// the transfer module stays registered and keeps acknowledging.
+    /// `registered` is `RegionConfig::messaging.enabled`, which is
+    /// `[Messaging] MessageTransferModule` as `Initialise` 77-80 reads it and
+    /// `PostInitialise` 103-109 turns into the dictionary entry: a section naming
+    /// another handler returns at 80, no name is added, and this handler answers
+    /// the not-found fault for its own name like every other.
     pub fn new(
         frame: Option<Arc<TerrainFrame>>,
         control_plane: ControlPlaneAccess,
         message_key: String,
         text_subscriber: bool,
+        registered: bool,
     ) -> Self {
         let mut dispatch = Dispatch::new();
         let admission = Arc::new(Admission::new());
@@ -210,6 +229,7 @@ impl Handler {
             control_plane,
             message_key,
             dispatch: Arc::new(dispatch),
+            registered,
             admission,
         }
     }
@@ -289,13 +309,28 @@ impl Handler {
                 return Reply::NotFound;
             }
         };
-        // 1201-1203 tests the name for blank before the dictionary lookup at
-        // 1212, and the lookup is the whole of the dispatch: a name this region
-        // does not register is not a name the pin's dictionary would find here
-        // either, so it answers the 404 the region's port already answers for
-        // the path and not the `-32601` fault the admin's dispatcher writes.
-        if request.method != METHOD {
+        // 1201-1203 returns on a blank name before the lookup at 1212, so a name
+        // of only whitespace answers the 404 the pin's default carries and not
+        // the fault. Nothing here trims it: the pin tests `IsNullOrWhiteSpace`
+        // and then takes the name as it is.
+        if request.method.trim().is_empty() {
             return Reply::NotFound;
+        }
+        // 1209-1213 looks the name up in `m_rpcHandlers` and 1262-1269 answers a
+        // name the dictionary does not hold: 200, `text/xml`, the connection
+        // closed, and no CORS header, because 1260 adds that only inside the
+        // branch where a method was found. The name is written back inside
+        // brackets. The lookup runs before `InvokeXmlRpcMethod` 215-242, so it is
+        // the whole of the dispatch — and a region whose gate turned the module
+        // off answers its own name here, like every other.
+        if !self.registered || request.method != METHOD {
+            return Reply::Xml {
+                body: fault(
+                    SERVER_ERROR_METHOD,
+                    &format!("Requested method [{}] not found", request.method),
+                ),
+                cors: false,
+            };
         }
         // 241: `(Hashtable)request.Params[0]`. An absent parameter or one that
         // is not a struct throws, and the catch at 425-429 answers false.
@@ -479,17 +514,19 @@ impl Handler {
 /// `Initialise` 77-80 puts in front of it.
 ///
 /// A section naming another handler turns the module off at 80, `AddRegion`
-/// 90-101 then registers no module interface and this registers no name, which
-/// the pin answers as the not-found fault at `BaseHttpServer` 1262-1269; the
-/// router comes back unchanged and the region's port answers the post as it
-/// answered it before the module existed.
+/// 90-101 then registers no module interface and `PostInitialise` 103-109 adds no
+/// name, which the pin answers as the not-found fault at `BaseHttpServer`
+/// 1262-1269. The region's port still runs that dispatch, so the gate reaches the
+/// handler's `registered` flag and not the shape of the mount: a post the gate
+/// turned away is answered with the fault the pin writes, and a body that does
+/// not parse is answered 404 with no body as it was before the module existed.
 ///
 /// Where the mount goes follows the admin. Port 0 shares the admin onto the
 /// region's own port and `RemoteAdmin::middleware` owns `/`, so the name rides
 /// the admin's slot and its dispatch arm answers it before the plugin's password
-/// and address checks; any other port, off or refused, leaves this router
-/// without an XML-RPC dispatcher and the route is the only mount — which the
-/// shipped `[RemoteAdmin]`, off, makes the usual case.
+/// and address checks; any other port, off or refused, leaves the region's own
+/// root dispatch without the name and [`mount`] is the only one carrying it —
+/// which the shipped `[RemoteAdmin]`, off, makes the usual case.
 pub async fn attach(
     app: Router,
     messaging: &crate::config::Messaging,
@@ -497,34 +534,75 @@ pub async fn attach(
     control_plane: &ControlPlaneAccess,
     shared: Option<&Arc<RemoteAdmin>>,
 ) -> Router {
-    if !messaging.enabled {
-        return app;
-    }
-    let grid = Arc::new(Handler::new(
+    let handler = Arc::new(Handler::new(
         terrain.clone(),
         control_plane.clone(),
         messaging.message_key.clone(),
         messaging.text_subscriber,
+        messaging.enabled,
     ));
     match shared {
         Some(admin) => {
-            admin.set_grid_instant_message(Arc::clone(&grid)).await;
+            // The admin's dispatch looks the name up in a dictionary of its own,
+            // so a module the gate turned off leaves the slot empty and the admin
+            // writes the fault at 1262-1269 itself.
+            if messaging.enabled {
+                admin.set_grid_instant_message(Arc::clone(&handler)).await;
+            }
             app
         }
-        None => app.merge(router(grid)),
+        None => mount(app, handler),
     }
 }
 
-/// The router the region's port carries when `RemoteAdmin` does not own `/` on
-/// it. `POST` and the pin's method name are the whole of the match: the pin's
-/// server dispatches its XML-RPC branch on the content type for any method
-/// (659-690), and this route answers the post a caller sends and leaves every
-/// other method on the path as the region's port answers it today.
-pub fn router(handler: Arc<Handler>) -> Router {
-    Router::new().route("/", post(root)).with_state(handler)
+/// Put the region's XML-RPC dispatch on an app whose own root dispatch does not
+/// own `/`, which is what [`attach`] does when `RemoteAdmin` is off or listens on
+/// another port.
+///
+/// A layer and not a route, because `BaseHttpServer.HandleRequest` is one
+/// dispatch and not a route table. `OPTIONS` is answered at 622-637 before the
+/// path is tested, on any path, and the root check at 639 encloses the
+/// content-type switch at 659; a merge of `Router::new().route("/", post(root))`
+/// takes `/` out of that dispatch and answers 405 for `OPTIONS` and 404 for a
+/// JSON-RPC object, neither of which the region's port answered before the module
+/// existed. [`grid_root`] intercepts only the branch the switch's `default` case
+/// at 675-692 sends to `HandleXmlRpcRequests` and hands every other request to
+/// the app, so the region's own root dispatch keeps answering the rest.
+pub fn mount(app: Router, handler: Arc<Handler>) -> Router {
+    app.layer(axum::middleware::from_fn_with_state(handler, grid_root))
 }
 
-async fn root(State(handler): State<Arc<Handler>>, request: Request<Body>) -> Response {
+/// The layer [`mount`] installs, and the pin's `default` case at 675 and nothing
+/// else of its root dispatch.
+async fn grid_root(
+    State(handler): State<Arc<Handler>>,
+    request: Request<Body>,
+    next: axum::middleware::Next,
+) -> Response {
+    // 622-637 answers `OPTIONS` before the path is tested and on any path, with
+    // the pin's three headers and a 200; the region's own dispatch writes them.
+    if request.method() == Method::OPTIONS || request.uri().path() != "/" {
+        return next.run(request).await;
+    }
+    // The switch at 659 names two content types and sends each to a handler of
+    // its own, which the region's dispatch answers; every other type, and no type
+    // at all, falls through to 690's `HandleXmlRpcRequests`.
+    if !xml_rpc(request.headers()) {
+        return next.run(request).await;
+    }
+    root(handler, request).await
+}
+
+/// The switch at 659 compares the whole `Content-Type` header, as .NET compares
+/// it and as the region's own root dispatch does beside it.
+fn xml_rpc(headers: &HeaderMap) -> bool {
+    !matches!(
+        headers.get(CONTENT_TYPE).map(HeaderValue::as_bytes),
+        Some(b"application/json-rpc" | b"application/llsd+xml")
+    )
+}
+
+async fn root(handler: Arc<Handler>, request: Request<Body>) -> Response {
     let gzip = is_gzip(request.headers());
     let Some(ConnectInfo(address)) = request.extensions().get::<ConnectInfo<SocketAddr>>() else {
         // A server started without connect info has no address to check the
@@ -707,6 +785,7 @@ mod tests {
             Some(Arc::clone(&frame)),
             ControlPlaneAccess::default(),
             String::new(),
+            true,
             true,
         );
         let mut held = Vec::new();

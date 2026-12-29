@@ -721,15 +721,15 @@ pub struct RemoteAdmin {
     /// The one name a region-wide module registers beside the admin names
     /// (Q868). `MessageTransferModule.PostInitialise` 103-109 at Pin10
     /// `7dbaf74dd6` puts `grid_instant_message` on the same handler dictionary
-    /// the admin plugin fills, and `BaseHttpServer` dispatches by name with no
-    /// test of the path (659-690, 1209-1213), so when the admin listener is
-    /// shared onto the region's port this slot is where the name is answered —
-    /// the module's own handler, not [`Self::invoke`], because the pin's
-    /// dictionary lookup at 1212 happens before `InvokeXmlRpcMethod`'s password
-    /// and address checks and a grid message carries neither. `None` while the
-    /// module is disabled or while no admin is shared onto this port, in which
-    /// case `crate::grid_instant_message::router` is the mount and the name
-    /// reaches the not-found fault below as it reaches the pin's.
+    /// the admin plugin fills, and `BaseHttpServer` reaches that dictionary only
+    /// at `/` (639, 659) and only by the name in the body (1209-1213), so when
+    /// the admin listener is shared onto the region's port this slot is where the
+    /// name is answered — the module's own handler, not [`Self::invoke`], because
+    /// the pin's dictionary lookup at 1212 happens before `InvokeXmlRpcMethod`'s
+    /// password and address checks and a grid message carries neither. `None`
+    /// while the module is disabled or while no admin is shared onto this port,
+    /// in which case `crate::grid_instant_message::mount` is the layer carrying
+    /// the name and it reaches the not-found fault below as it reaches the pin's.
     grid_instant_message:
         Arc<tokio::sync::RwLock<Option<Arc<crate::grid_instant_message::Handler>>>>,
     /// Tests only (Q696's self-review): arms the reset door's refusal seam, so
@@ -976,7 +976,7 @@ impl RemoteAdmin {
         // a name a region-wide module registered is answered by that module and
         // by no password or address check of the plugin's. The body is already
         // plain here — `handle` inflated it above — so the handler's own gzip
-        // leg belongs to the route mount, which reads the body itself.
+        // leg belongs to the layer mount, which reads the body itself.
         if name == crate::grid_instant_message::METHOD
             && let Some(grid) = self.grid_instant_message.read().await.clone()
         {
@@ -5640,7 +5640,7 @@ fn bounded_message(message: &str) -> String {
 /// A `methodResponse` carrying a fault, in the layout `http.json` records for
 /// "a method nobody registered": `faultCode` as an `i4` and `faultString` as a
 /// string, members in ordinal order.
-fn fault(code: i32, message: &str) -> Vec<u8> {
+pub(crate) fn fault(code: i32, message: &str) -> Vec<u8> {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><fault><value><struct>",
     );

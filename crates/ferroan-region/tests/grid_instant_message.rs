@@ -159,6 +159,22 @@ async fn region() -> Arc<TerrainFrame> {
     Arc::new(TerrainFrame::with_objects(None, Arc::new(Vec::<ObjectGroup>::new()), None).unwrap())
 }
 
+/// A handler for a region whose `[Messaging] MessageTransferModule` gate left the
+/// module on and whose `[Messaging] InstantMessageModule` subscription is built:
+/// the name is in the dictionary `PostInitialise` 103-109 fills and the text
+/// subscriber is on the dispatch point. A test that needs either of them off
+/// reaches the gate through [`grid_instant_message::attach`] or through
+/// [`Handler::new`] itself, which is where the two config readers are separate.
+fn handler(frame: &Arc<TerrainFrame>) -> Handler {
+    Handler::new(
+        Some(Arc::clone(frame)),
+        ControlPlaneAccess::default(),
+        String::new(),
+        true,
+        true,
+    )
+}
+
 /// Attach `agent` to `feed` and log them in, the way a viewer's login leaves
 /// them: a presence the frame's `seated` answers for and an open circuit whose
 /// feed the test reads.
@@ -231,6 +247,13 @@ async fn serve(app: axum::Router) -> String {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind an ephemeral port");
+    serve_on(app, socket).await
+}
+
+/// [`serve`] over a listener already bound, for a test that has to name the
+/// address the app serves before it builds the app — the CAPS registry takes its
+/// base URL from the port it will be reached on.
+async fn serve_on(app: axum::Router, socket: tokio::net::TcpListener) -> String {
     let address = socket.local_addr().expect("the bound address");
     tokio::spawn(async move {
         axum::serve(
@@ -243,11 +266,15 @@ async fn serve(app: axum::Router) -> String {
     format!("http://{address}/")
 }
 
-/// A listener serving the route mount, which is what `startup.rs` takes when
+/// A listener serving the layer mount, which is what `startup.rs` takes when
 /// `[RemoteAdmin]` is off or refused and this port has no XML-RPC dispatcher of
 /// its own.
-async fn route_listener(handler: Handler) -> String {
-    serve(grid_instant_message::router(Arc::new(handler))).await
+async fn layer_listener(handler: Handler) -> String {
+    serve(grid_instant_message::mount(
+        axum::Router::new(),
+        Arc::new(handler),
+    ))
+    .await
 }
 
 /// A listener serving the shared server the way `main.rs` serves one when
@@ -269,6 +296,23 @@ async fn shared_listener(admin: Arc<RemoteAdmin>, handler: Handler) -> String {
 
 async fn not_found() -> (axum::http::StatusCode, String) {
     (axum::http::StatusCode::NOT_FOUND, String::new())
+}
+
+/// An XML-RPC post to `base`, read as the pin's `HandleXmlRpcRequests` answers:
+/// the status, whether 1260's CORS header went out, and the reply. The header is
+/// read before the body, because `bytes` takes the response.
+async fn xml_post(client: &reqwest::Client, base: &str, body: &str) -> (u16, bool, String) {
+    let posted = client
+        .post(base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(body.to_owned())
+        .send()
+        .await
+        .expect("the port answers");
+    let cors = posted.headers().contains_key("access-control-allow-origin");
+    let status = posted.status().as_u16();
+    let text = String::from_utf8_lossy(&posted.bytes().await.expect("the reply")).to_string();
+    (status, cors, text)
 }
 
 fn settings() -> RemoteAdminSettings {
@@ -296,7 +340,7 @@ fn seconds() -> u64 {
         .as_secs()
 }
 
-/// A region, two seated viewers and a handler on the route mount: the message
+/// A region, two seated viewers and a handler on the layer mount: the message
 /// arrives over the socket, the reply is the pin's and every field the body
 /// carried reaches the packet the viewer hears.
 #[tokio::test]
@@ -306,13 +350,7 @@ async fn a_message_from_another_region_reaches_the_viewer_here() {
     let other_feed = frame.new_feed();
     seat(&frame, RECIPIENT, &feed).await;
     seat(&frame, OTHER, &other_feed).await;
-    let base = route_listener(Handler::new(
-        Some(Arc::clone(&frame)),
-        ControlPlaneAccess::default(),
-        String::new(),
-        true,
-    ))
-    .await;
+    let base = layer_listener(handler(&frame)).await;
     let client = reqwest::Client::new();
 
     // A timestamp the body carries: `if (im.timestamp == 0)` at 162 leaves it.
@@ -406,16 +444,7 @@ async fn the_shared_server_answers_the_name_without_a_password() {
     let feed = frame.new_feed();
     seat(&frame, RECIPIENT, &feed).await;
     let admin = Arc::new(RemoteAdmin::new(&settings()).expect("a listener"));
-    let base = shared_listener(
-        Arc::clone(&admin),
-        Handler::new(
-            Some(Arc::clone(&frame)),
-            ControlPlaneAccess::default(),
-            String::new(),
-            true,
-        ),
-    )
-    .await;
+    let base = shared_listener(Arc::clone(&admin), handler(&frame)).await;
     let client = reqwest::Client::new();
 
     let posted = client
@@ -488,13 +517,8 @@ async fn a_dialog_the_viewer_does_not_show_reaches_nobody() {
     let frame = region().await;
     let feed = frame.new_feed();
     seat(&frame, RECIPIENT, &feed).await;
-    let handler = Handler::new(
-        Some(Arc::clone(&frame)),
-        ControlPlaneAccess::default(),
-        String::new(),
-        true,
-    );
-    let base = route_listener(handler.clone()).await;
+    let handler = handler(&frame);
+    let base = layer_listener(handler.clone()).await;
     let client = reqwest::Client::new();
 
     // `InstantMessageDialog.GroupInvitation` 3: not one of the five.
@@ -571,7 +595,7 @@ async fn a_dialog_the_viewer_does_not_show_reaches_nobody() {
 /// 304's `FailureResponse()` and not at the viewer's feed.
 ///
 /// Both mounts are covered because each builds the classification itself: the
-/// route mount in its own `root` handler and the shared one in
+/// layer mount in its own `root` handler and the shared one in
 /// `RemoteAdmin::root_with`, which `RemoteAdmin::middleware` calls. A marker
 /// dropped on either would leave that mount answering as though `IsTrustedCaller`
 /// had no first clause, and the other would still pass.
@@ -581,26 +605,12 @@ async fn the_script_marker_refuses_a_dialog_the_loopback_address_would_trust() {
     let feed = frame.new_feed();
     seat(&frame, RECIPIENT, &feed).await;
     let mounts = [
-        (
-            "the route mount",
-            route_listener(Handler::new(
-                Some(Arc::clone(&frame)),
-                ControlPlaneAccess::default(),
-                String::new(),
-                true,
-            ))
-            .await,
-        ),
+        ("the layer mount", layer_listener(handler(&frame)).await),
         (
             "the shared mount",
             shared_listener(
                 Arc::new(RemoteAdmin::new(&settings()).expect("a listener")),
-                Handler::new(
-                    Some(Arc::clone(&frame)),
-                    ControlPlaneAccess::default(),
-                    String::new(),
-                    true,
-                ),
+                handler(&frame),
             )
             .await,
         ),
@@ -663,7 +673,7 @@ fn oversized() -> String {
     )
 }
 
-/// `im.grid-inbound-body` on both mounts. The route mount reads no more than the
+/// `im.grid-inbound-body` on both mounts. The layer mount reads no more than the
 /// cap off the socket; the shared-server mount is handed whatever the admin's
 /// wider cap admitted, so the handler bounds what it is given as well. A leg
 /// missing from either answers something other than 413, and the body's own
@@ -674,13 +684,8 @@ async fn an_oversized_body_is_refused_before_it_is_parsed() {
     let frame = region().await;
     let feed = frame.new_feed();
     seat(&frame, RECIPIENT, &feed).await;
-    let handler = Handler::new(
-        Some(Arc::clone(&frame)),
-        ControlPlaneAccess::default(),
-        String::new(),
-        true,
-    );
-    let route = route_listener(handler.clone()).await;
+    let handler = handler(&frame);
+    let route = layer_listener(handler.clone()).await;
     let admin = Arc::new(RemoteAdmin::new(&settings()).expect("a listener"));
     let shared = shared_listener(Arc::clone(&admin), handler).await;
     let client = reqwest::Client::new();
@@ -719,7 +724,9 @@ async fn an_oversized_body_is_refused_before_it_is_parsed() {
 /// naming another handler returns at 79 and the name never reaches the
 /// dictionary `BaseHttpServer.cs` 1209-1213 looks up. `attach` is the one place
 /// that decides, so this drives it over a real socket in all three shapes and
-/// requires the disabled one to leave the port answering as it did before.
+/// requires each to answer what the pin answers for a name the dictionary does
+/// not hold — which for the disabled one is the method-not-found fault at
+/// 1262-1269, and not the 404 an unmatched post carries.
 #[tokio::test]
 async fn the_messaging_gate_decides_which_mount_answers_the_name() {
     let frame = region().await;
@@ -741,9 +748,14 @@ async fn the_messaging_gate_decides_which_mount_answers_the_name() {
         text_subscriber: false,
     };
 
-    // The module off: the router comes back unchanged, so nothing serves the
-    // name and the post is answered as the region's port answered it before the
-    // module existed.
+    // The module off, on a port whose own root dispatch has no XML-RPC
+    // dispatcher. `BaseHttpServer.HandleRequest` is one dispatch and not a route
+    // table, so the port still reaches the switch at 659 and the `default` case
+    // at 675 still sends `/` to `HandleXmlRpcRequests`: the dictionary 1209-1213
+    // looks in holds no name, and 1262-1269 answers the well-formed call with
+    // the method-not-found fault — 200, `text/xml`, the connection closed, the
+    // name back inside brackets, and no CORS header, because 1260 adds that only
+    // inside the branch where a method was found.
     let disabled = grid_instant_message::attach(
         axum::Router::new().fallback(not_found),
         &off,
@@ -753,23 +765,38 @@ async fn the_messaging_gate_decides_which_mount_answers_the_name() {
     )
     .await;
     let base = serve(disabled).await;
-    let posted = client
-        .post(&base)
-        .header(reqwest::header::CONTENT_TYPE, "text/xml")
-        .body(body.clone())
-        .send()
-        .await
-        .expect("the port answers");
-    assert_eq!(posted.status().as_u16(), 404);
+    let (status, cors, faulted) = xml_post(&client, &base, &body).await;
+    assert_eq!(status, 200);
+    assert!(
+        faulted.contains("<i4>-32601</i4>") && faulted.contains("[grid_instant_message]"),
+        "the pin's fault carries the code and the name: {faulted}"
+    );
+    assert!(
+        !cors,
+        "the fault is not an answered method, so 1260 sends no CORS header"
+    );
     assert!(
         wait_for_message(&feed, Instant::now() + QUIET)
             .await
             .is_none(),
         "a module the gate turned off delivered nothing"
     );
+    // The same port and a body that does not parse: the deserialize at 1181
+    // throws into the catch at 1184 and 1198-1199 returns before the lookup at
+    // 1212, so this is the 404 with no body the port answered before the module
+    // existed and not the fault. The two answers are different because the pin
+    // reads the body before it reads the name.
+    let posted = client
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body("<methodCall><methodName>")
+        .send()
+        .await
+        .expect("the port answers");
+    assert_eq!(posted.status().as_u16(), 404);
 
-    // The route mount: the port with no XML-RPC dispatcher of its own carries
-    // the route, and the name is answered on it.
+    // The layer mount: the port with no XML-RPC dispatcher of its own carries
+    // the layer, and the name is answered on it.
     let routed = grid_instant_message::attach(
         axum::Router::new().fallback(not_found),
         &on,
@@ -794,11 +821,30 @@ async fn the_messaging_gate_decides_which_mount_answers_the_name() {
     assert_eq!(
         wait_for_message(&feed, Instant::now() + ARRIVAL)
             .await
-            .expect("the route mount delivered")
+            .expect("the layer mount delivered")
             .message_block
             .to_agent_id,
         RECIPIENT
     );
+    // A well-formed call to a name the dictionary does not hold answers the
+    // fault at 1262-1269 and not the 404 an unmatched post carries: the lookup at
+    // 1212 is the whole of the dispatch and it runs before `InvokeXmlRpcMethod`
+    // 215-242, so the name decides and not whether this region registered
+    // anything.
+    let (status, cors, faulted) = xml_post(&client, &base, &named("not_a_method")).await;
+    assert_eq!(status, 200);
+    assert!(
+        faulted.contains("<i4>-32601</i4>") && faulted.contains("[not_a_method]"),
+        "the pin's fault carries the code and the name: {faulted}"
+    );
+    assert!(
+        !cors,
+        "1260 adds the CORS header only where a method was found"
+    );
+    // A name of only whitespace returns at 1201-1203, before the lookup: the
+    // 404 with no body, and not the fault the name above earns.
+    let (status, _, _) = xml_post(&client, &base, &named("   ")).await;
+    assert_eq!(status, 404);
 
     // The shared mount: the app comes back unchanged and the handler rides the
     // admin's slot, its dispatch arm answering the name before the plugin's
@@ -842,6 +888,105 @@ async fn the_messaging_gate_decides_which_mount_answers_the_name() {
         reply_word(true),
         "the name rode the admin's slot and was answered with no password"
     );
+}
+
+/// `startup.rs` 2791-2794 merges `CapsRegistry::router` into the app and hands
+/// that app to [`grid_instant_message::attach`], so the region's own root answers
+/// are the ones a registration has to leave alone. `BaseHttpServer.HandleRequest`
+/// is one dispatch and not a route table: `OPTIONS` is answered at 622-637 before
+/// the path is tested and on any path, and the root check at 639 encloses the
+/// content-type switch at 659, so a JSON object posted to `/` reaches
+/// `HandleJsonRpcRequests` and not the XML-RPC branch. A merge of
+/// `Router::new().route("/", post(root))` takes `/` out of that dispatch and
+/// answers 405 for the first and 404 for the second, neither of which the port
+/// gave before the module existed.
+///
+/// The registry is the real one and the app the real shape, so the fallback below
+/// is the production one and not a stand-in. Both answers are read twice, once
+/// off a bare app and once off the attached one: the layer preserves them and does
+/// not replace them, and the module's own name is answered only in the second
+/// run.
+#[tokio::test]
+async fn attaching_the_module_leaves_the_regions_root_answers_alone() {
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind an ephemeral port");
+    let address = socket.local_addr().expect("the bound address");
+    let caps = ferroan_client::CapsRegistry::new(&format!("http://{address}/"))
+        .expect("a registry for the port this test serves");
+
+    let bare = serve_on(axum::Router::new().merge(caps.router()), socket).await;
+    root_dispatch(&bare).await;
+
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let attached = grid_instant_message::attach(
+        axum::Router::new().merge(caps.router()),
+        &Messaging {
+            enabled: true,
+            message_key: String::new(),
+            text_subscriber: true,
+        },
+        &Some(Arc::clone(&frame)),
+        &ControlPlaneAccess::default(),
+        None,
+    )
+    .await;
+    let base = serve(attached).await;
+    root_dispatch(&base).await;
+
+    // The XML-RPC branch, which is the one the layer takes: the name is answered
+    // and the message reaches the seated viewer.
+    let posted = reqwest::Client::new()
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(call("AA==", "AA==", &STAMP.to_string(), RECIPIENT))
+        .send()
+        .await
+        .expect("the port answers");
+    assert_eq!(posted.status().as_u16(), 200);
+    assert_eq!(
+        String::from_utf8_lossy(&posted.bytes().await.expect("the reply")),
+        reply_word(true),
+        "the layer answered the name beside the production fallback"
+    );
+    assert_eq!(
+        wait_for_message(&feed, Instant::now() + ARRIVAL)
+            .await
+            .expect("the layer delivered")
+            .message_block
+            .to_agent_id,
+        RECIPIENT
+    );
+}
+
+/// The two answers `BaseHttpServer.HandleRequest` gives at `/` that the module's
+/// XML-RPC branch is not: `OPTIONS` at 622-637, before the path is tested, and a
+/// JSON object at 659's `application/json-rpc` case, which is a map and answers
+/// 200 with no method registered.
+async fn root_dispatch(base: &str) {
+    let client = reqwest::Client::new();
+    let options = client
+        .request(reqwest::Method::OPTIONS, base)
+        .send()
+        .await
+        .expect("the port answers");
+    assert_eq!(options.status().as_u16(), 200, "OPTIONS on {base}");
+    assert!(
+        options
+            .headers()
+            .contains_key("access-control-allow-origin"),
+        "OPTIONS on {base} carries the CORS headers 622-637 sends"
+    );
+    let json = client
+        .post(base)
+        .header(reqwest::header::CONTENT_TYPE, "application/json-rpc")
+        .body(r#"{"method":"nothing here","params":[]}"#)
+        .send()
+        .await
+        .expect("the port answers");
+    assert_eq!(json.status().as_u16(), 200, "a JSON object at {base}");
 }
 
 /// `[Messaging] MessageTransferModule` and `[Messaging] InstantMessageModule`
@@ -977,12 +1122,7 @@ async fn a_message_no_built_subscription_takes_is_answered_and_reported() {
     let frame = region().await;
     let feed = frame.new_feed();
     seat(&frame, RECIPIENT, &feed).await;
-    let handler = Handler::new(
-        Some(Arc::clone(&frame)),
-        ControlPlaneAccess::default(),
-        String::new(),
-        true,
-    );
+    let handler = handler(&frame);
     let lines = CapturedLines(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
     let sink = lines.clone();
     let _guard = ferroan_testkit::log_capture::set_default(
