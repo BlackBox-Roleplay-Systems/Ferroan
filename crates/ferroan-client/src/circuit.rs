@@ -2012,16 +2012,17 @@ pub enum SceneReply {
     PickInfo(ScenePickInfo),
     /// `LLClientView.SendAgentAlertMessage` (3232-3244): one alert packet, the
     /// text the region raised and whether it is modal. Q861's four profile
-    /// writes raise one from two sources and no packet at all when the call
+    /// writes raise one from three sources and no packet at all when the call
     /// lands — the service's `false` return (`UserProfileModule.cs`
-    /// 1466-1467, 846-847, 1364-1365 and 1504) and, for the note write alone,
-    /// the root-NPC guard at 1445-1450, whose alert at 1448 is not on a `false`
-    /// return — so this is the whole of three of their answers and the first
-    /// half of the fourth's. It carries the text and not a packet,
-    /// because the "/" a non-modal message gets, the receiving viewer's agent id
-    /// and the 255-byte field are all the client stack's
-    /// ([`crate::entity_feed::agent_alert`]), and the region holds none of the
-    /// three.
+    /// 1466-1467, 846-847, 1364-1365 and 1504) and two guards that are not on a
+    /// `false` return, the note write's root-NPC test at 1445-1450 whose alert
+    /// is 1448 and the classified delete's foreign branch at 834-838 whose alert
+    /// is 836. Those six alerts pass false at five and true at 836, so this is
+    /// the whole of three of their answers and the first half of the fourth's.
+    /// It carries the text and not a packet, because the "/" a non-modal message
+    /// gets, the receiving viewer's agent id and the 255-byte field are all the
+    /// client stack's ([`crate::entity_feed::agent_alert`]), and the region holds
+    /// none of the three.
     Alert {
         message: String,
         modal: bool,
@@ -2262,11 +2263,13 @@ enum ProfileRequest {
     PickInfo(ScenePickInfo),
     /// Q861: `LLClientView.SendAgentAlertMessage` (3232-3244), which the module
     /// raises on the service's `false` return (`UserProfileModule.cs`
-    /// 1466-1467, 846-847, 1364-1365 and 1504) and, for the note write alone,
-    /// from the root-NPC guard at 1445-1450, whose alert at 1448 is not on a
-    /// `false` return. The text is the pin's own and the region holds none of
-    /// the client stack's rules — the "/" a non-modal message gets, the
-    /// receiving viewer's agent id, the 255-byte field — so those stay here.
+    /// 1466-1467, 846-847, 1364-1365 and 1504) and from two guards that are not
+    /// on a `false` return — the note write's root-NPC test at 1445-1450, whose
+    /// alert is 1448, and the classified delete's foreign branch at 834-838,
+    /// whose alert at 836 is the one of those six that passes `modal` true. The
+    /// text is the pin's own and the region holds none of the client stack's
+    /// rules — the "/" a non-modal message gets, the receiving viewer's agent id,
+    /// the 255-byte field — so those stay here.
     Alert { message: String, modal: bool },
 }
 

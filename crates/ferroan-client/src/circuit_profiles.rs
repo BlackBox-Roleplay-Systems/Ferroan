@@ -564,15 +564,19 @@ impl State {
     }
 
     /// `LLClientView.SendAgentAlertMessage` (3232-3244): the alert the profile
-    /// writes raise, on the service's `false` return and — the note write
-    /// alone, and not on a `false` return — on the root-NPC guard at
-    /// `UserProfileModule.cs` 1445-1450, whose alert is 1448. Every one of the
-    /// four passes `modal` false, so each takes the "/" branch (3237-3238)
-    /// and the whole rule lives in [`agent_alert`], which the rez path already
-    /// reads; this only puts the receiving viewer's own id on it and queues the
-    /// packet. The text is the pin's and is not cut here a second time — the
-    /// 255-byte field is `agent_alert`'s, and a message that does not fit loses
-    /// its tail there exactly as `StringToBytes256` loses it at the pin.
+    /// writes raise, on the service's `false` return and on two guards that are
+    /// not on one — the note write's root-NPC test at `UserProfileModule.cs`
+    /// 1445-1450, whose alert is 1448, and the classified delete's foreign
+    /// branch at 834-838, whose alert is 836. The six sites of the pin reach this
+    /// one through [`SceneReply::Alert`] and five pass `modal` false, so they take
+    /// the "/" branch (3237-3238), while 836 passes true and takes the other side
+    /// of it. The slash is therefore decided per call on the flag this method is
+    /// handed, and the whole rule lives in [`agent_alert`], which the rez path
+    /// already reads; this only puts the receiving viewer's own id on it and
+    /// queues the packet. The text is the pin's and is not cut here a second
+    /// time — the 255-byte field is `agent_alert`'s, and a message that does not
+    /// fit loses its tail there exactly as `StringToBytes256` loses it at the
+    /// pin.
     pub(super) fn send_agent_alert(
         &mut self,
         expect: &CircuitExpect,
