@@ -329,7 +329,13 @@ pub struct ObjectPart {
 }
 
 /// One task-inventory row as the load leaves it. Nothing here is sent.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// The `Clone` is the derived one everywhere but under `cfg(test)`, where a
+/// hand-written impl below counts every copy of a row and copies the fields
+/// through a pattern that names all of them. `item_copies` says what that
+/// holds and why the address could not.
+#[cfg_attr(not(test), derive(Clone))]
+#[derive(Debug, PartialEq)]
 pub struct InventoryItem {
     pub item_id: Uuid,
     pub parent_part_id: Uuid,
@@ -375,9 +381,13 @@ pub struct InventoryItem {
     /// from it would be wrong on the first stopped script; `get_script_running`
     /// answers from the engine. Here the bool is the copy's to carry —
     /// `llRemoteLoadScriptPin`'s path is the one writer that lands it off, over
-    /// `remote_load.rs`'s `copy_item` — and the region start's walk and the
-    /// save's restore refusal to read. docs/found/Q846.md records the
-    /// correction.
+    /// `remote_load.rs`'s `copy_item` — and Q878 (P4.G12.12a1) adds the three
+    /// acts that write it from the engine, the kill, the crashed reset and the
+    /// stopped restore, over [`crate::StoredScene::set_item_running`], with
+    /// the region start's walk and the save's restore reading it to hold an
+    /// item whose flag is off instead of refusing it, as the pin's
+    /// loaded-and-held branch does (`PhloxExecutionScheduler.cs` 395–405).
+    /// docs/found/Q846.md records the correction.
     pub running: bool,
     /// `TaskInventoryItem.PermsGranter` and `PermsMask` (Q476): the grant the
     /// script's permission-gated calls read — the pin's `GetInventorySelf`
@@ -398,6 +408,116 @@ pub struct InventoryItem {
     /// `ApiCallRig.Grant` writes it (`ApiCallRig.cs` 59-64).
     pub perms_granter: Uuid,
     pub perms_mask: i32,
+}
+
+/// The copy of one task-inventory row, counted under `cfg(test)` and derived
+/// everywhere else (Q856's review of 28 December 2026).
+///
+/// The review's mutation read each of the two field projections in
+/// `Scene::with_target_attachment` off a complete copy of the part it was
+/// handed, and all nineteen Contents replay cases and both gate cases passed
+/// with it in place: the address witness names the allocation each projection
+/// is *handed*, and the copy is made one expression later, on the way to
+/// `TargetPart::from`. The thing that must not be copied is the row. A clone
+/// of a part carries its `items` with it, so counting the copies of a row
+/// counts the part copies an address cannot see.
+///
+/// Three properties, and each is why the impl is written by hand:
+///
+/// * It adds one to a thread-local count. No allocator (`unsafe_code =
+///   "forbid"` refuses a `#[global_allocator]`), no clock (Q867 bars a timing
+///   bound), no `unsafe`, and nothing held past the call.
+/// * It copies the fields through a pattern that names all of them and carries
+///   no `..`, so a field added to [`InventoryItem`] fails to compile here
+///   until it is added to the pattern too. A derived `Clone` would go on
+///   counting a row the pattern no longer knows about.
+/// * It answers the copy the derived one answers, field for field, so no
+///   behaviour moves with it.
+#[cfg(test)]
+impl Clone for InventoryItem {
+    fn clone(&self) -> Self {
+        item_copies::bump();
+        let InventoryItem {
+            item_id,
+            parent_part_id,
+            asset_id,
+            parent_id,
+            inv_type,
+            asset_type,
+            name,
+            description,
+            creation_date,
+            creator_id,
+            xml_creator_data,
+            owner_id,
+            last_owner_id,
+            group_id,
+            next_permissions,
+            current_permissions,
+            base_permissions,
+            everyone_permissions,
+            group_permissions,
+            flags,
+            experience_id,
+            running,
+            perms_granter,
+            perms_mask,
+        } = self;
+        Self {
+            item_id: *item_id,
+            parent_part_id: *parent_part_id,
+            asset_id: *asset_id,
+            parent_id: *parent_id,
+            inv_type: *inv_type,
+            asset_type: *asset_type,
+            name: name.clone(),
+            description: description.clone(),
+            creation_date: *creation_date,
+            creator_id: creator_id.clone(),
+            xml_creator_data: xml_creator_data.clone(),
+            owner_id: *owner_id,
+            last_owner_id: *last_owner_id,
+            group_id: *group_id,
+            next_permissions: *next_permissions,
+            current_permissions: *current_permissions,
+            base_permissions: *base_permissions,
+            everyone_permissions: *everyone_permissions,
+            group_permissions: *group_permissions,
+            flags: *flags,
+            experience_id: *experience_id,
+            running: *running,
+            perms_granter: *perms_granter,
+            perms_mask: *perms_mask,
+        }
+    }
+}
+
+/// The count the hand-written [`Clone`] adds to, for the case that reads it.
+///
+/// Test-only, and a thread-local for the reason libtest reuses its threads:
+/// the request that drives the case runs on the calling thread, so `take`
+/// clears whatever a previous case on the same thread left behind.
+/// `a_refused_contents_request_copies_no_inventory_row` in
+/// `frame/tests/task_inventory_replay.rs` reads it across a Contents request
+/// the permission gate refuses.
+#[cfg(test)]
+pub(crate) mod item_copies {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COPIES: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// Adds one. Every hand-written [`Clone`] for [`super::InventoryItem`]
+    /// under `cfg(test)` runs it.
+    pub(super) fn bump() {
+        COPIES.with(|slot| slot.set(slot.get().saturating_add(1)));
+    }
+
+    /// The copies since the last `take`, cleared.
+    pub(crate) fn take() -> u64 {
+        COPIES.with(|slot| slot.replace(0))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -863,6 +983,29 @@ fn enforce(
     Ok(groups)
 }
 
+/// The item rows a store load read for one part, landed on it the way
+/// `SceneObjectPartInventory.RestoreInventoryItems` (1117-1142) lands them.
+///
+/// The counter steps here and nowhere else on a load, because the pin steps it
+/// there: `SQLiteSimulationData.cs` 869 calls `RestoreInventoryItems` once per
+/// part after reading its rows, and that method returns early on an empty
+/// collection and otherwise increments `m_inventorySerial` once the items are in
+/// the dictionary. The schema holds no column for the counter
+/// (`createItemsTable` 1441-1473), so a loaded part's number is this one and not
+/// anything stored — which is also why the first edit after a load steps to 2 and
+/// not to 1. An empty part keeps the field's unset reading, which every reader
+/// spells 0 ([`crate::object_properties::stored_inventory_serial`]) and which is
+/// not the same fact as an explicit zero.
+///
+/// All three backends land here, one call each, for the reason the pin's own load
+/// runs the same method on all three.
+fn restore_inventory(part: &mut ObjectPart, items: Vec<InventoryItem>) {
+    part.items = items;
+    if !part.items.is_empty() {
+        part.inventory_serial = Some(1);
+    }
+}
+
 fn read_prim(row: &SqliteRow, items: &mut HashMap<Uuid, Vec<InventoryItem>>) -> Option<PrimRow> {
     // Root and link order compare the stored text, the same way the SQLite load does.
     let uuid_text = text_or_empty(row, "UUID");
@@ -911,7 +1054,10 @@ fn read_prim(row: &SqliteRow, items: &mut HashMap<Uuid, Vec<InventoryItem>>) -> 
             });
         }
     };
-    part.items = items.remove(&part.uuid).unwrap_or_default();
+    // The part's own key, read before `part` is borrowed mutably: `restore_inventory`
+    // takes the part and the rows together, and the two borrows cannot overlap.
+    let part_uuid = part.uuid;
+    restore_inventory(&mut part, items.remove(&part_uuid).unwrap_or_default());
     Some(PrimRow {
         uuid_text,
         group_text,
@@ -1756,7 +1902,7 @@ async fn load_mysql(
             }
         }
         drop(rows);
-        groups[slot].parts[index].items = items;
+        restore_inventory(&mut groups[slot].parts[index], items);
     }
     enforce(groups, max_objects, max_linkset)
 }
@@ -2568,7 +2714,7 @@ async fn load_postgres(
             }
         }
         drop(rows);
-        groups[slot].parts[index].items = items;
+        restore_inventory(&mut groups[slot].parts[index], items);
     }
     enforce(groups, max_objects, max_linkset)
 }
@@ -4241,6 +4387,29 @@ mod tests {
         assert_eq!(groups[3].parts[0].pay_price, [0, 0, 0, 0, 0]);
         assert_eq!(groups[3].parts[0].pseudo_crc, None);
         assert_eq!(groups[3].parts[0].media_url, "");
+        // The inventory counter is not in the schema: `createItemsTable`
+        // (`SQLiteSimulationData.cs` 1441-1473) declares twenty `createCol` calls
+        // and none is a serial, and 58-62 says why — "no need for this to be part of Database
+        // backup". `RestoreInventoryItems` (`SceneObjectPartInventory.cs`
+        // 1117-1142, called at `SQLiteSimulationData.cs` 869) is therefore the only
+        // thing that ever sets it on a loaded part, and it steps the counter to 1
+        // only when the rows it restored are not empty. Both halves are here: the two populated parts
+        // come back `Some(1)` and the five parts with no rows keep the field unset,
+        // which every reader spells 0 and which 1529 refuses. An absent serial read
+        // as a zero would drop the two populated parts' contents on the floor.
+        assert_eq!(groups[0].parts[0].inventory_serial, Some(1));
+        assert_eq!(groups[3].parts[0].inventory_serial, Some(1));
+        for part in groups.iter().flat_map(|group| &group.parts) {
+            assert_eq!(
+                crate::object_properties::stored_inventory_serial(
+                    part.inventory_serial,
+                    &part.items
+                ),
+                if part.items.is_empty() { 0 } else { 1 },
+                "{}: the counter 1529 and 1543-1547 read",
+                part.name
+            );
+        }
         let showcase = &groups[0].parts[0];
         assert!(
             showcase

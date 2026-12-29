@@ -421,6 +421,47 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
+    /// `DeleteFolders` (`XInventoryServicesConnector.cs` 375–378, which
+    /// forwards to the three-argument form at 385–404): the principal and the
+    /// folder ids, which `ServerUtils.BuildQueryString` encodes as repeated
+    /// `FOLDERS[]=` pairs the way `DeleteItems` encodes `ITEMS`. The pin's own
+    /// remarks at 380–384 record that `ONLYIFTRASH` is sent only when it is
+    /// false, so an older Robust that does not know the field keeps its
+    /// trash-only behaviour; `Scene.RemoveInventoryFolder`
+    /// (`Scene.Inventory.cs` 1874) calls the two-argument form, which passes
+    /// `true` and so sends no such key, and this client has no parameter for
+    /// one. The answer is the service's `RESULT`, which the pin discards.
+    ///
+    /// The reply goes through [`Decode::Throwing`], as [`move_items`]' does, and
+    /// only where the pin reads one at all: `MakePostDicRequest` (791) hands a
+    /// body to the stream overload at 841 only when the reply names a nonzero
+    /// `Content-Length` (the gate at 838) and answers the empty dictionary at 862
+    /// when it does not, so `post` returns before any read and
+    /// [`check_return`] reads that as the refusal, which 1874 discards and which
+    /// stops nothing. What is left is the connector's own: `MakeRequest`
+    /// (697–703) reaches 791, which rethrows what it catches at 844–848, and
+    /// neither `DeleteFolders` nor `Scene.RemoveInventoryFolder` (1871–1875)
+    /// catches — so a body the reader cannot parse **under a declared length**
+    /// escapes the packet handler and the ids behind it in the list are never
+    /// attempted (Q855). A reply that names no length never reaches the reader
+    /// and cannot throw, which is the framing Q855's review posted this leg at.
+    pub async fn delete_folders(
+        &self,
+        principal: Uuid,
+        ids: &[Uuid],
+    ) -> Result<bool, InventoryError> {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".to_owned(), Field::Str("DELETEFOLDERS".to_owned()));
+        fields.insert("PRINCIPAL".to_owned(), Field::Str(principal.to_string()));
+        fields.insert(
+            "FOLDERS".to_owned(),
+            Field::List(ids.iter().map(Uuid::to_string).collect()),
+        );
+        let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
+        let reply = self.post_raw_stream(&body).await?;
+        Ok(check_return(&reply))
+    }
+
     /// `DeleteItems` (`XInventoryServicesConnector.cs` 516–534): the ids are
     /// a list, which `ServerUtils.BuildQueryString` encodes as repeated
     /// `ITEMS[]=` pairs. The answer is the service's `RESULT`; the pin's rez
@@ -503,16 +544,17 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
-    /// Every call but the move: the reply is decoded as the pin's
-    /// `ParseXmlResponse(string)` decodes it, so a body the reader cannot
-    /// parse answers the empty map and [`check_return`] reads it as a refusal.
-    /// See [`Decode`] for which sites that matches.
+    /// Every call but the move and the folder delete: the reply is decoded as
+    /// the pin's `ParseXmlResponse(string)` decodes it, so a body the reader
+    /// cannot parse answers the empty map and [`check_return`] reads it as a
+    /// refusal. See [`Decode`] for which sites that matches.
     async fn post_raw(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Swallowing).await
     }
 
-    /// [`move_items`]' own request, which keeps a body the reader cannot parse
-    /// as a failure instead of as a refusal.
+    /// The two requests whose pin site catches nothing, [`move_items`] and
+    /// [`delete_folders`], which keep a body the reader cannot parse as a
+    /// failure instead of as a refusal.
     async fn post_raw_stream(&self, body: &str) -> Result<FieldMap, InventoryError> {
         self.post(body, Decode::Throwing).await
     }
@@ -588,20 +630,33 @@ impl InventoryClient {
 /// Which of `ServerUtils`'s two `ParseXmlResponse` overloads a connector
 /// reply goes through (`ServerUtils.cs` 509-526 and 537-545).
 ///
-/// `XInventoryServicesConnector.MakePostDicRequest` (791) reads **every** reply
-/// through the stream overload at 841, which has no `catch`, so a body the
-/// reader cannot parse throws and 847 rethrows it. What that throw costs is a
-/// fact about the calling method and not about the bytes: `MoveItems`
+/// `XInventoryServicesConnector.MakePostDicRequest` (791) reads a reply through
+/// the stream overload at 841 whenever the reply names a nonzero `Content-Length`
+/// — the gate at 838 — and answers the empty dictionary at 862 when it names
+/// none, so a body that names no length is never handed to either reader and
+/// cannot throw; `post` returns before any read and [`check_return`]
+/// reads the empty map as a refusal. What the gate lets through, the stream
+/// overload has no `catch` for, so a body the reader cannot parse throws and 847
+/// rethrows it. What that throw costs is a fact about the calling method and not
+/// about the bytes: `MoveItems`
 /// (487-514) catches nothing, so it reaches `Scene.MoveInventoryItem` and 1691
 /// exits before the read-backs at 1694; `GetItem` (536-561) catches at
 /// 550-555 and answers null, which is the same nothing its caller sends for a
 /// missing block.
 ///
-/// Only those two sites are measured — by `fixtures/inventory-move-reply` —
-/// and only the first asks for [`Decode::Throwing`]. The other methods keep
-/// the empty map the string overload answers, unchanged by this item. Whether
-/// any of their pin sites lets a throw escape is not answered here, and one
-/// that does has to ask for it rather than inherit it.
+/// `MoveItems` and `GetItem` are the two sites a fixture measures —
+/// `fixtures/inventory-move-reply` — and only the first asks for
+/// [`Decode::Throwing`]. Q855 read `DeleteFolders` (375–378 over 385–404) over
+/// the same road without a fixture: the connector form reaches `MakeRequest`
+/// (697–703) and so the same `MakePostDicRequest`, and `Scene.RemoveInventoryFolder`
+/// (1871–1875) catches nothing, so the throw escapes as it does for the move.
+/// That one asks for [`Decode::Throwing`] on the reading. `DeleteItems`
+/// (516–534) is the same shape and its scene caller (1862) catches nothing
+/// either, but it keeps the empty map: three shipped Ferroan doors reach it and
+/// all three log and carry on for either answer, so what a switch would move is
+/// their log line and nothing else, which belongs with those doors and not with
+/// the removals. The rest keep the string overload's empty map, unchanged, and
+/// whether any of their pin sites lets a throw escape is not answered here.
 #[derive(Clone, Copy)]
 enum Decode {
     /// `ParseXmlResponse(string)` (509-526): an undecodable document is an
