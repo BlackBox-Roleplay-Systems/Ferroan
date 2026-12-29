@@ -63,7 +63,7 @@
 //! connector is registered. The four profile writes read **both** halves:
 //! `profile_writes.rs`'s `Services::endpoint` is 1920's `IsLocalGridUser`
 //! (`UserManagementModule.cs` 1312-1335) read over `grid::account_name`, the call
-//! 1329 makes, with 1323-1324's empty-URI answer as its empty-URI branch, beside
+//! 1326 makes, with 1323-1324's empty-URI answer as its empty-URI branch, beside
 //! 1922-1926's resolution. The foreign half's URI is the sender's own arriving
 //! circuit's: `SimulationState::circuit_service_url` reads the `ProfileServerURI`
 //! the arrival retained and `ferroan_config::grid_info::HostUri` runs it through

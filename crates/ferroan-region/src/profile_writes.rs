@@ -234,16 +234,16 @@ impl Services {
     /// The locality is 1920's `IsLocalGridUser` (`UserManagementModule.cs`
     /// 1312-1335) read the way `set_home_drive.rs` 183-188 reads it: an empty
     /// `[UserAccountService] UserAccountServerURI` is no account service at all and
-    /// 1323-1324 answers every agent local, and otherwise 1329's `GetUserAccount`
+    /// 1323-1324 answers every agent local, and otherwise 1326's `GetUserAccount`
     /// decides. A row makes the sender local, because Ferroan keeps no
     /// `m_userCacheByID` and so every write is the pin's first call for that agent,
-    /// where 1331-1332 caches the row and returns true whatever `LocalToGrid` says;
-    /// the pin's later calls read the cached `IsLocal` (1318-1319) and are the
+    /// where 1331's `AddUser` caches the row and 1334 returns true whatever `LocalToGrid` says;
+    /// the pin's later calls read the cached `IsLocal` (1319-1320) and are the
     /// divergence [docs/found/Q861.md](../../../docs/found/Q861.md) records. A call
     /// the connector caught is no row too: `UserAccountServicesConnector.cs`
-    /// 364-398 catches at 383-386 and falls through to a null account, and 1333
-    /// then answers `u != null && IsResidentAwaitingAccount(u)` with `u` null — so
-    /// both a miss and a failure are 1327-1328's false, and both reach 1922.
+    /// 364-398 catches at 383-386 and falls through to a null account, and
+    /// 1327-1328 then answers `u != null && IsResidentAwaitingAccount(u)` with
+    /// `u` null — so a miss and a failure both answer false and reach 1922.
     ///
     /// The read is skipped while the connector is unregistered, which the pin would
     /// have made — 1920 runs before the caller's blank test — and no packet, no
@@ -260,7 +260,7 @@ impl Services {
             Ok(Some((_first, _last))) => Endpoint::Local,
             Ok(None) => self.foreign_endpoint(agent),
             Err(error) => {
-                // The names are dropped: 1329 tests the account, not its contents.
+                // The names are dropped: 1326 tests the account, not its contents.
                 tracing::warn!(
                     "ferroan-region: the account read for {} failed; the write is \
                      answered as a stranger's: {error}",
@@ -719,7 +719,7 @@ mod tests {
     /// The account service's answer for an id no account holds. The live
     /// owner-lookups run records it (`fixtures/owner-lookups/README.md`: "An
     /// unknown id is `result` `null`"), and `grid.rs` 820-823 reads that as the
-    /// miss 1333's `IsLocalGridUser` answers false on: `u != null && …` with `u`
+    /// miss 1327-1328's `IsLocalGridUser` answers false on: `u != null && …` with `u`
     /// null.
     const ACCOUNT_UNKNOWN: (u16, &str) = (
         200,
@@ -729,8 +729,8 @@ mod tests {
     /// The same read answered with a row: `result` as a map, the one shape
     /// `get_account` keeps, carrying the two names `account_name` reads. The
     /// committed witness for that shape is `set_home_drive.rs` 530-538, the
-    /// sibling port of the same 1312-1335 question, and 1329's `GetUserAccount`
-    /// answers a non-null account from it, which is what makes 1333 true.
+    /// sibling port of the same 1312-1335 question, and 1326's `GetUserAccount`
+    /// answers a non-null account from it, which is what makes 1334 true.
     const ACCOUNT_ROW: (u16, &str) = (
         200,
         "<ServerResponse><result type=\"List\"><FirstName>Ann</FirstName>\
@@ -739,7 +739,7 @@ mod tests {
 
     /// A read that failed rather than missed: a non-2xx status.
     /// `UserAccountServicesConnector.cs` 383-386 catches the throw and
-    /// `GetUserAccount` returns null, so 1333 answers false and 1923-1924 blanks
+    /// `GetUserAccount` returns null, so 1327-1328 answers false and 1923-1924 blanks
     /// the URI exactly as a miss does. The sibling port's test for the same leg is
     /// `set_home_drive.rs` 920-944.
     const ACCOUNT_FAILED: (u16, &str) = (500, "<ServerResponse/>");
@@ -1026,10 +1026,10 @@ mod tests {
         );
     }
 
-    /// 1329's `GetUserAccount` answering a row, which is the one outcome
+    /// 1326's `GetUserAccount` answering a row, which is the one outcome
     /// [`Services::endpoint`] reaches that no other test configures: [`services`]
     /// hands every account URI the empty string, so 1323-1324 answers local with no
-    /// read at all and the stranger's test above answers a miss. A row makes 1333
+    /// read at all and the stranger's test above answers a miss. A row makes 1334
     /// true, 1928-1932 resolves the region's own `ProfileServerUri` and the write
     /// goes to it carrying the members 1452-1457 builds — the locality read decides
     /// *whether* a write is made and never *what* it carries, which is the claim
@@ -1093,7 +1093,7 @@ mod tests {
     /// 1326's failed read, which reaches [`Services::endpoint`]'s `Err` arm and from
     /// there the same resolution the stranger's `Ok(None)` arm reaches. The pin's
     /// connector catches the throw at 383-386 and hands `GetUserAccount` a null
-    /// account, so 1333 answers false and 1922 reads the sender's URI either way;
+    /// account, so 1327-1328 answers false and 1922 reads the sender's URI either way;
     /// with no arrival seated the book answers nothing, 1923-1924 blanks it, and all
     /// four return with no packet and no service call — the same silence a stranger
     /// gets, reached the other way. What the arm owes beyond that is the warning and
@@ -1162,7 +1162,7 @@ mod tests {
     /// at the region's.
     ///
     /// The two account answers run in one loop because 1922 reads the URI the same
-    /// way for both — a miss and a caught failure are 1333's false alike, and
+    /// way for both — a miss and a caught failure are 1327-1328's false alike, and
     /// 1923-1926 then answers the home grid's URI. What each write *carries* is the
     /// local case's business, and the account-row test above asserts it; what this
     /// one owes is the destination and the reply.
