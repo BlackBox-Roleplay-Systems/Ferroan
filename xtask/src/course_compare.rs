@@ -1994,7 +1994,14 @@ enum Timing {
 /// its transition. A skew that is real and drifts - the captured fixture's own
 /// consecutive stamps gap by 3,043 ms and the two C# legs drift from 0 to 403 ms
 /// across their first samples - survives the anchoring and still parts the witnesses.
-/// The openings the clock was read from are named on the line beside the two stamps.
+/// The stamps the clock was read from are named on the line beside the difference,
+/// and the skew is named with them and never dropped. One event does not read from
+/// the opening at all: a landing onto flat ground reads its clock from the takeoff
+/// its own flight began at, because the opening cancels the skew of the two armings
+/// and nothing else - not the drift the two legs carry into the flight. That rule,
+/// its two conditions and what is done where no takeoff is matched are on
+/// [`ClockWitness`], and the two takeoffs it reads are named on the line, with the
+/// two openings the skew is named from beside them.
 ///
 /// So both are read as absolute differences and they have to agree: both inside,
 /// the row prints; both outside, the row fails; and where they part company the
@@ -4383,14 +4390,19 @@ no later one",
     /// witnesses agreed on a number no server produced and the landing was failed
     /// with "2 sample(s) and 400 ms apart" in both argument orders.
     ///
-    /// The 400 ms is the difference between two stopwatches. [`Recording::origin`]
-    /// reads each side's stamp from that recording's own opening block, and both files
-    /// open on the arrival - `tools/bot/src/scenario/physics_course.rs` 200 samples
-    /// poses before the course is placed and walked - so the two landings read 4,665 ms
-    /// after their own arrival on both sides and the clock is 0 ms. The witnesses then
-    /// part: two samples against zero milliseconds, and the row is reported as one
-    /// these recordings cannot decide rather than failed. The skew is not thrown away,
-    /// it is named on the line beside the two openings it was read from.
+    /// The 400 ms is the difference between two stopwatches, and this landing reads
+    /// neither of them alone. [`Recording::origin`] anchors each side's stamp at that
+    /// recording's own opening block - both files open on the arrival,
+    /// `tools/bot/src/scenario/physics_course.rs` 200 samples poses before the course
+    /// is placed and walked - so the two landings read 4,665 ms after their own arrival
+    /// on both sides; and a landing reads its clock from the takeoff its own flight
+    /// began at, which here is [`approach`] on both sides and the one the pairing
+    /// matched, so both airborne intervals are 203 ms and the clock is 0 ms either way.
+    /// The witnesses then part: two samples against zero milliseconds, and the row is
+    /// reported as one these recordings cannot decide rather than failed. The skew is
+    /// not thrown away, it is named on the line beside the two takeoffs the clock was
+    /// read from - 4867 ms and 5267 ms, with the two openings at 405 ms and 805 ms
+    /// after them.
     ///
     /// A skew that is *not* uniform survives the anchoring and still parts the
     /// witnesses: [`two_csharp_recordings_are_green`]'s two legs drift from 0 ms to
@@ -4448,15 +4460,35 @@ difference between two watchings' arms:\n{}",
             transcript(&report)
         );
         // The skew is named rather than dropped, and it is named from the slot each
-        // file went into, so the two orders mirror it and neither hides it.
+        // file went into, so the two orders mirror it and neither hides it. The clock
+        // is not read from those two openings but from the two takeoffs, so the
+        // takeoffs and the intervals they give are asserted too: against the opening
+        // anchor the two openings assertions below alone would still pass.
+        let takeoffs = "the takeoff each recording's own flight began at (4867 ms and 5267 ms)";
+        let intervals = "the two airborne intervals it gives (203 ms and 203 ms)";
         assert!(
-            transcript(&report).contains("405 ms and 805 ms"),
-            "the line does not name the two openings the clock was read from:\n{}",
+            transcript(&report).contains(takeoffs),
+            "the line does not name the two takeoffs the clock was read from:\n{}",
             transcript(&report)
         );
         assert!(
+            transcript(&report).contains(intervals),
+            "the line does not name the two airborne intervals the clock reads:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            transcript(&report).contains("405 ms and 805 ms"),
+            "the line does not name the two openings the skew is read from:\n{}",
+            transcript(&report)
+        );
+        assert!(
+            transcript(&reversed).contains("5267 ms and 4867 ms"),
+            "the reversed line does not name the two takeoffs it read the clock from:\n{}",
+            transcript(&reversed)
+        );
+        assert!(
             transcript(&reversed).contains("805 ms and 405 ms"),
-            "the reversed line does not name the two openings it read the clock from:\n{}",
+            "the reversed line does not name the two openings the skew is read from:\n{}",
             transcript(&reversed)
         );
         dir.assert_removed();
