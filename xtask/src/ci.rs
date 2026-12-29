@@ -1070,15 +1070,13 @@ mod tests {
     /// `lure-acceptance` and `console-prompt` — were named by no list, so a
     /// merge resolution or an edit that dropped one of them from the parcel or
     /// the scene half passed both the presence check below and the gate that
-    /// reads the jobs. Deleting any one of the 39 now fails this test; the
-    /// mutation for each of them is what the commit message and
-    /// `docs/found/Q901.md` record. Coverage and not equality, as the region
-    /// baseline is: a new command adds its own line to its own job and edits
-    /// neither list, and only retiring one edits them. The haystack is the
-    /// region family's four jobs and not the split's two, so a command a later
-    /// item deliberately moves to another region job stays green here — what
-    /// this names is the check still running exactly once somewhere, which is
-    /// what a dropped line loses.
+    /// reads the jobs. Deleting any one of the 39 now fails this test. Coverage
+    /// and not equality, as the region baseline is: a new command adds its own
+    /// line to its own job and edits neither list, and only retiring one edits
+    /// them. The haystack is the region family's four jobs and not the split's
+    /// two, so a command a later item deliberately moves to another region job
+    /// stays green here — what this names is the check still running exactly
+    /// once somewhere, which is what a dropped line loses.
     const PARCEL_PRE_SPLIT_BASELINE: [&str; 39] = [
         "cargo xtask sound verify",
         "cargo xtask jolt substeps-verify",
