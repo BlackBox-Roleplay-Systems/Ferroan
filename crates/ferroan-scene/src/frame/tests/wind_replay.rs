@@ -293,7 +293,7 @@ fn wind_config(wind_section: bool) -> Config {
         String::new()
     };
     Config::parse(&format!(
-        "[Startup]\nphysics = Jolt\n{wind}[Weather]\nenabled = true\n"
+        "[Startup]\nphysics = Jolt\n{wind}[Weather]\nenabled = true\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n"
     ))
     .expect("the recording's ini parses")
 }

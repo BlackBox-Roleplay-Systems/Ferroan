@@ -637,6 +637,45 @@ pub(super) struct Scene {
     /// `Scene.Permissions.cs` 911-923, 942-953). Enforcement is the default,
     /// as the module's own initializer is.
     pub(super) permission_mode: PermissionMode,
+    /// The group-service copies the object-permission facts' service slot
+    /// reads, one per agent the region has pushed for (Q876). The pin asks the
+    /// group service at the moment of the check
+    /// (`PermissionsModule.GroupMemberPowers` 546–560 at Pin10 `7dbaf74dd6`,
+    /// `GroupsModule.GetMembershipData` at 552) and this frame does no I/O
+    /// (D39), so the region pushes the answer through
+    /// `Inbound::DeleteRights` and `GROUP_POWERS_MAX_AGE` in
+    /// `scene_permission_facts` bounds how long one push stands in for a
+    /// check-time read. An entry dies
+    /// with its viewer, as the sit claims do (D203).
+    /// [D-Q876](../../../../docs/decisions/D-Q876-group-powers-copy-age.md)
+    /// carries the age, the refresh triggers and the two gaps.
+    pub(super) group_powers: HashMap<Uuid, crate::frame::scene_permission_facts::GroupPowersCopy>,
+    /// How many group-service copies this scene has written, one more than the
+    /// highest generation any of them carries (Q876).
+    ///
+    /// The stand-in for the pin's cache-key hold: `m_ActiveRequests`
+    /// (`RemoteConnectorCacheWrapper.cs` 52) keeps one fetch per key in flight,
+    /// so an older answer can never `Put` over a newer one, while Ferroan's
+    /// frame posts the ask and the region's (386) handler fetches on its own and
+    /// the two post independently. Every write stamps the copy with the next
+    /// generation and a revalidation job carries the copy's, so an answer lands
+    /// only on the copy that asked for it.
+    ///
+    /// Scene-wide and **never reset**, which is what makes the tie hold across a
+    /// relog: a departure drops the copy (`frame.rs`'s `Remove` arm) and the
+    /// re-attach stamps a generation above every one already issued, so a fetch
+    /// that was in flight when the viewer left cannot land on the new copy. A
+    /// per-copy counter would restart at one and match. `0` is reserved for "no
+    /// copy", so the counter starts at zero and the first copy carries one.
+    ///
+    /// A plain `u64` incremented on the frame thread and never read from another
+    /// one, so it needs no atomics. Its bound is the number of writes this scene
+    /// makes over its life — one per push and per landing refresh, against a
+    /// region that lives for weeks — and 2^64 of them is unreachable; the
+    /// overflow profiles are the witness that a wrap would not be silent, since
+    /// debug and `-C overflow-checks=on` both panic rather than letting a stale
+    /// generation match a fresh copy.
+    pub(super) group_powers_generation: u64,
     /// A water height a `WaterHeight` request stored that the worker has not
     /// taken yet. The hand-off pushes it, as `SetWaterLevel`
     /// (`JoltScene.cs` 3691-3695) pushes the backend.
@@ -768,6 +807,13 @@ pub(super) struct Scene {
     /// `PhloxEngine.cs` 311). The script thread's engine state has no third
     /// switch, so the frame holds this reading itself.
     pub(super) http_in_flight_throttle: bool,
+    /// `[InWorldz.Phlox] LinkMessageThrottle`, default true (P4.23/Q275): the
+    /// switch `LinkMessageBackPressure` tests before it walks the receivers
+    /// (`LSLSystemAPI.cs` 312 at Pin10, `PhloxEngine.cs` 190-191, 307). The
+    /// frame holds this reading itself for the same reason as the one above:
+    /// the script thread's engine state carries no copy of it, and the walk is
+    /// the frame's.
+    pub(super) link_message_throttle: bool,
     /// The instant-message door `llInstantMessage`'s scene-call handler reaches
     /// the region's transfer module through (Q369). `None` is the pin's
     /// null-module case — `RequestModuleInterface<IMessageTransferModule>`
@@ -1206,6 +1252,17 @@ pub(super) struct Scene {
     /// receiver. The value is held for its drop, so nothing reads it.
     pub(super) _owner_name_hold:
         Option<tokio::sync::mpsc::Receiver<crate::owner_names::OwnerNameJob>>,
+    /// Group-service revalidations the frame has asked the region for and the
+    /// region's group-powers worker has not taken yet (Q876), bounded by
+    /// [`GROUP_POWERS_JOBS`](crate::group_powers::GROUP_POWERS_JOBS). The
+    /// sender lives here and not on the frame's handle side, because the read
+    /// that posts one runs on the frame thread beside the copy it is asking to
+    /// have refreshed.
+    pub(super) group_powers_tx: tokio::sync::mpsc::Sender<crate::group_powers::GroupPowersJob>,
+    /// Keeps the group-powers channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    pub(super) _group_powers_hold:
+        Option<tokio::sync::mpsc::Receiver<crate::group_powers::GroupPowersJob>>,
     /// The places Q484b's two requests hold for their outstanding account
     /// lookups, of at most [`NAME_REQUEST_PLACES`](crate::name_requests::NAME_REQUEST_PLACES) —
     /// the pin's `MAX_ASYNC_WORKERS`. A request takes a place when the frame
@@ -1339,12 +1396,6 @@ pub(super) struct Scene {
     /// landed; the receiver goes to the region once through
     /// [`TerrainFrame::remote_load_inbox`].
     pub(super) remote_load_tx: tokio::sync::mpsc::Sender<crate::remote_load::RemoteLoadRez>,
-    /// The next `Command::Rez` key a remote-load post allocates (Q452): the
-    /// thread's API carries a `u64` and not the item UUID, and a destination
-    /// part's local id would collide when a second script loads into the same
-    /// part. One allocation per post, never reused; the production rez flow
-    /// owns the field that would carry the item itself.
-    pub(super) next_remote_load_id: u64,
     /// The script thread's run-time state (Q510): the shared clock
     /// [`ScriptThread::set_region_clock`] freezes and the per-session
     /// run-time marks the thread publishes, which the Time row's scene

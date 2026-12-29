@@ -352,19 +352,19 @@ pub enum SceneAnswer {
     /// bytes with the `"Script error: "` prefix (the pin cuts the whole line,
     /// `LSLSystemAPI.cs` 657-662 at Pin10). The shim speaks the shout first,
     /// protected, sets the sleep, then pushes `value` — the order the pin's
-    /// bodies run in. Q375's notecard reads are the shape that carries the
-    /// pause; Q432d's inventory reads (Q557's and Q558's
-    /// `iwGetLinkInventory*`) the shape that carries the shout alone — the
-    /// shout names the item the selection has no, the answer the zero key or
-    /// the empty text, and `sleep_ms` zero, the shout's own 15 ms chat
-    /// throttle not modelled here. A value without either rides
-    /// [`SceneAnswer::Value`]; every answer this variant carries admits the
-    /// kind its marker names, as [`SceneAnswer::Value`] does. The sleep
-    /// suspends the handler where the pin's does — the engine's interrupt
-    /// yields it at the next checkpoint once the sleep is set, and the
-    /// scheduler resumes it when the wake is served, the readings the pin's
-    /// own harness takes (`Sleeps.cs`'s notecard section ends each handler in
-    /// the pause and reads the script suspended).
+    /// bodies run in — and adds nothing to that sleep, so `sleep_ms` is the
+    /// whole pause and the pin's two forms are told apart: the bare `ShoutError`
+    /// above answers zero, `ScriptShoutError` (269-273) `ChatSleep`'s fifteen
+    /// under the region's switch. Q375's notecard reads carry the pause;
+    /// Q432d's inventory reads (Q557's, Q558's `iwGetLinkInventory*`) the
+    /// shout alone, naming the item the selection has no and splitting the
+    /// same way: `llGetInventoryDesc` bare (5478) and zero,
+    /// `iwGetLinkInventoryCreator` the wrapper's (6039-6041) and fifteen.
+    /// A value without either rides [`SceneAnswer::Value`], as does every
+    /// answer here, admitting the kind its marker names. The sleep suspends
+    /// the handler where the pin's does — the engine's interrupt yields it
+    /// at the next checkpoint once the sleep is set, and the scheduler
+    /// resumes it when the wake is served, as `Sleeps.cs`'s notecard reads it.
     ValueDelayed {
         /// The frame's answer.
         value: SceneValue,

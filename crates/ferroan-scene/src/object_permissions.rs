@@ -137,7 +137,21 @@ pub struct ActionPermissions<'a> {
     pub agent: Uuid,
     pub is_god: bool,
     pub mode: PermissionMode,
+    /// The client's membership cache for the **root's** group: the object-wide
+    /// gates' group term, `SceneObjectGroup.GroupID` being
+    /// `m_rootPart.GroupID` (`SceneObjectGroup.cs` 688–692 at Pin10) and read
+    /// at `PermissionsModule.cs` 1020 and 1028.
     pub membership: Option<(Uuid, u64)>,
+    /// The same cache for the **addressed part's** own group, which is
+    /// per-part data and need not be the root's. `GenerateClientFlags` asks
+    /// `GroupMemberPowers(task.GroupID, sp, ref powers)` (832) for the part it
+    /// is given, and `CanChangeSelectedState` (Scene.Permissions.cs
+    /// 453–457) gives it the selected part, so a child carrying another group
+    /// is checked against that child's group and not the root's. Selection is
+    /// the only reader; the object-wide gates keep [`Self::membership`], whose
+    /// group the pin reads off the group rather than the part (Q876's fifth
+    /// review finding).
+    pub part_membership: Option<(Uuid, u64)>,
     pub presence: PresenceState,
     pub administrator: bool,
     /// The permissions console's forced result in bypass mode (initially true).
@@ -176,6 +190,13 @@ impl ActionPermissions<'_> {
 
     /// Selection uses the addressed part's viewer flags, including when no
     /// permission handler is installed.
+    ///
+    /// The flags read the addressed part's own group ([`Self::part_membership`]):
+    /// `CanChangeSelectedState` hands `GenerateClientFlags` the selected part
+    /// (Scene.Permissions.cs 453–457) and 832 asks the cache for `task.GroupID`,
+    /// which is per-part data. A child carrying another group therefore answers
+    /// for its own group, and a member of the root's group alone is refused the
+    /// child as the pin refuses it (Q876's fifth review finding).
     pub fn can_select(&self, target: Option<&ActionTarget>) -> bool {
         target.is_some_and(|obj| {
             (self.mode == PermissionMode::NoModule || self.presence != PresenceState::Missing)
@@ -184,7 +205,7 @@ impl ActionPermissions<'_> {
                         agent: self.agent,
                         is_god: self.is_god,
                         mode: self.mode,
-                        membership: self.membership,
+                        membership: self.part_membership,
                         friend_grant_from: self
                             .has_friend_grant(self.agent, obj.part.owner_id)
                             .then_some(obj.part.owner_id),
@@ -195,13 +216,21 @@ impl ActionPermissions<'_> {
 
     /// The object-level half of `CanControlPrimMedia` (`PermissionsModule.cs`
     /// 2569–2599 at Pin10): `GetObjectPermissions(agentID, sog, false)` with
-    /// the Modify bit. The lock is never stripped here — the pin passes
-    /// `denyOnLocked` false — and an administrator answers the pin's
-    /// `IsAdministrator` arm through `privileged`, as every other gate does.
-    /// The entry and face halves the pin runs first live in
-    /// [`crate::media_write`], which asks this only for a stored entry.
+    /// the Modify bit. That call is the **UUID** overload (933–985), so its
+    /// group term is the service read at 973 over
+    /// `GroupMemberPowers(groupID, userID, …)` 546–560 and not the client's
+    /// membership cache — `by_id` is what selects the slot, and a cache-only
+    /// member of a group-shared face lost control here while the pin's own
+    /// service answer said otherwise (Q876's fourth review finding). The lock
+    /// is never stripped — the pin passes `denyOnLocked` false — and an
+    /// administrator answers the pin's `IsAdministrator` arm (944) through
+    /// `privileged`, as every other by-id gate does. The entry and face halves
+    /// the pin runs first live in [`crate::media_write`], which asks this only
+    /// for a stored entry, and the facade's no-handler answer (1287–1299) is
+    /// [`crate::media_write::MediaGates`]' alone: the module's body never runs
+    /// when none is installed.
     pub fn can_control_media(&self, target: &ActionTarget) -> bool {
-        self.object_mask(target, false, self.administrator, false) & PERM_MODIFY != 0
+        self.object_mask(target, true, self.administrator, false) & PERM_MODIFY != 0
     }
 
     /// `CanResetScript` (`PermissionsModule.cs` 2540–2553 at Pin10): the group
@@ -340,20 +369,25 @@ impl ActionPermissions<'_> {
     }
 
     /// `IsGroupMember(groupID, agentID, 0)` (`PermissionsModule.cs`
-    /// 530–546 at Pin10) as `GenericPrimMediaPermission` (2641–2646) asks
+    /// 530–543 at Pin10) as `GenericPrimMediaPermission` (2641–2646) asks
     /// it: with a powers argument of 0 the pin's second clause
     /// `(gmd.GroupPowers & 0) == 0` is true for any membership data, so any
     /// membership in the group answers. The pin asks it with the addressed
     /// part's `GroupID` (2644), which is per-part data — an archive item or
-    /// a rez sets it on the part itself — and need not be the root's. The
-    /// wired `membership` is the login-time cache's slice for the root's
-    /// group the way `CanRezObject` and the edit gates read it, so the query
-    /// also consults `service_group_powers` for any other group: the frame
-    /// wires the agent's full login-groups map to it, the same login-time
-    /// membership cache the pin's `GroupsModule` holds. No other gate calls
-    /// this method, so they keep the wired-`membership` reading.
+    /// a rez sets it on the part itself — and need not be the root's.
+    ///
+    /// The source is the **service** and only the service: 535 reads
+    /// `GroupsModule.GetMembershipData(groupID, userID)`, which is the same
+    /// call the UUID overload makes at 973, and the client's membership cache
+    /// (`client.IsGroupMember` 569) is never consulted on this path. Reading
+    /// either slot answered, which let the cache's root-group slice stand in
+    /// for a part whose group differs (Q876's fourth review finding); the
+    /// wired `membership` holds the root's group and nothing else, so a
+    /// member of the addressed part's group was refused here while the pin's
+    /// service answer admitted them. No other gate calls this method, so they
+    /// keep the slot their own pin text reads.
     pub fn is_group_member(&self, group: Uuid) -> bool {
-        self.member_powers(group, false).is_some() || self.member_powers(group, true).is_some()
+        self.member_powers(group, true).is_some()
     }
 
     /// An unresolved object is passed as None. The scene's null/deleted guards
@@ -532,22 +566,27 @@ mod tests {
         false
     }
 
-    fn actor_with(membership: Option<(Uuid, u64)>) -> ActionPermissions<'static> {
+    /// An actor whose group-service slot answers `service` and whose client
+    /// cache holds nothing.
+    fn actor_with_service<'a>(
+        service: &'a (dyn Fn(Uuid) -> Option<u64> + 'a),
+    ) -> ActionPermissions<'a> {
         ActionPermissions {
             script_editors_admins_only: false,
             agent: Uuid::from_u128(1),
             is_god: false,
             mode: PermissionMode::Enforce,
-            membership,
+            membership: None,
+            part_membership: None,
             presence: PresenceState::Active,
             administrator: false,
             bypass_value: true,
-            service_group_powers: &no_service_powers,
+            service_group_powers: service,
             friend_grant: &no_friend,
         }
     }
 
-    /// `IsGroupMember(groupID, agentID, 0)` (`PermissionsModule.cs` 530–546)
+    /// `IsGroupMember(groupID, agentID, 0)` (`PermissionsModule.cs` 530–543)
     /// as `GenericPrimMediaPermission` (2641–2646) asks it: with a powers
     /// argument of 0 the pin's `(gmd.GroupPowers & 0) == 0` clause holds for
     /// any membership data, so any membership in the group answers — a zero
@@ -560,22 +599,28 @@ mod tests {
     fn is_group_member_answers_any_membership_in_the_group() {
         let group = Uuid::from_u128(2);
         let other = Uuid::from_u128(3);
-        assert!(actor_with(Some((group, 0))).is_group_member(group));
-        assert!(actor_with(Some((group, 1 << 25))).is_group_member(group));
-        assert!(!actor_with(None).is_group_member(group));
-        assert!(!actor_with(Some((other, 1))).is_group_member(group));
-        assert!(!actor_with(Some((Uuid::nil(), 1))).is_group_member(Uuid::nil()));
+        let zero = |asked: Uuid| (asked == group).then_some(0);
+        let powers = |asked: Uuid| (asked == group).then_some(1 << 25);
+        let none = |_asked: Uuid| None;
+        let elsewhere = |asked: Uuid| (asked == other).then_some(1);
+        assert!(actor_with_service(&zero).is_group_member(group));
+        assert!(actor_with_service(&powers).is_group_member(group));
+        assert!(!actor_with_service(&none).is_group_member(group));
+        assert!(!actor_with_service(&elsewhere).is_group_member(group));
+        assert!(!actor_with_service(&zero).is_group_member(Uuid::nil()));
     }
 
     /// The media gate's group arm reads the addressed part's group
-    /// (`GenericPrimMediaPermission` 2644), which can differ from the root's:
-    /// the wired `membership` holds the root's group the way the edit gates
-    /// read it, and the service lookup — the frame wires the agent's login
-    /// groups to it — answers the part's group. A query that read only the
-    /// wired membership refuses a member of the part's group, and one that
-    /// read only the service would answer groups the edit gates refuse.
+    /// (`GenericPrimMediaPermission` 2644), which can differ from the root's,
+    /// and it reads the **service** for it: 535 is
+    /// `GroupsModule.GetMembershipData`, the same call the UUID overload makes
+    /// at 973, and the client's membership cache (569) is never consulted on
+    /// this path. The wired `membership` holds the root's group alone, so an
+    /// arm that read the cache refused a member of the part's group the pin
+    /// admits, and one that read either slot answered a member of the root's
+    /// group the pin refuses (Q876's fourth review finding).
     #[test]
-    fn is_group_member_consults_the_service_lookup_for_other_groups() {
+    fn is_group_member_reads_the_service_for_the_addressed_part_group() {
         let root_group = Uuid::from_u128(2);
         let part_group = Uuid::from_u128(3);
         let stranger = Uuid::from_u128(4);
@@ -586,14 +631,18 @@ mod tests {
             is_god: false,
             mode: PermissionMode::Enforce,
             membership: Some((root_group, 1 << 25)),
+            part_membership: None,
             presence: PresenceState::Active,
             administrator: false,
             bypass_value: true,
             service_group_powers: &service,
             friend_grant: &no_friend,
         };
-        assert!(actor.is_group_member(root_group));
         assert!(actor.is_group_member(part_group));
+        assert!(
+            !actor.is_group_member(root_group),
+            "the wired cache holds the root's group and is not this path's source"
+        );
         assert!(!actor.is_group_member(stranger));
         assert!(!actor.is_group_member(Uuid::nil()));
     }
@@ -637,6 +686,7 @@ mod tests {
             is_god: false,
             mode: PermissionMode::Enforce,
             membership: None,
+            part_membership: None,
             presence: PresenceState::Active,
             administrator: false,
             bypass_value: true,
@@ -649,6 +699,7 @@ mod tests {
             is_god: false,
             mode: PermissionMode::Enforce,
             membership: Some((group, OBJECT_SET_FOR_SALE)),
+            part_membership: None,
             presence: PresenceState::Active,
             administrator: false,
             bypass_value: true,
@@ -714,6 +765,7 @@ mod tests {
             is_god: false,
             mode: PermissionMode::Enforce,
             membership: None,
+            part_membership: None,
             presence: PresenceState::Missing,
             administrator: false,
             bypass_value: true,
@@ -728,6 +780,82 @@ mod tests {
                 Some(&target)
             ),
             "1896 refuses the nil actor before the owner comparison at 1914"
+        );
+    }
+
+    /// `CanControlPrimMedia`'s group term is the UUID overload's service read
+    /// (Q876's fourth review finding): 2569–2599 asks
+    /// `GetObjectPermissions(agentID, sog, false)`, which is the overload at
+    /// 933–985, and its group term is `GroupMemberPowers(groupID, userID, …)`
+    /// 546–560 over `GroupsModule.GetMembershipData` 552 — not the client's
+    /// membership cache, which only the presence overload reads at 1028. So a
+    /// service member of a group-shared face keeps control while the pin's own
+    /// answer says so, and the cache alone does not answer it.
+    ///
+    /// The masks carry the Modify bit in the group column and not the everyone
+    /// one, so the `Some(_)` arm of [`Self::object_mask`] admits and the `None`
+    /// arm does not, and each actor below holds that power in exactly one slot.
+    #[test]
+    fn can_control_media_reads_the_group_service() {
+        let group = Uuid::from_u128(2);
+        let owner = Uuid::from_u128(9);
+        let mut root = crate::xml::blank_part();
+        // Neither deeded (356) nor the actor's own (348): the group arms decide.
+        root.owner_id = owner;
+        root.group_id = group;
+        root.base_mask = PERM_ALL_EFFECTIVE;
+        root.owner_mask = PERM_MODIFY;
+        root.group_mask = PERM_MODIFY;
+        let masks = LinksetPermissions::from_parts(&root, &[]);
+        assert!(
+            masks.group_or_everyone & PERM_MODIFY != 0,
+            "the group column carries Modify"
+        );
+        assert!(
+            masks.everyone & PERM_MODIFY == 0,
+            "the everyone column carries none, so the None arm refuses"
+        );
+        let target = ActionTarget {
+            root: (&root).into(),
+            part: (&root).into(),
+            masks,
+            attachment: false,
+            deleted: false,
+        };
+        let service = |asked: Uuid| (asked == group).then_some(OBJECT_MANIPULATE);
+        let service_actor = ActionPermissions {
+            agent: Uuid::from_u128(1),
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            membership: None,
+            part_membership: None,
+            presence: PresenceState::Active,
+            administrator: false,
+            bypass_value: true,
+            script_editors_admins_only: false,
+            service_group_powers: &service,
+            friend_grant: &no_friend,
+        };
+        let cache_actor = ActionPermissions {
+            agent: Uuid::from_u128(1),
+            is_god: false,
+            mode: PermissionMode::Enforce,
+            membership: Some((group, OBJECT_MANIPULATE)),
+            part_membership: None,
+            presence: PresenceState::Active,
+            administrator: false,
+            bypass_value: true,
+            script_editors_admins_only: false,
+            service_group_powers: &no_service_powers,
+            friend_grant: &no_friend,
+        };
+        assert!(
+            service_actor.can_control_media(&target),
+            "973 asks the service and the service answers the group"
+        );
+        assert!(
+            !cache_actor.can_control_media(&target),
+            "the client's cache is not this path's source"
         );
     }
 
@@ -761,6 +889,7 @@ mod tests {
             is_god: false,
             mode: PermissionMode::Enforce,
             membership: None,
+            part_membership: None,
             presence: PresenceState::Active,
             administrator,
             bypass_value: true,
@@ -836,6 +965,7 @@ mod tests {
             is_god: actor.is_god,
             mode,
             membership: actor.membership,
+            part_membership: actor.part_membership,
             presence: actor.presence,
             administrator: actor.administrator,
             bypass_value,

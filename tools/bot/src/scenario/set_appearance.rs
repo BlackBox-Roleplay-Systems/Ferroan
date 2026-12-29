@@ -275,7 +275,7 @@ mod tests {
     fn the_post_rebuilds_the_recorded_packet() {
         let message = post(ORACLE_AGENT, ORACLE_SESSION).unwrap();
         let mut bytes = Vec::new();
-        build_packet(&message, 1, true, false, &[], &mut bytes);
+        build_packet(&message, 1, true, false, &[], &mut bytes).unwrap();
         assert_eq!(
             hex(&bytes),
             section()["packet_hex"].as_str().unwrap(),

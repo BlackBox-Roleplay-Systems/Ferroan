@@ -59,7 +59,7 @@ fn drive_cull() -> crate::culling::CullSettings {
 /// six calls drive it.
 fn drive_flags(flags: u32) -> (Physics, Scene, u32) {
     let config =
-        ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n")
+        ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
             .unwrap();
     let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
     let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
@@ -1062,7 +1062,7 @@ fn the_six_calls_answer_void_for_a_gone_part() {
 /// the worker, the scene, the root's local id and the child's.
 fn linkset(child_shape: u8) -> (Physics, Scene, u32, u32) {
     let config =
-        ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n")
+        ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
             .unwrap();
     let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
     let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;

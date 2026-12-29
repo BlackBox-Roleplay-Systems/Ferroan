@@ -79,7 +79,8 @@ const SIM_ITEM: u128 = 0x5450_0011;
 /// The ini's `[Startup]` base: the frame's physics start reads it, as the
 /// creation replay's does. Every section's own keys are appended from the
 /// recording's lines.
-const SIM_BASE_INI: &str = "[Startup]\nphysics = Jolt\n";
+const SIM_BASE_INI: &str =
+    "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 
 /// Ferroan's own version text — the bare `Ferroan <version>` Q435's answer 5
 /// records and Q460's `llGetEnv` row installed, the text the fresh
