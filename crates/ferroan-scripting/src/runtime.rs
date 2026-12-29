@@ -2310,4 +2310,141 @@ mod tests {
             "the absent session left nothing behind"
         );
     }
+
+    /// The gate for the `script.let-go-queue` readout. The counter is
+    /// process-global and monotonic and every test in this binary shares it, so
+    /// a reading is taken as a delta across this run's own raises and never as
+    /// an absolute, and the gate is what makes the delta this run's — as
+    /// `stored_scene.rs`'s own `HIGH_WATER_GATE` does for `script.exit-pending`.
+    static LET_GO_HIGH_WATER_GATE: Mutex<()> = Mutex::new(());
+
+    /// Take the gate. A poisoned lock is the previous holder's panic and not
+    /// this run's defect, so it is taken through the poison.
+    fn hold_let_go_high_water_gate() -> std::sync::MutexGuard<'static, ()> {
+        LET_GO_HIGH_WATER_GATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The `action="high-water"` counter one limit id has earned, read out of
+    /// the rendered metrics and 0 where no hit stands yet.
+    fn high_water_counter(text: &str, id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"high-water\"}} ");
+        text.lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The readout `script.let-go-queue` carries, witnessed as a delta
+    /// (Q841's fifth review). [`Self::let_go`] is the only thing that raises the
+    /// per-item count and the only thing that reports it, so the row's three
+    /// claims about the readout — a warning once at four fifths of the figure,
+    /// one hit counted for the crossing, and no re-opening until the count falls
+    /// back below — are this run's and not the row's alone. A removed or
+    /// mis-typed `observe` call reddens it here, where before this run the whole
+    /// workspace stayed green on that mutation.
+    ///
+    /// The exposure the gate cannot close is named rather than hidden: another
+    /// test in this binary that raised an item to the figure would open the same
+    /// mark, and one that raised any item at all closes it. None does — every
+    /// other caller of `let_go` here raises one item once, or a loop of
+    /// distinct items once each — so the only crossing this binary can produce
+    /// is this run's, and the direction an outside raise could push a reading is
+    /// a false red and not a false green.
+    #[test]
+    fn the_let_go_high_water_warns_once_at_four_fifths_and_reopens_below() {
+        let _gate = hold_let_go_high_water_gate();
+        let runtime = SharedRuntime::new(Instant::now());
+        let item = Uuid::from_u128(0x841_0411);
+        let closer = Uuid::from_u128(0x841_0412);
+        // `let_go` keeps an item only where an admission record or a posted load
+        // stands, so both need an admission first and the mark is it.
+        runtime.mark(SessionId::Item(item), 0);
+        runtime.mark(SessionId::Item(closer), 0);
+        // One raise of an item at one is not crossed, and it is what closes a
+        // mark another test in this binary may have left open, so the reading
+        // below is of a closed mark and the crossing after it is this run's.
+        assert!(runtime.let_go(closer));
+        let id = ferroan_diag::SCRIPT_LET_GO_QUEUE;
+        let read = || high_water_counter(&ferroan_diag::metrics(), id);
+        let before = read();
+        assert_eq!(runtime.let_go_count(item), None, "nothing stands yet");
+
+        // The last count under four fifths of the figure counts nothing, and the
+        // raise past it counts once.
+        let figure: u32 = MAX_LET_GO_OUTSTANDING
+            .try_into()
+            .expect("the figure is a constant of this crate");
+        let under = figure * 4 / 5;
+        for _ in 0..under {
+            assert!(runtime.let_go(item));
+        }
+        assert_eq!(
+            runtime.let_go_count(item),
+            Some(under),
+            "{under} ends of one item stand, under four fifths of {figure}"
+        );
+        assert_eq!(
+            read(),
+            before,
+            "four fifths of {figure} is not crossed, so no hit is counted"
+        );
+        assert!(runtime.let_go(item));
+        assert_eq!(
+            read(),
+            before + 1,
+            "the raise to {} opens the `{id}` high water exactly once",
+            under + 1
+        );
+
+        // Above the figure the mark stands open, so the run to the top of the
+        // counter reads the same as its first crossing and counts no more.
+        for _ in (under + 1)..figure {
+            assert!(runtime.let_go(item));
+        }
+        assert_eq!(
+            runtime.let_go_count(item),
+            Some(figure),
+            "the count reaches the figure and no further"
+        );
+        assert_eq!(
+            read(),
+            before + 1,
+            "the mark does not re-open while the count stands above the figure"
+        );
+
+        // Below it again the mark closes, and it closes on a **raise** that
+        // lands under the figure and not on the count falling: `let_go` is the
+        // only thing that reports, so an unload lowers the count without being
+        // observed, and the next raise lands above the figure while the count
+        // still stands high. The run therefore takes the count down to the
+        // highest figure a raise of one can still land under, and the first of
+        // the two raises is the one that closes the mark.
+        let below = under - 1;
+        for _ in 0..(figure - below) {
+            runtime.let_go_unloaded(item);
+        }
+        assert_eq!(
+            runtime.let_go_count(item),
+            Some(below),
+            "the unloads take the count under four fifths of the figure"
+        );
+        assert_eq!(
+            read(),
+            before + 1,
+            "an unload that lowers the count is not observed, so the mark stands"
+        );
+        assert!(runtime.let_go(item));
+        assert_eq!(
+            read(),
+            before + 1,
+            "the raise that lands under the figure closes the mark and counts              nothing"
+        );
+        assert!(runtime.let_go(item));
+        assert_eq!(
+            read(),
+            before + 2,
+            "the mark re-opens only after the count fell back below the figure"
+        );
+    }
 }
