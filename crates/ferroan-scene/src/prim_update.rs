@@ -346,7 +346,7 @@ impl StoredPrimUpdate {
             block,
             // `IsAttachment` for the group this part belongs to (Q571a): the
             // permission word a worn group gets is not a stored world prim's.
-            permissions: PartPermissions::new(part, *linkset, attachment.is_some()),
+            permissions: PartPermissions::new(part.into(), *linkset, attachment.is_some()),
             compressed,
             full_error,
             create_selected: AtomicBool::new(false),

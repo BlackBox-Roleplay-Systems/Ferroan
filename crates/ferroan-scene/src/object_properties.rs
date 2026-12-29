@@ -77,7 +77,7 @@ use ferroan_protocol::{Msg, Writer};
 use uuid::Uuid;
 
 use crate::entity_queue::{merge_flags, normalize_new};
-use crate::objects::ObjectPart;
+use crate::objects::{InventoryItem, ObjectPart};
 use crate::xml::format_f32;
 
 /// `ObjectPropertyUpdateFlags.Family`.
@@ -272,15 +272,35 @@ pub(crate) fn creator_uuid(value: &str) -> Uuid {
     crate::omv_uuid(head)
 }
 
-/// Store loads leave the serial unset. The object XML writer then spells 0
-/// with no items and 1 with any, which is what `RestoreInventoryItems` sends.
-pub(crate) fn inventory_serial(part: &ObjectPart) -> i16 {
-    let serial = match part.inventory_serial {
+/// The task-inventory counter's reading for an unset one: 0 with no items and 1
+/// with any.
+///
+/// An unset counter is not a zero counter. The region schema holds no column for
+/// it — `createItemsTable` (`SQLiteSimulationData.cs` 1441-1473) declares
+/// twenty `createCol` calls and none is a serial, and `SceneObjectPartInventory.cs` 58-62 says
+/// why: "Serial count for inventory file , used to tell if inventory has changed
+/// / no need for this to be part of Database backup" — so every store load starts
+/// from the field's own unset reading and `RestoreInventoryItems` (1117-1142) is
+/// what gives a loaded part its number: it returns early on an empty collection
+/// and otherwise ends with `m_inventorySerial++` at 1140 inside the
+/// `nchanges > 0` guard at 1137, which from the field's own 0 at 62 is 1 for a
+/// part whose items were all freshly added. A populated part therefore answers 1
+/// and an empty one 0, and this is the one reading of that rule; the object XML
+/// writer and the contents file both take it from here rather than spelling it a
+/// third time. An explicit `Some(0)` is a different fact — an object document's
+/// own zero, or a counter that wrapped past `u32::MAX` — and stays zero.
+pub(crate) fn stored_inventory_serial(serial: Option<u32>, items: &[InventoryItem]) -> u32 {
+    match serial {
         Some(value) => value,
-        None if part.items.is_empty() => 0,
+        None if items.is_empty() => 0,
         None => 1,
-    };
-    serial as i16
+    }
+}
+
+/// The counter as the wire carries it: [`stored_inventory_serial`] cast to the
+/// `(short)` the pin writes at `LLClientView.cs` 6463.
+pub(crate) fn inventory_serial(part: &ObjectPart) -> i16 {
+    stored_inventory_serial(part.inventory_serial, &part.items) as i16
 }
 
 fn owner_on_wire(part: &ObjectPart) -> Uuid {
