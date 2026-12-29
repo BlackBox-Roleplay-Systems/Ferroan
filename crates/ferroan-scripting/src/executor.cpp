@@ -3510,8 +3510,8 @@ struct ScenePauseCtx {
 
 // Speaks every shout the answer carries on DEBUG_CHANNEL through this
 // environment's own `ll.Say` — the steps `say_on_debug_channel` runs and the
-// pin's `ShoutError` runs (LSLSystemAPI.cs 657-662 at Pin10) — in the order
-// the pin spoke them, and then leaves the sleep `ScriptSleep` (241-252)
+// pin's `ShoutError` runs (LSLSystemAPI.cs 658-663 at Pin10) — in the order
+// the pin spoke them, and then leaves the sleep `ScriptSleep` (241-250)
 // writes. The say is a plain `lua_call`, as `say_on_debug_channel`'s is: an
 // error it raises reaches the one handler in `scene_answer_pause` rather than
 // being caught here and re-raised a second time, so the pause has a single
