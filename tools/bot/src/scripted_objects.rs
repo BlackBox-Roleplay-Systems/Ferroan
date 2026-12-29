@@ -135,12 +135,12 @@ const SAY_RANGE: f32 = 20.0;
 
 /// A const rather than a test, for the reason the [`LAND_TOLERANCE`] assertion
 /// below gives: the gate is a gate on the pin's range only while this figure is
-/// the pin's, and a drift should fail the build rather than leave the walk test
-/// - whose literals pin the gate and not the const's name - holding a range the
-/// pin no longer has. The first-pass review of 29 December 2026 found that
-/// test deriving its offsets from this const and its neighbours, which made
-/// every one of them an algebraic identity that stayed green through any drift
-/// of either.
+/// the pin's, and a drift should fail the build rather than leave the walk
+/// test - whose literals pin the gate and not the const's name - holding a
+/// range the pin no longer has. The first-pass review of 29 December 2026 found
+/// that test deriving its offsets from this const and its neighbours, which
+/// made every one of them an algebraic identity that stayed green through any
+/// drift of either.
 const _: () = assert!(
     SAY_RANGE == 20.0,
     "SAY_RANGE must stay the pin's [Chat] say_distance: WorldCommModule.cs 103 \
