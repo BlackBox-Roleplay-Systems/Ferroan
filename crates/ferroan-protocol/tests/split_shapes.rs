@@ -151,16 +151,20 @@ fn a_list_past_the_count_byte_is_refused_on_the_default_splitter() {
 /// reaches the second bound (Q884).
 ///
 /// The rule is the pin's own, applied to the pin's own constants.
-/// `Packet.ToBytesMultiple` packs while `fixedLength + variableLength +
-/// blockLength + acksLength <= Packet.MTU` (`_Packets_.cs` 185-246), so a
-/// datagram carries `Packet.MTU` (1200) less the fixed part — the header, the
-/// message number, the 28-byte `Data` Single and the section's count byte,
-/// which `split::pack` counts as
-/// `crate::packet::HEADER_SIZE + prefix.len() + sections.len()` — and a row of
-/// the template's layout (`parcel_access_list_reply::List`: a `UUID` and two
-/// 4-byte fields) is 24 bytes. That is 48 rows a datagram, 37 + 48 × 24 = 1189
-/// under the MTU where the 49th reaches 1213, and at the 256-datagram budget
-/// 12,288 rows. Both bounds are reachable from a stored row rather than being
+/// `ParcelAccessListReplyPacket.ToBytesMultiple` packs while
+/// `fixedLength + variableLength + blockLength + acksLength <= Packet.MTU`
+/// (`_Packets_.cs` 38687-38747, `Packet.MTU` at 693), so a datagram carries
+/// `Packet.MTU` (1200) less the fixed part — the header, the message number,
+/// the 28-byte `Data` Single and the section's count byte, which `split::pack`
+/// counts as `crate::packet::HEADER_SIZE + prefix.len() + sections.len()` and
+/// the pin builds as `fixedLength = 10`, `+= Data.Length`, `+= 1`
+/// (38691, 38702 and 38706) — and a row of the template's layout
+/// (`parcel_access_list_reply::List`: a `UUID` and two 4-byte fields) is 24
+/// bytes. The message number is `MsgId::Low(216)`, which writes **four** bytes,
+/// `FF FF` and a big-endian `u16` (`MsgId::encode`, `src/lib.rs` 71-83), so the
+/// fixed part is 6 + 4 + 28 + 1 = 39. That is 48 rows a datagram, 39 + 48 × 24
+/// = 1191 under the MTU where the 49th reaches 1215, and at the 256-datagram
+/// budget 12,288 rows. Both bounds are reachable from a stored row rather than being
 /// shapes no region can produce: the stored parcel cap is 65,536
 /// (`crates/ferroan-scene/src/parcels/access.rs` `MAX_PARCEL_ACCESS`), which is
 /// past the 12,288 the budget carries and under the 65,280
@@ -192,9 +196,30 @@ fn the_access_reply_is_bounded_before_it_encodes_what_it_cannot_send() {
     };
 
     // The budget's own arithmetic, so the constant below is the pin's rule and
-    // not a figure read off a run.
-    let per_datagram = (split::PACKET_MTU - 37) / 24;
+    // not a figure read off a run. The fixed part is derived and not written
+    // down, because writing it down is how it went wrong twice: the message
+    // number is measured from `Msg::ID` through the same `MsgId::encode` the
+    // generated splitter calls, so its width is the wire's and not a reading
+    // (`docs/found/Q651.md`, 16 December, records the two-byte one). The 28 is
+    // the template's `Data` Single and the 1 the section's count byte, the two
+    // figures no encoder call here states.
+    let mut id = Vec::new();
+    ferroan_protocol::msgs::ParcelAccessListReply::ID.encode(&mut id);
+    assert_eq!(id.len(), 4, "`Low(216)` writes four bytes, not two");
+    let fixed = ferroan_protocol::packet::HEADER_SIZE + id.len() + 28 + 1;
+    assert_eq!(fixed, 39, "the pin's `fixedLength = 10 + Data.Length + 1`");
+    let per_datagram = (split::PACKET_MTU - fixed) / 24;
     assert_eq!(per_datagram, 48, "48 rows a datagram, as the rule gives");
+    assert_eq!(
+        fixed + per_datagram * 24,
+        1191,
+        "the fullest datagram the packing writes for this message"
+    );
+    assert_eq!(
+        fixed + (per_datagram + 1) * 24,
+        1215,
+        "the 49th row would reach past `Packet.MTU`, which is why 48 is the count"
+    );
     let budget = per_datagram * split::MAX_DATAGRAMS;
     assert_eq!(budget, 12_288, "256 datagrams carry this many rows");
 

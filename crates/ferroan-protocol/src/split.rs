@@ -543,12 +543,13 @@ mod tests {
     /// 65,000 rows of the parcel access reply's 24-byte layout are reachable —
     /// the stored parcel cap is 65,536 rows (`crates/ferroan-scene/src/parcels/
     /// access.rs` `MAX_PARCEL_ACCESS`) — and past the 256-datagram budget,
-    /// which at a `fixed` of 37 and a 24-byte row carries 48 blocks a datagram
-    /// (37 + 48 × 24 = 1189, under `Packet.MTU`; the 49th would reach 1213).
-    /// The eager copy this replaced encoded all 65,000 rows and 1,560,000
+    /// which at this reply's `fixed` of 39 and a 24-byte row carries 48 blocks a
+    /// datagram (39 + 48 × 24 = 1191, under `Packet.MTU`; the 49th would reach
+    /// 1215). The eager copy this replaced encoded all 65,000 rows and 1,560,000
     /// payload bytes before refusing. The 49th block per datagram is the one
     /// the packing measures and then truncates back out, so the counts below are
-    /// the budget's own and no more (Q884).
+    /// the budget's own and no more: 256 × 49 blocks, 301,056 payload bytes,
+    /// inside the 307,200 the 256 datagrams' `Packet.MTU` allows (Q884).
     #[test]
     fn a_refusal_encodes_only_what_the_budget_carries() {
         let rows: Vec<[u8; 24]> = (0..65_000u32)
@@ -567,16 +568,25 @@ mod tests {
         };
         let section = OnDemand::new(&rows, &count);
         check_section(section.len()).expect("the count is inside the budget");
-        // The message number and the Single block of 216: two bytes plus 28.
+        // The message number and the Single block of 216, in the wire's own
+        // form: `MsgId::Low(216)` writes four bytes, `FF FF` and a big-endian
+        // `u16` (`MsgId::encode`, `src/lib.rs` 71-83), then the 28-byte `Data`.
+        // Two bytes here put the fixed part at 37 instead of this reply's 39
+        // and still floor to 48 blocks a datagram, which is the reading that
+        // went wrong twice on this packet (`docs/found/Q651.md`, 16 December).
         let mut prefix = Vec::new();
-        prefix.extend_from_slice(&216u16.to_le_bytes());
+        crate::MsgId::Low(216).encode(&mut prefix);
         prefix.extend_from_slice(&[0u8; 28]);
+        assert_eq!(prefix.len(), 32, "the reply's prefix on the wire");
         let refused = pack(&prefix, &[&section], MAX_DATAGRAMS)
             .expect_err("65,000 rows need more datagrams than the budget carries");
         assert_eq!(refused, SplitError::TooManyDatagrams { max: MAX_DATAGRAMS });
         assert_eq!(encoded_blocks.load(Ordering::Relaxed), MAX_DATAGRAMS * 49);
         let bytes = encoded_bytes.load(Ordering::Relaxed);
         assert_eq!(bytes, MAX_DATAGRAMS * 49 * 24);
+        // The figure the doc above states, as a literal so it cannot drift from
+        // the product of two constants without reddening here.
+        assert_eq!(bytes, 301_056);
         // Inside the budget's own byte bound, the 256 datagrams' 307,200.
         assert!(bytes <= MAX_DATAGRAMS * PACKET_MTU);
         // And a fifth of what the eager copy encoded for the same rows.
