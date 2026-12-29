@@ -192,7 +192,11 @@ impl Scene {
         // three lists `crate::region_info::EstateInfo` has no field for ride on
         // the base row, which is why the region installs one.
         write.apply(&mut self.region_info.estate);
-        self.admit_estate_write();
+        // No raiser on the job: the pin's 2275 and 2304 fire from the caller's
+        // side once the write has landed, and `estate_change_info.rs` already
+        // raises the connector there. A second raiser on the writer would post
+        // `update_estate` twice for one flag write.
+        self.admit_estate_write(false);
 
         // 2270-2273 and 2301-2302, through `ClearAllParcelEnvironments`
         // (`Scene.cs` 6334-6342) and `ClearAllEnvironments`

@@ -316,12 +316,26 @@ enum Writer {
     /// `fixtures/hg-baseline/baselines.json`'s six gatekeeper replies carry
     /// both — the empty `region_image` in the two refusal documents.
     Response,
-    /// `XmlRpcRequestSerializer`: an empty string is `<string></string>` and a
-    /// null is `<nil/>`. The six `link_region` request bodies the same fixture
-    /// carries write the empty one, the empty-name probe among them, and
-    /// `fixtures/login/flow/god-kill-request.xml` is a second captured request
-    /// body. Neither carries an empty array or a date, so those two spellings
-    /// below follow the empty-string rule and no capture witnesses them.
+    /// `XmlRpcRequestSerializer`: an empty string is `<string />` and a null is
+    /// `<value />`, the same two self-closed spellings the response writer gives,
+    /// because both live inside `Library/xmlrpc.dll` and write through the same
+    /// `XmlTextWriter`. The witness is `fixtures/grid/linker.json`, whose
+    /// `StubGatekeeper` recorded the raw bytes of twenty-three inbound
+    /// `link_region` bodies: two carry the null `region_name` the preferred
+    /// `link-region` form leaves (steps 13 and 19, `<value />`) and sixteen carry
+    /// the empty string the deprecated form and every link-file section pass
+    /// (`<string />`). `fixtures/login/flow/god-kill-request.xml` is a second
+    /// captured request body and carries neither case — all sixteen of its
+    /// `<string>` members hold text — which is why the two spellings below used
+    /// to be read off `fixtures/hg-baseline/baselines.json`'s six `link_region`
+    /// bodies instead. Those six are not captures: `xtask/src/hg_pair.rs` 457–465
+    /// builds them with `format!` and posts them *to* the pin, so they witness
+    /// only the deserializer's accepted grammar and not the serializer's output
+    /// (Q37a2b's finding 4, and [docs/found/Q37a2b.md]).
+    ///
+    /// What remains writer-dependent is the empty array alone: `<array><data
+    /// /></array>` for the response and `<array><data></data></array>` for the
+    /// request, and no capture on either side witnesses one.
     Request,
 }
 
@@ -392,10 +406,15 @@ fn write_param(out: &mut String, value: &XmlValue, writer: Writer) {
 /// `event_notifications`, whose two empty arrays every recorded login reply
 /// carries). [`parse_value`] reads `<value />` back as the nil it is, so the
 /// writer and the reader agree; the `<nil/>` the request fixtures carry is the
-/// deserializer's input grammar and not this writer's output, and
-/// [`Writer::Request`] writes it because that is the request side's own form.
+/// deserializer's input grammar and not this writer's output.
+///
+/// Both writers self-close the null. The request side's is recorded too, in
+/// `fixtures/grid/linker.json`'s steps 13 and 19, whose `link_region` bodies
+/// carry `<value />` for the null `region_name`; this arm used to write the
+/// request side's null as `<nil/>`, a spelling no captured request body carries
+/// ([`Writer::Request`] names the evidence).
 fn write_value_element(out: &mut String, value: &XmlValue, writer: Writer) {
-    if matches!(value, XmlValue::Nil) && writer == Writer::Response {
+    if matches!(value, XmlValue::Nil) {
         out.push_str("<value />");
         return;
     }
@@ -408,20 +427,22 @@ fn write_value_element(out: &mut String, value: &XmlValue, writer: Writer) {
 fn write_typed_value(out: &mut String, value: &XmlValue, writer: Writer) {
     match value {
         XmlValue::Text(text) => {
-            // The two serializers spell an empty string differently and both
-            // spellings are captured: the response writer self-closes, as the
-            // `<value />` above and the `<array><data /></array>` below both
-            // show, and `fixtures/hg-baseline/baselines.json` records it for a
-            // string — the gatekeeper's two refusal replies carry the empty
-            // `region_image` as `<string />`; the request writer writes the
-            // empty pair, and the same fixture's six `link_region` bodies
-            // carry `<string></string>` for the empty-name probe.
+            // Both serializers self-close an empty string, and the request
+            // side's spelling is captured: `fixtures/grid/linker.json`'s
+            // sixteen deprecated-form and link-file `link_region` bodies carry
+            // `<value><string /></value>`, and the response side's is in
+            // `fixtures/hg-baseline/baselines.json`'s two refusal replies,
+            // whose empty `region_image` is `<string />`. This arm used to
+            // write the request side's as the empty pair `<string></string>`,
+            // read off `hg-baseline`'s six `link_region` bodies — which are
+            // `hg_pair.rs` 457–465's `format!` strings and not captures
+            // ([`Writer::Request`], and Q37a2b's finding 4).
+            //
+            // [`parse_value`] reads either spelling back as the null the
+            // pin's deserializer boxes an empty `<string>` element as (Q36a,
+            // Q696), so the writer and the reader agree on both.
             if text.is_empty() {
-                out.push_str(if writer == Writer::Response {
-                    "<string />"
-                } else {
-                    "<string></string>"
-                });
+                out.push_str("<string />");
                 return;
             }
             out.push_str("<string>");
@@ -453,15 +474,14 @@ fn write_typed_value(out: &mut String, value: &XmlValue, writer: Writer) {
             escape_text(text, out);
             out.push_str("</dateTime.iso8601>");
         }
-        // The response writer self-closes a null and returns before it gets
-        // here, so this arm is the request side's `<nil/>`, the form
-        // `fixtures/login/request-types.xml` carries and no captured request
-        // body witnesses.
-        XmlValue::Nil => {
-            if writer == Writer::Request {
-                out.push_str("<nil/>");
-            }
-        }
+        // Unreachable, and here for the match's exhaustiveness:
+        // `write_value_element` returns before it gets here for every writer,
+        // because both spell the null as the self-closed `<value />`. The
+        // `<nil/>` this arm used to write for the request side is the
+        // deserializer's input grammar — the form
+        // `fixtures/login/request-types.xml` carries — and not either
+        // serializer's output; no captured request body carries it.
+        XmlValue::Nil => {}
         XmlValue::Array(items) => {
             if items.is_empty() {
                 out.push_str(if writer == Writer::Response {
@@ -1421,26 +1441,44 @@ mod tests {
             String::from_utf8_lossy(&empty)
         );
 
-        // The one difference a capture witnesses between the two serializers,
-        // both halves of it: the request's empty string is the empty pair, and
-        // the response's is the self-closing one. Both witnesses are in
-        // `fixtures/hg-baseline/baselines.json` — the empty-name `link_region`
-        // request body carries `<string></string>` and the two refusal replies
-        // carry the empty `region_image` as `<string />`.
-        let name = XmlValue::struct_of(vec![(
-            "region_name".to_owned(),
-            XmlValue::Text(String::new()),
-        )]);
-        let request = serialize_call("link_region", std::slice::from_ref(&name));
+        // The two spellings a capture witnesses, on both sides of the pair: an
+        // empty string is the self-closing `<string />` and a null the
+        // self-closing `<value />`, and the request writer gives the same two as
+        // the response writer. The request side's witnesses are
+        // `fixtures/grid/linker.json`'s twenty-three recorded `link_region`
+        // bodies — `<value><string /></value>` in the sixteen the deprecated
+        // form and the link-file sections produce, `<value />` in the two the
+        // preferred form's omitted name produces (steps 13 and 19) — and the
+        // response side's are `fixtures/hg-baseline/baselines.json`'s two
+        // refusal replies' empty `region_image`. `tests/grid_linker_console.rs`
+        // compares the whole bodies against the capture; this pins the two
+        // spellings where the writer lives.
+        let member = |value: XmlValue| XmlValue::struct_of(vec![("region_name".to_owned(), value)]);
+        let empty = member(XmlValue::Text(String::new()));
+        let request = serialize_call("link_region", std::slice::from_ref(&empty));
         assert!(
-            String::from_utf8_lossy(&request).contains("<string></string>"),
-            "the request writer did not write the empty pair: {}",
+            String::from_utf8_lossy(&request)
+                .contains("<name>region_name</name><value><string /></value>"),
+            "the request writer did not self-close the empty string: {}",
             String::from_utf8_lossy(&request)
         );
-        let response = serialize_reply(&ReplyBody::Param(name));
+        let response = serialize_reply(&ReplyBody::Param(empty));
         assert!(
             String::from_utf8_lossy(&response).contains("<string />"),
             "the response writer did not self-close the empty string: {}",
+            String::from_utf8_lossy(&response)
+        );
+        let nil = member(XmlValue::Nil);
+        let request = serialize_call("link_region", std::slice::from_ref(&nil));
+        assert!(
+            String::from_utf8_lossy(&request).contains("<name>region_name</name><value />"),
+            "the request writer did not self-close the null: {}",
+            String::from_utf8_lossy(&request)
+        );
+        let response = serialize_reply(&ReplyBody::Param(nil));
+        assert!(
+            String::from_utf8_lossy(&response).contains("<value />"),
+            "the response writer did not self-close the null: {}",
             String::from_utf8_lossy(&response)
         );
 
