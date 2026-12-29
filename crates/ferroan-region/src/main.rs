@@ -4502,15 +4502,17 @@ mod tests {
     /// covers the chain for the four (261) reads and cannot cover these: a (261)
     /// leg answers a packet built from the reply, so a read that sent the wrong
     /// arguments still produces a recognisable (42), (176), (178) or (184). Three of
-    /// these four writes answer nothing on success, so the only packet-shaped
-    /// witness available is the absence of the one packet they can raise, and the
-    /// request bodies the service recorded are what says the packet's payload
-    /// travelled into the call. The (186) leg carries both halves: a (178) with the
-    /// sender's own id as its target, and the `pickId` behind it.
+    /// these four writes answer nothing on success, so the packet-shaped witness
+    /// for them is the absence of **any** packet of the profile family — the (42),
+    /// (44), (135), (171), (172), (176), (178) and (184) — and not of the one
+    /// packet they can raise, which is what an alert-only count witnesses and no
+    /// more. The request bodies the service recorded are what says the packet's
+    /// payload travelled into the call. The (186) leg carries both halves: a (178)
+    /// with the sender's own id as its target, and the `pickId` behind it.
     ///
     /// The four legs run in the order the table lists them and the four silent ones
-    /// share one quiet window, so a leg that raised an alert reddens the count and
-    /// the body assertion beside it says which.
+    /// share one quiet window, so a leg that raised anything of the family reddens
+    /// the window and the body assertion beside it says which.
     #[tokio::test]
     async fn four_profile_write_packets_travel_the_production_route_to_the_service_and_back() {
         let doomed = Uuid::from_u128(0x99);
@@ -4535,15 +4537,18 @@ mod tests {
 
         // The (177), the (46) and the two (401)s: 1470, 860 and 1507 are the ends
         // of three methods that send nothing, so the witness for all four is the
-        // quiet window and the bodies below.
+        // quiet window and the bodies below. The window counts the whole profile
+        // family and not only the (135), so a leg that answered a (178), a (176)
+        // or a (42) where the pin answers nothing reddens here too.
         send(&socket, &notes_update(&owner, target, "a note"), 3).await;
         send(&socket, &classified_delete(&owner, classified), 4).await;
         send(&socket, &update_user_info(&owner, false, "hidden"), 5).await;
         send(&socket, &update_user_info(&owner, true, "visible"), 6).await;
-        assert_eq!(
-            alert_datagrams_quiet(&socket).await,
-            0,
-            "1470, 860 and 1507 leave the viewer with no packet"
+        let replies = profile_reply_datagrams(&socket).await;
+        assert!(
+            replies.is_empty(),
+            "1470, 860 and 1507 leave the viewer with no packet, and packet id(s) \
+             {replies:?} arrived"
         );
 
         // The (186), the one of the four that always answers: a (178) carrying the
@@ -16187,6 +16192,59 @@ mod tests {
             }
         }
         count
+    }
+
+    /// Every **profile-family** datagram on `socket` in three seconds, by id, and
+    /// nothing else (Q861).
+    ///
+    /// This is `alert_datagrams_quiet`'s window widened from the (135) alone to
+    /// the whole family, because counting only alerts is not a witness that a
+    /// silent leg was silent: a handler answering a packet its pin's method never
+    /// raises passes an alert-only count. A successful note update that sent an
+    /// empty (178) instead of nothing is the mutation this exists for, and it
+    /// reddens here. Ordinary circuit traffic is read and dropped exactly as it is
+    /// there — an arrival leaves datagrams on the wire and the circuit resends
+    /// reliable packets this socket never acks — so the buffer is the (261)
+    /// reader's 65536 and not 4096: a truncated (42) or (178) would fail to parse
+    /// and pass by unread, which is the one way this window could lie.
+    async fn profile_reply_datagrams(socket: &tokio::net::UdpSocket) -> Vec<MsgId> {
+        use ferroan_protocol::msgs::{
+            AgentAlertMessage, AvatarInterestsReply, AvatarPropertiesReply, ClassifiedInfoReply,
+        };
+        /// The eight replies `message_template.msg` gives the profile handlers:
+        /// the (42) and (44) classified replies, the (135) blue box, the (171) and
+        /// (172) properties and interests replies, the (176) and (178) notes and
+        /// picks replies and the (184) pick-info reply. The four writes raise only
+        /// the (135) and the (178), so any id here during a silent leg is a packet
+        /// the pin would not have sent.
+        const FAMILY: &[MsgId] = &[
+            AvatarClassifiedReply::ID,
+            ClassifiedInfoReply::ID,
+            AgentAlertMessage::ID,
+            AvatarPropertiesReply::ID,
+            AvatarInterestsReply::ID,
+            AvatarNotesReply::ID,
+            AvatarPicksReply::ID,
+            PickInfoReply::ID,
+        ];
+        let mut found = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut bytes = [0; 65536];
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => {
+                    let Ok(packet) = parse_packet(&bytes[..len]) else {
+                        continue;
+                    };
+                    if FAMILY.contains(&packet.id) {
+                        found.push(packet.id);
+                    }
+                }
+                Ok(Err(error)) => panic!("the seated viewer's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        found
     }
 
     #[tokio::test]
