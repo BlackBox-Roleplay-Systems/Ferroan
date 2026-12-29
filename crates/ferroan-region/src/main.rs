@@ -2130,7 +2130,7 @@ fn estate_access_delta(
                 Ok(pending) if want_fanout && let Some(sender) = estate_fanout => {
                     ferroan_region::estate_fanout::admit_fanout(
                         sender,
-                        ferroan_region::estate_fanout::EstateFanOutJob { pending },
+                        ferroan_region::estate_fanout::EstateFanOutJob::Access { pending },
                     );
                 }
                 Ok(_) => {}
@@ -2143,6 +2143,105 @@ fn estate_access_delta(
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         },
     )
+}
+
+/// The (260) `estateexperiencedelta` Experience lists delta (Q720): the outer
+/// gate and the loop recheck are [`StaffGate::estate_experience_delta`]'s, and
+/// the recheck's alert and the `setexperience` reply go to the frame, which
+/// queues them on the requesting viewer's feed and runs the three lists against
+/// the live estate model. There is no owner drop and no identities commit here,
+/// unlike [`estate_access_delta`]: the pin's second worker
+/// (`EstateManagementModule.cs` 1281–1299) has no counterpart of 816–817 and no
+/// manager list, so this gate answers the question and the frame does the
+/// work, and the posted form's ordering has nothing to order. A stopped frame
+/// warns and drops the delta; the circuit still gets its `Applied`, because the
+/// (260) message has no error reply in the pin and the connection lives.
+///
+/// The fan-out parameter is Q719's and Q720's: when the gate's send carries the
+/// `doOtherEstates` facts (1369), the frame's pending verdict joins the region's
+/// fan-out queue here and the region's worker walks the owner's other estates
+/// (1384–1405 and the six per-estate loops). `None` — no estate store to walk —
+/// leaves the delta to this estate alone, and a full queue drops the walk with
+/// the readout ([`ferroan_region::estate_fanout::admit_fanout`]); either way
+/// this estate is committed and answered. Only a delta the gate gave facts for
+/// takes a queue slot, for the reason [`estate_access_delta`] gives.
+///
+/// The door is Q720's ingress bound and the frame's release. The request channel
+/// it posts into is unbounded and the circuit is free to accept the next packet
+/// the moment it posts, so a permitted viewer can grow the backlog while the
+/// frame is busy; [`ExperienceDoor::admit`] is taken **before** the post, so a
+/// refusal never reaches the channel and no further request is pending behind
+/// it, and the place is given back by the frame's arm through the same door on
+/// every path out — the two dequeue-time discards included — or here, when the
+/// frame refused the post and queued nothing.
+///
+/// `circuit` is the circuit the request arrived on — its session id **and** its
+/// generation — and neither is part of the packet. The pin's request carries
+/// the connection it arrived on
+/// (`EstateExperienceDeltaRequest.remote_client`, `EstateManagementModule.cs`
+/// 1271–1277 at Pin10 `7dbaf74dd6`), so its dequeue liveness test (1359–1360)
+/// and its flush's reply (1344–1345) are both answered against **that
+/// connection** and not against the agent; carrying the circuit here is what
+/// lets a viewer who logs out and back in inside the idle interval leave the
+/// queued edit's work behind instead of handing it to the replacement, and the
+/// generation is what lets a replayed admission that kept the session id do the
+/// same. Nothing is asked of it at ingress — the pin adds to its collection
+/// unconditionally (1283–1289) and asks only at dequeue — so it travels to the
+/// frame and is spent there.
+fn estate_experience_delta(
+    frame: &TerrainFrame,
+    staff: StaffGate,
+    agent: Uuid,
+    circuit: ferroan_scene::EstateExperienceCircuit,
+    delta: ferroan_client::EstateExperienceDeltaMessage,
+    estate_fanout: Option<&mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
+    door: &ferroan_region::estate_experience_door::ExperienceDoor,
+) -> SceneAnswer {
+    let send =
+        staff.estate_experience_delta(agent, delta.invoice, delta.access_type, delta.experience);
+    if send.is_drop() {
+        // The pin's drop: the outer gate (11157), or no bit of the six this
+        // region routes. No alert, no list, no change. The recheck's alert is
+        // not a drop — it is a send carrying the alert and nothing else, and
+        // the frame queues it and writes nothing.
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    // The bound, taken before the post and not after it. The pin bounds nothing
+    // here — its `BlockingCollection` (`EstateManagementModule.cs` 1279 at Pin10
+    // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) grows without limit — so the
+    // refusal is Ferroan's own and the readout is the only place a viewer's
+    // delta was dropped; the viewer still gets its `Applied`, for the reason
+    // this function's own drop gives.
+    if !door.admit() {
+        ferroan_diag::drop_bound(
+            ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT,
+            ferroan_diag::Kind::Hard,
+            ferroan_region::estate_experience_door::MAX_ESTATE_EXPERIENCE_INFLIGHT as u64,
+            (ferroan_region::estate_experience_door::MAX_ESTATE_EXPERIENCE_INFLIGHT + 1) as u64,
+            "estate experience",
+        );
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    // The gate's facts for the walk (1369, `doOtherEstates`), read before
+    // `send` moves into the frame call.
+    let want_fanout = send.fan_out.is_some();
+    match frame.estate_experience_delta(agent, circuit, send) {
+        Ok(pending) if want_fanout && let Some(sender) = estate_fanout => {
+            ferroan_region::estate_fanout::admit_fanout(
+                sender,
+                ferroan_region::estate_fanout::EstateFanOutJob::Experience { pending },
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            // Nothing was queued, so nothing will settle it: the place goes back
+            // here and not to the frame's arm, or a stopped frame would leave
+            // the bound spent for the life of the region.
+            door.settle();
+            tracing::warn!("ferroan-region: the estate experience delta was not queued: {error}");
+        }
+    }
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
 }
 
 /// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
@@ -2512,6 +2611,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // session is missing, and `take_avatar_packets` stamps it.
                 ferroan_scene::AvatarPacket::EstateAccessList(packet) => {
                     out.push(ferroan_client::AvatarPacket::EstateAccessList(packet));
+                }
+                // The frame already built the whole `setexperience` reply from
+                // the estate's three Experience lists (Q720); only the circuit's
+                // own session is missing, and `take_avatar_packets` stamps it.
+                ferroan_scene::AvatarPacket::EstateExperienceList(packet) => {
+                    out.push(ferroan_client::AvatarPacket::EstateExperienceList(packet));
                 }
                 // The frame already built this one, from the region's
                 // installed handshake builder and the terrain the write left
@@ -4682,6 +4787,314 @@ mod tests {
         drop(group_chat);
         drop(groups);
         scratch.assert_removed();
+    }
+
+    /// A region whose estate owner is `owner`, in the permissions world the
+    /// shipped configuration reads: `DefaultPermissionsModule` loaded and
+    /// `serverside_object_permissions` at its default true, so
+    /// [`StaffPermissions::Enforce`] and an owner who is an estate manager of
+    /// its own estate — which is what makes the delta below route instead of
+    /// dropping at the outer gate.
+    fn experience_config(owner: Uuid) -> RegionConfig {
+        let server = Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Estates]\nDefaultEstateOwnerUUID={owner}\n"
+        ))
+        .expect("the fixture server config parses");
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .expect("the fixture region config parses");
+        RegionConfig::from_configs(&server, &regions).expect("the region config reads")
+    }
+
+    /// A session id and a generation for the two bound tests below, which post
+    /// a delta and read the frame's answer to it. Neither seats an agent, so
+    /// the frame's dequeue liveness test (1359–1360) discards both requests and
+    /// the place comes back through the door — the path this test reads is the
+    /// bound's, not the branch's.
+    const EXPERIENCE_SESSION: Uuid = Uuid::from_u128(0x721);
+    const EXPERIENCE_GENERATION: Uuid = Uuid::from_u128(0x722);
+    const EXPERIENCE_CIRCUIT: ferroan_scene::EstateExperienceCircuit =
+        ferroan_scene::EstateExperienceCircuit {
+            session: EXPERIENCE_SESSION,
+            generation: EXPERIENCE_GENERATION,
+        };
+
+    /// One estate Experience delta naming `experience` as a key add — bit 4,
+    /// `EXPERIENCE_KEY_ADD` (`staff.rs`), with neither fan-out bit and the
+    /// 1024 no-reply bit clear, so the gate routes it and owes a reply.
+    fn experience_key_add(
+        invoice: Uuid,
+        experience: Uuid,
+    ) -> ferroan_client::EstateExperienceDeltaMessage {
+        ferroan_client::EstateExperienceDeltaMessage {
+            invoice,
+            access_type: 4,
+            experience,
+        }
+    }
+
+    /// The bound on the estate Experience requests one region may have posted
+    /// to the frame and not yet had consumed (Q720), read at the function the
+    /// login-scene closure's arm calls, and the reason `ExperienceDoor::admit`
+    /// sits **before** the post rather than after it: the fan-out limit it
+    /// replaced applied only to a delta the frame had already accepted, and an
+    /// ordinary local edit bypassed it entirely, so a permitted viewer could
+    /// grow the backlog while the frame was busy.
+    ///
+    /// The sixteenth place is spent here by admissions that posted nothing, the
+    /// next request is refused with its own readout, and the frame's request
+    /// channel is provably empty of it. That last clause is the drain at the
+    /// end and not a cleanup: the channel is FIFO and unbounded, so a request
+    /// the frame answers proves every request queued ahead of it has been
+    /// consumed, and a bound applied after the post would have put this one
+    /// there. The same drain then gives back the place a **posted** request
+    /// takes, which is the release the bound depends on and the half a refusal
+    /// count cannot show — the frame discards it for a session that never
+    /// seated, and giving its place back on that path is the case the pin's own
+    /// `continue` at 1359–1360 leaves behind an unfreed place.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_estate_experience_request_past_the_ingress_bound_is_refused_and_reports_it() {
+        let owner = Uuid::from_u128(0x720);
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame starts"));
+        let config = experience_config(owner);
+        let caps = CapsRegistry::new("http://127.0.0.1:9").expect("the registry builds");
+        let (sender, _receiver) = mpsc::channel(1);
+        let simulation = SimulationState::new(&config, caps, sender);
+        let door = ferroan_region::estate_experience_door::ExperienceDoor::new(
+            StaffGate::from_config(&config),
+            simulation,
+        );
+        let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        frame
+            .set_experience_door(Some(installed))
+            .expect("the door posts")
+            .wait()
+            .await
+            .expect("the door installs");
+        let staff = StaffGate::from_config(&config);
+        let max = ferroan_region::estate_experience_door::MAX_ESTATE_EXPERIENCE_INFLIGHT;
+        for place in 1..=max {
+            assert!(door.admit(), "place {place} of {max} is inside the bound");
+        }
+        assert_eq!(door.in_flight(), max);
+
+        // The refusal and its readout, under the serial the crate's other
+        // counter tests take: the guard is held only across synchronous
+        // statements, so every await below sits outside it.
+        let (refused, spent) = {
+            let _serial = lock_diag_serial();
+            let before = limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop");
+            let answer = estate_experience_delta(
+                &frame,
+                staff.clone(),
+                owner,
+                EXPERIENCE_CIRCUIT,
+                experience_key_add(Uuid::from_u128(0x11), Uuid::from_u128(0x22)),
+                None,
+                &door,
+            );
+            assert!(
+                matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                "the request past the bound answers as applied, as the pin's dropped packet does"
+            );
+            (
+                limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop") - before,
+                door.in_flight(),
+            )
+        };
+        assert_eq!(
+            refused,
+            1,
+            "exactly one request of the {} was refused, so each of the first {max} took a place",
+            max + 1
+        );
+        assert_eq!(spent, max, "the refusal spent nothing and queued nothing");
+
+        // The drain: the frame answers this install, so everything ahead of it
+        // in the channel has been consumed by now. `None` rather than a second
+        // copy of the door, because the point is the channel's order and not
+        // the door's state.
+        frame
+            .set_experience_door(None)
+            .expect("the drain request posts")
+            .wait()
+            .await
+            .expect("the frame answered the drain");
+        assert_eq!(
+            door.in_flight(),
+            max,
+            "nothing was queued ahead of the drain, so no place came back"
+        );
+
+        // One place released, and the next request is posted and consumed. The
+        // door goes back on first: the drain above took it off, and a frame
+        // with no door settles nothing.
+        door.settle();
+        let reinstated: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        frame
+            .set_experience_door(Some(reinstated))
+            .expect("the door posts again")
+            .wait()
+            .await
+            .expect("the door reinstalls");
+        // The count inside the block is not read: the frame thread is live and
+        // may have consumed the request before the read lands, so the only
+        // sound reading of a posted request's place is the one after the drain.
+        let refused_again = {
+            let _serial = lock_diag_serial();
+            let before = limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop");
+            let answer = estate_experience_delta(
+                &frame,
+                staff.clone(),
+                owner,
+                EXPERIENCE_CIRCUIT,
+                experience_key_add(Uuid::from_u128(0x12), Uuid::from_u128(0x23)),
+                None,
+                &door,
+            );
+            assert!(matches!(
+                answer,
+                SceneAnswer::Ready(Ok(SceneReply::Applied))
+            ));
+            limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop") - before
+        };
+        assert_eq!(refused_again, 0, "a request after a release finds a place");
+        frame
+            .set_experience_door(None)
+            .expect("the second drain posts")
+            .wait()
+            .await
+            .expect("the frame answered the second drain");
+        assert_eq!(
+            door.in_flight(),
+            max - 1,
+            "the frame gave the posted request's place back through the door"
+        );
+    }
+
+    /// The release the bound depends on when the frame **refused the post** - the
+    /// `Err` arm of `estate_experience_delta`, which the test above never reaches
+    /// because it keeps its frame alive - and with it the answer to the question
+    /// Q720's review round raised from the other end: what becomes of the bound
+    /// when the install at `circuit_dispatch.rs` 267 fails, which is the one way a
+    /// region ends up posting deltas to a frame that holds no door.
+    ///
+    /// The install cannot fail while the frame is still serving. `set_experience_door`
+    /// posts through [`TerrainFrame::request`], which fails only once the run loop
+    /// has returned and dropped its receiver (`frame.rs` 12148–12150), and the
+    /// deltas post through that same channel - so once the install failed, the post
+    /// fails too, and the place is given back at the call site instead of by the
+    /// frame's arm. This test walks exactly that state: the frame stopped, the
+    /// install refused with [`TerrainError::Stopped`], and then twenty deltas
+    /// posted - four past the bound of sixteen - each one answered `Applied`, none
+    /// reported under `estate.experience-inflight`, and the count back at zero
+    /// after every one of them.
+    ///
+    /// The test is not vacuous on the path it names: drop the `door.settle()` from
+    /// that arm and it reddens on its **first** delta, because the count then
+    /// climbs toward sixteen and the `in_flight` read below reads one. The delta
+    /// the gate routes is the sibling test's own - `experience_key_add` over
+    /// `EXPERIENCE_CIRCUIT`, which that test shows reaching `admit` - so a gate
+    /// that dropped this delta here could not hide a missing settle either.
+    ///
+    /// The expectation is Ferroan's and not the pin's, for the reason the bound
+    /// itself gives (`main.rs` 2201–2206): the pin's `BlockingCollection`
+    /// (`EstateManagementModule.cs` 1279 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) grows without limit, so it has
+    /// no refusal to witness. What the pin does fix is that a worker which is gone
+    /// takes no request at all, and nothing queues behind the refusal - the clause
+    /// a count at zero asserts here and a refusal count alone could not.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stopped_frame_gives_back_every_place_the_ingress_bound_took() {
+        let owner = Uuid::from_u128(0x721);
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame starts"));
+        let config = experience_config(owner);
+        let caps = CapsRegistry::new("http://127.0.0.1:9").expect("the registry builds");
+        let (sender, _receiver) = mpsc::channel(1);
+        let simulation = SimulationState::new(&config, caps, sender);
+        let door = ferroan_region::estate_experience_door::ExperienceDoor::new(
+            StaffGate::from_config(&config),
+            simulation,
+        );
+        let staff = StaffGate::from_config(&config);
+        let max = ferroan_region::estate_experience_door::MAX_ESTATE_EXPERIENCE_INFLIGHT;
+
+        // Stop the frame, then wait for its worker to be **gone** rather than
+        // draining: a probe that still posts has a live receiver, and only a
+        // refused one says the loop returned and took it with it. The wait is a
+        // bound on tries and not a sleep, so a loaded host is not a failure.
+        frame.stop();
+        let mut gone = false;
+        for _ in 0..400 {
+            if frame.set_experience_door(None).is_err() {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(gone, "the frame's worker never left its run loop");
+
+        // The install's own failure - the arm `circuit_dispatch.rs` 275–279 warns
+        // on - asked with the door it would have installed, and refused with the
+        // one error that channel produces.
+        let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        assert!(
+            matches!(
+                frame.set_experience_door(Some(installed)),
+                Err(ferroan_scene::TerrainError::Stopped)
+            ),
+            "a stopped frame refuses the install with Stopped, and with nothing else"
+        );
+
+        // Twenty deltas, four past the bound. Each takes a place, posts into a
+        // channel that refuses it, and gives the place back at the call site, so
+        // the count never approaches the bound and nothing is ever reported under
+        // it. The count is read inside the loop and not only at the end: a settle
+        // that ran once late would still leave the final read at zero.
+        let reported = {
+            let _serial = lock_diag_serial();
+            let before = limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop");
+            for attempt in 1..=(max + 4) {
+                let answer = estate_experience_delta(
+                    &frame,
+                    staff.clone(),
+                    owner,
+                    EXPERIENCE_CIRCUIT,
+                    experience_key_add(
+                        Uuid::from_u128(0x100 + attempt as u128),
+                        Uuid::from_u128(0x200 + attempt as u128),
+                    ),
+                    None,
+                    &door,
+                );
+                assert!(
+                    matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                    "delta {attempt} answers as applied, as the pin's dropped packet does"
+                );
+                assert_eq!(
+                    door.in_flight(),
+                    0,
+                    "delta {attempt} gave its place back at the call site"
+                );
+            }
+            limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop") - before
+        };
+        assert_eq!(
+            reported, 0,
+            "no delta was refused by the bound: the frame refused every post and \
+             every place came back, so the count never reached {max}"
+        );
     }
 
     /// The real offline-IM service on a temporary copy of the fixture schema,
@@ -8510,7 +8923,7 @@ mod tests {
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         ));
         assert!(
-            matches!(inbox.try_recv(), Ok(EstateFanOutJob { .. })),
+            matches!(inbox.try_recv(), Ok(EstateFanOutJob::Access { .. })),
             "a delta carrying the facts takes the slot"
         );
 
@@ -15514,6 +15927,7 @@ mod tests {
             CircuitExpect {
                 agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
                 session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                generation: Uuid::nil(),
                 circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
                 region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
             }
@@ -15565,6 +15979,7 @@ mod tests {
             CircuitExpect {
                 agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
                 session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                generation: Uuid::nil(),
                 circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
                 region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
             }
@@ -15612,6 +16027,7 @@ mod tests {
             CircuitExpect {
                 agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
                 session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                generation: Uuid::nil(),
                 circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
                 region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
             }
@@ -15664,6 +16080,7 @@ mod tests {
             CircuitExpect {
                 agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
                 session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                generation: Uuid::nil(),
                 circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
                 region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
             }

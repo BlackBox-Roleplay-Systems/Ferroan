@@ -2729,11 +2729,19 @@ async fn stage_estate(
         // sender sees `Closed` only once the writer task has ended and dropped the
         // receiver, and that arm logs the loss rather than reporting a bound the
         // queue never reached.
+        //
+        // The connector above is handed over too (Q720): a job the frame admits
+        // with `notify` raises `TriggerEstateInfoChange` once its row is stored,
+        // and this task is the only one that knows when that is. A region with no
+        // estate connection passes `None` and the raise has nowhere to go, which
+        // is the pin's `null` event.
         if let Some(pool) = ferroan_region::estate_write::open_writer_pool(config).await
             && let Some(inbox) = frame.estate_write_inbox()
         {
             estate_write_drive = Some(ferroan_region::estate_write::EstateWriter::spawn(
-                pool, inbox,
+                pool,
+                inbox,
+                estate_connector.clone(),
             ));
         }
         if let Some(settings) = region_settings.as_deref() {

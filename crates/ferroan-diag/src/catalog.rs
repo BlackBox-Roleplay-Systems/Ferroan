@@ -1948,6 +1948,89 @@ pub const ESTATE_MAX_ACCESS: &str = "estate.max-access";
 /// code-2 list even with the no-reply bit (1024) set, where the allow and ban
 /// branches gate the same write on it.
 pub const ESTATE_MAX_GROUPS: &str = "estate.max-groups";
+/// The estate Experience lists' cap (Q720): `Constants.EstateAccessLimits.
+/// AllowedExperiences` 8 at the pin, the same figure `KeyExperiences` carries -
+/// `Constants.cs` 105-106 - and the one constant all three of the estate's
+/// Experience lists share, because the pin's `AddBlockedExperience` re-tests
+/// the allowed limit against the blocked count (`EstateSettings.cs` 526-529)
+/// and the worker tests `AllowedExperiences` against the blocked count too
+/// (`EstateManagementModule.cs` 1518, 1534). Ferroan refuses an add at the cap
+/// exactly where the pin does - the id is not stored, the viewer gets the
+/// pin's full-list alert, and no `setexperience` reply queues, 1435-1436
+/// sitting inside the not-full `else` - and reports the hit under this id, the
+/// observed value being the count the list would have reached. One id and not
+/// three: the three lists share the one figure, so a hit on any of them reads
+/// the same row. The hard kind marks the refused add, as `estate.max-access`
+/// marks a refused allow entry; the three remove branches (1440-1458,
+/// 1493-1511, 1549-1567) have no cap and raise nothing. The alert the three add
+/// branches share is deduplicated by the pin's `sentAllowedFull` (1323, tested
+/// 1411, 1464, 1520), declared outside the branch loop and never reset inside
+/// it, so the pin alerts once per worker run however many lists are full; the
+/// frame's idle batch carries that flag across the requests of one burst and
+/// gives it back at the flush, so a burst filling two lists raises one sentence
+/// here as there, which `two_full_lists_across_one_burst_alert_once` pins, and
+/// what is not the pin's is the run's length. The key branch's alert names the
+/// *allowed* list - `Estate Allowed Experiences
+/// list is full` at 1414 - which
+/// docs/tranquillity-bugs/tb459-the-key-list-full-alert-names-the-allowed-list.md
+/// records. The store read's bounds stay
+/// `estate.list-rows`, which is also the reply's transitive bound: the pin's
+/// `SendEstateExperiences` (6580-6582) batches nothing, so a list the store
+/// loaded sends all of it in one packet.
+pub const ESTATE_MAX_EXPERIENCES: &str = "estate.max-experiences";
+/// Estate Experience requests one region has posted to the frame and not yet had
+/// consumed (`estate.experience-inflight`, Q720). The pin's second estate delta
+/// worker admits deltas to an unbounded `BlockingCollection`
+/// (`EstateManagementModule.cs` 1279 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and works it on the thread pool
+/// (1312, 1317 onward), so a request waits behind other viewers' edits for as
+/// long as the backlog takes and nothing bounds the wait. Ferroan's frame has a
+/// queue of its own for the same reason the pin's worker has one — the frame
+/// loop runs on its own thread and not as an async task (D6) — and its request
+/// channel is unbounded, so the circuit posts a delta, the channel accepts it
+/// and the circuit is immediately free to accept another packet from the same
+/// viewer. Sixteen, the figure `estate.fanout-jobs` gives the queue this same
+/// delta's verdict joins: one request is one viewer packet, so sixteen
+/// outstanding means sixteen the frame has not answered, or a frame thread that
+/// is not draining. A full bound refuses the post — nothing reaches the channel,
+/// so no further request is pending — and reports here, route `estate`, the
+/// observed value the count the bound would have reached; the viewer still gets
+/// its `Applied`, because the (260) message has no error reply in the pin and
+/// the connection lives. The kind is hard because the request is dropped, as
+/// `estate.fanout-jobs` is hard for its dropped jobs. The place is given back by
+/// the frame's arm on every path out, the two dequeue-time discards included,
+/// and by the call site when the frame refused the post and queued nothing.
+pub const ESTATE_EXPERIENCE_INFLIGHT: &str = "estate.experience-inflight";
+/// Replies one estate Experience batch owes and its idle flush has not answered
+/// yet (`estate.experience-replies`, Q720). One entry is one `(agent, circuit)`
+/// pair owed the flush's `setexperience`, so a circuit contributes **one** and
+/// not one per request: the pin's `sendExperienceLists` is keyed by the client
+/// object (`EstateManagementModule.cs` 1319 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and every branch overwrites the
+/// entry it finds (1436, 1457, 1489, 1510, 1545, 1566), which is what the
+/// frame's `queue_reply` reproduces, the circuit being the session id beside the
+/// generation the admission minted. A replayed admission that kept the session
+/// id is therefore a second client here, as the new client object at 1271-1277
+/// is there, and one agent holds a second entry only by replacing its circuit
+/// inside one burst. The pin bounds the dictionary with nothing,
+/// and neither did the batch before this id: it is cleared only at the flush,
+/// the flush runs at the first frame tick past its 500 ms deadline, and every
+/// admitted request pushes that deadline out (1328-1329), so a region whose
+/// frame stops answering - or a burst arriving from enough distinct
+/// connections - holds entries for the life of the region. Four thousand
+/// ninety-six, the count `region.experience-permission-cache` keeps for the
+/// region's distinct agents and the figure `estate.list-rows` gives one stored
+/// id list: a region's agents are a hundred by default (`RegionInfo.cs` 698,
+/// `AgentCapacity = config.GetInt("MaxAgents", 100)`), so no region reaches
+/// this and a hit on it reads as a frame that is not answering. The entry past
+/// the bound is refused and reported here, route `estate`, the observed value
+/// the count the list would have reached; the clients already listed are still
+/// answered at the flush, so the refusal costs the newest viewer its reply and
+/// not the run's.
+/// The kind is hard because the reply is refused, as `estate.max-experiences` is
+/// hard for a refused add, and it counts **entries** and not requests: a client
+/// already listed overwrites its own invoice and raises nothing.
+pub const ESTATE_EXPERIENCE_REPLIES: &str = "estate.experience-replies";
 /// Estate fan-out jobs the frame has admitted and the region's estate fan-out
 /// worker has not taken yet (`estate.fanout-jobs`, Q719). A delta carrying bit
 /// 1 or 2 (`doOtherEstates`, `EstateManagementModule.cs` 920) asks the pin's

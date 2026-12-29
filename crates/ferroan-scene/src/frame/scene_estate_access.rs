@@ -315,7 +315,11 @@ impl Scene {
                 removed
             }
         };
-        self.admit_estate_write();
+        // No raiser on the job: the pin's access flush raises at 873 and this
+        // arm has none of its own yet (Q719's row, not Q720's), so the walk's
+        // other estates and this estate's row both land with the estate's other
+        // regions unnotified. Recorded rather than silently widened here.
+        self.admit_estate_write(false);
         answer
     }
 }
