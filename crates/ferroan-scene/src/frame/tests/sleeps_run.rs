@@ -334,6 +334,17 @@ impl Sleeps {
     /// four region-say runs below are of this shape: `sleeps.txt` carries no
     /// region-say section.
     fn open_with(key: Uuid, tag: &str, chat_throttle: bool) -> Sleeps {
+        Sleeps::open_with_ossl(key, tag, chat_throttle, "")
+    }
+
+    /// The same run with an `[OSSL]` section of its own, an empty one meaning
+    /// none. One run below needs it and no other here does: `regex-calls.txt`'s
+    /// `is-match` section ran `Allow_osRegexIsMatch = true`, and under the
+    /// shipped gate that call is refused before its body runs at all, so a run
+    /// that wants the body's own refusal has to open the function first. The
+    /// section is appended and nothing else changes, so a run passing an empty
+    /// one parses a config byte-identical to what `open_with` parsed before.
+    fn open_with_ossl(key: Uuid, tag: &str, chat_throttle: bool, ossl: &str) -> Sleeps {
         let item = key;
         let part = Uuid::from_u128(SLEEPS_PART);
         let mut row = crate::xml::blank_item(1);
@@ -345,10 +356,14 @@ impl Sleeps {
         let mut prim = crate::xml::blank_part();
         prim.uuid = part;
         prim.items.push(row);
-        let config = Config::parse(&format!(
+        let mut text = format!(
             "[Startup]\nphysics = Jolt\n\n[InWorldz.Phlox]\nChatThrottle = {chat_throttle}\n"
-        ))
-        .expect("the region config parses");
+        );
+        if !ossl.is_empty() {
+            text.push('\n');
+            text.push_str(ossl);
+        }
+        let config = Config::parse(&text).expect("the region config parses");
         let frame = TerrainFrame::with_object_settings(
             None,
             None,
@@ -1071,6 +1086,94 @@ fn the_osaes_refusal_does_not_park_across_the_pure_call_abi() {
         run.says(),
         vec![(DEBUG_CHANNEL, AES_REFUSAL_TEXT.as_bytes().to_vec())],
         "the refusal's own diagnostic did not go out on DEBUG_CHANNEL, in the \
+         section's words"
+    );
+    run.drain();
+}
+
+/// One `osRegexIsMatch` on the recording's own pattern, and no chat after it,
+/// for the reason the `osAES` run above gives: `regex-is-match.lsl` carries six
+/// `llSay` calls and each of those parks under the switch this run turns on.
+/// The call's shape is the recording's line for line — subject `"abc"`, pattern
+/// `"(a"`, the answer cast into the string the section's `is-match-bad=` line
+/// carries — and the file's bytes hash to the `script` line the `is-match`
+/// section declares.
+const REGEX_BAD_PATTERN: &str = "default {\n    state_entry() {\n        string s = \"is-match-bad=\" + (string)osRegexIsMatch(\"abc\", \"(a\");\n    }\n}\n";
+
+/// The catch's text, byte for byte: `ShoutError`'s `Script error: ` prefix in
+/// front of the engine's invalid-pattern wording. `regex-calls.txt`'s `is-match`
+/// section records it twice at channel 2147483647 as
+/// `536372697074206572726f723a20506f737369626c6520696e76616c696420726567756c61722065787072657373696f6e2064657465637465642e`,
+/// and `crates/ferroan-scripting/tests/regex_calls.rs` 407 asserts the same
+/// bytes for the section it replays.
+const REGEX_BAD_PATTERN_REFUSAL: &str =
+    "Script error: Possible invalid regular expression detected.";
+
+/// **The third bare site family: the regex catches.** `iwMatchString`'s timeout
+/// and `osRegexIsMatch`'s timeout and invalid-pattern pair moved onto
+/// `shout_error` with the damage denial and the four `osAES` refusals, and until
+/// this run no run under the switch went through a regex site at all — the other
+/// two witnessed the emitter and the ABI constant, and a regex site is a third
+/// call into the same divide.
+///
+/// **The invalid pattern and not the timeout, and the reason is the clock.** The
+/// freeze this harness holds re-sets `SLEEPS_T0` on every pass and never advances
+/// it, so a match that needed the engine's own time limit to run out could not
+/// time out here; the invalid pattern refuses on the spot, and the section
+/// carries its line twice.
+///
+/// **The gate has to open the function first.** Under the shipped configuration
+/// the pin refuses `osRegexIsMatch` before its body runs — `regex-calls.txt`'s
+/// `is-match-denied` section stops that script on "OSSL Permission Error …
+/// Allowed threat level is VeryLow" — so the run passes the same `[OSSL]` key
+/// the `is-match` section ran with, and the refusal below is the body's and not
+/// the gate's.
+///
+/// **The expectation is the pin's source and not the recording's run state.**
+/// The section does end `run-state Waiting`, and `Program.cs` 424 sets
+/// `ChatThrottle` false on every harness, so that line was taken with the switch
+/// off where neither emitter parks. What the switch-on reading rests on is
+/// `ShoutError`'s being the bare form at 12423-12424 — the send on
+/// `DEBUG_CHANNEL` and a return (658-662) — against the pause `ScriptShoutError`
+/// adds (269-272).
+///
+/// **It reddens on the wrapper, and measured.** Pointing `regex_result_entry`'s
+/// catch at `script_shout_error` — the one-token change the finding this run
+/// answers is about — reddens it alone, at 0.015 s against 0.0 on the start's
+/// answer, with the other 16 `sleeps_run` runs green.
+#[test]
+fn the_regex_invalid_pattern_does_not_park_with_the_chat_throttle_on() {
+    let mut run = Sleeps::open_with_ossl(
+        Uuid::from_u128(SLEEPS_ITEM_BASE + 47),
+        "regex-bad-pattern",
+        true,
+        "[OSSL]\nAllow_osRegexIsMatch = true\n",
+    );
+    let outcome = run.start(REGEX_BAD_PATTERN);
+    let sleep = region_say_sleep(&outcome);
+    assert_eq!(
+        sleep, 0.0,
+        "the catch left {sleep} s of sleep on the start's answer, and the \
+         pin's bare ShoutError returns without a ChatSleep (LSLSystemAPI.cs \
+         12423-12424, 658-662, 269-272)"
+    );
+    let state = run.pump_until(RunState::Waiting);
+    let (wake, name) = run.read(&state);
+    assert_eq!(
+        wake, None,
+        "the catch left the session at {wake:?} ms of sleep, and the regex \
+         catches answer through shout_error, which holds the chat pause off"
+    );
+    assert_eq!(
+        name, "Waiting",
+        "the catch left the script {name}; the section's own run state is \
+         Waiting and the pin's scheduler parks only on RunState.Sleeping \
+         (PhloxExecutionScheduler.cs 1492-1495)"
+    );
+    assert_eq!(
+        run.says(),
+        vec![(DEBUG_CHANNEL, REGEX_BAD_PATTERN_REFUSAL.as_bytes().to_vec())],
+        "the catch's own diagnostic did not go out on DEBUG_CHANNEL, in the \
          section's words"
     );
     run.drain();
