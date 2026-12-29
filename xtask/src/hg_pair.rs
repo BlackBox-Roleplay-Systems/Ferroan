@@ -202,6 +202,11 @@ const PARTNER_Y: u32 = 1000;
 const OUTPUT_LINKED: &str = "Hyperlink established";
 const OUTPUT_REMOTE_NOT_FOUND: &str = "Failed to link region: Remote region could not be found";
 const OUTPUT_ERROR_CONTACTING: &str = "Failed to link region: Error contacting remote server";
+/// The unlink's own line's prefix, `HypergridLinker.cs` 686: `"Successfully
+/// unlinked "` followed by the region the command was given. The command's
+/// not-found line (688) is not recorded — this run unlinks a row it has just
+/// witnessed being found.
+const OUTPUT_UNLINKED: &str = "Successfully unlinked ";
 
 /// The console link coordinates, region coordinates. None collides with
 /// either grid's own region (grid a at 1002,1000; grid b at 1004,1000), and
@@ -221,6 +226,61 @@ const LINK_UNKNOWN_NAME: &str = "No Such Region";
 /// A body that is not XML-RPC: the root answers 404 with an empty body, the
 /// shape `fixtures/grid/gridinfo.json` already records.
 const MALFORMED_BODY: &str = "<not-a-methodCall>";
+
+/// The linked region's cell in world coordinates, and the range box that
+/// covers exactly it. `Util.RegionToWorldLoc` multiplies a region coordinate
+/// by `Constants.RegionSize`, so the console link asked for at
+/// [`LINK_SUCCESS_X`],[`LINK_SUCCESS_Y`] stores a row at 256000,256000 and
+/// fills `[256000, 256256)`.
+///
+/// The box stops at the cell's last byte, which [`GRID_POST_PATH`]'s range
+/// handler snaps back to 256000 by integer division
+/// (`GridService.cs` 726-733), and the store's own filter
+/// (`MySQLRegionData.cs` 208-213: `posX + sizeX > startX && posX <= endX`)
+/// keeps the hyperlink row and drops grid a's own region at 256512,256000.
+/// A box wide enough to hold both would answer two regions in the pin's
+/// database order, and `MySQLRegionData.Get`'s statement carries no
+/// `ORDER BY`, so the second run would not reproduce the first.
+const REGION_SIZE: u32 = 256;
+const LINK_WORLD_X: u32 = LINK_SUCCESS_X * REGION_SIZE;
+const LINK_WORLD_Y: u32 = LINK_SUCCESS_Y * REGION_SIZE;
+const LINK_CELL_X_MAX: u32 = LINK_WORLD_X + REGION_SIZE - 1;
+const LINK_CELL_Y_MAX: u32 = LINK_WORLD_Y + REGION_SIZE - 1;
+
+/// The grid service's own surface: one `POST /grid` on the private port, the
+/// query-string body `ServerUtils.ParseQueryString` reads and the
+/// `<ServerResponse>` document `ServerUtils.BuildXmlResponse` writes
+/// (`GridServerPostHandler.cs` 52 and 61-73, `GridServerConnector.cs` 60).
+/// The content type is the one `tools/grid-oracle/ServiceMode.cs` 280 sends;
+/// the handler reads the body as a query string and never looks at it. The
+/// three lookups are the ones a viewer's map and a teleport ask:
+/// `get_region_by_name` (323-345), `get_region_by_position` (290-321) and
+/// `get_region_range` (414-450).
+const GRID_POST_PATH: &str = "/grid";
+const GRID_POST_CONTENT_TYPE: &str = "application/x-www-form-urlencoded";
+/// The zero UUID, as the scope every lookup asks in and as the two UUID
+/// values `DUMP_SQL` names. `MySQLRegionData` drops its `ScopeID` predicate
+/// when the scope is zero (108-110), so the answer does not depend on which
+/// scope a caller sends; asking in the zero UUID keeps the three bodies
+/// spellable without a session.
+const UUID_ZERO: &str = "00000000-0000-0000-0000-000000000000";
+/// The map-image sentinel `GatekeeperServiceConnector.cs` 49 carries when a
+/// linked region's map image fails to download.
+const UUID_MAP_SENTINEL: &str = "00000000-0000-1111-9999-000000000013";
+
+/// The console table `show hyperlinks` prints, spelled by `HandleShow`
+/// (`HypergridLinker.cs` 516-545) and already captured byte for byte by
+/// `fixtures/grid/linker.json`'s "show hyperlinks over the seeded rows":
+/// two header lines and a rule, then per row the region's name and its
+/// location left-aligned in 32 columns, one space and its UUID. With no row
+/// at all the command prints the single line below instead.
+const SHOW_NO_HYPERLINKS: &str = "No hyperlinks";
+const SHOW_LINE_NAME: &str = "Region Name";
+const SHOW_LINE_LOCATION: &str = "Location                         Region UUID";
+/// `new string('-', 72)` (`HypergridLinker.cs` 536).
+const SHOW_RULE_DASHES: usize = 72;
+/// The location cell's field width, `{2,-32}` at `HypergridLinker.cs` 540.
+const SHOW_LOCATION_WIDTH: usize = 32;
 
 /// The `regions` table dump's statement: the column list the
 /// `grid_compare.rs` dump carries, the same `last_seen` fold, the pin's
@@ -909,14 +969,222 @@ fn xmlrpc_step(
 }
 
 /// One console operation step, recorded: the tokenized command and the
-/// output the run waited for.
+/// output the run waited for. The output is tokenized too — the committed
+/// link outputs carry no digits, so tokenizing them moves no byte of the
+/// committed fixture, and the `unlink-region` output carries the remote
+/// region's URL and must be folded like the command beside it.
 fn console_step(label: &str, command: &str, output: &str, band: Band, ports: &Ports) -> Value {
     obj(vec![
         ("label", json!(label)),
         ("command", json!(ports.tokenize(command.trim_end()))),
-        ("output", json!(output)),
+        ("output", json!(ports.tokenize(output))),
         ("band", json!(band.word())),
     ])
+}
+
+/// The `get_region_by_name` body: one `NAME`, the scope every lookup asks in.
+///
+/// The name goes in raw. `ServerUtils.ParseQueryString` (`ServerUtils.cs`
+/// 293-320) splits the body on `&`, then each piece on `=`, and URL-decodes
+/// both halves, so a name carrying an `&` or an `=` would be cut and a name
+/// carrying a `%` would be decoded into something else; the guard below
+/// refuses both rather than sending a second spelling of the same question.
+/// `HttpUtility.UrlDecode` leaves a space, a `:` and a `/` as written, so the
+/// stored name's own characters need no encoding.
+fn region_by_name_call(name: &str) -> Result<String, String> {
+    if name.is_empty()
+        || name.bytes().any(|byte| {
+            byte.is_ascii_control() || byte == b'&' || byte == b'=' || byte == b'%' || byte == b'+'
+        })
+    {
+        return Err(format!(
+            "refusing the region name {name:?} in a grid query string"
+        ));
+    }
+    Ok(format!(
+        "METHOD=get_region_by_name&SCOPEID={UUID_ZERO}&NAME={name}"
+    ))
+}
+
+/// The `get_region_by_position` body. The handler parses `X` and `Y` with
+/// `Int32.TryParse` and answers null on a failure (298-306), so the run sends
+/// the linked region's own base coordinates — the pin's own comment at
+/// `GridService.cs` 500-503 says the coordinate must be the base coordinate
+/// and not a point inside the region.
+fn region_by_position_call(x: u32, y: u32) -> String {
+    format!("METHOD=get_region_by_position&SCOPEID={UUID_ZERO}&X={x}&Y={y}")
+}
+
+/// The `get_region_range` body, over [`LINK_CELL_X_MAX`] and friends: the
+/// box that covers the linked region's cell and nothing else.
+fn region_range_call(xmin: u32, xmax: u32, ymin: u32, ymax: u32) -> String {
+    format!(
+        "METHOD=get_region_range&SCOPEID={UUID_ZERO}&XMIN={xmin}&XMAX={xmax}&YMIN={ymin}&YMAX={ymax}"
+    )
+}
+
+/// One `POST /grid` step, recorded: the tokenized request body and the
+/// tokenized, value-folded reply, both as hex the way [`xmlrpc_step`] carries
+/// them.
+///
+/// The kind is `grid` and not `http` because a replay needs the body. An
+/// [`http_step`] records the reply alone, which is enough for the surfaces
+/// whose request is a fixed literal; here the question is part of the answer,
+/// and the three phases differ only in what the store holds behind the same
+/// three questions.
+fn grid_step(label: &str, body: &str, reply: &ProbeReply, ports: &Ports) -> Result<Value, String> {
+    let text = String::from_utf8(reply.body.clone())
+        .map_err(|_| format!("the {label} reply is not utf-8"))?;
+    let recorded = ports.tokenize(&fold_reply_values(&text));
+    let mut pairs = vec![
+        ("kind", json!("grid")),
+        ("label", json!(label)),
+        ("method", json!("POST")),
+        ("path", json!(GRID_POST_PATH)),
+        ("body", json!(hex(ports.tokenize(body).as_bytes()))),
+        ("requestContentType", json!(GRID_POST_CONTENT_TYPE)),
+        ("status", json!(reply.status)),
+        ("contentType", json!(reply.content_type.as_str())),
+        ("connection", json!(reply.connection.as_str())),
+    ];
+    if let Some(cors) = &reply.cors {
+        pairs.push(("cors", json!(cors.as_str())));
+    }
+    pairs.push(("reply", json!(hex(recorded.as_bytes()))));
+    Ok(obj(pairs))
+}
+
+/// A `POST /grid` probe whose status is 200. The pin answers 200 for every
+/// method it serves and for a miss alike (`GridServerPostHandler.cs` 61-136,
+/// `ServerUtils.BuildXmlResponse` 417), so anything else is a run failure and
+/// not a baseline: a 404 would mean the connector did not load, and a 5xx a
+/// grid that died under the probe.
+fn probe_grid(port: u16, what: &str, body: &str) -> Result<ProbeReply, String> {
+    let reply = probe(
+        port,
+        "POST",
+        GRID_POST_PATH,
+        Some(body),
+        Some(GRID_POST_CONTENT_TYPE),
+    )?;
+    if reply.status != 200 {
+        return Err(format!(
+            "127.0.0.1:{port} answered {} to {what} — the grid service answers 200 for every method",
+            reply.status
+        ));
+    }
+    Ok(reply)
+}
+
+/// `^[0-9a-f]{8}-[0-9a-f]{4}-`, the shape `DUMP_SQL`'s two `REGEXP` clauses
+/// carry and the one that tells a UUID apart from a handle.
+fn uuid_shape(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 14
+        && bytes[..8].iter().all(|byte| byte.is_ascii_hexdigit())
+        && bytes[8] == b'-'
+        && bytes[9..13].iter().all(|byte| byte.is_ascii_hexdigit())
+        && bytes[13] == b'-'
+}
+
+/// `regionMapTexture`'s class, as `DUMP_SQL`'s `CASE` spells it: the sentinel
+/// and the zero UUID are behaviors and stay named, every other UUID folds to
+/// `random-uuid`, and anything else stays as written.
+fn map_texture_class(value: &str) -> &'static str {
+    if value == UUID_MAP_SENTINEL {
+        "sentinel"
+    } else if value == UUID_ZERO {
+        "zero"
+    } else if uuid_shape(value) {
+        "random-uuid"
+    } else {
+        ""
+    }
+}
+
+/// `regionSecret`'s class, as `DUMP_SQL`'s `CASE` spells it: the zero UUID to
+/// `zero`, a decimal run stays as written — a hyperlink row's secret is the
+/// remote region's handle as text (`HypergridLinker.cs` 234, 410) and
+/// reproduces — and a UUID shape folds to `random-uuid`.
+fn secret_class(value: &str) -> &'static str {
+    if value == UUID_ZERO {
+        "zero"
+    } else if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        ""
+    } else if uuid_shape(value) {
+        "random-uuid"
+    } else {
+        ""
+    }
+}
+
+/// Replace one element's content with its value's class, where the class is
+/// non-empty. The two cells `DUMP_SQL` folds in SQL, folded here in the reply
+/// document instead, so a reply and a dump of the same row carry the same
+/// folded value and the recording's two halves can be read against each
+/// other. Every other byte of the pin's document is left as `ServerUtils`
+/// wrote it: no re-serialization, the rule [`sort_struct_members`] carries.
+fn fold_reply_values(text: &str) -> String {
+    let mut out = text.to_owned();
+    for (tag, class) in [
+        (
+            "regionMapTexture",
+            map_texture_class as fn(&str) -> &'static str,
+        ),
+        ("regionSecret", secret_class),
+    ] {
+        fold_element(&mut out, tag, class);
+    }
+    out
+}
+
+/// Rewrite the content of every `<tag>…</tag>` in `text`, in place, with
+/// `class(value)` where that is non-empty. The scan resumes past each element
+/// it rewrites, so a value that folds to itself cannot loop.
+fn fold_element(text: &mut String, tag: &str, class: fn(&str) -> &'static str) {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut from = 0;
+    while let Some(relative) = text[from..].find(&open) {
+        let start = from + relative;
+        let inner = start + open.len();
+        let Some(offset) = text[inner..].find(&close) else {
+            break;
+        };
+        let end = inner + offset;
+        let folded = class(&text[inner..end]);
+        if !folded.is_empty() {
+            text.replace_range(inner..end, folded);
+        }
+        from = inner + folded.len() + close.len();
+    }
+}
+
+/// The lines `show hyperlinks` prints over `rows`, as `HandleShow` spells
+/// them. Each row is `(name, posX, posY, regionUuid)` with the coordinates
+/// the store holds in world metres and the UUID the link wrote; the location
+/// cell is `"{posX},{posY} ({regionX},{regionY})"` left-aligned in
+/// [`SHOW_LOCATION_WIDTH`] columns, with the region coordinates
+/// `Util.WorldToRegionLoc` divides out.
+fn show_hyperlinks_lines(rows: &[(String, u32, u32, String)]) -> Vec<String> {
+    if rows.is_empty() {
+        return vec![SHOW_NO_HYPERLINKS.to_owned()];
+    }
+    let mut lines = vec![
+        SHOW_LINE_NAME.to_owned(),
+        SHOW_LINE_LOCATION.to_owned(),
+        "-".repeat(SHOW_RULE_DASHES),
+    ];
+    for (name, x, y, uuid) in rows {
+        // `"{0},{1} ({2},{3})"` at 540-541: no separator inside the parentheses,
+        // which is the one byte of this line `the_show_table_is_the_table_the_oracle_captured`
+        // catches and a live run cannot tell you.
+        let location = format!("{x},{y} ({},{})", x / REGION_SIZE, y / REGION_SIZE);
+        let width = SHOW_LOCATION_WIDTH;
+        lines.push(name.clone());
+        lines.push(format!("{location:<width$} {uuid}"));
+    }
+    lines
 }
 
 /// The gatekeeper probe and the malformed body, per grid: the seven
@@ -1036,18 +1304,26 @@ fn record_http_surface(
 }
 
 /// One console operation: the command on the grid's Robust console, and the
-/// wait for its output in the log bytes the command wrote. The elapsed time
-/// is asserted against the operation's band — a caller-timeout operation
-/// that answers fast did not hit the timeout, and an immediate one that
-/// takes seconds hit something it should not have.
+/// wait for its output in the log bytes the command wrote. Every string in
+/// `expects` must appear in those bytes — a link answers one line, while
+/// `show hyperlinks` answers a table and the run records each of its lines,
+/// so each is waited for and each is witnessed. The elapsed time is asserted
+/// against the operation's band — a caller-timeout operation that answers
+/// fast did not hit the timeout, and an immediate one that takes seconds hit
+/// something it should not have.
 #[cfg(target_os = "linux")]
 fn console_op(
     robust: &mut super::Proc,
     command: &str,
-    expect: &str,
+    expects: &[&str],
     band: Band,
     passwords: &[String],
 ) -> Result<(), String> {
+    let Some(&first) = expects.first() else {
+        return Err(format!(
+            "the console operation {command:?} waits for no output"
+        ));
+    };
     let stdin = robust
         .stdin
         .as_mut()
@@ -1070,24 +1346,24 @@ fn console_op(
             .is_some()
         {
             return Err(format!(
-                "the Robust exited while waiting for {expect:?}\n{}",
+                "the Robust exited while waiting for {first:?}\n{}",
                 super::tail(&robust.log, passwords)
             ));
         }
         let fresh = log_since(&robust.log, offset, cap)?;
-        if fresh.contains(expect) {
+        if expects.iter().all(|expect| fresh.contains(expect)) {
             let elapsed = started.elapsed();
             let secs = elapsed.as_secs_f64();
             match band {
                 Band::Immediate if elapsed >= Duration::from_secs(5) => {
                     return Err(format!(
-                        "the console answered {expect:?} after {secs:.1}s — outside the immediate band (under 5 s)\n{}",
+                        "the console answered {first:?} after {secs:.1}s — outside the immediate band (under 5 s)\n{}",
                         super::tail(&robust.log, passwords)
                     ));
                 }
                 Band::CallerTimeout if elapsed < Duration::from_secs(9) => {
                     return Err(format!(
-                        "the console answered {expect:?} after {secs:.1}s — the connector's ten-second caller timeout did not elapse\n{}",
+                        "the console answered {first:?} after {secs:.1}s — the connector's ten-second caller timeout did not elapse\n{}",
                         super::tail(&robust.log, passwords)
                     ));
                 }
@@ -1095,13 +1371,96 @@ fn console_op(
             }
         }
         if started.elapsed() >= Duration::from_secs(60) {
+            // Which line never arrived, and where the read started. A wait
+            // that names only its first string sends the reader to the wrong
+            // half of a table, and an offset past the output reads as a
+            // command the console never answered.
+            let missing: Vec<&str> = expects
+                .iter()
+                .copied()
+                .filter(|expect| !fresh.contains(expect))
+                .collect();
+            let length = std::fs::metadata(&robust.log)
+                .map(|meta| meta.len())
+                .unwrap_or(0);
             return Err(format!(
-                "timed out after 60 s waiting for {expect:?}\n{}",
+                "timed out after 60 s waiting for {first:?}: the log went from {offset} to {length} \
+                 bytes and {} of the {} lines are still missing — {missing:?}\n{}",
+                missing.len(),
+                expects.len(),
                 super::tail(&robust.log, passwords)
             ));
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+/// One phase of the linking grid's story (Q906): the three region lookups
+/// over the grid's private port and the console table beside them, recorded
+/// together because the row's proof is that they move together — a link the
+/// lookups cannot find is not a link, and a table that still shows it after
+/// `unlink-region` is not a removal.
+///
+/// `show` is the table the run expects and waits for, line by line: each line
+/// is a single line of the log, so the wait is a substring test on the bytes
+/// the command wrote and never a test on a line the run cannot see the whole
+/// of. The recorded lines are the same strings tokenized, which is what the
+/// replay compares against.
+#[cfg(target_os = "linux")]
+fn record_hyperlink_phase(
+    robust: &mut super::Proc,
+    phase: &str,
+    private: u16,
+    name: &str,
+    show: &[String],
+    ports: &Ports,
+    passwords: &[String],
+) -> Result<Value, String> {
+    let bodies = [
+        ("the linked region by name", region_by_name_call(name)?),
+        (
+            "the linked region by position",
+            region_by_position_call(LINK_WORLD_X, LINK_WORLD_Y),
+        ),
+        (
+            "the linked region by range",
+            region_range_call(LINK_WORLD_X, LINK_CELL_X_MAX, LINK_WORLD_Y, LINK_CELL_Y_MAX),
+        ),
+    ];
+    let mut lookups = Vec::with_capacity(bodies.len());
+    for (label, body) in &bodies {
+        let reply = probe_grid(private, label, body)?;
+        lookups.push(grid_step(label, body, &reply, ports)?);
+    }
+    println!("live: {phase}: the three region lookups answered on 127.0.0.1:{private}");
+    let expects: Vec<&str> = show.iter().map(String::as_str).collect();
+    console_op(
+        robust,
+        "show hyperlinks",
+        &expects,
+        Band::Immediate,
+        passwords,
+    )?;
+    println!("live: {phase}: the console table read");
+    Ok(obj(vec![
+        ("phase", json!(phase)),
+        ("lookups", Value::Array(lookups)),
+        (
+            "show",
+            obj(vec![
+                ("command", json!(ports.tokenize("show hyperlinks"))),
+                ("band", json!(Band::Immediate.word())),
+                (
+                    "lines",
+                    Value::Array(
+                        show.iter()
+                            .map(|line| json!(ports.tokenize(line)))
+                            .collect(),
+                    ),
+                ),
+            ]),
+        ),
+    ]))
 }
 
 /// The log bytes written since `offset`, bounded before the read
@@ -1407,6 +1766,14 @@ fn ports_value() -> Value {
 }
 
 /// One grid's fixture entry.
+///
+/// `hyperlink` is the linking grid's own section (Q906): the three phases of
+/// lookups and console tables, the `unlink-region` step and the store dump
+/// after it. A grid that does not unlink carries `None` and the field is
+/// absent rather than null, so grid b's entry keeps the eleven keys it has
+/// had since Q37a1b and the cross comparison's "no difference" claim about
+/// grid b stays a claim about grid b.
+#[allow(clippy::too_many_arguments)]
 fn grid_entry(
     side: &str,
     grid: &super::grid_hg::HgGrid,
@@ -1415,8 +1782,9 @@ fn grid_entry(
     gatekeeper: Vec<Value>,
     console: Vec<Value>,
     regions: String,
+    hyperlink: Option<Value>,
 ) -> Value {
-    obj(vec![
+    let mut pairs = vec![
         ("side", json!(side)),
         ("label", json!(grid.label)),
         ("gridName", json!(grid.grid_name)),
@@ -1431,7 +1799,11 @@ fn grid_entry(
         ("gatekeeper", Value::Array(gatekeeper)),
         ("console", Value::Array(console)),
         ("regions", json!(regions)),
-    ])
+    ];
+    if let Some(hyperlink) = hyperlink {
+        pairs.push(("hyperlink", hyperlink));
+    }
+    obj(pairs)
 }
 
 /// The whole fixture value. The port table is the fixed token table, not
@@ -1442,6 +1814,11 @@ fn grid_entry(
 /// therefore carries no `trees` field: this change does not rewrite another
 /// item's fixture. The cross run passes both, so its own file says which tree
 /// produced which grid.
+///
+/// `hyperlink_a` is grid a's Q906 section, and it rides in both forms: the
+/// cross run's grid a is the pin's tree, so its section must answer what the
+/// pair run recorded for the same grid, and [`compare_cross`] compares the
+/// whole fixture rather than grid b alone.
 #[allow(clippy::too_many_arguments)]
 fn fixture_value(
     grid_a: &super::grid_hg::HgGrid,
@@ -1449,6 +1826,7 @@ fn fixture_value(
     gatekeeper_a: Vec<Value>,
     console_a: Vec<Value>,
     regions_a: String,
+    hyperlink_a: Option<Value>,
     grid_b: &super::grid_hg::HgGrid,
     steps_b: Vec<Value>,
     gatekeeper_b: Vec<Value>,
@@ -1465,6 +1843,7 @@ fn fixture_value(
             gatekeeper_a,
             console_a,
             regions_a,
+            hyperlink_a,
         ),
         grid_entry(
             "b",
@@ -1474,6 +1853,7 @@ fn fixture_value(
             gatekeeper_b,
             console_b,
             regions_b,
+            None,
         ),
     ]);
     let trees = trees.map(|[a, b]| vec![("trees", Value::Array(vec![json!(a), json!(b)]))]);
@@ -1743,6 +2123,48 @@ fn record(
     let (steps_a, gatekeeper_a) = record_http_surface(grid_a.region_name, ports.a_public, ports)?;
     let (steps_b, gatekeeper_b) = record_http_surface(grid_b.region_name, ports.b_public, ports)?;
 
+    // The linking grid's story in three phases (Q906): the three region
+    // lookups a viewer's map and a teleport ask, and the console table beside
+    // them, before the link, after it and after `unlink-region`. Grid a is
+    // the grid that links and the grid that unlinks; grid b's store is dumped
+    // beside grid a's and carries no phase of its own.
+    //
+    // The first phase runs ahead of the three console failures below, which
+    // write no row, so what it sees is the store the `regions` dump reflects
+    // and the successful link has not yet touched.
+    //
+    // The phases ride in their own fixture field and not in `steps`, so the
+    // ten route steps and four XML-RPC calls
+    // `crates/ferroan-robust/tests/hg_baseline.rs` replays keep their count
+    // and their bytes, and `console` keeps the five link operations alone so
+    // the readers that index it keep their rows.
+    //
+    // The name asked for is the URI form the store will hold — the remote
+    // region's public address and its name, the shape `HypergridLinker.cs`
+    // 397-401 writes and the dump's `regionName` cell carries — because that
+    // is what a map of the linked region hands back. The plain name would
+    // ask a different question: `GetRegionByName` parses it into a
+    // host-less URI, takes the local branch and `GetSpecific`es the plain
+    // name against a row stored under the URI form (`GridService.cs`
+    // 527-563), which misses for a reason the URI form does not have.
+    let stored_link_name = format!(
+        "http://127.0.0.1:{}/ {}",
+        ports.b_public, grid_b.region_name
+    );
+    let no_link = show_hyperlinks_lines(&[]);
+    let phase_before = record_hyperlink_phase(
+        guard_a
+            .robust
+            .as_mut()
+            .ok_or("pair grid a's Robust is gone")?,
+        "before the link",
+        ports.a_private,
+        &stored_link_name,
+        &no_link,
+        ports,
+        &passwords,
+    )?;
+
     // The console operations on grid a: the failures first, so the success
     // link's row is the last thing grid a's store gains.
     let mut console_a = Vec::new();
@@ -1756,7 +2178,7 @@ fn record(
             .as_mut()
             .ok_or("pair grid a's Robust is gone")?,
         &unknown_command,
-        OUTPUT_REMOTE_NOT_FOUND,
+        &[OUTPUT_REMOTE_NOT_FOUND],
         Band::Immediate,
         &passwords,
     )?;
@@ -1777,7 +2199,7 @@ fn record(
             .as_mut()
             .ok_or("pair grid a's Robust is gone")?,
         &stall_command,
-        OUTPUT_ERROR_CONTACTING,
+        &[OUTPUT_ERROR_CONTACTING],
         Band::CallerTimeout,
         &passwords,
     )?;
@@ -1798,7 +2220,7 @@ fn record(
             .as_mut()
             .ok_or("pair grid a's Robust is gone")?,
         &dead_command,
-        OUTPUT_ERROR_CONTACTING,
+        &[OUTPUT_ERROR_CONTACTING],
         Band::Immediate,
         &passwords,
     )?;
@@ -1822,7 +2244,7 @@ fn record(
             .as_mut()
             .ok_or("pair grid a's Robust is gone")?,
         &linked_a,
-        OUTPUT_LINKED,
+        &[OUTPUT_LINKED],
         Band::Immediate,
         &passwords,
     )?;
@@ -1833,6 +2255,29 @@ fn record(
         Band::Immediate,
         ports,
     ));
+
+    // The table after the link. The row it must print is spelled from the
+    // constants the link was asked with and the partner's own UUID, so a link
+    // that stored another region, another coordinate or no row at all fails
+    // the wait instead of recording a table nobody asked for.
+    let linked = show_hyperlinks_lines(&[(
+        stored_link_name.clone(),
+        LINK_WORLD_X,
+        LINK_WORLD_Y,
+        PARTNER_REGION_UUID.to_owned(),
+    )]);
+    let phase_linked = record_hyperlink_phase(
+        guard_a
+            .robust
+            .as_mut()
+            .ok_or("pair grid a's Robust is gone")?,
+        "after the link",
+        ports.a_private,
+        &stored_link_name,
+        &linked,
+        ports,
+        &passwords,
+    )?;
 
     let remote_a = format!("{:?}", grid_a.region_name);
     let linked_b = format!(
@@ -1846,7 +2291,7 @@ fn record(
             .as_mut()
             .ok_or("pair grid b's Robust is gone")?,
         &linked_b,
-        OUTPUT_LINKED,
+        &[OUTPUT_LINKED],
         Band::Immediate,
         &passwords,
     )?;
@@ -1872,6 +2317,62 @@ fn record(
                 "the {label} region store holds {rows} rows, expected 2 (its own region and the row its successful link wrote)\n{dump}"
             ));
         }
+    }
+
+    // The unlink and the store after it (Q906). Both dumps above are taken
+    // before it, so `regions` keeps the two rows the readers committed with
+    // Q37a1b and Q37a2b expect, and the dump below is the same store after
+    // `unlink-region` has run.
+    //
+    // The name unlinked is the URI form the store holds and not the remote
+    // region's plain name: `TryUnlinkRegion` LIKE-searches `regionName` with
+    // no wildcards (`HypergridLinker.cs` 418-445 over `MySQLRegionData.cs`
+    // 63-82), so a plain name matches nothing and the command answers its
+    // not-found line instead. The pin's arm joins the command's parameters
+    // with single spaces (677-689), so the quotes are for the reader and not
+    // for the parser.
+    let unlink_command = format!("unlink-region {stored_link_name:?}");
+    let unlink_output = format!("{OUTPUT_UNLINKED}{stored_link_name}");
+    console_op(
+        guard_a
+            .robust
+            .as_mut()
+            .ok_or("pair grid a's Robust is gone")?,
+        &unlink_command,
+        &[&unlink_output],
+        Band::Immediate,
+        &passwords,
+    )?;
+    let phase_unlinked = record_hyperlink_phase(
+        guard_a
+            .robust
+            .as_mut()
+            .ok_or("pair grid a's Robust is gone")?,
+        "after the unlink",
+        ports.a_private,
+        &stored_link_name,
+        &no_link,
+        ports,
+        &passwords,
+    )?;
+    let dump_a_after = ports.tokenize(&dump_regions(db_a)?);
+    // What the store must be left holding: the row it held before the link,
+    // found by its own UUID rather than by its position, so the check reads
+    // as "the hyperlink row is gone and nothing else moved" whichever order
+    // the dump's `ORDER BY uuid` puts the two in.
+    let kept = dump_a
+        .lines()
+        .find(|line| line.starts_with(grid_a.region_uuid))
+        .ok_or_else(|| {
+            format!(
+                "the pair grid a region store holds no row for its own region {}\n{dump_a}",
+                grid_a.region_uuid
+            )
+        })?;
+    if dump_a_after != kept {
+        return Err(format!(
+            "the pair grid a region store after the unlink holds\n{dump_a_after}\nand not the row it held before the link\n{kept}"
+        ));
     }
 
     let (rss_mib, rss_rows) = sample_rss(&[
@@ -1920,6 +2421,24 @@ fn record(
 
     let step_count = steps_a.len() + gatekeeper_a.len() + steps_b.len() + gatekeeper_b.len();
     let console_count = console_a.len() + console_b.len();
+    let lookup_count = 3 * 3;
+    let hyperlink_a = obj(vec![
+        (
+            "phases",
+            Value::Array(vec![phase_before, phase_linked, phase_unlinked]),
+        ),
+        (
+            "unlink",
+            console_step(
+                "unlink the partner's region",
+                &unlink_command,
+                &unlink_output,
+                Band::Immediate,
+                ports,
+            ),
+        ),
+        ("regionsAfterUnlink", json!(dump_a_after)),
+    ]);
     let form = legs.form;
     let file = legs.file;
     let revision = legs.b_revision.clone();
@@ -1929,6 +2448,7 @@ fn record(
         gatekeeper_a,
         console_a,
         dump_a,
+        Some(hyperlink_a),
         &grid_b,
         steps_b,
         gatekeeper_b,
@@ -1943,7 +2463,7 @@ fn record(
             None => format!(" at {PIN}"),
         };
         Ok(format!(
-            "{form}: wrote {FIXTURE_DIR}/{file} ({step_count} recorded steps, {console_count} console operations and 2 region dumps{at})\n\
+            "{form}: wrote {FIXTURE_DIR}/{file} ({step_count} recorded steps, {console_count} console operations, {lookup_count} region lookups over 3 phases and 3 region dumps{at})\n\
              {witness_a}\n{witness_b}\n\
              start: pair grid a {:.1}s, pair grid b {:.1}s; pair RSS {rss_mib} MiB ({rss_text})",
             up_a.as_secs_f64(),
@@ -1960,11 +2480,11 @@ fn record(
         }
         let matched = if legs.is_cross() {
             format!(
-                "no difference between grid b built from the NGC 1.2 tree {revision} and the Pin10-to-Pin10 baseline's grid b ({step_count} recorded steps, {console_count} console operations and 2 region dumps)"
+                "no difference between grid b built from the NGC 1.2 tree {revision} and the Pin10-to-Pin10 baseline ({step_count} recorded steps, {console_count} console operations, {lookup_count} region lookups over 3 phases and 3 region dumps)"
             )
         } else {
             format!(
-                "match ({step_count} recorded steps, {console_count} console operations and 2 region dumps against the committed fixture at {PIN})"
+                "match ({step_count} recorded steps, {console_count} console operations, {lookup_count} region lookups over 3 phases and 3 region dumps against the committed fixture at {PIN})"
             )
         };
         Ok(format!(
@@ -2809,6 +3329,7 @@ mod tests {
             vec![],
             vec![],
             String::new(),
+            None,
             &partner_grid(),
             vec![],
             vec![],
@@ -2857,6 +3378,7 @@ mod tests {
             vec![],
             vec![],
             String::new(),
+            None,
             &partner_grid(),
             vec![],
             vec![],
@@ -2870,6 +3392,7 @@ mod tests {
             vec![],
             vec![],
             String::new(),
+            None,
             &partner_grid(),
             vec![],
             vec![],
@@ -2940,6 +3463,7 @@ mod tests {
             vec![],
             vec![],
             String::new(),
+            None,
             &partner_grid(),
             vec![],
             vec![],
@@ -2976,6 +3500,7 @@ mod tests {
             vec![],
             vec![],
             String::new(),
+            None,
             &partner_grid(),
             vec![],
             vec![],
@@ -3052,5 +3577,276 @@ mod tests {
             ports.tokenize(&command),
             "link-region 1000 1000 http://127.0.0.1:9013/ \"Ferroan HG Partner\""
         );
+    }
+
+    /// The three lookup bodies, the shape `GridServerPostHandler` parses: one
+    /// `METHOD`, the zero scope and the method's own fields
+    /// (`GridServerPostHandler.cs` 290-345, 414-450).
+    #[test]
+    fn the_three_lookup_bodies_are_the_pins_shapes() {
+        let name = "http://127.0.0.1:9013/ Ferroan HG Partner";
+        assert_eq!(
+            region_by_name_call(name).expect("a name this recorder sends"),
+            "METHOD=get_region_by_name&SCOPEID=00000000-0000-0000-0000-000000000000\
+             &NAME=http://127.0.0.1:9013/ Ferroan HG Partner"
+        );
+        assert_eq!(
+            region_by_position_call(LINK_WORLD_X, LINK_WORLD_Y),
+            "METHOD=get_region_by_position&SCOPEID=00000000-0000-0000-0000-000000000000\
+             &X=256000&Y=256000"
+        );
+        assert_eq!(
+            region_range_call(LINK_WORLD_X, LINK_CELL_X_MAX, LINK_WORLD_Y, LINK_CELL_Y_MAX),
+            "METHOD=get_region_range&SCOPEID=00000000-0000-0000-0000-000000000000\
+             &XMIN=256000&XMAX=256255&YMIN=256000&YMAX=256255"
+        );
+    }
+
+    /// The range box covers the linked region's cell and no other region, so
+    /// the answer holds one region at most and the pin's database order —
+    /// `MySQLRegionData.Get`'s statement carries no `ORDER BY` — never decides
+    /// which row the recording names first.
+    #[test]
+    fn the_range_box_covers_the_linked_cell_and_no_other_region() {
+        // The link the console command asks for at region coordinates lands on
+        // world coordinates, which is what the dump's `locX`/`locY` hold.
+        assert_eq!((LINK_WORLD_X, LINK_WORLD_Y), (256000, 256000));
+        // `GetRegionRange` snaps each edge by integer division (`GridService.cs`
+        // 729-732), so all four edges become the cell's own base coordinate and
+        // the box the store widens is `[255744, 256000]` on both axes.
+        for edge in [LINK_WORLD_X, LINK_CELL_X_MAX] {
+            assert_eq!(edge / REGION_SIZE * REGION_SIZE, LINK_WORLD_X);
+        }
+        for edge in [LINK_WORLD_Y, LINK_CELL_Y_MAX] {
+            assert_eq!(edge / REGION_SIZE * REGION_SIZE, LINK_WORLD_Y);
+        }
+        // The store's filter (`MySQLRegionData.cs` 208-213) keeps a row when
+        // `posX + sizeX > startX && posX <= endX` on both axes.
+        let keeps = |x: u32, y: u32| {
+            x + REGION_SIZE > LINK_WORLD_X
+                && x <= LINK_CELL_X_MAX
+                && y + REGION_SIZE > LINK_WORLD_Y
+                && y <= LINK_CELL_Y_MAX
+        };
+        assert!(
+            keeps(LINK_WORLD_X, LINK_WORLD_Y),
+            "the hyperlink row is kept"
+        );
+        // Grid a's own region sits at 1002,1000 and grid b's at 1004,1000, and
+        // the box drops both: the first on its X, the second on both.
+        assert!(
+            !keeps(1002 * 256, 1000 * 256),
+            "grid a's own region is dropped"
+        );
+        assert!(
+            !keeps(1004 * 256, 1000 * 256),
+            "grid b's own region is dropped"
+        );
+    }
+
+    /// The name guard. `ParseQueryString` splits on `&` and then on `=` and
+    /// URL-decodes both halves (`ServerUtils.cs` 293-320), so a name carrying
+    /// any of the four is refused rather than sent as a second, different
+    /// question; a name carrying none of them goes in raw, because
+    /// `UrlDecode` leaves a space, a `:` and a `/` as written.
+    #[test]
+    fn the_name_guard_refuses_what_would_cut_a_query_string() {
+        for refused in ["", "a&b", "a=b", "a%20b", "a+b", "a\nb", "a b\tc"] {
+            assert!(
+                region_by_name_call(refused).is_err(),
+                "{refused:?} is refused"
+            );
+        }
+        assert!(region_by_name_call("Ferroan HG Partner").is_ok());
+        assert!(region_by_name_call("http://127.0.0.1:9013/ Ferroan HG Partner").is_ok());
+    }
+
+    /// The reply fold: the two cells `DUMP_SQL` folds, folded in the document
+    /// instead, and the cells it must leave alone.
+    #[test]
+    fn the_reply_fold_folds_the_two_cells_the_dump_folds() {
+        let reply = "<ServerResponse><result type=\"List\">\
+            <uuid>dddddddd-dddd-4000-8000-000000000011</uuid>\
+            <regionSecret>1103909674543104</regionSecret>\
+            <regionMapTexture>00000000-0000-1111-9999-000000000013</regionMapTexture>\
+            <parcelMapTexture>00000000-0000-0000-0000-000000000000</parcelMapTexture>\
+            <serverHTTPPort>9013</serverHTTPPort>\
+            </result></ServerResponse>";
+        let folded = fold_reply_values(reply);
+        // A hyperlink row's secret is the remote region's handle as text
+        // (`HypergridLinker.cs` 234, 410) and reproduces, so it stays.
+        assert!(folded.contains("<regionSecret>1103909674543104</regionSecret>"));
+        // The sentinel names itself, as `DUMP_SQL`'s `CASE` does.
+        assert!(folded.contains("<regionMapTexture>sentinel</regionMapTexture>"));
+        // The zero UUID and the columns the fold does not name are untouched.
+        assert!(
+            folded.contains(
+                "<parcelMapTexture>00000000-0000-0000-0000-000000000000</parcelMapTexture>"
+            )
+        );
+        assert!(folded.contains("<serverHTTPPort>9013</serverHTTPPort>"));
+        assert!(folded.contains("<uuid>dddddddd-dddd-4000-8000-000000000011</uuid>"));
+
+        // A region's own random secret and a downloaded tile fold to the class.
+        let own = reply
+            .replace("1103909674543104", "2a8e5c93-6b14-4f7d-9c05-8e3b62a1f947")
+            .replace(
+                "00000000-0000-1111-9999-000000000013",
+                "9f2c6a81-3d47-4e59-b862-1c7f0a95e2d4",
+            );
+        let folded = fold_reply_values(&own);
+        assert!(folded.contains("<regionSecret>random-uuid</regionSecret>"));
+        assert!(folded.contains("<regionMapTexture>random-uuid</regionMapTexture>"));
+
+        // A body with neither element comes back as written, and a value in
+        // neither class is left alone rather than folded to an empty cell.
+        for plain in [
+            "<ServerResponse><result>null</result></ServerResponse>",
+            "<regionSecret>register-secret</regionSecret>",
+            "<regionMapTexture>abc</regionMapTexture>",
+            "<regionSecret></regionSecret>",
+        ] {
+            assert_eq!(fold_reply_values(plain), plain, "{plain:?} is left alone");
+        }
+    }
+
+    /// The table's format, against the pin's own capture rather than against
+    /// this module's reading of `HandleShow`: the three header lines and the
+    /// three rows `fixtures/grid/linker.json`'s "show hyperlinks over the
+    /// seeded rows" step recorded. The rows are read back out of the capture's
+    /// own text, so a change in the capture reddens this test instead of being
+    /// absorbed by a second copy of the numbers.
+    #[test]
+    fn the_show_table_is_the_table_the_oracle_captured() {
+        let path = crate::repo_root().join("fixtures/grid/linker.json");
+        let value: Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("the linker fixture reads"))
+                .expect("the linker fixture is JSON");
+        let step = value["steps"]
+            .as_array()
+            .expect("the steps")
+            .iter()
+            .find(|step| step["label"].as_str() == Some("show hyperlinks over the seeded rows"))
+            .expect("the recording carries a populated table");
+        let outputs = step["outputs"].as_array().expect("the outputs");
+        assert_eq!(outputs.len(), 6, "a header of three and three rows");
+
+        let mut rows = Vec::new();
+        let mut expected = Vec::new();
+        for output in &outputs[..3] {
+            expected.push(output.as_str().expect("a header line").to_owned());
+        }
+        for output in &outputs[3..] {
+            let text = output.as_str().expect("a row");
+            let mut lines = text.split('\n');
+            let name = lines.next().expect("a name");
+            let location = lines.next().expect("a location line");
+            // `"{2,-32} {1}"`: the location cell, one space, the UUID.
+            let (location, uuid) = location
+                .rsplit_once(' ')
+                .expect("a UUID behind the location cell");
+            assert_eq!(
+                location.chars().count(),
+                SHOW_LOCATION_WIDTH,
+                "the capture's location cell is the width `HandleShow` pads to"
+            );
+            // `"{0},{1} ({2},{3})"`: the world coordinates and the region ones.
+            let (head, tail) = location
+                .split_once(" (")
+                .expect("a region cell behind the world coordinates");
+            let (x, y) = head.split_once(',').expect("an x and a y");
+            let (x, y): (u32, u32) = (x.parse().expect("a number"), y.parse().expect("a number"));
+            let (region, after) = tail.split_once(')').expect("a closing paren");
+            assert!(
+                after.trim().is_empty(),
+                "nothing follows the region cell but the padding"
+            );
+            let (rx, ry) = region.split_once(',').expect("a region x and y");
+            assert_eq!(
+                (
+                    rx.parse::<u32>().expect("a number"),
+                    ry.parse::<u32>().expect("a number")
+                ),
+                (x / REGION_SIZE, y / REGION_SIZE),
+                "the capture's region coordinates are the world ones divided by the region size"
+            );
+            rows.push((name.to_owned(), x, y, uuid.to_owned()));
+            expected.push(name.to_owned());
+            let width = SHOW_LOCATION_WIDTH;
+            expected.push(format!("{location:<width$} {uuid}"));
+        }
+        assert_eq!(show_hyperlinks_lines(&rows), expected);
+
+        // With no row at all the command prints one line and nothing else.
+        assert_eq!(
+            show_hyperlinks_lines(&[]),
+            vec![SHOW_NO_HYPERLINKS.to_owned()]
+        );
+        assert_eq!(SHOW_NO_HYPERLINKS, "No hyperlinks");
+        assert_eq!(SHOW_LINE_NAME, "Region Name");
+        assert_eq!(
+            SHOW_LINE_LOCATION,
+            "Location                         Region UUID"
+        );
+        assert_eq!(SHOW_RULE_DASHES, 72);
+    }
+
+    /// The linking section rides on the linking grid alone, and it is the
+    /// entry's last key: grid b's entry keeps the eleven keys it has had since
+    /// Q37a1b, so the cross comparison's claim about grid b stays a claim
+    /// about grid b and the readers that index a grid's keys keep their
+    /// positions.
+    #[test]
+    fn the_linking_section_rides_on_the_linking_grid_alone() {
+        let grid = super::super::grid_hg::second_grid();
+        let plain = grid_entry(
+            "a",
+            &grid,
+            TOKEN_A_PUBLIC,
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            None,
+        );
+        assert!(plain.get("hyperlink").is_none(), "no section, no key");
+        assert_eq!(plain.as_object().expect("an object").len(), 11);
+
+        let section = json!({"phases": [], "unlink": {}, "regionsAfterUnlink": ""});
+        let with = grid_entry(
+            "a",
+            &grid,
+            TOKEN_A_PUBLIC,
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            Some(section.clone()),
+        );
+        assert_eq!(with["hyperlink"], section);
+        let keys = with.as_object().expect("an object");
+        assert_eq!(keys.len(), 12);
+        assert_eq!(
+            keys.keys().next_back().map(String::as_str),
+            Some("hyperlink")
+        );
+
+        // The whole fixture carries it on grid a and nowhere else.
+        let value = fixture_value(
+            &grid,
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            Some(section),
+            &partner_grid(),
+            vec![],
+            vec![],
+            vec![],
+            String::new(),
+            None,
+        );
+        assert!(value["grids"][0]["hyperlink"].is_object());
+        assert!(value["grids"][1].get("hyperlink").is_none());
     }
 }
