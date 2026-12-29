@@ -926,8 +926,7 @@ fn the_damage_denial_does_not_park_with_the_chat_throttle_on() {
     let state = run.pump_until(RunState::Waiting);
     let (wake, name) = run.read(&state);
     assert_eq!(
-        wake,
-        None,
+        wake, None,
         "the denial left the session at {wake:?} ms of sleep, and the pin's \
          bare ShoutError writes no sleep heap entry"
     );
