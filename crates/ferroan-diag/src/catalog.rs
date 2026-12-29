@@ -1050,6 +1050,22 @@ pub const REGION_INVENTORY_OP_JOBS: &str = "region.inventory-op-jobs";
 /// reading no asset and is waiting for the region's worker to read the object
 /// asset the frame thread cannot fetch (D39).
 pub const REGION_SCRIPT_REZ_JOBS: &str = "region.script-rez-jobs";
+/// New-script jobs the frame's queue holds (`region.rez-new-script-jobs`,
+/// Q897). One job is one `RezScript` (304) packet whose `InventoryBlock`
+/// carries a zero `ItemID` — the viewer's "New Script" — that has been decoded
+/// and is waiting for the region's worker to ask the frame for the gate and
+/// the write and then fetch the default script asset the frame thread cannot
+/// fetch (D39). The pin runs the whole act to completion on the packet's own
+/// handler thread (`Scene.RezScript`, `Scene.Inventory.cs` 2575-2585) and caps
+/// nothing, so the bound is a Ferroan one and its shape is
+/// `region.inventory-rez-jobs`: sixteen jobs, the same figure the two
+/// inventory queues beside it carry. A full bound refuses the packet before
+/// the gate runs — nothing is put into the object's Contents and the viewer is
+/// told nothing, which is what the pin answers when its `OnRezScript` is null
+/// (`LLClientView.cs` 10654-10655). The item cap is not this id's: the row the
+/// add lands is charged to `object.task-items` under the route `rez-script`.
+/// Charged on the queue's own saturation, under the route `rez new script`.
+pub const REGION_REZ_NEW_SCRIPT_JOBS: &str = "region.rez-new-script-jobs";
 /// Bytes one script rez's inventory item name may carry
 /// (`region.script-rez-item-bytes`, Q450d): the engine's own ceiling on one
 /// LSL string, `ferroan_scripting::MAX_STRING_LEN`.

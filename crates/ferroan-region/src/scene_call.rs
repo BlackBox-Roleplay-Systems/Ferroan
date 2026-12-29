@@ -880,6 +880,18 @@ pub(super) fn scene_call_with_address(
         SceneCall::RequestTaskInventory { local_id } => {
             queued(frame.request_task_inventory(agent, local_id))
         }
+        // Q897's new script: the viewer put a script into an object's Contents.
+        // The pin's handler (`LLClientView.cs` 10652-10686) compares the
+        // packet's `AgentData` with its own client and then invokes
+        // `OnRezScript`, whose subscriber is the scene; the gate
+        // (`PermissionsModule.cs` 2445-2470) and the write
+        // (`SceneObjectPartInventory.cs` 1072-1108) run on the frame, and the
+        // script's text is an asset the frame thread cannot fetch (D39), so
+        // this arm carries the job the circuit decoded and posts it to the
+        // frame's queue. The viewer's reply is the `SendPropertiesToClient`
+        // (`Scene.Inventory.cs` 2584) the region puts on its feed, and this arm
+        // carries no reply, as Q856's does not.
+        SceneCall::RezScript(job) => queued(frame.rez_new_script(job)),
     }
 }
 
