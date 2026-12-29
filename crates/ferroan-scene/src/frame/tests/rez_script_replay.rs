@@ -312,12 +312,42 @@ fn seat_agent(scene: &mut Scene, agent: Uuid) {
     );
 }
 
+/// A second agent on the same scene: open as a viewer, seated, and named by no
+/// packet. The pin's 2584 writes the connection the packet arrived on and nothing
+/// else — `RezNewScript` carries no `ScheduleGroupForFullUpdate` — so this viewer's
+/// property queue is the witness that the reply is addressed and not broadcast.
+/// Its uuid is drawn from the same `0x897a…` run as the fork test's item id and is
+/// distinct from every uuid the recording carries.
+const BYSTANDER: u128 = 0x897a_0000_0000_0000_0000_0000_0000_0003;
+
+/// The two viewer feeds one act is read from.
+struct Feeds {
+    /// The agent the packet names, and the only connection 2584 writes.
+    requester: Arc<ViewerFeed>,
+    /// The agent the packet does not name.
+    bystander: Arc<ViewerFeed>,
+}
+
+/// One viewer's waiting property requests, drained the way
+/// `ProcessEntityPropertyRequests` (`LLClientView.cs` 6222-6395) drains them: the
+/// `ObjectProperties` blocks and the `ObjectPropertiesFamily` payloads the queue
+/// holds. The pair of counts is the reply type, because `enqueue_object` and
+/// `enqueue_family` choose between those two lists
+/// (`object_properties.rs` 1121-1153, the flags at 84-86), and a queue with nothing
+/// in it answers `(0, 0)` — which is what the two cases whose part came back null
+/// record.
+fn props_of(feed: &ViewerFeed) -> (usize, usize) {
+    let drain = feed.drain_properties(i32::MAX);
+    (drain.objects.len(), drain.families.len())
+}
+
 /// The act, on a hand-built scene: the recorded prim admitted with its recorded
-/// masks and serial, a viewer seated and a presence seated beside it, the
-/// stored scene's bypass turned off so the gate decides, and
-/// [`Request::RezNewScript`] posted the way the region's worker posts it. What
-/// comes back is the answer's seed and the part the store holds.
-fn door(case: &Case, held: bool) -> (Scene, u32, crate::rez_script::RezScriptAnswer) {
+/// masks and serial, a viewer seated and a presence seated beside it, a bystander
+/// viewer open beside them, the stored scene's bypass turned off so the gate
+/// decides, and [`Request::RezNewScript`] posted the way the region's worker posts
+/// it. What comes back is the answer's seed, the part the store holds and the two
+/// feeds.
+fn door(case: &Case, held: bool) -> (Scene, u32, crate::rez_script::RezScriptAnswer, Feeds) {
     door_with(case, held, false)
 }
 
@@ -327,16 +357,23 @@ fn door_with(
     case: &Case,
     held: bool,
     no_presence: bool,
-) -> (Scene, u32, crate::rez_script::RezScriptAnswer) {
+) -> (Scene, u32, crate::rez_script::RezScriptAnswer, Feeds) {
     let step = &case.steps[0];
     let agent = uuid(&step.owner);
+    let bystander = Uuid::from_u128(BYSTANDER);
+    assert_ne!(
+        bystander, agent,
+        "the bystander is a second agent and not the one the packet names"
+    );
     let mut scene = object_scene(vec![recorded_group(case, held)], interest());
     scene.objects.set_bypass_permissions(false);
     let local_id = scene
         .objects
         .root_of_uuid(uuid(&case.prim_before.uuid))
         .expect("the recorded prim is admitted");
-    let _feed = open_stored_viewer(&mut scene, agent);
+    let feed = open_stored_viewer(&mut scene, agent);
+    let other = open_stored_viewer(&mut scene, bystander);
+    seat_agent(&mut scene, bystander);
     if !no_presence {
         seat_agent(&mut scene, agent);
     }
@@ -363,6 +400,10 @@ fn door_with(
         scene,
         local_id,
         seed.blocking_wait().expect("the frame answers"),
+        Feeds {
+            requester: feed,
+            bystander: other,
+        },
     )
 }
 
@@ -397,7 +438,7 @@ fn the_new_script_lands_the_row_the_recording_carries() {
     let case = rez_script_case(&fixture, "rez_script_new_lsl");
     let step = &case.steps[0];
 
-    let (scene, local_id, answer) = door(case, false);
+    let (scene, local_id, answer, _feeds) = door(case, false);
     let (items, serial, scripted) = after(&scene, local_id);
 
     assert_eq!(
@@ -492,6 +533,284 @@ fn the_new_script_lands_the_row_the_recording_carries() {
     );
 }
 
+/// The recording's properties figure, read on all four cases. 2584's
+/// `partWhereRezzed?.SendPropertiesToClient(remoteClient)` runs on every path that
+/// resolved a part and on none that returned null, and it writes the connection the
+/// packet arrived on and nobody else's (`SceneObjectPart.cs` 2094 into
+/// `LLClientView.cs` 6204, which enqueues on that client's `m_entityProps`). The
+/// two cases that stored a row record `entity_props_before` 0 and
+/// `entity_props_after` 1 — one waiting request for the addressed part — and the
+/// two that returned null record 0 and 0. The reply is the `ObjectProperties` kind
+/// and not the family one, and the bystander's queue stays empty on every case,
+/// which is what tells an addressed send from a broadcast.
+#[test]
+fn the_properties_reply_reaches_the_requester_alone() {
+    let fixture = fixture();
+    for name in [
+        "rez_script_new_lsl",
+        "rez_script_name_taken",
+        "rez_script_no_modify",
+        "rez_script_unknown_object",
+    ] {
+        let case = rez_script_case(&fixture, name);
+        let held = name == "rez_script_name_taken";
+        let (_scene, _local_id, _answer, feeds) = door(case, held);
+        let step = &case.steps[0];
+
+        assert_eq!(
+            step.entity_props_before, 0,
+            "{name}: the recording reads the requesting client's queue empty before \
+             the act, so the figure after it is the act's own and not a leftover"
+        );
+        let want = step
+            .entity_props_after
+            .saturating_sub(step.entity_props_before) as usize;
+        let (objects, families) = props_of(&feeds.requester);
+        assert_eq!(
+            (objects, families),
+            (want, 0),
+            "{name}: 2584 leaves the requesting client's property queue holding {want} \
+             waiting request(s) of the ObjectProperties kind and none of the family \
+             kind; the drain read {objects} and {families}"
+        );
+
+        let (bystander_objects, bystander_families) = props_of(&feeds.bystander);
+        assert_eq!(
+            (bystander_objects, bystander_families),
+            (0, 0),
+            "{name}: the agent the packet does not name is offered nothing, which is \
+             the difference between 2584's addressed send and an edit broadcast"
+        );
+    }
+}
+
+/// The recorded prim admitted on a scene that holds `parcels`, with the part
+/// standing at `position` and belonging to `part_group`.
+///
+/// [`door`] applies the act, and the parcel rule is read **between** the act and
+/// the start — the region's worker asks it after the fetch and before
+/// [`TerrainFrame::start_new_script`] — so this fixture needs the store and no
+/// packet. `recorded_group` leaves the loader's own default position and the
+/// recording's nil group, and both are figures this read turns on, so both are
+/// set here and nowhere else.
+fn parcelled(
+    case: &Case,
+    parcels: Option<crate::parcels::ParcelMap>,
+    position: [f32; 3],
+    part_group: Uuid,
+) -> Scene {
+    let mut admitted = recorded_group(case, false);
+    admitted.parts[0].group_position = position;
+    admitted.parts[0].group_id = part_group;
+    let mut scene = object_scene(vec![admitted], interest());
+    scene.objects.set_bypass_permissions(false);
+    scene.parcels = parcels.map(Arc::new);
+    scene
+}
+
+/// `PhloxEngine.ScriptMayRunHere`'s arms against a live parcel map (Q897,
+/// P5.103a). The region's new-script worker reads this between the write and the
+/// start, and the pin's scheduler reads it of every start
+/// (`PhloxExecutionScheduler.cs` 594) and of every owner change (404), answering
+/// a pause and never a refusal (2758-2771, 2778-2800).
+///
+/// Every figure below is the engine's own, at `PhloxEngine.cs` 1487-1526, and
+/// the two parcel bits are `ParcelFlags`' real values — 2 and 33554432
+/// (`parcels/edit.rs` 79, 113) — which is the pair the `llScriptDanger` literals
+/// at `frame.rs` 1262-1277 get wrong (TB349). Case 5 is the witness that this
+/// door does not repeat that mistake: the same stranger's land answers true with
+/// bit 2 and false with bit 8, so a door reading the `llScriptDanger` pair would
+/// answer the two the other way round.
+///
+/// The engine's third arm is not here and cannot be: `ScriptHoldsControls`
+/// (1522-1526, 1531-1536) lets a script holding an avatar's taken controls run on
+/// restricted land, and Ferroan records no script holding controls, so the
+/// omission is `docs/found/Q897.md`'s and not this test's.
+#[test]
+fn the_parcel_under_the_group_decides_the_start() {
+    use crate::parcels::edit::flags;
+    let fixture = fixture();
+    let case = rez_script_case(&fixture, "rez_script_new_lsl");
+    let owner = uuid(&case.prim_before.owner_id);
+    let part = uuid(&case.prim_before.uuid);
+    let stranger = Uuid::from_u128(BYSTANDER);
+    let parcel_group = Uuid::from_u128(BYSTANDER - 1);
+    let other_group = Uuid::from_u128(BYSTANDER - 2);
+    // x = 10 m, inside the 256 m region every fixture below covers.
+    let here = [10.0, 10.0, 25.0];
+
+    // 1. No land module. The engine's null `ILandChannel` answers true and its
+    //    own doc says a region with no land module has no parcel rules (1516).
+    let scene = parcelled(case, None, here, Uuid::nil());
+    assert!(
+        scene.script_may_run_here(part),
+        "a region with no parcel map has no parcel rule, as 1516-1517 answers"
+    );
+
+    // 2. The part's owner owns the land (1489), whatever the bits say.
+    let scene = parcelled(
+        case,
+        Some(crate::parcels::ParcelMap::test_cover(owner, 0)),
+        here,
+        Uuid::nil(),
+    );
+    assert!(
+        scene.script_may_run_here(part),
+        "the owner's own land allows it, as 1489 answers"
+    );
+
+    // 3. A stranger's land with no script bits: the review's case, a visitor who
+    //    owns a prim on another resident's no-scripts parcel (1487-1494).
+    let scene = parcelled(
+        case,
+        Some(crate::parcels::ParcelMap::test_cover(stranger, 0)),
+        here,
+        Uuid::nil(),
+    );
+    assert!(
+        !scene.script_may_run_here(part),
+        "the stranger's no-scripts parcel does not allow it, and the item lands \
+         paused rather than refused"
+    );
+
+    // 4. `AllowOtherScripts` at its real value, 2 (1490).
+    let scene = parcelled(
+        case,
+        Some(crate::parcels::ParcelMap::test_cover(
+            stranger,
+            flags::ALLOW_OTHER_SCRIPTS,
+        )),
+        here,
+        Uuid::nil(),
+    );
+    assert!(
+        scene.script_may_run_here(part),
+        "the parcel allows other scripts, as 1490 answers"
+    );
+
+    // 5. The `llScriptDanger` literal for the same bit, 8, is not it.
+    let scene = parcelled(
+        case,
+        Some(crate::parcels::ParcelMap::test_cover(stranger, 8)),
+        here,
+        Uuid::nil(),
+    );
+    assert!(
+        !scene.script_may_run_here(part),
+        "bit 8 is not AllowOtherScripts, and a door reading the llScriptDanger pair \
+         would have answered this one true"
+    );
+
+    // 6. `AllowGroupScripts` alone, with the parcel's group nil, is not enough:
+    //    the engine's own guard, "as core's CanRunScript does (Halcyon compared
+    //    zero with zero)" (1492-1493).
+    let scene = parcelled(
+        case,
+        Some(crate::parcels::ParcelMap::test_cover(
+            stranger,
+            flags::ALLOW_GROUP_SCRIPTS,
+        )),
+        here,
+        Uuid::nil(),
+    );
+    assert!(
+        !scene.script_may_run_here(part),
+        "a nil parcel group holds no group, as 1493's IsNotZero answers"
+    );
+
+    // 7. The group arm, all three of its terms: the bit at 33554432, a non-nil
+    //    parcel group and the part's own group equal to it (1492-1493).
+    let mut map = crate::parcels::ParcelMap::test_cover(stranger, flags::ALLOW_GROUP_SCRIPTS);
+    map.set_group(parcel_group);
+    let scene = parcelled(case, Some(map), here, parcel_group);
+    assert!(
+        scene.script_may_run_here(part),
+        "the parcel is the part's group's, as 1492-1493 answer"
+    );
+
+    // 8. The same land under a part of another group refuses, which is the term
+    //    a door that read the bit alone would drop.
+    let mut map = crate::parcels::ParcelMap::test_cover(stranger, flags::ALLOW_GROUP_SCRIPTS);
+    map.set_group(parcel_group);
+    let scene = parcelled(case, Some(map), here, other_group);
+    assert!(
+        !scene.script_may_run_here(part),
+        "the part's group is not the parcel's group, so the bit answers nothing"
+    );
+
+    // 9. A point the map refuses is the pin's null `LandData` and answers
+    //    **false** (1487-1488). That is the opposite of `llScriptDanger`'s
+    //    null-parcel 0 and not a contradiction: the engine refuses to run the
+    //    script while the LSL function reports no danger for it. `test_west_only`
+    //    leaves the east half unmarked, so x = 200 m is a gap.
+    let scene = parcelled(
+        case,
+        Some(crate::parcels::ParcelMap::test_west_only(stranger)),
+        [200.0, 10.0, 25.0],
+        Uuid::nil(),
+    );
+    assert!(
+        !scene.script_may_run_here(part),
+        "no parcel under the group is not allowed, as 1487-1488 answer"
+    );
+
+    // 10. The lookup is the clipped one, `GetLandObjectClippedXY` (1519), and not
+    //     the truncating `GetLandObject` `llScriptDanger` reads
+    //     (`scene_region_identity.rs` 143). A part past the region's east edge is
+    //     the arm the clipped form exists for: the truncating lookup refuses it
+    //     and this one clamps it into the region, onto land the part's owner owns.
+    let scene = parcelled(
+        case,
+        Some(crate::parcels::ParcelMap::test_cover(owner, 0)),
+        [300.0, 10.0, 25.0],
+        Uuid::nil(),
+    );
+    assert!(
+        scene.script_may_run_here(part),
+        "the clipped lookup clamps the point into the region instead of refusing it"
+    );
+
+    // 11. The round of the same lookup, against the truncation it replaces. Two
+    //     bands meet at x = 128 and carry different owners, so a part at
+    //     x = 127.6 reads the stranger's west band when the metre is truncated
+    //     and the owner's east band when it is rounded — and only the rounded
+    //     reading is the pin's, `GetLandObjectClippedXY` rounding and clamping
+    //     where `GetLandObject` truncates and refuses.
+    let bands = vec![
+        crate::parcels::ParcelMediaBand {
+            min_x: 0,
+            max_x: 128,
+            owner: stranger,
+            flags: 0,
+            ..Default::default()
+        },
+        crate::parcels::ParcelMediaBand {
+            min_x: 128,
+            max_x: 256,
+            owner,
+            flags: 0,
+            ..Default::default()
+        },
+    ];
+    let map = crate::parcels::test_parcel_media_bands(&bands);
+    assert_eq!(
+        (
+            map.at_metres(127.6, 10.0).map(|parcel| parcel.local_id),
+            map.at_metres_clipped(127.6, 10.0)
+                .map(|parcel| parcel.local_id)
+        ),
+        (Some(1), Some(2)),
+        "the fixture's two lookups must land in different bands or this case \
+         witnesses nothing"
+    );
+    let scene = parcelled(case, Some(map), [127.6, 10.0, 25.0], Uuid::nil());
+    assert!(
+        scene.script_may_run_here(part),
+        "x = 127.6 rounds into the owner's band, so the owner arm answers; \
+         truncated it would read the stranger's band and refuse"
+    );
+}
+
 /// The name the prim already holds: `AddInventoryItem` renames through
 /// `FindAvailableInventoryName` (1074, 1011-1025) and adds both rows, so the
 /// new one lands suffixed and the held one keeps its name and its id.
@@ -500,7 +819,7 @@ fn a_taken_name_lands_suffixed_and_both_rows_survive() {
     let fixture = fixture();
     let case = rez_script_case(&fixture, "rez_script_name_taken");
 
-    let (scene, local_id, answer) = door(case, true);
+    let (scene, local_id, answer, _feeds) = door(case, true);
     let (items, serial, scripted) = after(&scene, local_id);
 
     assert_eq!(
@@ -574,7 +893,7 @@ fn a_prim_the_agent_cannot_modify_stores_nothing() {
     let fixture = fixture();
     let case = rez_script_case(&fixture, "rez_script_no_modify");
 
-    let (scene, local_id, answer) = door(case, false);
+    let (scene, local_id, answer, _feeds) = door(case, false);
     let (items, serial, scripted) = after(&scene, local_id);
 
     assert_eq!(
@@ -652,7 +971,7 @@ fn a_folder_naming_no_part_stores_nothing_and_never_asks_the_gate() {
          is not the reason the lookup answers null"
     );
 
-    let (scene, local_id, answer) = door(case, false);
+    let (scene, local_id, answer, _feeds) = door(case, false);
     let (items, serial, scripted) = after(&scene, local_id);
 
     assert_eq!(
@@ -739,7 +1058,7 @@ fn an_agent_with_no_presence_is_refused_whatever_it_names() {
     let fixture = fixture();
     let case = rez_script_case(&fixture, "rez_script_new_lsl");
 
-    let (scene, local_id, answer) = door_with(case, false, true);
+    let (scene, local_id, answer, _feeds) = door_with(case, false, true);
 
     assert!(
         answer.seed.is_none(),

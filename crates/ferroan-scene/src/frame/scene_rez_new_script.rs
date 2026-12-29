@@ -45,9 +45,10 @@
 //! Q897's (P5.103a) new-script arm: the viewer's `RezScript` (304) put into an
 //! object's Contents, in its own file per the row's busy-file rule as Q856's
 //! task-inventory door is. `frame.rs` carries only the `mod` line, the two
-//! `TerrainFrame` fields, the bound, the `Request::RezNewScript` variant and its
-//! dispatch arm; the fork, the gate, the write, the viewer update and the four
-//! doors the region's worker reaches live here.
+//! `TerrainFrame` fields, the bound, the `Request::RezNewScript` and
+//! `Request::ScriptMayRunHere` variants and their dispatch arms; the fork, the
+//! gate, the write, the viewer update and the five doors the region's worker
+//! reaches live here.
 //!
 //! The act is one packet and two arms, and [`Scene::apply_rez_new_script`]
 //! carries the first. `Scene.RezScript` (`Scene.Inventory.cs` 2575-2585) forks
@@ -212,6 +213,56 @@ impl TerrainFrame {
         })?;
         Ok(answer)
     }
+
+    /// `PhloxEngine.ScriptMayRunHere` for one part (Q897, P5.103a), read by the
+    /// region's new-script worker after it fetched the text and before it posts
+    /// the start, because the pin's scheduler evaluates the parcel of every start
+    /// and of every owner change (`PhloxExecutionScheduler.cs` 594, 404) and
+    /// answers a pause and never a refusal.
+    ///
+    /// The answer is what [`Self::start_new_script`] takes as its `parcel_allows`:
+    /// `false` lands the item and holds its events queued, which is
+    /// [`RegionScriptOutcome::Paused`] and `PauseForParcel`
+    /// (`PhloxExecutionScheduler.cs` 2778-2800), and `true` runs it. A stopped
+    /// frame answers [`TerrainError::Stopped`]. The read and the start are two
+    /// round trips and not one, because the pin's two halves are two: the parcel
+    /// rule is the engine's, read at the load's arrival, and the frame thread
+    /// holds the parcel map (D39) while the region's worker holds the fetched
+    /// text.
+    pub fn script_may_run_here(&self, part: Uuid) -> Result<Pending<bool>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScriptMayRunHere { part, reply })?;
+        Ok(answer)
+    }
+}
+
+/// `PhloxEngine.ParcelAllowsScripts` (`PhloxEngine.cs` 1487-1494 at Pin10),
+/// Halcyon's rule and in the pin's order: the object's owner owns the parcel, or
+/// the parcel allows other scripts, or it allows group scripts and the object's
+/// group is the parcel's group. No parcel: not allowed. The group test needs the
+/// parcel to have a group, as core's `CanRunScript` does, because Halcyon
+/// compared zero with zero.
+///
+/// The two bits are `ParcelFlags`' own — `AllowOtherScripts` 2 and
+/// `AllowGroupScripts` 33554432 (`parcels/edit.rs` 79, 113) — and not the `0x4`
+/// and `0x8` literals `llScriptDanger`'s body tests (`frame.rs` 1262-1277), which
+/// that row records as a mismatch with the enum (TB349). This is the engine's own
+/// enum test and it reads the real values.
+fn parcel_allows_scripts(parcel: &crate::parcels::Parcel, owner: Uuid, group: Uuid) -> bool {
+    use crate::parcels::edit::flags;
+    // `land.OwnerID == objectOwner` (1489).
+    if parcel.owner == owner {
+        return true;
+    }
+    // `(land.Flags & (uint)ParcelFlags.AllowOtherScripts) != 0` (1490).
+    if parcel.flags & flags::ALLOW_OTHER_SCRIPTS != 0 {
+        return true;
+    }
+    // `land.Flags & AllowGroupScripts != 0 && land.GroupID.IsNotZero() &&
+    // land.GroupID == objectGroup` (1492-1493).
+    parcel.flags & flags::ALLOW_GROUP_SCRIPTS != 0
+        && !parcel.group.is_nil()
+        && parcel.group == group
 }
 
 impl Scene {
@@ -263,8 +314,19 @@ impl Scene {
             self.post_part_changed(local_id, CHANGED_INVENTORY);
         }
         // `partWhereRezzed?.SendPropertiesToClient(remoteClient)` (2584), which
-        // `RezScript` runs whatever the add did.
-        self.offer_edit(&[Offer::Full(local_id)]);
+        // `RezScript` runs whatever the add did. `SendPropertiesToClient`
+        // (`SceneObjectPart.cs` 2094) is `client.SendObjectPropertiesReply(this)`,
+        // and at `LLClientView.cs` 6204 that enqueues `EntityUpdatesPool.Get(entity,
+        // 0, false, true)` on **that client's** `m_entityProps` — the connection the
+        // packet arrived on, and not a broadcast: `RezNewScript` carries no
+        // `ScheduleGroupForFullUpdate`, so nothing else reaches the other viewers.
+        // [`Self::offer_properties`] is the same queue, `ViewerFeed::enqueue_object`
+        // and the `OBJECT` flag `ProcessEntityPropertyRequests` answers with a
+        // `SendObjectPropertiesReply` (`object_properties.rs` 86, 1121-1153). The
+        // recording carries it as `entity_props_before` and `entity_props_after`,
+        // 0 and 1 on the two cases that resolved a part and 0 and 0 on the two that
+        // returned null.
+        self.offer_properties(agent, local_id);
         RezScriptAnswer {
             seed: Some(RegionScriptItem {
                 item_id,
@@ -323,5 +385,73 @@ impl Scene {
             actor.can_create_object_inventory(target)
         })
         .unwrap_or(false)
+    }
+
+    /// `PhloxEngine.ScriptMayRunHere` for one part (Q897, P5.103a), on the frame
+    /// thread: whether the land under the part's group may run a script the group
+    /// owns. The engine asks it of every start and of every owner change
+    /// (`PhloxExecutionScheduler.cs` 594, 404), and a false answer pauses with
+    /// the events queued rather than refusing (`PauseForParcel`, 2778-2800), so
+    /// this is the live parcel decision behind [`TerrainFrame::start_new_script`]'s
+    /// `parcel_allows` and not a gate of its own.
+    ///
+    /// The arms are the engine's, in its order (1510-1526). No part, so no
+    /// `ParentGroup`, answers true. An attachment answers true (1513-1514), read
+    /// through [`StoredScene::is_attachment`], which resolves the part to its root
+    /// and asks the registry — the same reading as `group.IsAttachment`. A region
+    /// with no land channel answers true (1516-1517): Ferroan's `None` parcel map
+    /// is the pin's null `ILandChannel`, and the engine's own doc says a region
+    /// with no land module has no parcel rules. A part the stored scene no longer
+    /// holds answers true as well, which is the scheduler's `part?.ParentGroup ==
+    /// null || part.ParentGroup.IsDeleted` early return (2762-2763): nothing was
+    /// evaluated, so nothing was paused.
+    ///
+    /// The lookup is the clipped form the engine uses, `GetLandObjectClippedXY`
+    /// (1519), under `group.AbsolutePosition` — Ferroan's `group_position` on the
+    /// root — and not the truncating `GetLandObject` `llScriptDanger` reads
+    /// (`frame/scene_region_identity.rs` 143), so a script rezzed just past a
+    /// border or between four-metre cells resolves to the parcel it is clipped
+    /// into. Then [`parcel_allows_scripts`] over the part's own owner and group
+    /// (1520), which are `part.OwnerID` and `part.GroupID` and not the root's.
+    ///
+    /// A point the map refuses is the pin's null `LandData` and answers **false**
+    /// (1487-1488). That is the opposite of `llScriptDanger`'s null-parcel answer
+    /// of 0 and not a contradiction: the engine refuses to run the script, while
+    /// the LSL function reports no danger for it.
+    ///
+    /// The engine's third arm has no counterpart and is not faked:
+    /// `ScriptHoldsControls` (1522-1526, 1531-1536) lets a script that holds an
+    /// avatar's taken controls run on restricted land, and nothing in this
+    /// repository records a script holding controls. So such a script is paused
+    /// here where the pin would run it, which is recorded in `docs/found/Q897.md`
+    /// and left to the row that ports taken controls.
+    pub(super) fn script_may_run_here(&self, part: Uuid) -> bool {
+        // `part?.ParentGroup` (1512), read through the scheduler's `HostPart`
+        // (2761-2763).
+        let Some(local_id) = self.objects.local_of_uuid(part) else {
+            return true;
+        };
+        // `group.IsAttachment` (1514).
+        if self.objects.is_attachment(local_id) {
+            return true;
+        }
+        // `m_Scene?.LandChannel` (1516-1517).
+        let Some(parcels) = &self.parcels else {
+            return true;
+        };
+        // `api.HostPart` and its `ParentGroup`: the part the item lives in, for
+        // the owner and the group, and the root that holds the group's position.
+        let Some((host, root)) = self.objects.parts_of(local_id) else {
+            return true;
+        };
+        // `landChannel.GetLandObjectClippedXY(pos.X, pos.Y)` (1519).
+        let Some(parcel) =
+            parcels.at_metres_clipped(root.group_position[0], root.group_position[1])
+        else {
+            // `parcel?.LandData` is null and `ParcelAllowsScripts` answers false
+            // for a null land (1487-1488).
+            return false;
+        };
+        parcel_allows_scripts(parcel, host.owner_id, host.group_id)
     }
 }

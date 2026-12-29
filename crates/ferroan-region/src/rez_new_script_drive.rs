@@ -34,7 +34,12 @@
 //! because the pin tests it at 494 ahead of the fetch at 533; the asset is
 //! fetched after both, so a grid that holds no default script asset refuses
 //! where the pin's `StoreScriptError` refuses (536) and not before the write
-//! the pin has already made (2731).
+//! the pin has already made (2731); and the parcel rule is read last, because
+//! the pin's `CreateScriptInstance` hands parcel refusals to an engine that
+//! enforces them itself (`Scene.Permissions.cs` 706-757, over
+//! `PhloxEngine.cs` 1331) and its scheduler evaluates the rule at the load's
+//! arrival (`PhloxExecutionScheduler.cs` 594) — so a script on land that does
+//! not allow it is stored, fetched and started paused.
 
 use std::sync::{Arc, Mutex};
 
@@ -49,7 +54,20 @@ use crate::remote_asset::AssetClient;
 
 /// Spawn the one new-script worker. The inbox comes from
 /// [`TerrainFrame::rez_new_script_inbox`]; `assets` is the region's asset
-/// service client, the same one the rez worker reads.
+/// service client, the same one the rez worker reads, or `None` where the region
+/// has no asset-service URI.
+///
+/// `None` is a supported configuration and not a reason to skip the worker
+/// (`config.rs` 447-449: "Empty when this region has no asset service"). The
+/// worker is the queue's one receiver, so not spawning it closes the queue and
+/// every later New Script packet is discarded at the frame
+/// (`scene_rez_new_script.rs` 125-130) — and the owner loses the requested
+/// inventory item, even with scripts disabled. The pin stores the row at
+/// `Scene.Inventory.cs` 2731 before it tests `DisableScripts`
+/// (`SceneObjectPartInventory.cs` 494) or handles an absent asset (534-543), so
+/// the gate and the write are the part of the act this configuration must keep,
+/// and only the start is lost: with no client there is no fetch to make, and the
+/// outcome is the pin's own missing-asset refusal.
 ///
 /// The script facts are the ones [`crate::script_rez_drive::spawn`] takes and
 /// for the same reasons: `engines` is the region's engine layout and `chat` the
@@ -65,7 +83,7 @@ use crate::remote_asset::AssetClient;
 pub fn spawn(
     frame: Arc<TerrainFrame>,
     inbox: Receiver<RezScriptJob>,
-    assets: AssetClient,
+    assets: Option<AssetClient>,
     engines: EngineLayout,
     chat: Option<Arc<Mutex<StartChat>>>,
 ) -> tokio::task::JoinHandle<()> {
@@ -75,12 +93,12 @@ pub fn spawn(
 async fn run(
     frame: Arc<TerrainFrame>,
     mut inbox: Receiver<RezScriptJob>,
-    assets: AssetClient,
+    assets: Option<AssetClient>,
     engines: EngineLayout,
     chat: Option<Arc<Mutex<StartChat>>>,
 ) {
     while let Some(job) = inbox.recv().await {
-        new_script_job(job, &frame, &assets, &engines, chat.as_ref()).await;
+        new_script_job(job, &frame, assets.as_ref(), &engines, chat.as_ref()).await;
     }
 }
 
@@ -89,7 +107,7 @@ async fn run(
 async fn new_script_job(
     job: RezScriptJob,
     frame: &TerrainFrame,
-    assets: &AssetClient,
+    assets: Option<&AssetClient>,
     engines: &EngineLayout,
     chat: Option<&Arc<Mutex<StartChat>>>,
 ) {
@@ -131,7 +149,7 @@ async fn new_script_job(
 async fn start_new_script(
     seed: RegionScriptItem,
     frame: &TerrainFrame,
-    assets: &AssetClient,
+    assets: Option<&AssetClient>,
     engines: &EngineLayout,
     chat: Option<&Arc<Mutex<StartChat>>>,
 ) {
@@ -166,7 +184,25 @@ async fn start_new_script(
             .sink(seed.part_id, seed.item_id),
         None => Box::new(|_| {}),
     };
-    let fetched = assets.get_asset(seed.asset_id).await;
+    // The fetch, or the record that there is none to make. An empty
+    // asset-service URI is a supported configuration (`config.rs` 447-449), and
+    // the pin's answer for an asset it cannot get is the null at 533 and the
+    // refusal at 534-543, so the outcome is `MissingAsset` either way; what is
+    // specific to the configuration is named here, because the row the frame
+    // landed is the part of the act this configuration must not lose and the
+    // start is the part it does. The line is an `info` and not the `warn` below
+    // it: a region with no asset service is a deployment's choice, and the
+    // consequence is reported once, by `report`.
+    let fetched = match assets {
+        None => {
+            tracing::info!(
+                "ferroan-region: new script: the region has no asset service, so asset {} was not fetched",
+                seed.asset_id,
+            );
+            Ok(None)
+        }
+        Some(assets) => assets.get_asset(seed.asset_id).await,
+    };
     let outcome = match fetched {
         // The service failed: a transport failure, an oversized reply or a
         // malformed document, kept apart from the absent asset so the operator
@@ -187,9 +223,20 @@ async fn start_new_script(
         // the asset and not the item.
         Ok(None) => RegionScriptOutcome::MissingAsset,
         Ok(Some(data)) => {
-            // The parcel allows the script until Phase 5 supplies parcel
-            // script rules, as the two walks beside this one pass.
-            match frame.start_new_script(seed, &data, true, sink, engines.clone()) {
+            // `EvaluateParcelRule(req.ItemID)` at the load's arrival
+            // (`PhloxExecutionScheduler.cs` 594), read after the fetch as the
+            // pin's own order puts it and before the start. The answer is a pause
+            // and not a refusal: `false` lands the item with its events queued
+            // (`PauseForParcel`, 2778-2800) and the outcome is
+            // `RegionScriptOutcome::Paused`. A frame that does not answer leaves
+            // the script unpaused, which is the scheduler's own `part == null`
+            // and `m_Engine == null` early returns (2762-2763) — nothing was
+            // evaluated, so nothing was paused — and the start answers for itself.
+            let parcel_allows = match frame.script_may_run_here(seed.part_id) {
+                Ok(pending) => pending.wait().await.unwrap_or(true),
+                Err(_) => true,
+            };
+            match frame.start_new_script(seed, &data, parcel_allows, sink, engines.clone()) {
                 Ok(pending) => pending
                     .wait()
                     .await

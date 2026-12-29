@@ -1880,32 +1880,42 @@ async fn stage_workers(
         // (`SceneObjectPartInventory.cs` 494), so the walk both workers run
         // reads the frame's live flag at the script's admission.
         //
-        // A closed queue — no worker, or no asset URI — is not the bound: the
-        // frame logs its own warning and the packet goes unacted on, as the
-        // pin's does when its `OnRezScript` is null (`LLClientView.cs`
-        // 10654-10655). Only a full queue reports `region.rez-new-script-jobs`
-        // (docs/limits/).
+        // A missing asset URI does not close the queue (Q897, P5.103a). The
+        // worker is the inbox's one receiver, so a region that skipped spawning
+        // it for want of an endpoint would discard every later New Script packet
+        // at the frame (`scene_rez_new_script.rs` 125-130) — and the owner would
+        // lose the requested inventory item, even with scripts disabled. An empty
+        // `asset_server_uri` is a supported configuration (`config.rs` 447-449),
+        // and the pin stores the row at `Scene.Inventory.cs` 2731 before it
+        // tests `DisableScripts` (`SceneObjectPartInventory.cs` 494) or handles
+        // an absent asset (534-543). So the client is optional and the worker
+        // always spawns; what is lost without it is the start, which the worker
+        // reports as the pin's own missing-asset refusal.
+        //
+        // A closed queue is not the bound: the frame logs its own warning and
+        // the packet goes unacted on, as the pin's does when its `OnRezScript`
+        // is null (`LLClientView.cs` 10654-10655). Only a full queue reports
+        // `region.rez-new-script-jobs` (docs/limits/).
         match frame.rez_new_script_inbox() {
             Some(inbox) => {
-                let http = reqwest::Client::builder()
+                let assets = reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
                     .timeout(Duration::from_secs(30))
                     .build()
-                    .ok();
-                match http.and_then(|http| AssetClient::new(&config.asset_server_uri, http)) {
-                    Some(assets) => {
-                        rez_new_script_drive = Some(ferroan_region::rez_new_script_drive::spawn(
-                            Arc::clone(frame),
-                            inbox,
-                            assets,
-                            config.script_engines.clone(),
-                            start_chat.clone(),
-                        ));
-                    }
-                    None => tracing::warn!(
-                        "ferroan-region: new scripts will not start; the asset service URI is missing"
-                    ),
+                    .ok()
+                    .and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                if assets.is_none() {
+                    tracing::warn!(
+                        "ferroan-region: new scripts will not start; the asset service URI is missing, but the inventory write still happens"
+                    );
                 }
+                rez_new_script_drive = Some(ferroan_region::rez_new_script_drive::spawn(
+                    Arc::clone(frame),
+                    inbox,
+                    assets,
+                    config.script_engines.clone(),
+                    start_chat.clone(),
+                ));
             }
             None => {
                 tracing::warn!("ferroan-region: the new-script queue was already taken");

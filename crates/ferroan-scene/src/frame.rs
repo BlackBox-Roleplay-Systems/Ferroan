@@ -82,12 +82,11 @@ use ferroan_diag::{
     REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS, REGION_ITEM_DELETE_JOBS,
     REGION_NAME_REQUEST_PLACES, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_OWNER_NAME_JOBS, REGION_REMOTE_LOAD_JOBS, REGION_RESPONSE_JOBS,
-    REGION_REZ_NEW_SCRIPT_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS,
-    REGION_SET_HOME_JOBS, REGION_SIMWIDE_PRIMS, REGION_TAKE_JOBS,
-    REGION_TEMP_CLEANING_FRAMES, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
-    SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS, SCRIPT_REGION_SAY_CHARACTERS,
-    SCRIPT_REZ_REQUESTS, hit, refuse,
+    REGION_REZ_NEW_SCRIPT_JOBS, REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_SET_HOME_JOBS,
+    REGION_SIMWIDE_PRIMS, REGION_TAKE_JOBS, REGION_TEMP_CLEANING_FRAMES, REGION_TERRAIN_FRAMES,
+    REGION_TERRAIN_SAVES, SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
+    SCRIPT_DATASERVER_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS,
+    SCRIPT_REGION_SAY_CHARACTERS, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -5051,6 +5050,17 @@ pub(crate) enum Request {
     ScriptEnginesWanted {
         probe: ScriptEnginesWanted,
         reply: oneshot::Sender<()>,
+    },
+    /// `PhloxEngine.ScriptMayRunHere` for one part (Q897, P5.103a): whether the
+    /// land under the part's group may run a script the group owns. The region's
+    /// new-script worker asks it after it fetched the text and before it posts the
+    /// start, because the pin's scheduler evaluates the parcel of every start
+    /// (`PhloxExecutionScheduler.cs` 594) and the answer is a pause and not a
+    /// refusal (`PauseForParcel`, 2778-2800). The parcel map and the stored scene
+    /// are the frame's (D39), so the read is a request like the walk's others.
+    ScriptMayRunHere {
+        part: Uuid,
+        reply: oneshot::Sender<bool>,
     },
     /// Install the sink a `ScriptRunningReply` element is queued through, beside
     /// [`Request::GiveOut`] (Q846). The region installs it before logins, as it
@@ -15147,6 +15157,9 @@ fn answer(
         Request::ScriptEnginesWanted { probe, reply } => {
             scene.script_engines_wanted = Some(probe);
             let _ = reply.send(());
+        }
+        Request::ScriptMayRunHere { part, reply } => {
+            let _ = reply.send(scene.script_may_run_here(part));
         }
         Request::ScriptOut { send, reply } => {
             scene.script_out = Some(send);
