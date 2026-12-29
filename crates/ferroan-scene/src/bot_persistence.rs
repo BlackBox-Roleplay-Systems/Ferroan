@@ -2112,7 +2112,7 @@ fn room_for(text: &str, piece: u64, route: &str) -> Result<(), ()> {
 /// disagree on the recorded lists: the pin escapes a quote as a six-character
 /// unicode escape and not as a backslash-quote, and escapes the three HTML-sensitive
 /// marks, the apostrophe and the plus as unicode escapes where `serde_json` writes
-/// all five through. The eleven awkward tags of `tags-json-escape` are the witness
+/// all five through. The twelve awkward tags of `tags-json-escape` are the witness
 /// and `the_tags_cell_matches_the_persistence_oracle` holds the pair; the shape
 /// itself — upper-case `X` hex, UTF-16 units so an astral tag becomes a surrogate
 /// pair, the five control short escapes — is the one
@@ -2177,6 +2177,11 @@ fn tags_cell(tags: &[String], route: &str) -> Result<Option<String>, ()> {
                 0x3c => Some("\\u003C"),
                 0x3e => Some("\\u003E"),
                 0x5c => Some("\\\\"),
+                // U+0060 is the one character of the printable-ASCII range
+                // the pin escapes and a literal walk of that range leaves
+                // alone; the recorded `tags-json-escape` column is the
+                // witness, and it is the review's second finding.
+                0x60 => Some("\\u0060"),
                 _ => None,
             };
             if let Some(piece) = fixed {
@@ -4884,7 +4889,7 @@ mod tests {
     /// emitted `[]` instead would fail there rather than here.
     ///
     /// Two lists and two rows in one store: the three tags `RowColumnsTagged` seeds
-    /// and the eleven `TagsJsonEscape` seeds. Both are literals here and literals in
+    /// and the twelve `TagsJsonEscape` seeds. Both are literals here and literals in
     /// the oracle's `Program.cs`, the way `RowFirst` and `RowOffsetX` are, and what
     /// makes the comparison a witness and not a round trip is that the expected text
     /// is read off `fixtures/bot-persistence/store.txt` and not produced by this
@@ -4914,19 +4919,24 @@ mod tests {
                 .expect("a number"),
             "the three-tag list and the fixture's count disagree"
         );
-        // The eleven `TagsJsonEscape` seeds, character for character: a quote, a
-        // backslash, the three HTML-sensitive marks, an apostrophe, a plus, a
-        // non-ASCII letter, a newline, a tab, a control byte, the DEL byte and an
-        // astral pair. The escape set is the whole point of the list — the pin
-        // escapes the quote as a unicode escape and not as a backslash-quote, and
-        // escapes the five HTML-sensitive marks, which is not what `serde_json`
-        // writes for the same eleven.
+        // The twelve `TagsJsonEscape` seeds, character for character: a quote, a
+        // backslash, the three HTML-sensitive marks, an apostrophe, a plus, a grave
+        // accent, a non-ASCII letter, a newline, a tab, a control byte, the DEL
+        // byte and an astral pair. The escape set is the whole point of the list —
+        // the pin escapes the quote as a unicode escape and not as a backslash-quote,
+        // and escapes the five HTML-sensitive marks, which is not what `serde_json`
+        // writes for the same twelve. The grave accent is the review's second
+        // finding and the one the first recording missed: U+0060 sits inside the
+        // printable-ASCII range this encoder walks literally and the pin escapes it
+        // all the same, so the two texts decode to one tag and only the stored
+        // column tells them apart.
         let escaped: Vec<String> = [
             "quote\"inside",
             "back\\slash",
             "lt<amp&",
             "apos'",
             "plus+",
+            "crew\u{60}east",
             "acute\u{e9}",
             "nl\nline",
             "tab\there",
@@ -4942,7 +4952,7 @@ mod tests {
             recorded(&table, "tags-json-escape", "tag_count")
                 .parse::<usize>()
                 .expect("a number"),
-            "the eleven-tag list and the fixture's count disagree"
+            "the twelve-tag list and the fixture's count disagree"
         );
 
         let mut plain = write(id(0xA1), id(0xB1), id(0xC1));

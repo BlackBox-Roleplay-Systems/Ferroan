@@ -711,19 +711,26 @@ static class BotPersistenceOracle
     /// Scenario 7d-3 (Q638): the escape set 314's <c>JsonSerializer.Serialize</c>
     /// gives the characters a tag can carry. The list is one this tool chose — a
     /// quote, a backslash, the three HTML-sensitive marks, an apostrophe, a plus,
-    /// a non-ASCII letter, a newline, a tab, a control byte, the DEL byte and an
-    /// astral pair — and the column is the pinned writer's own text for it, so the
-    /// Rust writer's encoder is matched against the pin and not against a guess.
-    /// JSON escapes every one of these inside its string, so the recorded line
-    /// stays one line.
+    /// a grave accent, a non-ASCII letter, a newline, a tab, a control byte, the
+    /// DEL byte and an astral pair — and the column is the pinned writer's own text
+    /// for it, so the Rust writer's encoder is matched against the pin and not
+    /// against a guess. JSON escapes every one of these inside its string, so the
+    /// recorded line stays one line.
     /// <para>
-    /// Two of the eleven are the reason the Rust side hand-rolls the encoder rather
+    /// Four of the twelve are the reason the Rust side hand-rolls the encoder rather
     /// than calling one: the recorded column escapes the quote as a six-character
-    /// unicode escape and not as a backslash-quote, and escapes the three
-    /// HTML-sensitive marks, the apostrophe and the plus the same way. None of that
-    /// is what <c>serde_json</c>'s writer produces for the same list. The DEL byte
-    /// is recorded because it is the one printable-ASCII neighbour whose fate the
-    /// ten before it do not settle.
+    /// unicode escape and not as a backslash-quote, and escapes the <c>&lt;</c> and
+    /// <c>&amp;</c> inside the third tag, the apostrophe and the plus the same way.
+    /// None of that is what <c>serde_json</c>'s writer produces for the same list.
+    /// The DEL byte is recorded because it is the one printable-ASCII neighbour whose
+    /// fate the ten before it do not settle, and the grave accent because it is the
+    /// half of that question and the one the first recording missed. U+0060 sits
+    /// inside the printable-ASCII range an encoder walks literally and the pin
+    /// escapes it all the same, as the six-character unicode escape for its own
+    /// code point, so a tag reading <c>crew</c>, U+0060, <c>east</c> stores as the
+    /// escape and not as the accent. The two texts decode to one tag; the stored
+    /// column is this row's compatibility surface, which is why the byte is
+    /// recorded and not only the round trip.
     /// </para>
     /// </summary>
     static void TagsJsonEscape(Lines lines)
@@ -739,6 +746,7 @@ static class BotPersistenceOracle
             "lt<amp&",
             "apos'",
             "plus+",
+            "crew\u0060east",
             "acuteé",
             "nl\nline",
             "tab\there",

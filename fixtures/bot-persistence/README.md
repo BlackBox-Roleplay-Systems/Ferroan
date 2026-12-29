@@ -165,18 +165,24 @@ the last entry into the freed slot — and not a sorted one. That is the order
 Ferroan's `tags` cell has to reproduce, and the reason its container is not a
 `BTreeSet`.
 
-`tags-json-escape`'s eleven tags are chosen for what each does to the encoder, and
+`tags-json-escape`'s twelve tags are chosen for what each does to the encoder, and
 they are recorded because Ferroan hand-rolls the serialisation instead of calling a
 JSON library: a Rust encoder's default output differs from `System.Text.Json` on
 net10.0 at the quote, which the pin writes as the six-character unicode escape and
-not as a backslash-quote, and at the three HTML-sensitive marks, the apostrophe
+not as a backslash-quote, at the `<` and `&` inside the third tag, the apostrophe
 and the plus, which it escapes as unicode escapes and a Rust encoder leaves
-literal. The remaining tags cover the backslash, a non-ASCII letter, the newline
-and tab short forms, a control byte and DEL — which the ten before it do not
-settle, since a control byte below 0x20 other than the five short forms is the
-only case left and DEL is not one — and a non-BMP character, which comes back as a
-surrogate pair. `tag_count` is recorded beside `column_tags` in both scenarios so
-that editing one list and not the other fails on the count.
+literal, and at the grave accent, which is the review's second finding and the one
+the first recording missed: U+0060 sits inside the printable-ASCII range an encoder
+walks literally and the pin escapes it all the same, so a tag reading `crew`,
+U+0060, `east` stores as the escape and not as the accent. The two texts decode to
+one tag and the stored column is the only place they differ, which is why the byte
+is recorded and not only the round trip. The remaining tags cover the backslash, a
+non-ASCII letter, the newline and tab short forms, a control byte and DEL — a
+control byte below 0x20 other than the five short forms is the only case left and
+DEL is not one — and a non-BMP character, which comes back as a surrogate pair and
+which the eleven before it do not settle. `tag_count` is recorded beside
+`column_tags` in both scenarios so that editing one list and not the other fails
+on the count.
 
 `tags-cell-bound` is the review's first finding and the one scenario in the file
 that records a width rather than a text. It seeds 256 distinct printable ASCII
@@ -375,17 +381,26 @@ serialize costs the row its appearance and not the persistence.
 trailing newline, the same convention `fixtures/npc` uses. The fixture records no
 runtime line on purpose: no Nini read, no field assignment, no schema dump, no
 capacity COUNT and no TTL difference consults a runtime table, so a .NET 10 patch
-change alters no byte and `verify` stays green across one. The run is
-reproducible at this revision: two fresh generations both wrote
-`dae56d435c489df82e2dddfc7596ba451bcdaf867ac19bdc3526abf68e6c23fb` into
+change alters no byte and `verify` stays green across one. The run is reproducible
+at this revision: two fresh generations, both from the oracle as this round leaves
+it, wrote
+`505d3e67605a699c72e0575a8d1d1e6caa5705c2073a67ec95f771c6b0ed1343` into
 `store-digest.txt` and reproduced `store.txt` byte for byte, which is also the
-SHA-256 of `store.txt` itself — the file already ends in the newline the convention
-adds. The digests an earlier revision of this paragraph reported are not claims
-about this one and are not carried over: `c8f758a3…` was the same sixteen scenarios
+SHA-256 of `store.txt` itself — the file already ends in the newline the
+convention adds — and `cargo xtask bot-persistence-oracle verify`
+re-measured all twenty-four scenarios against the pin after both and matched. The
+digests an earlier revision of this paragraph reported are not claims about this
+one and are not carried over: `c8f758a3…` was the same sixteen scenarios
 before `file-name-split` gained its nine path keys and the six ini scenarios gained
-`section_text`, and `2a682762…` was the twelve-scenario fixture. The one relation
-that could in principle be timing-sensitive, `heartbeat_advances_updated_at`, is
-byte-identical in both generations above, which is stronger than holding true.
+`section_text`, `2a682762…` was the twelve-scenario fixture, and `dae56d43…`
+was the sixteen after them. This paragraph was not carried through the moves since
+— seventeen scenarios, then twenty-one, then twenty-three at `cde2d062…`, and
+this round's twenty-four — so by the time it was read again it described a
+fixture the file had outgrown three revisions before. That staleness is what this
+revision corrects and nothing about what the run produces changed with it. The one
+relation that could in principle be timing-sensitive,
+`heartbeat_advances_updated_at`, is byte-identical in both generations above, which
+is stronger than holding true.
 
 The database files the run creates are deleted before the next scenario and after
 it, and the build output goes to `.scratch`, so no database file is ever left in

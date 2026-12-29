@@ -208,17 +208,23 @@ happens to agree with it.
   its neighbour carries text. The three tags are distinct, ordinary and in a
   deliberately non-alphabetical order, so the recorded text witnesses the order
   `HashSet<string>.ToList()` produced and not a sorted one.
-- `tags-json-escape` — the same column over eleven tags chosen for what each one
+- `tags-json-escape` — the same column over twelve tags chosen for what each one
   does to the encoder, recorded because Ferroan hand-rolls the serialisation
   rather than calling a JSON library and needs the pin's own bytes to check
-  against. Two of the eleven are the reason: a tag carrying a double quote comes
-  back as the six-character unicode escape and not as a backslash-quote, and the
-  three HTML-sensitive marks, the apostrophe and the plus come back as unicode
-  escapes too, none of which is what a Rust JSON encoder writes by default. The
-  rest cover the backslash, a non-ASCII letter, the newline and tab short forms,
-  a control byte and DEL, which the ten before it do not settle, and a
-  non-BMP character, which comes back as a surrogate pair. `tag_count` is
-  recorded beside `column_tags` so a one-sided edit of either fails.
+  against. The escape set is the point: a tag carrying a double quote comes back
+  as the six-character unicode escape and not as a backslash-quote; the `<` and
+  `&` inside the third tag, the apostrophe and the plus come back as unicode
+  escapes of their own code point; and the grave accent comes back as `\u0060`,
+  the review's second finding and the one the first recording missed — U+0060 sits
+  inside the printable-ASCII range an encoder walks literally and the pin escapes
+  it all the same, so a tag reading `crew`, U+0060, `east` stores as the escape
+  and not as the accent, the two texts decode to one tag, and the stored column is
+  the only place they differ. The pin escapes `>` the same way although no seed
+  carries it. The rest cover the backslash, a non-ASCII letter, the newline and
+  tab short forms, a control byte and DEL, and a non-BMP character, which comes
+  back as a surrogate pair and which the eleven before it do not settle.
+  `tag_count` is recorded beside `column_tags` so a one-sided edit of either
+  fails.
 - `tags-cell-bound` — the review's first finding, and the one scenario here that
   records a width rather than a text. Two sub-runs of the real `SetPersistent`
   (250–380), each over 256 distinct printable ASCII tags whose first is 252 or 253
