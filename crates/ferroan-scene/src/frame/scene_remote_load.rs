@@ -101,9 +101,10 @@ impl Scene {
     /// never lands, the start finds no item to rez, `SceneObjectPart-
     /// Inventory.cs` 504). The running-off path copies the item with
     /// `ScriptRunning` false; the pin rez's it loaded-held
-    /// (`PhloxExecutionScheduler.cs` 396-406) and Ferroan holds no loaded
-    /// script, so no start is posted — the divergence docs/found/Q452.md
-    /// records.
+    /// (`PhloxExecutionScheduler.cs` 395-405) and Ferroan posts no start
+    /// here, so no session is held — the divergence docs/found/Q452.md
+    /// records, and the one Q878 left when it gave the frame's own
+    /// region-start path the pin's hold.
     pub(super) fn scene_remote_load_script_pin(&mut self, call: &SceneCall) -> SceneAnswer {
         // The generated arm admitted the block's counts against the marker's
         // `ksiii`, so a missing slot is the internal mismatch the tests hold
@@ -224,8 +225,13 @@ impl Scene {
             // The copy landed with `ScriptRunning` false. The pin rez's it
             // loaded-held — the instance kept without its `state_entry`
             // until the flag or a reset (`PhloxExecutionScheduler.cs`
-            // 396-406) — and Ferroan holds no loaded script: no start is
-            // posted, the divergence docs/found/Q452.md records.
+            // 395-405, the flag read at 397) — and Ferroan posts no start
+            // here, so the item lands with no session and no held-fresh
+            // membership at all. That is the divergence
+            // docs/found/Q452.md records, and Q878 left it: the row carried
+            // the hold into the frame's own region-start path, which reads
+            // the flag off the stored item, and this path builds no session
+            // for the flag to hold.
             return SceneAnswer::Value(SceneValue::Int(0));
         }
         // The start: one job on the region's remote-load worker, keyed by the

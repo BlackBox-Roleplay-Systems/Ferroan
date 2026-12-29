@@ -375,9 +375,13 @@ pub struct InventoryItem {
     /// from it would be wrong on the first stopped script; `get_script_running`
     /// answers from the engine. Here the bool is the copy's to carry —
     /// `llRemoteLoadScriptPin`'s path is the one writer that lands it off, over
-    /// `remote_load.rs`'s `copy_item` — and the region start's walk and the
-    /// save's restore refusal to read. docs/found/Q846.md records the
-    /// correction.
+    /// `remote_load.rs`'s `copy_item` — and Q878 (P4.G12.12a1) adds the three
+    /// acts that write it from the engine, the kill, the crashed reset and the
+    /// stopped restore, over [`crate::StoredScene::set_item_running`], with
+    /// the region start's walk and the save's restore reading it to hold an
+    /// item whose flag is off instead of refusing it, as the pin's
+    /// loaded-and-held branch does (`PhloxExecutionScheduler.cs` 395–405).
+    /// docs/found/Q846.md records the correction.
     pub running: bool,
     /// `TaskInventoryItem.PermsGranter` and `PermsMask` (Q476): the grant the
     /// script's permission-gated calls read — the pin's `GetInventorySelf`
