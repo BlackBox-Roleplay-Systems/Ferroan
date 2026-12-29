@@ -1494,6 +1494,16 @@ mod tests {
             // what [`pin_host_gate`] replaces.
             (id(10), "https://profiles.example.org.:8443/".to_owned()),
             (id(11), "https://b\u{fc}cher.example:8443/".to_owned()),
+            // The review's second FIX: an internationalised label that carries a
+            // Greek capital sigma before the hyphen. `ToLowerInvariant` answers a
+            // regular sigma there and Rust's `str::to_lowercase` answered the final
+            // one, which is a different outbound name and not a different spelling
+            // of the same one.
+            (
+                id(12),
+                "https://\u{0392}\u{039F}\u{039B}\u{039F}\u{03A3}-grid.example:8443/"
+                    .to_owned(),
+            ),
         ];
         let services = Services::new(
             registered(addr),
@@ -1531,6 +1541,16 @@ mod tests {
             (
                 11,
                 Endpoint::Foreign("https://b\u{fc}cher.example:8443".to_owned()),
+            ),
+            // The pin's own answer, recorded as `reviewer-final-sigma` in
+            // `fixtures/grid/host-uri.txt`: a regular sigma, U+03C3, where the
+            // region's `str::to_lowercase` answered the final one, U+03C2.
+            (
+                12,
+                Endpoint::Foreign(
+                    "https://\u{03B2}\u{03BF}\u{03BB}\u{03BF}\u{03C3}-grid.example:8443"
+                        .to_owned(),
+                ),
             ),
         ];
         for (n, want) in expected {
@@ -1578,6 +1598,149 @@ mod tests {
                 ferroan_config::grid_info::Parsed::Invalid,
                 "the default narrowing still refuses {host}, so the seam is what fixes it"
             );
+        }
+    }
+
+    /// One row of `fixtures/grid/host-uri.txt` this test reads: the case's label,
+    /// the arriving text, whether `new OSHHTPHost` kept it and the `URI` it built.
+    struct Recorded {
+        label: String,
+        input: String,
+        valid: bool,
+        uri: String,
+    }
+
+    /// One hex field of the recording, `-` for the empty text, decoded and then
+    /// re-encoded to the same upper-case spelling so a row this side reads
+    /// differently from the probe fails here rather than answering a name the
+    /// recording never carried.
+    fn hex_field(line: &str, label: &str, field: &str) -> String {
+        if field == "-" {
+            return String::new();
+        }
+        let bytes: Vec<u8> = field
+            .as_bytes()
+            .chunks(2)
+            .map(|pair| {
+                let text = std::str::from_utf8(pair)
+                    .unwrap_or_else(|error| panic!("{line}: {label} field {field}: {error}"));
+                u8::from_str_radix(text, 16)
+                    .unwrap_or_else(|error| panic!("{line}: {label} field {field}: {error}"))
+            })
+            .collect();
+        let text = String::from_utf8(bytes)
+            .unwrap_or_else(|error| panic!("{line}: {label} is not UTF-8: {error}"));
+        let reencoded: String = text
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect();
+        assert_eq!(
+            reencoded, field,
+            "{line}: {label} re-encodes to another spelling"
+        );
+        text
+    }
+
+    /// Every `URI` row of the recording `new OSHHTPHost(url)` made at Pin10
+    /// `7dbaf74dd6` on .NET 10.0.15, written by `cargo xtask grid
+    /// host-uri-generate` and re-run against this machine's own runtime by
+    /// `cargo xtask grid host-uri-verify`. Its `RUNTIME` and `PIN` lines and its
+    /// casing column belong to
+    /// `the_invariant_mapping_is_the_pins` in `crates/ferroan-config/src/grid_info.rs`,
+    /// which reads the same file; this side reads the verdict and the `URI`.
+    fn recorded_uris() -> Vec<Recorded> {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/grid/host-uri.txt");
+        let text = std::fs::read_to_string(&path).expect("the host URI recording");
+        let mut declared = None;
+        let mut rows = Vec::new();
+        for (number, line) in text.lines().enumerate() {
+            let line = line.trim_end();
+            if line.is_empty() {
+                continue;
+            }
+            let fields: Vec<&str> = line.split(' ').filter(|field| !field.is_empty()).collect();
+            let at = number + 1;
+            match fields[0] {
+                "URI" => {
+                    assert_eq!(
+                        fields.len(),
+                        7,
+                        "line {at}: a row is a label, the input, the lower-casing, \
+                         a verdict, the URI and the IdnHost"
+                    );
+                    rows.push(Recorded {
+                        label: fields[1].to_owned(),
+                        input: hex_field(line, fields[1], fields[2]),
+                        valid: match fields[4] {
+                            "Valid" => true,
+                            "Refused" => false,
+                            other => panic!("line {at}: the verdict {other}"),
+                        },
+                        uri: hex_field(line, fields[1], fields[5]),
+                    });
+                }
+                "ROWS" => declared = fields[1].parse::<usize>().ok(),
+                "RUNTIME" | "PIN" => {}
+                other => panic!("line {at}: the recording carries {other}"),
+            }
+        }
+        let declared = declared.expect("the recording's ROWS line");
+        assert_eq!(rows.len(), declared, "the recording's URI rows");
+        rows
+    }
+
+    /// Every row of the recording driven through the two halves the endpoint is
+    /// made of, which is the whole of [`Services::endpoint`]'s foreign path and
+    /// therefore of `UserManagementModule.cs` 915-917 and 952-954:
+    /// [`HostUri::parse_with_host_gate`] under [`pin_host_gate`], answering
+    /// `new OSHHTPHost(turl)`'s `IsValidHost` and `.URI`.
+    ///
+    /// What this adds over the tests above is the two together on all forty-six
+    /// arriving texts. It also records what the FIX does not move: the gate
+    /// answers on the host text the casing left, so a casing that changes the
+    /// text could change whether the endpoint is blank, and across the recording
+    /// it does not. The two casings leave a different host on twenty-three of the
+    /// forty-six rows — `reviewer-final-sigma`, `reviewer-final-sigma-no-port`
+    /// and the twenty-one `gap-` rows — and `check_host_name` answers `Dns` on
+    /// both spellings of every one of them, so the accept set stands and only the
+    /// destination moves. The row the review named is `reviewer-final-sigma`,
+    /// whose `URI` is where the three writes are posted at
+    /// `crates/ferroan-region/src/profiles.rs` 856.
+    ///
+    /// The gate itself is not asserted here against a second implementation: it is
+    /// [`pin_host_gate`]'s port of `Uri.CheckHostName`, and
+    /// `the_accept_set_is_the_pins` in `crates/ferroan-services/src/grid/host_name.rs`
+    /// compares that port against all 457 rows of `fixtures/grid/host-names.txt`.
+    #[test]
+    fn the_recording_reaches_the_endpoint_unchanged() {
+        for row in recorded_uris() {
+            let answer = HostUri::parse_with_host_gate(&row.input, pin_host_gate);
+            if row.input.is_empty() {
+                assert!(
+                    matches!(answer, Parsed::Empty),
+                    "{}: 897's empty string leaves the constructor's own return",
+                    row.label
+                );
+                continue;
+            }
+            match answer {
+                Parsed::Valid(host) => {
+                    assert!(
+                        row.valid,
+                        "{}: the pin refused {} and the endpoint would post to it",
+                        row.label, row.input
+                    );
+                    assert_eq!(host.uri(), row.uri, "{}: .URI", row.label);
+                }
+                Parsed::Invalid => assert!(
+                    !row.valid,
+                    "{}: the pin kept {} and the endpoint is blank",
+                    row.label, row.uri
+                ),
+                Parsed::Empty => unreachable!("a non-empty text is not empty"),
+            }
         }
     }
 
