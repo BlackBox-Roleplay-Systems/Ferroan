@@ -7,10 +7,50 @@
 // the thread that owns the session is blocked inside it. It is not the VM's
 // state.
 //
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite PhloxExecutionScheduler.cs 1-2 and 4-28. The full Halcyon terms are
+// also in licenses/Halcyon.txt.
+//
+// This file is drawn from two sources and lists both. The Apache-2.0 provenance
+// above is the one the marks are ported under. The BSD-3-Clause notice is for
+// the one passage of C# text the file reproduces, the scheduler's own
+// `m_PendingEnable` comment at PhloxExecutionScheduler.cs 135-137, quoted on
+// `SharedRuntime::publish_pending_running`; Q509a added that quote and nothing
+// else from that source, and the two licences are not interchangeable.
+//
 // Ported to Rust for Ferroan from
 //   Source/InWorldz.Phlox/VM/RuntimeState.cs 139-151 (ProfilingMemory,
 //     PeakMemoryUsed, SampleMemoryPeak), 284-302 (StartTimeOnSimulator,
 //     OtherRuntime, TotalRuntime), 403 (Reset) and 565-569 (ResetRuntime)
+//   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs 134-138 (the
+//     `m_PendingEnable` comment `publish_pending_running` quotes)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
