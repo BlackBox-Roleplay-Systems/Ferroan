@@ -15,9 +15,12 @@
 //!
 //! What the two circuits showed is written beside the region's own log as
 //! `home/region.temp-objects.txt`, one row per viewer per object. `kill_ms`
-//! counts from the `Instant` taken as that object's own flag packet was sent,
-//! and both circuits are driven by this one task, so the two viewers' figures
-//! share an anchor and no clock is read twice.
+//! counts from the `Instant` taken as that object's own flag packet was sent to
+//! the `Instant` the first `KillObject` arrived on that circuit — the arrival
+//! is carried with the packet through the inbox, and not sampled when the scan
+//! happens to run, so the figure witnesses the wire and not the scheduler.
+//! Both circuits are driven by this one task, so the two viewers' figures
+//! share an anchor.
 //!
 //! The scenario asserts only what a viewer can see. `xtask/src/temp_objects.rs`
 //! judges that file against the pin's own window and the UDP capture, and
@@ -283,7 +286,12 @@ async fn edit_flag(
 /// the properties answer; both carry the kills. An alert is a refusal of the
 /// edit, so it stops the run rather than being recorded.
 fn scan(owner: &mut Session, chat: &mut Session, rezzed: &mut [Rez]) -> Result<(), String> {
-    while let Some(packet) = owner.poll_inbox() {
+    // The kills are timestamped with the `Instant` each packet arrived, carried
+    // with it through the inbox, and not with one sampled here: pumping the
+    // other circuit between arrival and scan moved a loopback run's recorded
+    // time across the window's boundary, and the recording is a witness to the
+    // wire, not to the scheduler.
+    while let Some((arrived, packet)) = owner.poll_inbox_at() {
         if let Some(text) = world::alert_text(&packet) {
             return Err(format!("the region refused an edit with \"{text}\""));
         }
@@ -292,7 +300,7 @@ fn scan(owner: &mut Session, chat: &mut Session, rezzed: &mut [Rez]) -> Result<(
                 note_word(rez, word);
             }
             if world::killed(&packet).contains(&rez.owner_local) {
-                note_kill(rez, true);
+                note_kill(rez, true, arrived);
             }
             // `asked` is the whole gate. The request is sent only once the
             // first box's kill has been seen, so a row that was asked is by
@@ -307,13 +315,13 @@ fn scan(owner: &mut Session, chat: &mut Session, rezzed: &mut [Rez]) -> Result<(
             }
         }
     }
-    while let Some(packet) = chat.poll_inbox() {
+    while let Some((arrived, packet)) = chat.poll_inbox_at() {
         if let Some(text) = world::alert_text(&packet) {
             return Err(format!("the region refused an edit with \"{text}\""));
         }
         for rez in rezzed.iter_mut() {
             if world::killed(&packet).contains(&rez.chat_local) {
-                note_kill(rez, false);
+                note_kill(rez, false, arrived);
             }
         }
     }
@@ -336,8 +344,11 @@ fn note_word(rez: &mut Rez, word: u32) {
 }
 
 /// Counts a kill and takes the first one's elapsed time from this object's own
-/// flag packet.
-fn note_kill(rez: &mut Rez, owner: bool) {
+/// flag packet to the packet's arrival on its circuit. `arrived` is the
+/// `Instant` the session took when the datagram came off the wire; sampling
+/// the clock here instead would measure the time between arrival and this
+/// scan, which is however long the reader took to pump other circuits first.
+fn note_kill(rez: &mut Rez, owner: bool, arrived: Instant) {
     let (counted, elapsed) = if owner {
         (&mut rez.owner_kills, &mut rez.owner_kill_ms)
     } else {
@@ -347,7 +358,7 @@ fn note_kill(rez: &mut Rez, owner: bool) {
     if elapsed.is_none()
         && let Some(sent) = rez.set_at
     {
-        *elapsed = Some(sent.elapsed().as_millis() as u64);
+        *elapsed = Some(arrived.saturating_duration_since(sent).as_millis() as u64);
     }
 }
 
@@ -487,6 +498,16 @@ fn number(value: Option<impl std::fmt::Display>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::Agent;
+    use ferroan_protocol::msgs::{
+        KillObject, ObjectFlagUpdate, ObjectUpdate, PacketAck, kill_object, object_update,
+        packet_ack,
+    };
+    use ferroan_protocol::{Msg, build_packet, parse_packet};
+    use std::collections::HashSet;
+    use std::net::SocketAddr;
+    use tokio::net::UdpSocket;
+    use tokio::sync::mpsc;
 
     /// The recording names an object by its key and never by its uuid, so the
     /// same run read twice gives the same text and the two legs can be
@@ -658,6 +679,215 @@ mod tests {
         assert_eq!(
             fields[2], "11",
             "the owner's row names the owner's own local id"
+        );
+    }
+
+    /// The local id and the base `UpdateFlags` word the probes' region works
+    /// with. 8 carries no temporary bit, so each edit's echo differs from the
+    /// word the edit started from and `note_word` fires.
+    const PROBE_LOCAL: u32 = 77_001;
+    const PROBE_WORD: u32 = 8;
+    /// The bound on a whole probe. Every wait inside is smaller; this is the
+    /// failure detector that keeps a stuck probe from hanging the suite.
+    const PROBE_DEADLINE: Duration = Duration::from_secs(45);
+
+    /// The fake region both timing probes are driven by: one loopback circuit
+    /// that acks what the session sends reliably, echoes an `ObjectFlagUpdate`
+    /// the way `SceneObjectPart` ends `UpdatePrimFlags` (`SceneObjectPart.cs`
+    /// 5022-5026 at Pin10), and sends one `KillObject` per command the test
+    /// gives it.
+    ///
+    /// It is silent in every other way. A resent packet — the same sequence
+    /// again — is dropped without a reply, and nothing else ever goes on the
+    /// wire, so a `Session::received()` count taken after the last echo counts
+    /// kills alone and the probe's wait loop cannot end on a stray datagram.
+    /// The task ends when the command channel closes, when its 60 s deadline
+    /// passes, or when the probe's `Drop` aborts it: nothing outlives the test.
+    struct ProbeRegion {
+        kill: mpsc::UnboundedSender<u32>,
+        handle: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for ProbeRegion {
+        fn drop(&mut self) {
+            self.handle.abort();
+        }
+    }
+
+    fn spawn_probe_region(sock: UdpSocket) -> ProbeRegion {
+        let (kill, mut commands) = mpsc::unbounded_channel::<u32>();
+        let handle = tokio::spawn(async move {
+            let mut buf = [0u8; ferroan_protocol::packet::MAX_DATAGRAM];
+            let mut seq = 1u32;
+            let mut seen = HashSet::new();
+            let mut peer: Option<SocketAddr> = None;
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while Instant::now() < deadline {
+                let received =
+                    tokio::time::timeout(Duration::from_millis(20), sock.recv_from(&mut buf)).await;
+                if let Ok(Ok((len, from))) = &received {
+                    // Whoever sent last is who the kill goes to: the session's
+                    // `UseCircuitCode` is the first packet, and every packet
+                    // after it on this socket comes from the same circuit.
+                    peer = Some(*from);
+                    if let Ok(packet) = parse_packet(&buf[..*len])
+                        && !seen.contains(&packet.sequence)
+                    {
+                        seen.insert(packet.sequence);
+                        if packet.reliable() {
+                            let mut ack = PacketAck::default();
+                            ack.packets.push(packet_ack::Packets {
+                                id: packet.sequence,
+                            });
+                            send_probe(&sock, *from, &mut seq, &ack, false).await;
+                        }
+                        if packet.id == ObjectFlagUpdate::ID
+                            && let Ok(flag) = packet.decode::<ObjectFlagUpdate>()
+                        {
+                            let mut update = ObjectUpdate::default();
+                            update.object_data.push(object_update::ObjectData {
+                                id: flag.agent_data.object_local_id,
+                                full_id: Uuid::from_u128(7),
+                                p_code: world::PCODE_PRIM,
+                                update_flags: if flag.agent_data.is_temporary {
+                                    PROBE_WORD | world::FLAG_TEMPORARY
+                                } else {
+                                    PROBE_WORD & !world::FLAG_TEMPORARY
+                                },
+                                ..object_update::ObjectData::default()
+                            });
+                            send_probe(&sock, *from, &mut seq, &update, false).await;
+                        }
+                    }
+                }
+                match commands.try_recv() {
+                    Ok(local) => {
+                        if let Some(peer) = peer {
+                            let mut message = KillObject::default();
+                            message.object_data.push(kill_object::ObjectData { id: local });
+                            send_probe(&sock, peer, &mut seq, &message, true).await;
+                        }
+                    }
+                    Err(mpsc::error::TryRecvError::Disconnected) => break,
+                    Err(_) => {}
+                }
+            }
+        });
+        ProbeRegion { kill, handle }
+    }
+
+    async fn send_probe<M: Msg>(
+        sock: &UdpSocket,
+        to: SocketAddr,
+        seq: &mut u32,
+        msg: &M,
+        reliable: bool,
+    ) {
+        let mut bytes = Vec::new();
+        build_packet(msg, *seq, reliable, false, &[], &mut bytes);
+        *seq = seq.wrapping_add(1);
+        let _ = sock.send_to(&bytes, to).await;
+    }
+
+    /// The scaffolding both probes stand on: the fake region on one loopback
+    /// socket, a second session whose "region" is a socket nobody reads — the
+    /// chat circuit carries nothing in either probe and must not answer — and
+    /// the dummy socket kept alive for the probes' whole life.
+    async fn probe_scaffolding() -> (Session, Session, ProbeRegion, UdpSocket) {
+        let region_sock = UdpSocket::bind("127.0.0.1:0").await.expect("the region socket binds");
+        let dummy = UdpSocket::bind("127.0.0.1:0").await.expect("the dummy socket binds");
+        let region_addr = region_sock.local_addr().expect("the region address");
+        let dummy_addr = dummy.local_addr().expect("the dummy address");
+        let region = spawn_probe_region(region_sock);
+        let owner = Session::connect(region_addr, probe_agent())
+            .await
+            .expect("the owner connects");
+        let chat = Session::connect(dummy_addr, probe_agent())
+            .await
+            .expect("the chat connects");
+        (owner, chat, region, dummy)
+    }
+
+    fn probe_agent() -> Agent {
+        Agent {
+            agent_id: Uuid::from_u128(1),
+            session_id: Uuid::from_u128(2),
+            circuit_code: 42,
+        }
+    }
+
+    fn probe_rez() -> Rez {
+        let mut rez = fixture_rez("a", Uuid::from_u128(7), PROBE_LOCAL, PROBE_LOCAL + 1);
+        rez.word = PROBE_WORD;
+        rez.after_set = None;
+        rez.after_clear = None;
+        rez.owner_kill_ms = None;
+        rez.chat_kill_ms = None;
+        rez.owner_kills = 0;
+        rez.chat_kills = 0;
+        rez.asked = false;
+        rez.answered = None;
+        rez.set_at = None;
+        rez
+    }
+
+    /// The kill is timestamped when the packet arrived, not when the inbox was
+    /// drained. The kill is driven to the owner's circuit and waited for there;
+    /// then the chat circuit — which carries nothing at all — is pumped for
+    /// 800 ms before `scan` runs. Arrival happened before the pump began, so
+    /// the recorded figure cannot exceed the pump's own bound, and the pump is
+    /// the whole separation: no scheduler margin enters either side of the
+    /// comparison. The scan that samples the clock runs after the pump, so a
+    /// recording timestamped at the scan fails by roughly the pump's length.
+    #[tokio::test]
+    async fn the_kill_is_timestamped_when_it_arrived_not_when_the_inbox_was_drained() {
+        tokio::time::timeout(PROBE_DEADLINE, probe_a())
+            .await
+            .expect("the first probe finished inside its deadline")
+    }
+
+    async fn probe_a() {
+        let (mut owner, mut chat, region, _dummy) = probe_scaffolding().await;
+        // The connect ack is processed while the region is still quiet, so the
+        // count taken below counts the kill alone.
+        owner
+            .drive(Duration::from_millis(300))
+            .await
+            .expect("the settle drive");
+        let mut rezzed = vec![probe_rez()];
+        let t_set = Instant::now();
+        rezzed[0].set_at = Some(t_set);
+        let before = owner.received();
+        region
+            .kill
+            .send(rezzed[0].owner_local)
+            .expect("the command reaches the region");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while owner.received() == before && Instant::now() < deadline {
+            owner
+                .drive(Duration::from_millis(20))
+                .await
+                .expect("the owner drives");
+        }
+        assert!(
+            owner.received() > before,
+            "the region's kill never arrived on the owner's circuit"
+        );
+        // The pump that used to move the timestamp: the chat circuit carries
+        // nothing, so this is 800 ms of clock with no traffic on either side.
+        let t_pump = Instant::now();
+        chat.drive(Duration::from_millis(800))
+            .await
+            .expect("the chat pump");
+        scan(&mut owner, &mut chat, &mut rezzed).expect("the scan reads");
+        let recorded = rezzed[0]
+            .owner_kill_ms
+            .expect("the kill was recorded on the owner's circuit");
+        let bound = t_pump.duration_since(t_set).as_millis() as u64;
+        assert_eq!(rezzed[0].owner_kills, 1, "one kill datagram was sent");
+        assert!(
+            recorded <= bound,
+            "the kill was timestamped {recorded} ms after the flag packet, but it had arrived within the first {bound} ms: the pump of the other circuit moved the timestamp"
         );
     }
 

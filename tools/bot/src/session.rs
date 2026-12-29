@@ -147,7 +147,12 @@ pub struct Session {
     latest_sequence: Option<u32>,
     logged_out: bool,
     region_id: Option<Uuid>,
-    inbox: VecDeque<IncomingPacket>,
+    /// Packets waiting to be read, each with the `Instant` its datagram came
+    /// off the wire. A scenario that records when something arrived must not
+    /// record when it was read: the gap between the two is however long the
+    /// reader took to pump other circuits first, and a figure measured across
+    /// that gap is a measurement of the scheduler, not of the wire.
+    inbox: VecDeque<(Instant, IncomingPacket)>,
     coarse: VecDeque<CoarseLocationUpdate>,
     last_ping: Instant,
     received: u64,
@@ -245,6 +250,14 @@ impl Session {
 
     /// The next packet that was not part of the handshake, if one is waiting.
     pub fn poll_inbox(&mut self) -> Option<IncomingPacket> {
+        self.inbox.pop_front().map(|(_, packet)| packet)
+    }
+
+    /// The next waiting packet with the `Instant` its datagram arrived, for a
+    /// scenario that records a time of its own. Same order, same drain; the
+    /// arrival is the one the wire gave, taken in `receive_datagram` and
+    /// carried here, not one sampled when the inbox happens to be read.
+    pub fn poll_inbox_at(&mut self) -> Option<(Instant, IncomingPacket)> {
         self.inbox.pop_front()
     }
 
@@ -509,6 +522,9 @@ impl Session {
         bytes: &[u8],
         from: SocketAddr,
     ) -> Result<(), SessionError> {
+        // The arrival clock is read here, at the first thing the session does
+        // with the datagram, and carried with the packet into the inbox.
+        let arrived = Instant::now();
         if from != self.circuit.addr {
             return Ok(());
         }
@@ -540,7 +556,7 @@ impl Session {
             self.circuit.flush_acks().await;
             return Ok(());
         }
-        self.dispatch(packet).await;
+        self.dispatch(packet, arrived).await;
         self.circuit.flush_acks().await;
         Ok(())
     }
@@ -568,7 +584,7 @@ impl Session {
         Ok(())
     }
 
-    async fn dispatch(&mut self, packet: IncomingPacket) {
+    async fn dispatch(&mut self, packet: IncomingPacket, arrived: Instant) {
         let flags = packet.flags;
         let sequence = packet.sequence;
         if packet.id == StartPingCheck::ID {
@@ -697,7 +713,7 @@ impl Session {
         if self.inbox.len() >= MAX_INBOX {
             self.inbox.pop_front();
         }
-        self.inbox.push_back(packet);
+        self.inbox.push_back((arrived, packet));
     }
 }
 
@@ -1536,7 +1552,7 @@ mod tests {
         session.movement_sent = true;
         let mut stale = Vec::new();
         build_packet(&arrival(), 42, false, false, &[], &mut stale);
-        session.inbox.push_back(parse_packet(&stale).unwrap());
+        session.inbox.push_back((Instant::now(), parse_packet(&stale).unwrap()));
         let hit = std::sync::Arc::new(AtomicBool::new(false));
         // The visit posts the seed itself, as a teleport does, and the server
         // holds the reply past the visit's first pumps, so the acceptance
