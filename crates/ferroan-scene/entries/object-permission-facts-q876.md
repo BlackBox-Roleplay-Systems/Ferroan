@@ -115,7 +115,7 @@ by-id handlers answered from the client's cache where the pin asks the service.
 They were also equal in production, and the entry used to say so plainly: the
 region fetched `config.groups.memberships(agent)` once per arrival and put the
 same map in `DeleteRights.groups` (`ferroan-region`'s `circuit_dispatch.rs`
-743–753, 871–874), the attach stamped the copy from that map, and nothing moved
+766–776, 894–897), the attach stamped the copy from that map, and nothing moved
 either one afterwards. The review round's first finding gave the region fetches
 of its own — the (386) read and the revalidation — and those move the copy and
 not `DeleteRights.groups`, so the presence-form gates now read a login snapshot

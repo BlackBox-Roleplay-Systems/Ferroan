@@ -13216,7 +13216,7 @@ fn answer(
             link.feed.set_viewer(agent);
             // Q876: the arrival carries the region's fetch of the group service
             // — `config.groups.memberships(agent)` at `ferroan-region`'s
-            // `circuit_dispatch.rs` 743–755, into `DeleteRights { groups }` at
+            // `circuit_dispatch.rs` 766–778, into `DeleteRights { groups }` at
             // 839–842 — and that fetch is the copy the object-permission
             // facts' service slot reads until a role change pushes another.
             // Read before `link` moves into the viewer, and stamped after the

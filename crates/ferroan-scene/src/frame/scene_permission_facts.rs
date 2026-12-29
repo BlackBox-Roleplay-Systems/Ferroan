@@ -49,7 +49,7 @@
 //! grant read at 670) filters on the object's owner, and the set carries a
 //! grantee UUID alone. It is empty in production — the region's attach builds
 //! `DeleteRights::default()` beside the membership map it does carry
-//! (`ferroan-region`'s `circuit_dispatch.rs` 871–874) and no friends module is
+//! (`ferroan-region`'s `circuit_dispatch.rs` 894–897) and no friends module is
 //! wired — and Q862's packets carry the owner with the grantee; the door stays
 //! [`super::TerrainFrame::set_delete_rights`].
 
@@ -103,10 +103,10 @@ pub(super) const GROUP_POWERS_MAX_AGE: Duration = Duration::from_secs(60);
 ///
 /// - the region's arrival fetch of `config.groups.memberships(agent)`, carried
 ///   in the `ViewerLink` posted with [`super::TerrainFrame::attach`]
-///   (`ferroan-region`'s `circuit_dispatch.rs` 743–755, 871–874);
+///   (`ferroan-region`'s `circuit_dispatch.rs` 766–778, 894–897);
 /// - a role change, through
 ///   [`super::TerrainFrame::set_delete_rights`]'s `Inbound::DeleteRights` push
-///   (`frame/inbound.rs` 1434);
+///   (`frame/inbound.rs` 1449);
 /// - the (386) `AgentDataUpdateRequest`'s own read, through
 ///   [`super::TerrainFrame::group_powers_updated`] — the pin's `SendDataUpdate`
 ///   fills its cache as a side effect of the lookup it makes anyway
@@ -255,7 +255,7 @@ impl Scene {
     /// the attach that carries the arrival's fetch of
     /// `config.groups.memberships(agent)`, the `Inbound::DeleteRights`
     /// [`super::TerrainFrame::set_delete_rights`] posts, the door a role change
-    /// reaches (`frame/inbound.rs` 1434), and the (386) data update's own read
+    /// reaches (`frame/inbound.rs` 1449), and the (386) data update's own read
     /// through [`super::TerrainFrame::group_powers_updated`]. An agent with no
     /// open viewer is not stored, which matches the rights push's own guard —
     /// that arm drops the rights when the viewer is gone — so a copy never
@@ -630,7 +630,7 @@ impl PermissionFacts<'_> {
     /// Both slots read the live flag rather than a configuration fold, which is
     /// what this row's two god findings overturned. The god mark used to read a
     /// pushed `DeleteRights.is_god`, and production login leaves that field at
-    /// its default (`ferroan-region`'s `circuit_dispatch.rs` 839–841), so the
+    /// its default (`ferroan-region`'s `circuit_dispatch.rs` 894–897), so the
     /// mark read false in every shipped region and a god's lock lift at 999
     /// never reached a gate. This slot read [`Scene::is_god_mode`] — the rule
     /// the region installs on the parcel map from `StaffGate::is_god_mode`
