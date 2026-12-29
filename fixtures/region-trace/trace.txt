@@ -99,3 +99,24 @@ pending-general-enable True
 applied-running no
 applied-general-enable False
 applied-item-flag yes
+scenario stopped-changed
+source default { state_entry() { llSay(0, "entered"); } changed(integer change) { llSay(0, "changed:" + (string)change); } }
+said
+lifetime interpreter=created all-scripts=1 general-enable=False run-state=Waiting
+tick-runs 1
+tick-changed-runs 0
+tick-running yes
+tick-general-enable True
+scenario crashed-in-entry
+source default { state_entry() { llSay(0, "crasher up"); llModPow(1, 1, 0); llSay(0, "after"); } }
+entry-item-flag-before yes
+entry-line-ran yes
+killed-run-state Killed
+killed-terminated yes
+killed-running no
+killed-general-enable False
+killed-interpreter yes
+killed-on-run-queue no
+killed-item-flag no
+killed-shout yes
+killed-line-after no

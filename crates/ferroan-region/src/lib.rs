@@ -37,6 +37,7 @@ pub mod experience;
 pub mod experience_caps;
 pub mod fetch_caps;
 pub mod give_drive;
+pub mod global_pos;
 pub mod grid;
 pub mod group_chat;
 pub mod groups;
@@ -48,6 +49,7 @@ pub mod instant_message_door;
 pub mod inventory;
 pub mod inventory_ops_drive;
 pub mod item_delete;
+pub mod land_console;
 pub mod land_properties;
 // Q28f moved the library loader to `ferroan-services`, unchanged, so
 // `ferroan-robust` can load the same in-process tree the way Robust's login
@@ -70,6 +72,7 @@ pub mod owner_name_drive;
 pub mod owners;
 pub mod parcel_id;
 pub mod parcel_properties;
+pub mod profiles;
 pub mod region_info_write;
 pub mod region_lifecycle;
 pub mod region_restart;
