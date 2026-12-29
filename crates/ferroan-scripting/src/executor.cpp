@@ -3519,9 +3519,17 @@ struct ScenePauseCtx {
 // them run under that handler's protection. The stack is left as this entry
 // found it: each shout's global and its field are popped, the say's two
 // arguments go with its call frame, and no value is returned.
+//
+// The guard takes `ll_start_say`'s chat pause off, so the sleep below is the
+// whole pause and the answer's `sleep_ms` its only writer: the pin's bare
+// `ShoutError` (658-663) sends and returns, `ScriptShoutError` (269-273) runs
+// `ChatSleep` (257-261) after, and the frame classified each shout when it
+// wrote the answer. A guard, not an assignment: no destructor runs across a
+// longjmp here, and `drive_region_start` clears the flag at its entry.
 int scene_pause_entry(lua_State *L) {
     const auto *ctx = static_cast<const ScenePauseCtx *>(lua_touserdata(L, 1));
     FerroanSceneResult *result = ctx->result;
+    PlainShoutOnly plain;
     for (size_t index = 0; index < result->shout_count; index++) {
         const FerroanSceneShout *shout = result->shouts + index;
         lua_getglobal(L, "ll");
@@ -12353,12 +12361,12 @@ int ll_start_say(lua_State *L) {
     // Pin10) sends without `ChatSleep` while `ScriptShoutError` (269-272) sends
     // with it. The pause is written here because the pin writes it in the chat
     // call's body, so a caller that is not a chat call has to say so:
-    // `shout_error` raises the flag for the length of its own say and the
-    // bare-form diagnostics — `ll_adjust_damage`'s denial, the four `osAES`
-    // refusals through `FERROAN_PURE_SHOUT_PLAIN`, the regex timeout and its
-    // invalid-pattern sibling — leave the script unparked. Real chat and every
-    // `ScriptShoutError`-class diagnostic run this binding unguarded and keep
-    // the pause.
+    // `shout_error` and `scene_pause_entry` raise the flag for the length of
+    // their own say, and the bare-form diagnostics — `ll_adjust_damage`'s
+    // denial, the four `osAES` refusals through `FERROAN_PURE_SHOUT_PLAIN`,
+    // the regex timeout and its invalid-pattern sibling — leave the script
+    // unparked, as does a deferred scene shout whose pause is its answer's
+    // own `sleep_ms`; real chat and every `ScriptShoutError`-class one keeps it.
     if (t_chat_throttle && !t_plain_shout) {
         script->setSleep(script->getSleep() + 0.015f);
         mark_host_sleep(script);

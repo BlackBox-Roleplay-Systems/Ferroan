@@ -2279,7 +2279,9 @@ fn a_deeded_script_s_grant_answers_the_no_module_code() {
 /// The pin's `ReturnObjectsError` for `ERR_RUNTIME_PERMISSIONS` (14729-14732),
 /// the shape the grant's refusal rides at both entries (14747-14748 and
 /// 14826-14827): a `ValueDelayed` carrying the code and the whole shouted line,
-/// `sleep_ms` at zero as this row's other two shouts are.
+/// `sleep_ms` at zero under this rig's `ChatThrottle = false` as
+/// [`return_null_item`] explains, and not at the 15 the pin's `ChatSleep` would
+/// leave with the switch on.
 fn return_runtime_permissions() -> SceneAnswer {
     SceneAnswer::ValueDelayed {
         value: SceneValue::Int(-4),
@@ -2386,8 +2388,8 @@ fn return_scope_host_part(rig: &ReturnRig, owner: u128, at: [f32; 3]) -> ObjectP
 
 /// The pin's `ReturnObjectsError` for `ERR_PARCEL_PERMISSIONS` (14729-14732),
 /// the shape both scope refusals ride (14762-14776): a `ValueDelayed` carrying
-/// the code and the whole shouted line, `sleep_ms` at zero as this row's other
-/// shouted answers are.
+/// the code and the whole shouted line, `sleep_ms` at zero under this rig's
+/// `ChatThrottle = false` as [`return_null_item`] explains.
 fn return_parcel_permissions() -> SceneAnswer {
     SceneAnswer::ValueDelayed {
         value: SceneValue::Int(-2),
@@ -2492,8 +2494,8 @@ fn a_position_no_band_answers_is_the_pin_s_null_parcel() {
 
 /// The pin's `ReturnObjectsError` for `ERR_GENERIC` (14729-14730), the shape the
 /// land channel's refusal rides on the region scope: a `ValueDelayed` carrying
-/// the code and the whole shouted line, `sleep_ms` at zero as this row's other
-/// shouted answers are.
+/// the code and the whole shouted line, `sleep_ms` at zero under this rig's
+/// `ChatThrottle = false` as [`return_null_item`] explains.
 fn return_generic_shouted() -> SceneAnswer {
     SceneAnswer::ValueDelayed {
         value: SceneValue::Int(-1),
@@ -2530,14 +2532,26 @@ fn key_text(tail: u128) -> Vec<u8> {
 /// `LSL Runtime Error: ` leg in front of `ShoutError`'s `Script error: ` (277,
 /// 658-663).
 ///
-/// The pause is zero and the prefix is not. `ScriptShoutError` adds `ChatSleep`
-/// (269-273) and this rig would reach it — its frame opens with no
-/// `[InWorldz.Phlox]` section, and `EngineThrottles::from_config` answers
-/// `defaults()`, both keys true, when the section is absent
-/// (`crates/ferroan-scripting/src/throttles.rs` 64-67) — but Q367's dialog
-/// family books that pause to P4.23's throttle and leaves `sleep_ms` at zero
-/// (`frame.rs` 19613-19621), and this row follows the merged reading rather
-/// than reopening it. `docs/found/Q456.md` records both halves and the contest.
+/// The pause is zero and the prefix is not, and the zero is the rig's switch
+/// and not a booking. `ScriptShoutError` runs `ShoutError` and then `ChatSleep`
+/// (269-273), and `ChatSleep` tests `[InWorldz.Phlox] ChatThrottle` before it
+/// sleeps (257-261), so the pause is the switch's and nothing else's; Q275
+/// carries it through the deferred answer as `chat_sleep(self.chat_throttle)`
+/// (`scene_return_objects.rs` 286-312 and 318-326). This rig's frame is built
+/// over `default_jolt_config` (`frame.rs` 15999-16002), whose `[InWorldz.Phlox]`
+/// section sets `ChatThrottle = false`, and `scene_open` reads the switch off
+/// that config (`scene_open.rs` 213), so `chat_sleep` answers 0 here exactly as
+/// the pin answers it with the switch off.
+///
+/// The figure is therefore the pin's source read against the rig's switch and
+/// **not** the recording's: `return-objects.txt` carries no wake line, and the
+/// oracle's own engine ran with the pin's default rather than with this rig's —
+/// `PhloxEngine.cs` 185 and 304 default `ChatThrottle` to `true`, the pin's
+/// harness sets only `Enabled` in the section (`Tests/InWorldz.Phlox.Tests/
+/// SchedulerHarness.cs` 74-75) and `Sets/ReturnObjects.cs` 509-514 adds no key.
+/// The switch-on half is driven where the recording cannot reach it, in
+/// `sleeps_run.rs`'s two Q275 runs. `docs/found/Q456.md` records the contest
+/// Q367 left open and how Q275 closed it.
 fn return_null_item() -> SceneAnswer {
     SceneAnswer::ValueDelayed {
         value: SceneValue::Int(-1),

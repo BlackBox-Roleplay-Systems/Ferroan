@@ -138,6 +138,17 @@
 /// handler and one that parks it: a refusal the pin raises through the bare
 /// form — `llAdjustDamage`'s, 20148 — leaves the script's next line to run at
 /// once, and the shim's two emitters are named for the two.
+///
+/// The same divide rides a deferred scene answer, which reaches neither emitter:
+/// `scene_pause_entry` holds the shim's plain flag off for the length of its say
+/// loop (`crates/ferroan-scripting/src/executor.cpp` 3532), so the answer's own
+/// `sleep_ms` is the whole pause and the frame writes [`chat_sleep`] of the
+/// region's switch at every site whose text carries one of the pin's three
+/// wrapper prefixes — `LSL Runtime Error: `, `Command not implemented: ` and
+/// `Command deprecated: ` (277-279) — and `0` at the rest. The census behind
+/// that reading counts all 47 diagnostic sites, the 42 that carry no sleep of
+/// their own once the guard is in, and the wrapper family it must not starve,
+/// at `docs/decisions/D-Q275-a-deferred-scene-shout-owns-its-own-pause.md`.
 pub const CHAT_SLEEP_MS: u32 = 15;
 
 /// The pause a chat call leaves with `[InWorldz.Phlox] ChatThrottle` off:

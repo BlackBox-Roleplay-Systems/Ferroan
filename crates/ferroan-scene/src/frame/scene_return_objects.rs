@@ -295,16 +295,16 @@ impl Scene {
             value: SceneValue::Int(rc),
             // `LSLError` is `ScriptShoutError("LSL Runtime Error: " + msg)`
             // (277), so the line carries that leg and `ShoutError`'s own
-            // `Script error: ` in front of it (658-663). The pause
-            // `ScriptShoutError` adds through `ChatSleep` (269-273, gated at
-            // 258-261) is left at zero: Q367's dialog family states the same
-            // reach and books the pause to P4.23's throttle
-            // (`frame.rs` 19606-19614), and this row does not reopen a
-            // contest a merged row settled the other way. Q558's
-            // `search_inventory_refusal` carries the prefix
-            // (`frame.rs` 18960) and the pause; the two readings are recorded
-            // in `docs/found/Q456.md`.
-            sleep_ms: 0,
+            // `Script error: ` in front of it (658-663), and the wrapper's
+            // pause rides with it: `ScriptShoutError` is `ShoutError` and then
+            // `ChatSleep` (269-273, gated at 258-261), so `sleep_ms` is
+            // `crate::sleeps::chat_sleep` of this region's switch. Q367's
+            // dialog family booked the pause to P4.23's throttle in
+            // `lsl_runtime_shout`'s doc and Q558's `search_inventory_refusal`
+            // (`frame.rs` 29397) carried prefix and pause; this row pays the
+            // booking, so the two readings `docs/found/Q456.md` records are
+            // one, and the bare `ShoutError` refusals beside these stay zero.
+            sleep_ms: crate::sleeps::chat_sleep(self.chat_throttle),
             shout: Some(crate::notecard::script_error_shout(&format!(
                 "LSL Runtime Error: {body}"
             ))),
@@ -313,12 +313,12 @@ impl Scene {
 
     /// The shout and the code of the pin's null item (14745, 14824):
     /// `LSLError("No item found from which to run script")` answered
-    /// `ERR_GENERIC`, so the same prefix and the same unpaused `sleep_ms` as
-    /// `return_objects_error`'s four.
+    /// `ERR_GENERIC`, so the same prefix, the same wrapper and the same
+    /// `chat_sleep` `sleep_ms` as `return_objects_error`'s four.
     fn return_no_item(&self) -> SceneAnswer {
         SceneAnswer::ValueDelayed {
             value: SceneValue::Int(ERR_GENERIC),
-            sleep_ms: 0,
+            sleep_ms: crate::sleeps::chat_sleep(self.chat_throttle),
             shout: Some(crate::notecard::script_error_shout(
                 "LSL Runtime Error: No item found from which to run script",
             )),

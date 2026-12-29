@@ -1181,6 +1181,156 @@ fn the_regex_invalid_pattern_does_not_park_with_the_chat_throttle_on() {
     run.drain();
 }
 
+/// **The fourth bare site family: a scene answer's own diagnostic.** The three
+/// runs above reach `shout_error` from inside the shim — `ll_adjust_damage`'s
+/// denial, the four `osAES` refusals across the pure-call ABI and the regex
+/// catches — and every one of them raises the diagnostic on the calling thread
+/// inside the call. A scene answer's diagnostic takes a fourth road: the frame
+/// returns `SceneAnswer::ValueDelayed` carrying the text and its own `sleep_ms`,
+/// `scene_arm` parks both in the thread-local pause, and `scene_pause_entry`
+/// (`crates/ferroan-scripting/src/executor.cpp` 3522-3553) speaks the text
+/// through this environment's own `ll.Say` — which inside the region-start drive
+/// is `ll_start_say`, the same binding a script's `llSay` resolves to and the
+/// one that writes `ChatSleep`'s 15 at 12362. Nothing on that road told the
+/// binding which half of the divide was speaking, so the transport's
+/// `t_chat_throttle && !t_plain_shout` gate added the wrapper's pause to every
+/// deferred diagnostic whatever the answer's `sleep_ms` said.
+///
+/// **The review's own repro.** `llSetAgentRot(ZERO_ROTATION, 0)` from
+/// `state_entry` with no animation permission and the clock frozen: the pin
+/// refuses through the bare `ShoutError` (`LSLSystemAPI.cs` 21151), which sends
+/// on `DEBUG_CHANNEL` and returns (658-662), so the handler runs its next line
+/// at once. The rig's script row is `crate::xml::blank_item`'s, whose
+/// `perms_mask` is 0 (`xml_read.rs` 1006-1033), so the gate at
+/// `scene_agent_rot.rs` 81 refuses before the granter is read — the pin's own
+/// order, which tests the mask first (21148-21153) and the state
+/// `agent_rot_replay.rs`'s `fresh` section records at its 245.
+///
+/// **The expectation is the pin's source and not a recording.** `sleeps.txt`
+/// carries no agent-rotation section, and `tools/script-oracle/Program.cs` 424
+/// sets `ChatThrottle` false on every harness, so no fixture line was taken with
+/// the switch on; the figure is `ChatSleep`'s absence and not a read-off number,
+/// for the reason the four region-say runs above give.
+///
+/// **It reddens on the unfixed frame, and measured.** Before the guard the
+/// deferred diagnostic rode the throttled say and left 0.015 s on the start's
+/// answer, which the first assertion below names; the pump would then run its
+/// 30 s out against a clock it re-sets on every pass, so a 15 ms wake never
+/// elapses and the script never reads `Waiting`.
+#[test]
+fn the_scene_permission_denial_does_not_park_with_the_chat_throttle_on() {
+    let (mut run, outcome) = region_say_start(
+        SLEEPS_ITEM_BASE + 48,
+        "agent-rot-denied",
+        AGENT_ROT_DENIED,
+        true,
+    );
+    let sleep = region_say_sleep(&outcome);
+    assert_eq!(
+        sleep, 0.0,
+        "the denial left {sleep} s of sleep on the start's answer, and the \
+         pin's bare ShoutError returns without a ChatSleep (LSLSystemAPI.cs \
+         21151, 658-662, 269-272)"
+    );
+    let state = run.pump_until(RunState::Waiting);
+    let (wake, name) = run.read(&state);
+    assert_eq!(
+        wake, None,
+        "the denial left the session at {wake:?} ms of sleep, and a scene \
+         answer's bare diagnostic writes no sleep heap entry"
+    );
+    assert_eq!(
+        name, "Waiting",
+        "the denial left the script {name}; the pin's scheduler parks only on \
+         RunState.Sleeping (PhloxExecutionScheduler.cs 1492-1495)"
+    );
+    assert_eq!(
+        run.says(),
+        vec![(DEBUG_CHANNEL, AGENT_ROT_DENIAL.as_bytes().to_vec())],
+        "the denial's own diagnostic did not go out on DEBUG_CHANNEL"
+    );
+    run.drain();
+}
+
+/// The review's repro as a script: the permission denial and nothing after it,
+/// so the session's state and wake answer for the diagnostic alone.
+const AGENT_ROT_DENIED: &str =
+    "default {\n    state_entry() {\n        llSetAgentRot(ZERO_ROTATION, 0);\n    }\n}\n";
+
+/// The denial's text, byte for byte: `ShoutError`'s `Script error: ` prefix
+/// (658-662 at Pin10) in front of the gate's own wording, which
+/// `scene_agent_rot.rs` 90 spells and `agent_rot_replay.rs` 133 records for all
+/// three of the pin's refused grant sections.
+const AGENT_ROT_DENIAL: &str =
+    "Script error: llSetAgentRot: script does not have PERMISSION_TRIGGER_ANIMATION";
+
+/// **The wrapper half on the same road, and the control the fix has not passed
+/// through.** `iwGetLinkInventoryCreator` over a name the selection holds
+/// answers Halcyon's `ScriptShoutError` (`LSLSystemAPI.cs` 6039), which is
+/// `ShoutError` and then `ChatSleep` (269-273 over 257-261) — so the same
+/// deferred diagnostic that parks nothing above parks the 15 ms here. The rig's
+/// one prim is the single root (`blank_part`'s `link_num` is 0, `xml_read.rs`
+/// 1038), so the text carries no ` in link N` suffix (6039 against 6040) and
+/// the rig's script row is the selection's only item, which the miss therefore
+/// reaches.
+///
+/// **This run reads the same figure before and after the guard, and that is
+/// what makes it the control.** With the transport unguarded the say writes
+/// 0.015 and `scene_pause_entry`'s `setSleep` then replaces it with the answer's
+/// own `sleep_ms`, so the wrapper's pause arrived twice over and the taller
+/// figure won; with the transport guarded the answer's `sleep_ms` is the whole
+/// pause. A fix that turned the switch off at the transport — the one this row's
+/// guard could be mistaken for — passes the run above and fails here. The pair
+/// is the shape `the_chat_after_the_denial_still_parks_with_the_chat_throttle_on`
+/// carries for the shim's own two emitters.
+///
+/// **The expectation is the pin's source and not a recording**, for the reason
+/// the run above gives, and the figure is the literal rather than
+/// `crate::sleeps::CHAT_SLEEP_MS` for the reason the four region-say runs give:
+/// a run that read the constant back would stay green at any value the constant
+/// were retuned to.
+#[test]
+fn the_scene_wrapper_shout_still_parks_with_the_chat_throttle_on() {
+    let (mut run, outcome) = region_say_start(
+        SLEEPS_ITEM_BASE + 49,
+        "link-creator-miss",
+        LINK_CREATOR_MISS,
+        true,
+    );
+    let sleep = region_say_sleep(&outcome);
+    assert!(
+        (sleep - 15.0 / 1000.0).abs() < 1e-6,
+        "the run left {sleep} s of sleep, and the pin's ScriptShoutError rides \
+         ChatSleep's 15 (LSLSystemAPI.cs 6039, 269-273, 257-261)"
+    );
+    let state = run.pump_until(RunState::Sleeping);
+    let (wake, name) = run.read(&state);
+    assert_eq!(
+        wake,
+        Some(15),
+        "the miss left the session at {wake:?} ms of sleep, and the wrapper is \
+         the half that parks"
+    );
+    assert_eq!(name, "Sleeping", "the miss left the script {name}");
+    assert_eq!(
+        run.says(),
+        vec![(DEBUG_CHANNEL, LINK_CREATOR_MISS_TEXT.as_bytes().to_vec())],
+        "the miss's own diagnostic did not go out on DEBUG_CHANNEL, in Halcyon's \
+         words for a single-root selection"
+    );
+    run.drain();
+}
+
+/// The wrapper's repro as a script: the miss and nothing after it.
+const LINK_CREATOR_MISS: &str = "default {\n    state_entry() {\n        string c = iwGetLinkInventoryCreator(0, \"nope\");\n    }\n}\n";
+
+/// The miss's text, byte for byte: `ShoutError`'s `Script error: ` prefix in
+/// front of Halcyon's wording for a selection that is the single root part
+/// (`LSLSystemAPI.cs` 6039 at Pin10), which `frame.rs` 28980-28984 builds and
+/// `SceneAnswer::ValueDelayed`'s `sleep_ms` now carries as
+/// `chat_sleep(self.chat_throttle)`.
+const LINK_CREATOR_MISS_TEXT: &str = "Script error: No item named 'nope'";
+
 /// The link wiring run's rig: the recording's one prim holding both of the
 /// section's scripts, the sender first as `Sleeps.cs` rezzes them, the engine's
 /// link switch as the case sets it, and the clock frozen.

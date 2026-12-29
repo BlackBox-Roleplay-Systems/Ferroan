@@ -28940,12 +28940,12 @@ impl Scene {
     /// `ScriptShoutError` (269-273 over `ShoutError`'s 658-663): the whole
     /// `Script error: No item named '…'` wording on DEBUG_CHANNEL, the script
     /// going on, suffixed ` in link N` unless the selection is the single
-    /// root part (6039-6041). The 15 ms pause riding the shout is the chat
-    /// throttle's, which is not modelled here, as nowhere else. Q432d's
-    /// `SceneAnswer::ValueDelayed` shout — the answer that speaks before
-    /// its value — carries the wording and the empty text together, the
-    /// text cut to the chat's 1024 bytes as the pin's `CapChatBytes` cuts
-    /// the whole line.
+    /// root part (6039-6041). The wrapper's 15 ms rides with it —
+    /// `ScriptShoutError` is `ShoutError` then `ChatSleep` (269-273 over
+    /// 257-261) — so `sleep_ms` is [`chat_sleep`] of the region's switch and
+    /// the bare refusals beside it stay at zero. Q432d's answer carries the
+    /// wording and the empty text together, cut to the chat's 1024 bytes as
+    /// the pin's `CapChatBytes` cuts the whole line.
     fn scene_get_link_inventory_creator(&self, call: &SceneCall) -> SceneAnswer {
         let Some(link) = call.args.ints.first() else {
             return SceneAnswer::Failed(
@@ -28984,7 +28984,7 @@ impl Scene {
         };
         SceneAnswer::ValueDelayed {
             value: SceneValue::Text(Vec::new()),
-            sleep_ms: 0,
+            sleep_ms: chat_sleep(self.chat_throttle),
             shout: Some(script_error_shout(&body)),
         }
     }
@@ -30070,26 +30070,26 @@ impl Scene {
     /// The `LSLError` shout's text: the pin's wrapper (277) puts the message
     /// in `LSL Runtime Error: `, `ShoutError` prefixes `Script error: ` and
     /// cuts the line to the chat's 1024 bytes (658-662) — the cut
-    /// `script_error_shout` carries — and the `ChatSleep` 15 ms the shout
-    /// takes is the throttle P4.23 owns, so a refusal's `sleep_ms` stays zero
-    /// the way Q432d's shout-alone answers carry it.
+    /// `script_error_shout` carries. The wrapper's pause is not this helper's:
+    /// `LSLError` is `ScriptShoutError` (269-273), `ShoutError` then `ChatSleep`
+    /// (257-261), so a refusal's `sleep_ms` is [`chat_sleep`] of the switch.
     fn lsl_runtime_shout(message: &str) -> String {
         script_error_shout(&format!("LSL Runtime Error: {message}"))
     }
 
-    /// `llDialog` (1724-1776): the parse, button-count and label refusals
-    /// shout and return with no sleep (1730-1743), the absent or child avatar
-    /// returns with neither shout nor sleep (1746-1747), and the send path
-    /// takes the 1 s (1775). The pin's `NeedsService` defers this call when
-    /// the owner's account is not cached (P4.21's seam); Ferroan holds no
-    /// account service and no cache, the deferral's condition never meets it
-    /// here, and the body runs inline — docs/found/Q367.md records the
-    /// divergence.
+    /// `llDialog` (1724-1776): the parse, button-count and label refusals each
+    /// raise `LSLError` (1730, 1731, 1739, 1740), so each shouts and parks
+    /// `ChatSleep`'s 15 under the switch; the absent or child avatar returns
+    /// with neither shout nor sleep (1746-1747), and the send path takes the
+    /// 1 s (1775). The pin's `NeedsService` defers this call when the owner's
+    /// account is not cached (P4.21's seam); Ferroan holds no account service
+    /// and no cache, the deferral's condition never meets it here, and the
+    /// body runs inline — docs/found/Q367.md records the divergence.
     fn scene_dialog(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let refused = |message: &str| SceneAnswer::ValueDelayed {
             value: SceneValue::Void,
-            sleep_ms: 0,
+            sleep_ms: chat_sleep(self.chat_throttle),
             shout: Some(Self::lsl_runtime_shout(message)),
         };
         // The null host (1726) returns before every check, and the host's
@@ -30201,11 +30201,11 @@ impl Scene {
             );
         };
         // 1782: the parse refusal, Halcyon's text naming llDialog (1781's
-        // comment), kept.
+        // comment), kept. It is `LSLError`, the wrapper's, so it parks 15.
         let Some(avatar) = try_parse_uuid(&String::from_utf8_lossy(avatar_text)) else {
             return SceneAnswer::ValueDelayed {
                 value: SceneValue::Void,
-                sleep_ms: 0,
+                sleep_ms: chat_sleep(self.chat_throttle),
                 shout: Some(Self::lsl_runtime_shout(
                     "First parameter to llDialog needs to be a key",
                 )),
