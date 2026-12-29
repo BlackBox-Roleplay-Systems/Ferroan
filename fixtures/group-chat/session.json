@@ -253,6 +253,61 @@
         "GetGroupRecord",
         "GetAgentGroupMembership"
       ]
+    },
+    {
+      "label": "first line to a member who has not opened the session",
+      "dialog": 17,
+      "from_agent": "75300001-0000-4000-8000-000000000001",
+      "to_agent": "75300001-0000-4000-8000-000000000003",
+      "group": "75300002-0000-4000-8000-000000000001",
+      "group_name": "Chatter Group One",
+      "join_chat": true,
+      "queued": [
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000003",
+          "message": "ChatterBoxInvitation",
+          "bytes_base64": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkNoYXR0ZXJCb3hJbnZpdGF0aW9uPC9zdHJpbmc\u002BPGtleT5ib2R5PC9rZXk\u002BPG1hcD48a2V5PnNlc3Npb25faWQ8L2tleT48dXVpZD43NTMwMDAwMi0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDE8L3V1aWQ\u002BPGtleT5mcm9tX25hbWU8L2tleT48c3RyaW5nPlRlc3QgU2VuZGVyPC9zdHJpbmc\u002BPGtleT5zZXNzaW9uX25hbWU8L2tleT48c3RyaW5nPkNoYXR0ZXIgR3JvdXAgT25lPC9zdHJpbmc\u002BPGtleT5mcm9tX2lkPC9rZXk\u002BPHV1aWQ\u002BNzUzMDAwMDEtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BaW5zdGFudG1lc3NhZ2U8L2tleT48bWFwPjxrZXk\u002BbWVzc2FnZV9wYXJhbXM8L2tleT48bWFwPjxrZXk\u002BdHlwZTwva2V5PjxpbnRlZ2VyPjE3PC9pbnRlZ2VyPjxrZXk\u002BcG9zaXRpb248L2tleT48YXJyYXk\u002BPHJlYWw\u002BOTY8L3JlYWw\u002BPHJlYWw\u002BMTI4PC9yZWFsPjxyZWFsPjIwPC9yZWFsPjwvYXJyYXk\u002BPGtleT5yZWdpb25faWQ8L2tleT48dXVpZCAvPjxrZXk\u002BdG9faWQ8L2tleT48dXVpZD43NTMwMDAwMS0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAwMDM8L3V1aWQ\u002BPGtleT5zb3VyY2U8L2tleT48aW50ZWdlciAvPjxrZXk\u002BZGF0YTwva2V5PjxtYXA\u002BPGtleT5iaW5hcnlfYnVja2V0PC9rZXk\u002BPGJpbmFyeT5RMmhoZEhSbGNpQkhjbTkxY0NCUGJtVUE8L2JpbmFyeT48L21hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPmhlbGxvPC9zdHJpbmc\u002BPGtleT5pZDwva2V5Pjx1dWlkPjc1MzAwMDAyLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMTwvdXVpZD48a2V5PmZyb21fbmFtZTwva2V5PjxzdHJpbmc\u002BVGVzdCBTZW5kZXI8L3N0cmluZz48a2V5PnRpbWVzdGFtcDwva2V5PjxiaW5hcnk\u002BU1pZQzBnPT08L2JpbmFyeT48a2V5Pm9mZmxpbmU8L2tleT48aW50ZWdlciAvPjxrZXk\u002BcGFyZW50X2VzdGF0ZV9pZDwva2V5PjxpbnRlZ2VyPjE8L2ludGVnZXI\u002BPGtleT50dGw8L2tleT48aW50ZWdlcj4xPC9pbnRlZ2VyPjxrZXk\u002BZnJvbV9pZDwva2V5Pjx1dWlkPjc1MzAwMDAxLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMTwvdXVpZD48a2V5PmZyb21fZ3JvdXA8L2tleT48Ym9vbGVhbj4wPC9ib29sZWFuPjwvbWFwPjxrZXk\u002BYWdlbnRfcGFyYW1zPC9rZXk\u002BPG1hcD48a2V5PmFnZW50X2lkPC9rZXk\u002BPHV1aWQ\u002BNzUzMDAwMDEtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxPC91dWlkPjxrZXk\u002BY2hlY2tfZXN0YXRlPC9rZXk\u002BPGJvb2xlYW4\u002BMTwvYm9vbGVhbj48a2V5PmdvZF9sZXZlbDwva2V5PjxpbnRlZ2VyIC8\u002BPGtleT5saW1pdGVkX3RvX2VzdGF0ZTwva2V5Pjxib29sZWFuPjE8L2Jvb2xlYW4\u002BPC9tYXA\u002BPC9tYXA\u002BPC9tYXA\u002BPC9tYXA\u002B"
+        },
+        {
+          "to_agent": "75300001-0000-4000-8000-000000000003",
+          "message": "ChatterBoxSessionAgentListUpdates",
+          "bytes_base64": "PG1hcD48a2V5Pm1lc3NhZ2U8L2tleT48c3RyaW5nPkNoYXR0ZXJCb3hTZXNzaW9uQWdlbnRMaXN0VXBkYXRlczwvc3RyaW5nPjxrZXk\u002BYm9keTwva2V5PjxtYXA\u002BPGtleT5hZ2VudF91cGRhdGVzPC9rZXk\u002BPG1hcD48a2V5Pjc1MzAwMDAxLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMzwva2V5PjxtYXA\u002BPGtleT5pbmZvPC9rZXk\u002BPG1hcD48a2V5PmNhbl92b2ljZV9jaGF0PC9rZXk\u002BPGJvb2xlYW4\u002BMDwvYm9vbGVhbj48a2V5PmlzX21vZGVyYXRvcjwva2V5Pjxib29sZWFuPjA8L2Jvb2xlYW4\u002BPGtleT5tdXRlczwva2V5PjxtYXA\u002BPGtleT50ZXh0PC9rZXk\u002BPGJvb2xlYW4\u002BMDwvYm9vbGVhbj48L21hcD48L21hcD48a2V5PnRyYW5zaXRpb248L2tleT48c3RyaW5nPkVOVEVSPC9zdHJpbmc\u002BPC9tYXA\u002BPC9tYXA\u002BPGtleT51cGRhdGVzPC9rZXk\u002BPG1hcCAvPjxrZXk\u002Bc2Vzc2lvbl9pZDwva2V5Pjx1dWlkPjc1MzAwMDAyLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDAwMTwvdXVpZD48L21hcD48L21hcD4="
+        }
+      ],
+      "tracked": {
+        "invited": {
+          "75300002-0000-4000-8000-000000000001": [
+            "75300001-0000-4000-8000-000000000001",
+            "75300001-0000-4000-8000-000000000002",
+            "75300001-0000-4000-8000-000000000003"
+          ]
+        },
+        "dropped": {
+          "75300002-0000-4000-8000-000000000001": []
+        }
+      },
+      "connector_calls": [
+        "GetGroupRecord"
+      ],
+      "line": {
+        "to_agent": "75300001-0000-4000-8000-000000000003",
+        "from_agent": "75300001-0000-4000-8000-000000000001",
+        "from_agent_name": "Test Sender",
+        "dialog": 17,
+        "im_session_id": "75300002-0000-4000-8000-000000000001",
+        "from_group": false,
+        "message": "hello",
+        "offline": 0,
+        "position": [
+          96,
+          128,
+          20
+        ],
+        "binary_bucket_base64": "",
+        "parent_estate_id": 1,
+        "region_id": "00000000-0000-0000-0000-000000000000",
+        "timestamp": 1234567890
+      }
     }
   ],
   "fanout": [

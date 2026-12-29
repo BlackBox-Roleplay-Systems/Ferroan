@@ -3,7 +3,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-//! Q753's closing evidence: this row's two event-queue elements and its
+//! Q753's closing evidence and Q754's invitation: this row's three
+//! event-queue elements and its
 //! `[Groups]` gate, against what `tools/group-chat-oracle` recorded from the
 //! pin's own `GroupsMessagingModule` at Pin10
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a` — bytes captured from the C#
@@ -17,7 +18,7 @@
 //! `fixtures/group-chat/README.md` and the rig's notes are
 //! `tools/group-chat-oracle/README.md`.
 //!
-//! The two elements are built here with the fixture's own ids and group name
+//! The three elements are built here with the fixture's own ids and group name
 //! rather than driven through [`GroupChat`], because the recorded bytes carry
 //! the rig's constants and the region's groups seed carries its own. The path
 //! that queues them — `OnInstantMessage`'s start arm at 659-682, the gate, the
@@ -25,14 +26,20 @@
 //! `crates/ferroan-region/src/group_chat/tests.rs`, which drives
 //! `on_instant_message` over the seeded connector and compares the bytes the
 //! agent's queue stores against this same fixture, with the rig's constants
-//! replaced by the seed's.
+//! replaced by the seed's. The invitation's row is the one that drives
+//! `ProcessMessageFromGroupSession` at 550 rather than the start arm, and the
+//! line it was given is recorded beside its bytes so the builder here is driven
+//! with what the pin was given.
 
 use std::path::PathBuf;
 
 use base64::Engine;
+use ferroan_client::GroupChatPacket;
 use ferroan_config::Config;
 use ferroan_llsd::{to_xml_builder, to_xml_inner_string};
-use ferroan_region::group_chat::{Gate, MESSAGING_MODULE, agent_list_updates, start_reply};
+use ferroan_region::group_chat::{
+    Gate, MESSAGING_MODULE, Stamp, agent_list_updates, invitation, start_reply,
+};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -207,6 +214,103 @@ fn the_agent_list_is_the_bytes_the_pin_enqueued() {
         expected,
         "232-257 wrote something else"
     );
+}
+
+/// `ChatterBoxInvitation` (`EventQueueGetHandlers.cs` 214-230), the element
+/// 619-635 enqueues to the member the fan-out reached at 579 who has not opened
+/// the session — for that member the invitation is the line's only carrier, and
+/// 623's `msg.message` rides it at 192.
+///
+/// This one needs no substitution, unlike the list above: the key the two writers
+/// part on (47-48) is an empty map and the invitation has none, so Ferroan's
+/// document is the pin's byte for byte. The three shapes it carries that neither
+/// of the other two do are the nil uuid at 184, the two `<integer />` at 186 and
+/// 206, and the `uint` at 195 written as four big-endian bytes inside
+/// `<binary>` — `SZYC0g==` is 1234567890, the rig's own `LineTimestamp`.
+#[test]
+fn the_invitation_is_the_bytes_the_pin_enqueued() {
+    let fixture = fixture();
+    let row = case(
+        &fixture,
+        "first line to a member who has not opened the session",
+    );
+    let queued = row["queued"].as_array().expect("the case queued elements");
+    assert_eq!(
+        queued.len(),
+        2,
+        "619-635 and 637-639 queue two elements, and the pin queued {queued:?}"
+    );
+    // The order the row records, and the reason it is recorded: the invitation
+    // carrying the text first, then the member list saying who is now in the
+    // session. Both name the recipient — 229 enqueues to `toAgent` and 639 reads
+    // `msg.toAgentID`, the one id 582 passed.
+    assert_eq!(queued[0]["message"].as_str(), Some("ChatterBoxInvitation"));
+    assert_eq!(
+        queued[1]["message"].as_str(),
+        Some("ChatterBoxSessionAgentListUpdates")
+    );
+    assert_eq!(
+        queued[0]["to_agent"].as_str(),
+        Some(row["to_agent"].as_str().expect("the recipient")),
+        "229 enqueued to anyone but the member 624 named"
+    );
+
+    let group = Uuid::parse_str(row["group"].as_str().expect("the group")).expect("the group id");
+    let name = row["group_name"].as_str().expect("the group name");
+    let line = &row["line"];
+    let packet = line_packet(line);
+    let stamp = Stamp {
+        parent_estate_id: line["parent_estate_id"].as_u64().expect("the estate") as u32,
+        timestamp: line["timestamp"].as_u64().expect("the timestamp") as u32,
+    };
+
+    let recorded = decoded(element(&row["queued"], "ChatterBoxInvitation"));
+    let encoded = to_xml_builder(&invitation(&packet, &stamp, group, name));
+    let actual = &encoded[6..encoded.len() - 7];
+    assert_eq!(
+        String::from_utf8(actual.to_vec()).expect("the builder writes UTF-8"),
+        recorded,
+        "214-230 through InstantMessageBody (174-212) wrote something else"
+    );
+}
+
+/// One recorded line, rebuilt as the packet 619-635 reads. Every value comes out
+/// of the fixture's own `line` snapshot, which the rig took from the
+/// `GridInstantMessage` before it handed it to `ProcessMessageFromGroupSession`,
+/// so the builder is driven with what the pin was given and not with constants
+/// this file chose.
+fn line_packet(line: &Value) -> GroupChatPacket {
+    let axes = line["position"].as_array().expect("the position");
+    let mut position = [0f32; 3];
+    for (slot, axis) in position.iter_mut().zip(axes) {
+        *slot = axis.as_f64().expect("the axis is a number") as f32;
+    }
+    GroupChatPacket {
+        dialog: line["dialog"].as_u64().expect("the dialog") as u8,
+        from_agent: uuid(line, "from_agent"),
+        to_agent: uuid(line, "to_agent"),
+        session: uuid(line, "im_session_id"),
+        from_agent_name: line["from_agent_name"]
+            .as_str()
+            .expect("the sender's name")
+            .to_owned(),
+        from_group: line["from_group"].as_bool().expect("from_group is a bool"),
+        message: line["message"].as_str().expect("the message").to_owned(),
+        offline: line["offline"].as_u64().expect("the offline byte") as u8,
+        position,
+        bucket: base64::engine::general_purpose::STANDARD
+            .decode(line["binary_bucket_base64"].as_str().expect("the bucket"))
+            .expect("the recorded bucket decodes"),
+    }
+}
+
+fn uuid(row: &Value, field: &str) -> Uuid {
+    Uuid::parse_str(
+        row[field]
+            .as_str()
+            .unwrap_or_else(|| panic!("the row carries {field}")),
+    )
+    .unwrap_or_else(|error| panic!("{field} is a uuid: {error}"))
 }
 
 /// `Initialise` (83-127) over the nine shapes the rig recorded. The gate reads

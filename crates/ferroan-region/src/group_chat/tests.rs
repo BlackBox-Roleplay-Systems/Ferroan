@@ -1055,24 +1055,69 @@ async fn a_group_session_line_reaches_the_recipient_it_was_not_already_in() {
     );
 
     // 579-582: present, not dropped, not invited. 582 runs
-    // `AddAgentToSession`, whose 603 invites and whose 637-639 queues the list
-    // update to `new UUID(msg.toAgentID)` — the recipient, and not the sender.
+    // `AddAgentToSession`, whose 603 invites, whose 619-635 queues the
+    // invitation carrying this line and whose 637-639 queues the list update,
+    // both to `new UUID(msg.toAgentID)` — the recipient, and not the sender.
+    // `sent` rather than `send`, so the element carries a line to carry.
     assert_eq!(
-        chat.from_group_session(&send(member(), owner(), east()))
+        chat.from_group_session(&sent(member(), owner(), east(), Vec::new()))
             .await,
         Outcome::Taken
     );
     assert!(chat.invited(owner(), east()), "582 did not invite");
-    assert_eq!(
-        caps.queued_events(owner()).expect("the queue reads").len(),
-        1,
-        "639 queues one element"
+    let queued = caps.queued_events(owner()).expect("the queue reads");
+    assert_eq!(queued.len(), 2, "619-635 and 637-639 queue two elements");
+    // The order the recorded case names, and the reason it is recorded: the
+    // invitation with the text first, then the member list saying who is now in
+    // the session. Each element names its own event, which is the name the pin
+    // wrote into it at 219 and 236.
+    // The queue stores the document `EndEventToBytes` (68-73) returned, which
+    // carries no `<llsd>` wrapper, so the stored bytes are the pin's own and
+    // `to_xml_builder`'s wrapper is the only thing between them.
+    let text =
+        |index: usize| String::from_utf8(queued[index].clone()).expect("the queue stores UTF-8");
+    assert!(
+        text(0).starts_with("<map><key>message</key><string>ChatterBoxInvitation</string>"),
+        "619-635 did not queue the invitation first: {}",
+        text(0)
+    );
+    assert!(
+        text(1).starts_with(
+            "<map><key>message</key><string>ChatterBoxSessionAgentListUpdates</string>"
+        ),
+        "637-639 did not queue the list second: {}",
+        text(1)
+    );
+    // What 580-581's comment claims the invitation carries: 623's `msg.message`
+    // at 192, 625's name at 194 and 221, and 185's recipient. The event's own
+    // `message` key is the element's name, so the line's is told apart by its
+    // value and not by its key.
+    let invitation = text(0);
+    for carried in [
+        "<key>message</key><string>hello</string>",
+        "<key>from_name</key><string>Viewer</string>",
+        &format!("<key>to_id</key><uuid>{}</uuid>", owner()),
+    ] {
+        assert!(
+            invitation.contains(carried),
+            "the element lost {carried}: {invitation}"
+        );
+    }
+    // 195's `uint`, which is four big-endian bytes inside `<binary>` and not the
+    // number the same field carries on the packet's wire.
+    assert!(
+        invitation.contains("<key>timestamp</key><binary>"),
+        "195 wrote the timestamp as anything but a binary: {invitation}"
+    );
+    assert!(
+        !invitation.contains("<key>timestamp</key><integer>"),
+        "195's uint reached the wire as an integer: {invitation}"
     );
     assert!(
         caps.queued_events(member())
             .expect("the queue reads")
             .is_empty(),
-        "639 addressed the sender too"
+        "619-635 and 637-639 addressed the sender too"
     );
 
     // 577: the recipient dropped, so the line is neither delivered nor sent
@@ -1088,8 +1133,8 @@ async fn a_group_session_line_reaches_the_recipient_it_was_not_already_in() {
     );
     assert_eq!(
         caps.queued_events(owner()).expect("the queue reads").len(),
-        1,
-        "577 queued a second element"
+        2,
+        "577 queued anything past 619-635 and 637-639"
     );
 
     // 583-584: undropped by 856-860 through a new start, and invited since
@@ -1106,7 +1151,7 @@ async fn a_group_session_line_reaches_the_recipient_it_was_not_already_in() {
     );
     assert_eq!(
         caps.queued_events(owner()).expect("the queue reads").len(),
-        3,
+        4,
         "583-584 queued an element of its own"
     );
     region.finish().await;
@@ -1116,7 +1161,8 @@ async fn a_group_session_line_reaches_the_recipient_it_was_not_already_in() {
 /// line answers [`Outcome::Line`] and queues nothing, because 723's
 /// `SendMessageToGroup` is P5.23g's; the fan-out's `SessionAdd` answers
 /// [`Outcome::Invited`] and queues nothing either, because 561 is the whole of
-/// the arm and 619-635's invitation element is not built here.
+/// the arm: the invitation belongs to `AddAgentToSession`, which 582 calls and
+/// 561 does not.
 #[tokio::test]
 async fn an_add_and_a_viewer_line_invite_without_queueing() {
     let region = seeded(true).await;
@@ -1235,7 +1281,8 @@ async fn the_session_key_bound_refuses_a_new_group_and_leaves_the_viewer_answere
     );
 
     // 579's test is false because the write was refused, so 582 runs and queues
-    // 639's element instead of 583-584 handing the line over.
+    // 619-635's invitation and 639's element instead of 583-584 handing the line
+    // over: two more, on top of 672 and 679.
     assert_eq!(
         chat.from_group_session(&send(member(), member(), east()))
             .await,
@@ -1244,8 +1291,8 @@ async fn the_session_key_bound_refuses_a_new_group_and_leaves_the_viewer_answere
     );
     assert_eq!(
         caps.queued_events(member()).expect("the queue reads").len(),
-        3,
-        "582 queued a second element"
+        4,
+        "582 queued its two elements"
     );
     region.finish().await;
 }

@@ -100,6 +100,13 @@ public static class Program
     const string StartReplyEvent = "ChatterBoxSessionStartReply";
     const string AgentListEvent = "ChatterBoxSessionAgentListUpdates";
 
+    // The invitation's method and its name disagree on one letter: the pin's
+    // handler is `ChatterboxInvitation` (EventQueueGetHandlers.cs 214) and the
+    // name it writes into the element at 219 is `ChatterBoxInvitation`, capital
+    // B. A fixture records the name, so the capital is the one that matters here,
+    // and `EventName` reads it back out of the bytes for the same reason.
+    const string InvitationEvent = "ChatterBoxInvitation";
+
     // What the run did, for the fixture's own header: the real module
     // lifecycle, reflection into the two private dialog handlers, and the
     // TryGetQueue-primed queue. The README carries the why.
@@ -156,8 +163,9 @@ public static class Program
         typeof(SceneGraph).GetField("m_scenePresenceMap", BindingFlags.NonPublic | BindingFlags.Instance)
         ?? throw new InvalidOperationException("SceneGraph has no m_scenePresenceMap");
 
-    // The grid-path handler that carries SessionAdd and SessionDrop; the
-    // private start path above reads neither dialog.
+    // The grid-path handler that carries SessionAdd, SessionDrop and the
+    // first-line row's SessionSend; the private start path above reads
+    // SessionGroupStart (15) and none of those three.
     static readonly MethodInfo ProcessMessage =
         typeof(GroupsMessagingModule).GetMethod("ProcessMessageFromGroupSession", BindingFlags.Instance | BindingFlags.NonPublic)
         ?? throw new InvalidOperationException("GroupsMessagingModule has no private ProcessMessageFromGroupSession");
@@ -418,15 +426,19 @@ public static class Program
     }
 
     /// <summary>
-    /// The five case rows, one narrative over one module, one scene and one
+    /// The six case rows, one narrative over one module, one scene and one
     /// event queue instance, in the order listed: the queue is drained after
     /// each case and <c>tracked</c> is the state the case left. The first two
     /// rows drive the start path (OnInstantMessage, dialog 15); the middle
     /// two drive the grid path's tracking dialogs (ProcessMessageFromGroupSession,
-    /// SessionAdd 13 and SessionDrop 18); the last drives the start path again
+    /// SessionAdd 13 and SessionDrop 18); the fifth drives the start path again
     /// after the drop, which is the only case where the drop is observable —
     /// AgentInvitedToGroupChatSession (851-865) removes the agent from the
-    /// dropped list on every start.
+    /// dropped list on every start. The sixth drives the grid path's SessionSend
+    /// (17) at a member the five above never invited, which is the only row that
+    /// reaches the event queue from that branch and therefore the only one that
+    /// records the invitation; it runs last so that seating its recipient and
+    /// inviting it changes no row above it.
     /// </summary>
     static JsonArray RunCases(string moduleName)
     {
@@ -506,6 +518,8 @@ public static class Program
         rows.Add(Grid(rows.Count, "session add", module, agentQueue, groupData, AgentB, GroupX, InstantMessageDialog.SessionAdd));
         rows.Add(Grid(rows.Count, "session drop", module, agentQueue, groupData, AgentA, GroupX, InstantMessageDialog.SessionDrop));
         rows.Add(Start(rows.Count, "start again after drop", module, client, agentQueue, groupData, AgentA, GroupX, true));
+        rows.Add(FirstLine(rows.Count, "first line to a member who has not opened the session",
+            module, scene, queue, agentQueue, groupData, AgentA, AgentC, GroupX));
 
         return rows;
     }
@@ -561,10 +575,11 @@ public static class Program
     /// whatever the run left, and <c>tracked</c> is the observation. The
     /// message's toAgentID is recorded as the row's to_agent; the pin's
     /// SessionAdd and SessionDrop branches never use it — only the SessionSend
-    /// branch reads it, and no case row drives that branch. Q754's fan-out rows
-    /// do, but through SendMessageToGroup's own call at 418 and not through this
-    /// row, so a row's to_agent stays what the rig passed and not what the
-    /// fan-out last wrote at 386.
+    /// branch reads it, and of the rows built here only [`FirstLine`] drives
+    /// that branch, passing its own recipient and checking the pin enqueued to
+    /// that agent. Q754's fan-out rows do, but through SendMessageToGroup's own
+    /// call at 418 and not through this row, so a row's to_agent stays what the
+    /// rig passed and not what the fan-out last wrote at 386.
     /// </summary>
     static JsonObject Grid(int index, string label, GroupsMessagingModule module,
         Queue<byte[]> queue, GroupDataRig rig, UUID agent, UUID group, InstantMessageDialog dialog)
@@ -584,8 +599,132 @@ public static class Program
         return Row(index, label, (byte)dialog, agent, AgentA, group, false, module, queue, rig.Calls);
     }
 
-    static JsonObject Row(int index, string label, byte dialog, UUID fromAgent, UUID toAgent, UUID group,
-        bool joinChat, GroupsMessagingModule module, Queue<byte[]> queue, List<string> calls)
+    /// <summary>
+    /// One first-line row: ProcessMessageFromGroupSession over a SessionSend
+    /// (17) message at a member none of the five rows above invited. 579 asks
+    /// whether the recipient has been invited into this session, 582 answers no
+    /// by calling AddAgentToSession (599-643), and that is the only path on
+    /// either narrative that reaches the event queue from the grid side: 603
+    /// invites the agent, 605 finds their client, 608 reads the group record for
+    /// the name and the bucket, 616 asks the scene for the event queue, 619-635
+    /// enqueue the invitation carrying the line's own text and fields, and
+    /// 637-639 enqueue the member list for the same agent. 615's comment is the
+    /// pin's own reason for there being no separate delivery — the invitation
+    /// sends the message too — so 584's SendInstantMessage never runs on this row
+    /// and the row's <c>delivered</c> list stays empty while <c>queued</c> holds
+    /// both events, in that order.
+    ///
+    /// The recipient is seated for the row alone, which is what 571 and 605 ask
+    /// the scene for, and its queue is primed through the same TryGetQueue the
+    /// start rows use: Enqueue (231-256) stores through GetQueue (195-201), which
+    /// answers null for an avatar it has never seen, and an unprimed recipient
+    /// would record a null-queue warning and an empty list instead of the two
+    /// events. The sender is AgentA, whose queue the cases above primed and
+    /// drained, and the row checks that queue is still empty afterwards, because
+    /// 229 and 639 both name the recipient and anything in the sender's queue
+    /// would be an event this row does not record.
+    ///
+    /// <c>line</c> is the message as the pin received it, snapshotted before the
+    /// run, and every field of the invitation at 619-635 is read off it: the
+    /// text, the sender's name, the dialog, the timestamp, the offline flag, the
+    /// estate parent, the position, the transaction id (imSessionID) and
+    /// fromGroup. The bucket is not one of them — 634 passes the group name's own
+    /// bytes, not the viewer's — and <c>join_chat</c> is the rig's connector
+    /// answer, which this path never reads: the power gates are 372's in
+    /// SendMessageToGroup and 668's in the start path, and 579-584 asks neither.
+    /// The row records a member who holds JoinChat because the finding it
+    /// witnesses is about a member who does.
+    /// </summary>
+    static JsonObject FirstLine(int index, string label, GroupsMessagingModule module, FixtureScene scene,
+        EventQueueGetModule events, Queue<byte[]> senderQueue, GroupDataRig rig, UUID sender, UUID agent,
+        UUID group)
+    {
+        rig.Calls.Clear();
+
+        // 571 and 605 both ask the scene for a live client for the recipient, and
+        // the rig's client records any SendInstantMessage the pin made at 584, so
+        // the row can show there was none.
+        var delivered = new List<JsonObject>();
+        DeliveryRig client = new(agent, scene, delivered);
+        Seat(scene, agent, client.Client);
+
+        // The queue the pin's Enqueue stores into for the recipient. TryGetQueue
+        // (170-187) always answers a valid queue and registers it.
+        Queue<byte[]> queue = (Queue<byte[]>)TryGetQueue.Invoke(events, [agent]);
+        queue.Clear();
+        senderQueue.Clear();
+
+        var im = new GridInstantMessage
+        {
+            dialog = (byte)InstantMessageDialog.SessionSend,
+            fromAgentID = sender.Guid,
+            fromAgentName = LineSenderName,
+            toAgentID = agent.Guid,
+            imSessionID = group.Guid,
+            fromGroup = false,
+            message = LineMessage,
+            offline = LineOffline,
+            Position = new Vector3(96, 128, 20),
+            binaryBucket = Array.Empty<byte>(),
+            ParentEstateID = LineParentEstateId,
+            RegionID = Guid.Empty,
+            timestamp = LineTimestamp,
+        };
+
+        // Snapshotted before the run, the way Delivery's own comment asks. This
+        // branch does not overwrite toAgentID — that is 386's, inside
+        // SendMessageToGroup's member loop — so the snapshot and the message are
+        // one line either way, and reading it before the run cannot depend on
+        // what the run did to it.
+        JsonObject line = Delivery(im);
+        Invoke(ProcessMessage, module, im);
+
+        // The rig's sanity checks, not assertions about the pin. 619-635 and
+        // 637-639 queue exactly two events for an agent 582 found uninvited and
+        // seated, and both name that agent.
+        if (queue.Count != 2)
+            throw new InvalidOperationException(
+                $"case {index} ({label}): the pin queued {queue.Count} event(s) for a member who has not "
+                + "opened the session — 619-635 queues the invitation and 637-639 the member list");
+        if (senderQueue.Count != 0)
+            throw new InvalidOperationException(
+                $"case {index} ({label}): the pin queued {senderQueue.Count} event(s) for the sender, and "
+                + "229 and 639 both name the recipient");
+        if (delivered.Count != 0)
+            throw new InvalidOperationException(
+                $"case {index} ({label}): the pin sent {delivered.Count} instant message(s) at 584 beside "
+                + "the invitation, which 615's comment says the invitation replaces");
+
+        JsonObject row = Row(index, label, (byte)InstantMessageDialog.SessionSend, sender, agent, group, true,
+            module, queue, rig.Calls);
+
+        // The order the row records is the pin's: the invitation carrying the
+        // text (229), then the member list (639). Read back out of the row, so
+        // the check is on what the fixture carries and not on what the rig meant
+        // to carry.
+        JsonArray queued = (JsonArray)row["queued"];
+        string first = (queued[0] as JsonObject)?["message"]?.GetValue<string>();
+        string second = (queued[1] as JsonObject)?["message"]?.GetValue<string>();
+        if (first != InvitationEvent || second != AgentListEvent)
+            throw new InvalidOperationException(
+                $"case {index} ({label}): the pin queued {first ?? "nothing"} and then {second ?? "nothing"}, "
+                + $"not {InvitationEvent} and then {AgentListEvent}");
+
+        row["line"] = line;
+        return row;
+    }
+
+    /// <summary>
+    /// One queue's events, drained in the order the pin enqueued them and each
+    /// named by the name the pin wrote into its bytes rather than by its place in
+    /// the list. <c>toAgent</c> is the agent that queue belongs to: the pin's
+    /// Enqueue (EventQueueGetModule.cs 231-256) stores into the queue the avatar
+    /// id it was called with names, and every driver passes the queue of the
+    /// agent its own row records as <c>to_agent</c> — the rig's client answers
+    /// AgentId with AgentA on the start rows, and the first-line row's two events
+    /// both name the recipient (229 and 639).
+    /// </summary>
+    static JsonArray Queued(Queue<byte[]> queue, UUID toAgent)
     {
         var queued = new JsonArray();
         while (queue.Count > 0)
@@ -593,13 +732,18 @@ public static class Program
             byte[] bytes = queue.Dequeue();
             queued.Add(new JsonObject
             {
-                // The recipient the pin's Enqueue was called with: the
-                // rig's client answers AgentId with AgentA on every case.
-                ["to_agent"] = AgentA.ToString(),
+                ["to_agent"] = toAgent.ToString(),
                 ["message"] = EventName(bytes),
                 ["bytes_base64"] = Convert.ToBase64String(bytes),
             });
         }
+        return queued;
+    }
+
+    static JsonObject Row(int index, string label, byte dialog, UUID fromAgent, UUID toAgent, UUID group,
+        bool joinChat, GroupsMessagingModule module, Queue<byte[]> queue, List<string> calls)
+    {
+        var queued = Queued(queue, toAgent);
 
         var callList = new JsonArray();
         foreach (string call in calls)
@@ -623,14 +767,14 @@ public static class Program
     /// <summary>
     /// The event a queued byte array is: the name the pin wrote into it,
     /// read back out of the bytes rather than assumed from the order. The
-    /// two names cannot contain one another, so a byte array naming both,
-    /// or neither, is a rig fault and throws.
+    /// three names cannot contain one another, so a byte array naming two,
+    /// or none, is a rig fault and throws.
     /// </summary>
     static string EventName(byte[] bytes)
     {
         string text = Encoding.UTF8.GetString(bytes);
         string found = null;
-        foreach (string name in new[] { StartReplyEvent, AgentListEvent })
+        foreach (string name in new[] { InvitationEvent, StartReplyEvent, AgentListEvent })
         {
             if (!text.Contains(name, StringComparison.Ordinal))
                 continue;

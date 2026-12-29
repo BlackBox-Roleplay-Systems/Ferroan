@@ -43,7 +43,8 @@
 //      `OnInstantMessage` raise at 9148)
 //   Source/OpenSim.Region.ClientStack.LindenCaps/EventQueue/EventQueueGetHandlers.cs
 //     (`StartEvent` 48-56, `EndEventToBytes` 68-73,
-//      `ChatterBoxSessionAgentListUpdates` 232-257, `BuildEvent` 583-590)
+//      `ChatterBoxSessionAgentListUpdates` 232-257, `BuildEvent` 583-590,
+//      `InstantMessageBody` 174-212, `ChatterboxInvitation` 214-230)
 //   Source/OpenSim.Region.Framework/Interfaces/IEventQueue.cs
 //     (`GroupChatListAgentUpdateData` 35-69, the five fields a list update
 //      carries and the defaults its one-argument constructor sets at 43-50)
@@ -53,13 +54,14 @@
 //   `ferroan-diag` — the two session dictionaries, the fan-out's member list,
 //   cut at 1024 before the presence ask at 311 would carry every id into one
 //   request, the online cache's keys (256) and the bucket's bytes (255);
-//   `ChatterboxInvitation` (619-635) is not built here, which the module doc
-//   records; the grid forward at 389-411 is P5.23h's, so a member this region
-//   holds no client for is skipped and not forwarded; the lists are keyed by
-//   `Uuid` and not by the agent's text; and the packet the circuit posts
-//   carries the ten fields 9132-9145 reads, the three `GridInstantMessage`'s
-//   constructors stamp coming off the region's own `Identity` and not off the
-//   viewer's packet.
+//   the grid forward at 389-411 is P5.23h's, so a member this region holds no
+//   client for is skipped and not forwarded; the lists are keyed by `Uuid` and
+//   not by the agent's text; the invitation's bucket, which 634 takes from
+//   `Utils.StringToBytes` and not from 338's `StringToBytes256`, is bounded by
+//   the viewer's event queue and not by `region.group-chat-bucket`, which the
+//   module doc records; and the packet the circuit posts carries the ten fields
+//   9132-9145 reads, the three `GridInstantMessage`'s constructors stamp coming
+//   off the region's own `Identity` and not off the viewer's packet.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
@@ -84,19 +86,21 @@
 //!
 //! # What a session costs the viewer
 //!
-//! Two event-queue elements, and neither is a packet. [`start_reply`] is
+//! Three event-queue elements, and none is a packet. [`start_reply`] is
 //! `ChatterBoxSessionStartReplyViaCaps` (729-750), which builds an `OSDMap`
 //! and hands it to `BuildEvent` (583-590); [`agent_list_updates`] is
 //! `ChatterBoxSessionAgentListUpdates` (232-257), which the queue module's own
-//! handler builds with the `LLSDxmlEncode2` Add* family. Both write the same
-//! envelope, `<map><key>message</key>…<key>body</key><map>…</map></map>`, and
-//! so does the captured `ParcelProperties` element in
+//! handler builds with the `LLSDxmlEncode2` Add* family; [`invitation`] is
+//! `ChatterBoxInvitation` (214-230), that same family with `InstantMessageBody`
+//! (174-212) appended raw at 225-227. All three write the same envelope,
+//! `<map><key>message</key>…<key>body</key><map>…</map></map>`, and so does the
+//! captured `ParcelProperties` element in
 //! `fixtures/parcel-properties/walk.bin`, which also witnesses the two element
 //! forms this module writes and the serializers would write differently: a
 //! boolean as `<boolean>1</boolean>` and not `<boolean>True</boolean>`.
 //!
-//! **The two encoders do not write the same bytes, and the recorded pair is
-//! the witness.** `BuildEvent` serializes with
+//! **The two encoders do not write the same bytes, and the recorded elements
+//! are the witness.** `BuildEvent` serializes with
 //! `OSDParser.SerializeLLSDInnerXmlString` (589), so the start reply's
 //! `OSD.FromInteger(0)` (739) is `<integer>0</integer>` on the wire, where
 //! `LLSDxmlEncode2`'s int overload writes `<integer />` for the same value and
@@ -104,10 +108,27 @@
 //! list differs the other way on one key: 253's `AddEmptyMap("updates", sb)`
 //! wrote `<key>updates</key><map />`, and [`ferroan_llsd`]'s writer has no
 //! marker for which C# call produced an empty map and writes `<map></map>` for
-//! every one. [`tools/group-chat-oracle`] records both messages' bytes from
-//! the pin's own encoders, and
-//! `crates/ferroan-region/tests/group_chat_session.rs` compares them against
-//! what this module writes and names the one key that differs.
+//! every one. The invitation carries no empty map, so that one key never occurs
+//! in it and its document is the pin's byte for byte with no substitution.
+//! `tools/group-chat-oracle` records all three messages' bytes from the pin's
+//! own encoders, and `crates/ferroan-region/tests/group_chat_session.rs`
+//! compares them against what this module writes and names the one key that
+//! differs.
+//!
+//! The third is the one 582's branch queues, for the member the fan-out reached
+//! who has not opened the session: 582's branch and 584's are an `if` and an
+//! `else`, so for that member the invitation is the line's only carrier —
+//! 580-581's claim that `AddAgentToSession` "actually sends the message too"
+//! reduces to the invitation carrying `msg.message` at 623, and 623 is what 192
+//! writes. [`invitation`] builds it, `add_agent_to_session` queues it in the
+//! order the pin writes them, 619-635 before 637-639, and no packet goes out.
+//! Two additions and one measurement went into it and each is recorded at
+//! [`invitation`]: [`ferroan_llsd::Llsd::uint`] for 195's four big-endian bytes,
+//! the builder form's `<binary />` for an empty byte array, and 634's bucket
+//! conversion measured against the pinned assembly rather than read, because the
+//! pin's tree holds 338's `Util.StringToBytes256` and not the
+//! `OpenMetaverse.Utils.StringToBytes` 634 calls, which arrives as a NuGet
+//! package (`Directory.Build.props` 30).
 //!
 //! # The four points the row says to check and not to assume
 //!
@@ -170,32 +191,6 @@
 //! two cases with no way into them. That is
 //! [TB444](../../../docs/tranquillity-bugs/tb444-v2-group-chat-has-two-cases-no-packet-reaches.md)
 //! and not a Ferroan change: fixing it changes what the pin does.
-//!
-//! `ChatterboxInvitation` (619-635), the third element `AddAgentToSession`
-//! enqueues, is not built, and the case it serves is a member the fan-out has
-//! not invited yet. 582's branch and 584's are an `if` and an `else`, so for
-//! that member the invitation is the line's only carrier: 580-581's claim that
-//! `AddAgentToSession` "actually sends the message too" reduces to the
-//! invitation carrying `msg.message` at 623, and with Ferroan holding no
-//! encoder for it that carrier does not go out. The member is invited, listed
-//! by [`agent_list_updates`], and gets nothing of the line. The packet is not
-//! what is missing — [`ferroan_client`]'s `Packet` carries every value
-//! 619-635 reads, `from_agent_name` (`crates/ferroan-client/src/group_chat.rs`
-//! 105) and `position` (122) among them — and neither is the encoder, which is
-//! the pin's own and complete: `EventQueueGetHandlers.cs` 174-212, called by
-//! `ChatterboxInvitation` at 225. The five `AddElem` lines 182, 183, 189, 195
-//! and 198 are that file's and not a Rust file's; this crate's `group_chat.rs`
-//! is 127 lines and holds none of them, an earlier pass of this header having
-//! cited it for 174-212. The overloads are readable in `libopenmetaverse` at
-//! the revision `docs/REFERENCES.md` 14 pins, and the assembly is in this
-//! host's NuGet cache — the package the pin's `Directory.Build.props` 32 names,
-//! which `tools/group-event-oracle` compiles against. Two of the shapes are
-//! recorded here already, `crates/ferroan-scene/src/iar/push.rs` 398-409 and
-//! 411-426. The gap costs the port and not a capture. Q753's row, P5.23c, named
-//! the two elements Ferroan does build and handed a session line to this one;
-//! P5.23g's own closing clause — "a session message delivered to an online
-//! member in this process" — covers that member on a plain reading, which is
-//! why the gap is recorded here and not left for a reader to find.
 //!
 //! The grid forward at 389-411 — the half of `SendMessageToGroup` (289-427)
 //! that reaches a member on another region — is P5.23h's and is not built, so a
@@ -363,10 +358,12 @@ pub enum Outcome {
     /// tracked (841), so a drop for a group nobody was ever invited to is
     /// recorded nowhere.
     Dropped,
-    /// 582 ran: [`GroupChat::add_agent_to_session`] invited the recipient and
-    /// queued its list update. The line itself was not delivered: 580-581's
-    /// claim that `AddAgentToSession` sends it too holds only through
-    /// `ChatterboxInvitation` (619-635), which is not built.
+    /// 582 ran: [`GroupChat::add_agent_to_session`] invited the recipient,
+    /// queued the invitation (619-635) that carries the line's text at 623, and
+    /// queued its list update (637-639), in that order. No packet went out:
+    /// 580-581's claim that `AddAgentToSession` sends the message too holds only
+    /// through that invitation, which is an event-queue element and not an
+    /// [`OutboundMessage`].
     Taken,
     /// 583-584's branch with the delivery run: the recipient is present and
     /// already invited, so 584 sent the line through the client.
@@ -432,11 +429,11 @@ pub struct Identity {
 /// connector asks at 298 and 312, and [`GroupChat::send_message_to_group`] hands
 /// it to both of the loop's delivery sites.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stamp {
+pub struct Stamp {
     /// The estate parent [`Identity`] holds.
-    parent_estate_id: u32,
+    pub parent_estate_id: u32,
     /// The clock at the line's receipt, in the wire's seconds.
-    timestamp: u32,
+    pub timestamp: u32,
 }
 
 /// `IPresenceService.GetAgents` (312), through the module's own
@@ -890,11 +887,12 @@ impl GroupChat {
                 }
                 if !self.invited(to, group) {
                     // 579-582: "this actually sends the message too, so no need
-                    // to resend it with client.SendInstantMessage". It does not:
-                    // 582 invites and queues the list update, and the line's only
-                    // carrier is `ChatterboxInvitation` (619-635), which is not
-                    // built. What sends is 584, below.
-                    return self.add_agent_to_session(to, group).await;
+                    // to resend it with client.SendInstantMessage". 582 invites,
+                    // queues the invitation and queues the list update, and the
+                    // invitation is the carrier: 623's `msg.message` rides it into
+                    // the element at 192. 584 below is the other half of the same
+                    // `if`, and the two cannot both run.
+                    return self.add_agent_to_session(packet, group, stamp).await;
                 }
                 // 583-584: already in the session, so the pin hands the line to
                 // the client. This is the delivery the row closes on.
@@ -1166,20 +1164,41 @@ impl GroupChat {
         }
     }
 
-    /// `AddAgentToSession` (599-643), minus the invitation element.
+    /// `AddAgentToSession` (599-643).
     ///
-    /// The recipient is present: the only caller tested it at 571. The list
-    /// update goes to `new UUID(msg.toAgentID)` (639), which is the same agent
-    /// the call was made for (582 passes `toAgentID`).
-    async fn add_agent_to_session(&self, agent: Uuid, group: Uuid) -> Outcome {
+    /// The recipient is present: the only caller tested it at 571, which is 605's
+    /// `GetActiveClient` and 606's null test. Both elements go to the agent 582
+    /// passed as `toAgentID` — 639 reads `msg.toAgentID` and the invitation reads
+    /// 624's `AgentID`, the same id.
+    ///
+    /// The sender and the recipient are different ids in the element: 613 builds
+    /// `fromAgent` from `msg.fromAgentID` and it rides `from_id` at 223 and 199
+    /// and `agent_id` at 204, while 624's `AgentID` rides `to_id` at 185. On the
+    /// pin's own self-delivery at 344 the two are the same agent and the element
+    /// says so twice.
+    async fn add_agent_to_session(
+        &self,
+        packet: &GroupChatPacket,
+        group: Uuid,
+        stamp: &Stamp,
+    ) -> Outcome {
+        let agent = packet.to_agent;
         // 603.
         self.invite(agent, group);
-        // 608-609: the group record must exist, and the whole element block
-        // sits inside that test.
-        if self.record(group).await.is_none() {
-            return Outcome::Refused;
-        }
-        // 611-635: `ChatterboxInvitation`, not built here. See the module doc.
+        // 608-609: the group record must exist, and the whole element block sits
+        // inside that test. Its name is 621's `session_name` and 634's bucket.
+        let name = match self.record(group).await {
+            Some(name) => name,
+            None => return Outcome::Refused,
+        };
+        // 616: the event queue, held here as the caps registry. 619-635 then
+        // 637-639, in that order — the invitation carries the line and the list
+        // update says who is now in the session.
+        self.enqueue(
+            agent,
+            invitation(packet, stamp, group, &name),
+            "chatterbox-invitation",
+        );
         self.enqueue(
             agent,
             agent_list_updates(group, &[(agent, true)]),
@@ -1614,6 +1633,158 @@ pub fn agent_list_updates(group: Uuid, updates: &[Update]) -> Llsd {
     build_event("ChatterBoxSessionAgentListUpdates", body)
 }
 
+/// `ChatterBoxInvitation` (`EventQueueGetHandlers.cs` 214-230), enqueued at 229
+/// to the agent 619-635 names as `AgentID` — the member the fan-out reached at
+/// 579 who has not opened the session yet. For that member the invitation is the
+/// line's only carrier: 582 and 584 are an `if` and an `else`, and
+/// `AddAgentToSession` sends nothing of its own.
+///
+/// # The name and the event
+///
+/// The handler is `ChatterboxInvitation`, lowercase `b`, and the name it writes
+/// into the element at 219 is `ChatterBoxInvitation`, capital `B`. The recorded
+/// case carries the capital, and `EventName` in `tools/group-chat-oracle` reads it
+/// back out of the bytes for the same reason.
+///
+/// # The three encoders, and which one this is
+///
+/// This is the queue module's own handler, so it is built with `LLSDxmlEncode2`
+/// and reaches the wire through `GroupChat::enqueue`, the `to_xml_builder`
+/// family — the same one [`agent_list_updates`] uses. [`start_reply`] is not: it
+/// goes through `BuildEvent` and `SerializeLLSDInnerXmlString`, and the two
+/// families disagree on a zero integer, a nil uuid, an empty string and an empty
+/// byte array. The two shapes this element carries that the other two never do
+/// are the nil uuid at 184 (`<uuid />`) and the `uint` at 195.
+///
+/// # The `uint` timestamp
+///
+/// 195 passes `msg.timestamp`, a `uint`, to `AddElem(string, uint)`
+/// (LLSDxmlEncode.cs 535-538), which writes no number: it calls
+/// `uintToByteArray` (961-969) for four bytes most significant first and hands
+/// those to the `byte[]` overload (484-498), so the wire carries
+/// `<binary>` + base64 + `</binary>`. [`ferroan_llsd::Llsd::uint`] is that
+/// conversion and not [`ferroan_llsd::Llsd::Integer`], which the same value would
+/// have written as `<integer>1234567890</integer>`. Which of the two a queued
+/// element carries is decided by the C# parameter's type at the call, and here it
+/// is `uint` — the same field 584's packet carries as a `uint` too, and the two
+/// are not the same bytes.
+///
+/// # What the bucket is, and what bounds it
+///
+/// 634 passes `OpenMetaverse.Utils.StringToBytes(groupInfo.GroupName)`: the
+/// **group's** name, as UTF-8, and not the viewer's own bucket. The viewer's
+/// bucket was tested at 334 and cut to 255 bytes at 338, which is a different
+/// conversion (`Util.StringToBytes256`, reported under
+/// `region.group-chat-bucket`) and a different element; reusing
+/// `group_bucket` here would cut bytes the pin does not cut.
+///
+/// So this one is unbounded, like the name it comes from: the groups service
+/// answers `GetGroupRecord` (608) with no cap of its own
+/// (`docs/limits/groups.reply-rows.md`), and 634 takes the whole of it — 300
+/// characters came back as 301 bytes from the pinned assembly. The bound above it
+/// is the viewer's event queue, which holds this element and reports its own two
+/// soft limits — `event.queue`, 256 elements per agent, and `event.queue-bytes`,
+/// 4 MiB per agent (`crates/ferroan-client/src/event_queue.rs` 203 and 213).
+/// That is a bound which reports, so the element needs no limit id of its own.
+///
+/// The conversion is `invitation_bucket`, not `group_bucket`: 634 is
+/// `Utils.StringToBytes`, the one-argument OpenMetaverse overload, and 338 is
+/// `Util.StringToBytes256`, a different function with a 255-byte cut and a limit
+/// id of its own. Reusing the second here would cut bytes the pin does not cut
+/// and report a limit the pin never reaches.
+///
+/// # The order, and the keys 219-228 write
+///
+/// `StartEvent` (48-56) writes `{message, body}`, then 220-223 write four keys in
+/// the handler's own order — `session_id`, `from_name`, `session_name`, `from_id`
+/// — and 225-228 append `InstantMessageBody` (174-212) raw: `AddLLSD(string,
+/// osUTF8)` (LLSDxmlEncode.cs 786-789) is a bare `sb.Append(e)`, and what it
+/// appends is one keyed map, `<key>instantmessage</key><map>…</map>`. Building
+/// that map here and inserting it under `instantmessage` writes the same bytes,
+/// so no raw text is carried across the seam.
+///
+/// `from_name` (221) is the **sender's** display name, 625's `msg.fromAgentName`,
+/// and `session_name` (222) is the group's. Two of the four keys appear a second
+/// time inside `message_params` — `from_name`, 221's, at 194, and `from_id`,
+/// 223's, at 199 — which is the pin's own repetition and not a mistake to tidy.
+/// `id` (193) and `session_id` (220) are both the group: 632
+/// passes `new UUID(msg.imSessionID)` as the transaction id, and `imSessionID`
+/// has been the group's id since 326.
+///
+/// Two values are hard-coded and not read off anything: `region_id` at 184 is
+/// `UUID.Zero`, not this region's, and the three the 225-228 call passes to
+/// `InstantMessageBody`'s last three parameters are `true`, `0` and `true` —
+/// `check_estate`, `god_level` and `limited_to_estate`. The region id 98 stamps
+/// on the packet is therefore not in the invitation at all.
+pub fn invitation(packet: &GroupChatPacket, stamp: &Stamp, group: Uuid, group_name: &str) -> Llsd {
+    let mut body = Llsd::new_map();
+    // 220-223.
+    body.insert("session_id", group);
+    body.insert("from_name", packet.from_agent_name.as_str());
+    body.insert("session_name", group_name);
+    body.insert("from_id", packet.from_agent);
+
+    // 181-201: `message_params`.
+    let mut params = Llsd::new_map();
+    // 182, a `byte`. The pin's byte overload writes `<integer />` over zero and
+    // `<integer>N</integer>` otherwise, which is this family's integer rule.
+    params.insert("type", i32::from(packet.dialog));
+    // 183, a `Vector3`. The overload (585-616) special-cases each zero component
+    // and always closes the array after Z, which lands on the same bytes as three
+    // reals in an array: its `<real>0</real>` is what this writer writes for a
+    // zero, and `<real>96</real>` for 96.0f is what `format_real` gives it.
+    params.insert(
+        "position",
+        packet.position.map(f64::from).map(Llsd::Real).to_vec(),
+    );
+    // 184: hard-coded `UUID.Zero`, which the builder family writes `<uuid />`.
+    params.insert("region_id", Uuid::nil());
+    params.insert("to_id", packet.to_agent);
+    // 186: the literal `0`, an `int`, over the same zero rule.
+    params.insert("source", 0i32);
+
+    // 188-190: `data`, and 634's bucket — the group's name, uncut, terminated.
+    let mut data = Llsd::new_map();
+    data.insert("binary_bucket", invitation_bucket(group_name));
+    params.insert("data", data);
+
+    // 192-200.
+    params.insert("message", packet.message.as_str());
+    params.insert("id", group);
+    params.insert("from_name", packet.from_agent_name.as_str());
+    // 195: the `uint`, as four big-endian bytes.
+    params.insert("timestamp", Llsd::uint(stamp.timestamp));
+    // 196 and 198: `(offline ? 1 : 0)` and `(int)ttl`, both `int`s, and the
+    // literal `1` 631 passes for the ttl.
+    params.insert("offline", i32::from(packet.offline == 1));
+    // 197: `(int)msg.ParentEstateID`. The cast is unchecked in C# as it is here,
+    // so a parent at or above 2^31 goes negative in both.
+    params.insert("parent_estate_id", stamp.parent_estate_id as i32);
+    params.insert("ttl", 1i32);
+    params.insert("from_id", packet.from_agent);
+    params.insert("from_group", packet.from_group);
+
+    // 180's open and 201's close: `message_params` is one keyed map, and 203
+    // opens `agent_params` **after** it, not inside it — 208 and 209 close the
+    // two and then the outer one, which is why the element ends in three
+    // `</map>` and not two.
+    let mut instant_message = Llsd::new_map();
+    instant_message.insert("message_params", params);
+
+    // 203-207, and the three literals 225-228 passes for them.
+    let mut agent_params = Llsd::new_map();
+    agent_params.insert("agent_id", packet.from_agent);
+    agent_params.insert("check_estate", true);
+    agent_params.insert("god_level", 0i32);
+    agent_params.insert("limited_to_estate", true);
+    instant_message.insert("agent_params", agent_params);
+
+    // The whole of it appended raw by 225-228 as one keyed map.
+    body.insert("instantmessage", instant_message);
+
+    build_event("ChatterBoxInvitation", body)
+}
+
 /// `BuildEvent` (583-590): the `{message, body}` map both elements are built
 /// as. The two are serialized by different encoders — [`start_reply`] by
 /// `SerializeLLSDInnerXmlString` at 589 through
@@ -1646,6 +1817,38 @@ fn group_bucket(name: &str) -> Vec<u8> {
         ferroan_diag::REGION_GROUP_CHAT_BUCKET,
         ROUTE_BUCKET,
     )
+}
+
+/// `OpenMetaverse.Utils.StringToBytes(groupInfo.GroupName)` (634): the name's
+/// UTF-8 bytes and one NUL, and **nothing at all** for an empty name.
+///
+/// Measured, not read. The assembly is on this host as the NuGet package
+/// `UtopiaSkye.OpenMetaverse` 1.2.9, which the pin's `Directory.Build.props` 30
+/// names, and its source is not checked out anywhere here — the only
+/// `StringToBytes` in the pin's own tree is `Util.cs` 2866-2883, the 255-byte
+/// overload 338 uses. So the rule came from calling the pinned assembly: a
+/// 17-character name came back as 18 bytes ending `00`, a name with Latin-1 and
+/// CJK characters came back as 27 bytes of UTF-8 and a NUL rather than 18 of
+/// ASCII, an empty name came back as **zero** bytes and not one, and a name
+/// carrying a NUL came back padded rather than terminated. The recorded
+/// invitation in `fixtures/group-chat/session.json` is the shape that matters and
+/// it agrees: `Q2hhdHRlciBHcm91cCBPbmUA` is 18 bytes, "Chatter Group One" and a
+/// NUL.
+///
+/// The NUL-bearing names are the gap and are not reproduced. A group name comes
+/// from the groups service's stored text and carries no NUL, and the pin's own
+/// behaviour there is not one rule but three (a leading NUL pads to the length
+/// plus one, a trailing one does not), so encoding a guess would put a wrong
+/// byte on the wire where this puts a documented one.
+fn invitation_bucket(name: &str) -> Vec<u8> {
+    if name.is_empty() {
+        // Zero bytes, so the encoder writes `<binary />` (LLSDxmlEncode.cs
+        // 484-498 over OSUTF8Constants.cs 59) and not `<binary>AA==</binary>`.
+        return Vec::new();
+    }
+    let mut bytes = name.as_bytes().to_vec();
+    bytes.push(0);
+    bytes
 }
 
 /// `(uint)Util.UnixTimeSinceEpoch()` (`GridInstantMessage.cs` 101-102 at Pin10),
