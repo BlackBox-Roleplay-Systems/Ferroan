@@ -267,6 +267,11 @@ const UUID_ZERO: &str = "00000000-0000-0000-0000-000000000000";
 /// The map-image sentinel `GatekeeperServiceConnector.cs` 49 carries when a
 /// linked region's map image fails to download.
 const UUID_MAP_SENTINEL: &str = "00000000-0000-1111-9999-000000000013";
+/// The pin's miss: a lookup that finds no row answers `<result>null</result>`
+/// inside the one document `ServerUtils.BuildXmlResponse` builds (417). The
+/// phase check below measures every reply against what its phase owes, so a
+/// reply that is neither this nor a found region fails the run.
+const REPLY_NULL_MARK: &str = "<result>null</result>";
 
 /// The console table `show hyperlinks` prints, spelled by `HandleShow`
 /// (`HypergridLinker.cs` 516-545) and already captured byte for byte by
@@ -1076,6 +1081,41 @@ fn probe_grid(port: u16, what: &str, body: &str) -> Result<ProbeReply, String> {
     Ok(reply)
 }
 
+/// What one lookup owes at one phase, measured against the reply before the
+/// reply is recorded. Without this the run records whatever the grid service
+/// says and stays green: a body the pin stops parsing, a range box that
+/// matches nothing, or a store that never took the link all answer
+/// [`REPLY_NULL_MARK`] to all three lookups at all three phases, and `--write`
+/// would bake that into the committed fixture as though it were the row's
+/// witness — the found-and-gone pair would read as a miss three times over.
+///
+/// The by-name lookup owes a miss at every phase and is the one the flag does
+/// not move: `GetRegionByURI` returns null at 566 while
+/// `AllowHypergridMapSearch` is off, and with the switch on a miss falls
+/// through to `HypergridLinker.LinkRegion`, which writes the row a before-link
+/// probe exists to find missing (`docs/found/Q906.md`). The two that read the
+/// store owe the linked region's own name at the after-link phase and a miss
+/// at the other two.
+fn check_lookup_reply(label: &str, reply: &[u8], name: &str, found: bool) -> Result<(), String> {
+    let text = std::str::from_utf8(reply).map_err(|_| format!("the {label} reply is not utf-8"))?;
+    if found {
+        let wanted = format!("<regionName>{name}</regionName>");
+        if text.contains(&wanted) && !text.contains(REPLY_NULL_MARK) {
+            return Ok(());
+        }
+        return Err(format!(
+            "the {label} reply does not name the linked region: \
+             expected {wanted:?} and no {REPLY_NULL_MARK:?} in {text:?}"
+        ));
+    }
+    if text.contains(REPLY_NULL_MARK) {
+        return Ok(());
+    }
+    Err(format!(
+        "the {label} reply is not the miss: expected {REPLY_NULL_MARK:?} in {text:?}"
+    ))
+}
+
 /// `^[0-9a-f]{8}-[0-9a-f]{4}-`, the shape `DUMP_SQL`'s two `REGEXP` clauses
 /// carry and the one that tells a UUID apart from a handle.
 fn uuid_shape(value: &str) -> bool {
@@ -1406,10 +1446,18 @@ fn console_op(
 /// the command wrote and never a test on a line the run cannot see the whole
 /// of. The recorded lines are the same strings tokenized, which is what the
 /// replay compares against.
+///
+/// `found` is what the phase owes the two lookups that read the store: true at
+/// the after-link phase and false at the other two. Every reply is measured
+/// against it by [`check_lookup_reply`] before it is recorded, so a run whose
+/// grid stopped answering the three questions fails instead of writing a
+/// fixture of nulls.
+#[allow(clippy::too_many_arguments)]
 #[cfg(target_os = "linux")]
 fn record_hyperlink_phase(
     robust: &mut super::Proc,
     phase: &str,
+    found: bool,
     private: u16,
     name: &str,
     show: &[String],
@@ -1417,19 +1465,26 @@ fn record_hyperlink_phase(
     passwords: &[String],
 ) -> Result<Value, String> {
     let bodies = [
-        ("the linked region by name", region_by_name_call(name)?),
+        (
+            "the linked region by name",
+            region_by_name_call(name)?,
+            false,
+        ),
         (
             "the linked region by position",
             region_by_position_call(LINK_WORLD_X, LINK_WORLD_Y),
+            found,
         ),
         (
             "the linked region by range",
             region_range_call(LINK_WORLD_X, LINK_CELL_X_MAX, LINK_WORLD_Y, LINK_CELL_Y_MAX),
+            found,
         ),
     ];
     let mut lookups = Vec::with_capacity(bodies.len());
-    for (label, body) in &bodies {
+    for (label, body, owes) in &bodies {
         let reply = probe_grid(private, label, body)?;
+        check_lookup_reply(label, &reply.body, name, *owes)?;
         lookups.push(grid_step(label, body, &reply, ports)?);
     }
     println!("live: {phase}: the three region lookups answered on 127.0.0.1:{private}");
@@ -2160,6 +2215,8 @@ fn record(
             .as_mut()
             .ok_or("pair grid a's Robust is gone")?,
         "before the link",
+        // No row exists yet, so both store readers owe a miss.
+        false,
         ports.a_private,
         &stored_link_name,
         &no_link,
@@ -2274,6 +2331,8 @@ fn record(
             .as_mut()
             .ok_or("pair grid a's Robust is gone")?,
         "after the link",
+        // The row the success link wrote: both store readers owe its name.
+        true,
         ports.a_private,
         &stored_link_name,
         &linked,
@@ -2351,6 +2410,9 @@ fn record(
             .as_mut()
             .ok_or("pair grid a's Robust is gone")?,
         "after the unlink",
+        // The row is gone: both store readers owe a miss again, and this is
+        // the phase that tells a removal from a link that never landed.
+        false,
         ports.a_private,
         &stored_link_name,
         &no_link,
@@ -3581,6 +3643,33 @@ mod tests {
         );
     }
 
+    /// The phase check, both directions and both ways round. A recording that
+    /// wrote a miss where the link must show would stay green and bake the
+    /// miss into the fixture as the row's witness, so the check is pinned here
+    /// rather than left to a live grid to disagree with.
+    #[test]
+    fn the_phase_check_refuses_a_miss_where_the_link_must_show() {
+        let name = "http://127.0.0.1:9013/ Ferroan HG Partner";
+        let miss =
+            format!("<?xml version=\"1.0\"?><ServerResponse>{REPLY_NULL_MARK}</ServerResponse>");
+        let found = format!(
+            "<?xml version=\"1.0\"?><ServerResponse><result type=\"List\">\
+             <uuid>b7d4e2f9-5c18-4a63-9e07-2f8b1d64a3c5</uuid>\
+             <regionName>{name}</regionName></result></ServerResponse>"
+        );
+        // Where a row is owed, the miss is a refusal, and so is a row that
+        // names some other region: the check asks for this link's name.
+        assert!(check_lookup_reply("by position", miss.as_bytes(), name, true).is_err());
+        assert!(check_lookup_reply("by position", found.as_bytes(), name, true).is_ok());
+        let other = found.replace(name, "http://127.0.0.1:9014/ Somebody Else");
+        assert!(check_lookup_reply("by range", other.as_bytes(), name, true).is_err());
+        // Where a miss is owed, the miss is the answer and a found row is not.
+        assert!(check_lookup_reply("by name", miss.as_bytes(), name, false).is_ok());
+        assert!(check_lookup_reply("by name", found.as_bytes(), name, false).is_err());
+        // A reply that is not utf-8 is refused rather than compared as bytes.
+        assert!(check_lookup_reply("by position", &[0xff, 0xfe], name, false).is_err());
+    }
+
     /// The three lookup bodies, the shape `GridServerPostHandler` parses: one
     /// `METHOD`, the zero scope and the method's own fields
     /// (`GridServerPostHandler.cs` 290-345, 414-450).
@@ -3635,7 +3724,8 @@ mod tests {
             "the hyperlink row is kept"
         );
         // Grid a's own region sits at 1002,1000 and grid b's at 1004,1000, and
-        // the box drops both: the first on its X, the second on both.
+        // the box drops both on their X: both sit at the link's own Y, which
+        // the Y axis keeps, so neither is dropped there.
         assert!(
             !keeps(1002 * 256, 1000 * 256),
             "grid a's own region is dropped"
