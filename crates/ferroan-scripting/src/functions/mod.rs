@@ -271,8 +271,11 @@ pub use net::{float_text, try_parse_double};
 // en-US, which is not the boundary `try_parse_double` above answers on: the two
 // .NET methods carry a trailing NUL and refuse the code points `str::trim`
 // takes. The prim-params setter's integer code and hollow arguments reach these,
-// because that is what the pin's own `Convert` calls carry (Q502).
-pub use net::{convert_to_number_body, try_parse_double_convert};
+// because that is what the pin's own `Convert` calls carry (Q502). The two
+// `Convert` methods over a script's string are `convert_to_double` and
+// `convert_to_single`, which answer the whole of the `convert-numbers`
+// recording — both arms of the boundary and the runtime's own NaN bits (Q877).
+pub use net::{convert_to_double, convert_to_number_body, convert_to_single};
 
 // The pin's osUTF8 byte cut (Q537): the notecard body's walk over the
 // engine's bytes, the scene side's `OsslSaveNotecard` port reaching it the
