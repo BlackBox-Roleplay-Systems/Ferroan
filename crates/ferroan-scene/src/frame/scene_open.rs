@@ -353,9 +353,11 @@ impl TerrainFrame {
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
         let (inventory_op_tx, inventory_op_rx) = tokio::sync::mpsc::channel(INVENTORY_OP_JOBS);
-        // The `region.inventory-op-jobs` count (Q854): moves admitted and not
-        // yet answered, reserved by `inventory_move_items` and freed when the
-        // frame applies a job's last delivery.
+        // The `region.inventory-op-jobs` count (Q854, extended by Q855): moves
+        // and removals admitted and not yet answered, reserved by
+        // `inventory_move_items` and `inventory_remove_items` and freed when
+        // the frame applies a job's last delivery, or by the worker where the
+        // job has no delivery to apply.
         let inventory_op_waiting = Arc::new(AtomicUsize::new(0));
         let (save_tx, save_rx) = appearance_channel();
         let (delete_tx, delete_rx) = item_delete_channel();

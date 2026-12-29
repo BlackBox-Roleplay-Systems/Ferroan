@@ -2047,6 +2047,13 @@ mod replay {
         /// made, the rows it read back and the `BulkUpdateInventory` elements
         /// its mover's viewer was sent.
         moves: Vec<MoveRecorded>,
+        /// Q855 (P5.102): the viewer's own inventory removals, one per recorded
+        /// packet shape — the `DeleteFolders` and `DeleteItems` calls the pinned
+        /// `Scene.RemoveInventoryFolder` (`Scene.Inventory.cs` 1871-1875) and
+        /// `Scene.RemoveInventoryItem` (1855-1863) made, and the ids each was
+        /// asked for. Neither sends the viewer anything, so there are no
+        /// elements here and nothing for the event queue to carry.
+        removals: Vec<RemoveRecorded>,
         /// The events `Scene.SubscribeToClientInventoryEvents`
         /// (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 3670-3690) binds
         /// on an `IClientAPI`, sorted by the oracle. `OnChangeInventoryItemFlags`
@@ -2405,6 +2412,47 @@ mod replay {
         moved: Vec<String>,
         bulk_updates: Vec<RecordedFolderItem>,
         elements: Vec<String>,
+    }
+
+    /// Q855 (P5.102): one recorded removal — the ids the packet carried and
+    /// which of the two scene methods the packet's handlers raise, then what the
+    /// pinned scene did with them.
+    #[derive(Debug, Deserialize)]
+    struct RemoveRecorded {
+        input: RemoveInput,
+        expected: RemoveExpected,
+    }
+
+    /// One recorded removal's packet. `HandleRemoveInventoryItem`
+    /// (`LLClientView.cs` 10547-10559), `HandleRemoveInventoryFolder`
+    /// (10561-10573) and `HandleRemoveInventoryObjects` (10575-10590) each build
+    /// one `List<UUID>` and raise one or both events, and the oracle records the
+    /// decoded ids rather than a wire packet, because the decode is Ferroan
+    /// circuit's and is proved by
+    /// `the_three_removal_packets_post_the_circuits_agent_and_the_packet_ids`.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RemoveInput {
+        name: String,
+        /// The `FolderData.FolderID` ids, in packet order and nil among them.
+        folders: Vec<Uuid>,
+        /// The `ItemData.ItemID` ids, in packet order.
+        items: Vec<Uuid>,
+        /// Whether the packet raises `OnRemoveInventoryFolder`: 270 does not,
+        /// 276 and 284 do.
+        raise_folder: bool,
+        /// Whether the packet raises `OnRemoveInventoryItem`: 276 does not, 270
+        /// and 284 do, and 284 raises the folder one first.
+        raise_item: bool,
+    }
+
+    /// What the pinned scene did: the calls in order and one line per id each
+    /// delete was asked for, naming the call, the principal and the id.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RemoveExpected {
+        calls: Vec<String>,
+        removed: Vec<String>,
     }
 
     /// One recorded walk packet: the agent, the one transaction the pin drew
@@ -3986,6 +4034,130 @@ mod replay {
                 // Ferroan built and then replaced with the recording's token.
                 assert_element(name, element, &copy, sender(), false);
             }
+        }
+    }
+
+    /// Q855 (P5.102): every recorded removal replayed against the recording's own
+    /// facts — the ids each packet carried, which of the two scene methods the
+    /// packet's handlers raise, and the `DeleteFolders` and `DeleteItems` calls
+    /// the pinned scene made with them, one line per id in packet order.
+    ///
+    /// The other halves are proved where they run: the decode from the wire
+    /// packet to the job is `crates/ferroan-client/src/circuit_tests.rs`'s, the
+    /// frame's admission and bound are `crates/ferroan-scene/src/frame.rs`'s, and
+    /// the worker's requests, its nil-folder rule and the two divergences are
+    /// `crates/ferroan-region/src/inventory_ops_drive.rs`'s. What only this
+    /// recording can witness is that the pin's two scene methods take the whole
+    /// list, check no id, and send the viewer nothing.
+    #[test]
+    fn every_recorded_removal_replays() {
+        let fixture = fixture();
+        // The recording's exact case set and not a floor, for the reason the move
+        // replay above states: a dropped or renamed case must redden the replay
+        // instead of silently dropping its comparison while the test stays green.
+        let mut names: Vec<&str> = fixture
+            .removals
+            .iter()
+            .map(|case| case.input.name.as_str())
+            .collect();
+        let mut expected = [
+            "remove-two-folders-and-two-items",
+            "remove-items-only",
+            "remove-folders-only",
+            "remove-a-nil-folder-id",
+            "remove-no-ids",
+        ];
+        expected.sort_unstable();
+        names.sort_unstable();
+        assert_eq!(names, expected, "the fixture's removal cases");
+
+        for case in &fixture.removals {
+            let name = case.input.name.as_str();
+            // The call order is the order the packet's handlers raise the two
+            // events: folders first (10584) and the items after (10589), with one
+            // list cleared between them (10586). A packet that raises one event
+            // makes one call, and 284 makes both — one call per list and not one
+            // per id, which is what `removed` below counts.
+            let mut wanted = Vec::new();
+            if case.input.raise_folder {
+                wanted.push("deleteFolders".to_owned());
+            }
+            if case.input.raise_item {
+                wanted.push("deleteItems".to_owned());
+            }
+            assert_eq!(
+                case.expected.calls, wanted,
+                "{name}: one call per event the packet raises, folders first"
+            );
+
+            // One line per id, in packet order, so a packet cannot delete a list
+            // it did not carry.
+            let parsed = case
+                .expected
+                .removed
+                .iter()
+                .map(|line| {
+                    let mut parts = line.split(':');
+                    let verb = parts
+                        .next()
+                        .unwrap_or_else(|| panic!("{name}: a removed line names a call"));
+                    let principal = parts
+                        .next()
+                        .and_then(|text| Uuid::parse_str(text).ok())
+                        .unwrap_or_else(|| panic!("{name}: a removed line names a principal"));
+                    let id = parts
+                        .next()
+                        .and_then(|text| Uuid::parse_str(text).ok())
+                        .unwrap_or_else(|| panic!("{name}: a removed line names an id"));
+                    assert!(
+                        parts.next().is_none(),
+                        "{name}: a removed line has three terms"
+                    );
+                    (verb.to_owned(), principal, id)
+                })
+                .collect::<Vec<_>>();
+            // 1862 and 1874: both methods read `remoteClient.AgentId`, and
+            // neither handler reads an id past `NeedValidateIDs`, so every line
+            // names the circuit's agent and none names one the packet carried.
+            for (_, principal, _) in &parsed {
+                assert_eq!(
+                    *principal,
+                    sender(),
+                    "{name}: the circuit's agent and not an id the packet named"
+                );
+            }
+            let mut ids = Vec::new();
+            if case.input.raise_folder {
+                for id in &case.input.folders {
+                    ids.push(("deleteFolders".to_owned(), *id));
+                }
+            }
+            if case.input.raise_item {
+                for id in &case.input.items {
+                    ids.push(("deleteItems".to_owned(), *id));
+                }
+            }
+            let served = parsed
+                .iter()
+                .map(|(verb, _, id)| (verb.clone(), *id))
+                .collect::<Vec<_>>();
+            assert_eq!(served, ids, "{name}: one line per id, in packet order");
+
+            // The pin checks no id, so the recording carries the nil one the
+            // viewer sent and the service's trash walk is what passes it over
+            // (`XInventoryService.cs` 608-609), silently: the loop's one log line
+            // at 610 is commented out. Ferroan's worker filters it out before the
+            // call and reports it under `inventory.remove-nil-folder`, which
+            // `docs/found/Q855.md` records and the region's replay asserts.
+            let recorded_nils = parsed
+                .iter()
+                .filter(|(verb, _, id)| verb == "deleteFolders" && id.is_nil())
+                .count();
+            assert_eq!(
+                recorded_nils,
+                case.input.folders.iter().filter(|id| id.is_nil()).count(),
+                "{name}: the pin's recording carries every nil folder id the packet sent"
+            );
         }
     }
 
