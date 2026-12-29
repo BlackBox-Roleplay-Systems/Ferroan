@@ -128,6 +128,24 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // own comment says so beside the key — and the pin registers the two names
     // together or not at all.
     crate::environment_caps::grant(&mut grants, config);
+    // BunchOfCaps.OnRegisterCaps (207-211) registers GroupMemberData on every
+    // agent's cap set behind `ConfigOptions.AllowCapGroupMemberData`, and that
+    // flag's field initialiser (BunchOfCapsModule.cs 53) is `true`.
+    // RegionLoaded's section block (137-152) reads `Cap_GroupMemberData` with a
+    // `"localhost"` default and only ever *overwrites* the flag with
+    // `!string.IsNullOrEmpty(url)` (143-144), so the cap is on when the section
+    // is missing entirely and on when the section is there and the key is not —
+    // which is every case but a key configured to the empty string. It belongs
+    // above the section check below for that reason, and it is granted `Local`
+    // whatever the value is: 209-210 registers on `GetNewCapPath()` and the URL
+    // the section carries is never read, so an external value turns nothing into
+    // a proxy and turns nothing off. `RegionServerDefaults.ini` 941 ships
+    // `Cap_GroupMemberData = "localhost"` in the section at 913, so a stock
+    // region grants it.
+    let group_member_data = cap_setting(config, "Cap_GroupMemberData", "localhost");
+    if !group_member_data.is_empty() {
+        grants.grant(crate::group_member_data::CAP_NAME, CapTarget::Local);
+    }
     if !config.section_names().any(|name| name == SECTION) {
         return Ok(grants);
     }
@@ -246,6 +264,9 @@ mod tests {
         assert!(grants.contains("RemoteParcelRequest"));
         assert!(grants.contains("ParcelPropertiesUpdate"));
         assert!(grants.contains("DispatchRegionInfo"));
+        // BunchOfCaps' flag is a field initialiser of `true`, so the group panel's
+        // cap is here too and not behind the section (Q762).
+        assert!(grants.contains(crate::group_member_data::CAP_NAME));
         assert!(!grants.contains("FetchInventoryDescendents2"));
         assert!(!grants.contains("GetTexture"));
     }
@@ -573,6 +594,69 @@ Cap_GetAsset = localhost
             Some(CapTarget::Local),
             "the word the gate compares against"
         );
+    }
+
+    fn group_member_data_target(text: &str) -> Option<CapTarget> {
+        grants(text)
+            .iter()
+            .find(|(name, _)| *name == crate::group_member_data::CAP_NAME)
+            .map(|(_, target)| target.clone())
+    }
+
+    /// `BunchOfCaps.OnRegisterCaps` 207-211 for each `Cap_GroupMemberData`
+    /// value. Two shapes decide the grant and both are the module's rather than
+    /// the section's: `AllowCapGroupMemberData` is a field initialiser of `true`
+    /// (BunchOfCapsModule.cs 53) that the section block only overwrites
+    /// (143-144), so a region with no `[ClientStack.LindenCaps]` section at all
+    /// still grants the cap; and the overwrite tests non-emptiness alone, so
+    /// `"false"` and `"0"` grant where `Cap_EstateAccess` above refuses them.
+    /// The value is never a URL at the registration either — 209-210 registers
+    /// on `GetNewCapPath()` — so an external value grants the local handler and
+    /// not an `External` target. The first case is the wiring test: moving the
+    /// grant below the section check at [`cap_grants`] fails it alone.
+    #[test]
+    fn group_member_data_grants_follow_the_pinned_flag() {
+        assert_eq!(
+            group_member_data_target("[Startup]\n"),
+            Some(CapTarget::Local),
+            "no section at all leaves the field initialiser's true"
+        );
+        for text in [
+            "[ClientStack.LindenCaps]\n",
+            "[ClientStack.LindenCaps]\nCap_GetTexture = localhost\n",
+            "[ClientStack.LindenCaps]\nCap_GroupMemberData = \"localhost\"\n",
+            "[ClientStack.LindenCaps]\nCap_GroupMemberData = localhost\n",
+            "[ClientStack.LindenCaps]\nCap_GroupMemberData = \"false\"\n",
+            "[ClientStack.LindenCaps]\nCap_GroupMemberData = \"0\"\n",
+            "[ClientStack.LindenCaps]\nCap_GroupMemberData = http://groups.example/caps\n",
+        ] {
+            assert_eq!(
+                group_member_data_target(text),
+                Some(CapTarget::Local),
+                "{text:?}"
+            );
+        }
+        assert_eq!(
+            group_member_data_target("[ClientStack.LindenCaps]\nCap_GroupMemberData =\n"),
+            None,
+            "the empty value 143-144 reads as off"
+        );
+        assert_eq!(
+            group_member_data_target("[ClientStack.LindenCaps]\nCap_GroupMemberData = \"\"\n"),
+            None,
+            "the empty value quoted, as RegionServerDefaults.ini writes it"
+        );
+        // The other four flags the same block reads at 140-151 are not this
+        // item's, and none of them is granted here.
+        let grants = grants("[ClientStack.LindenCaps]\n");
+        for name in [
+            "HomeLocation",
+            "GroupAPIv1",
+            "LandResources",
+            "AttachmentResources",
+        ] {
+            assert!(!grants.contains(name), "{name}");
+        }
     }
 
     /// `RegisterCaps` at the pin for each `Cap_UploadBakedTexture` value

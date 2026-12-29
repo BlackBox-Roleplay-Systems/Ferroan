@@ -1135,8 +1135,8 @@ async fn stage_listeners(
 }
 
 /// The cap registry: the fetch and bake caps, the parcel,
-/// region-info, estate-access, inventory, experience and environment caps, the
-/// media cap and the registry that composes them.
+/// region-info, estate-access, inventory, experience, group member data and
+/// environment caps, the media cap and the registry that composes them.
 #[allow(clippy::needless_borrow)]
 async fn stage_caps(
     config: &RegionConfig,
@@ -1248,6 +1248,19 @@ async fn stage_caps(
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
     let media = Arc::new(ferroan_region::object_media::ObjectMedia::new());
+    // BunchOfCaps.OnRegisterCaps (207-211) registers GroupMemberData on every
+    // agent's cap set behind `AllowCapGroupMemberData`, whose field initialiser
+    // is `true` (BunchOfCapsModule.cs 53) and whose section read (143-144) only
+    // overwrites it; `caps_policy` grants it above the section check for that
+    // reason, and `RegionServerDefaults.ini` 941 ships the key on. The handler
+    // reads the frame's presence for the guard at 2184-2189 and the group
+    // connector for the two reads at 2215 and 2219, so it holds the same frame
+    // and the same connector the rest of the region does.
+    let group_member_data_caps =
+        Arc::new(ferroan_region::group_member_data::GroupMemberDataCaps::new(
+            terrain.clone(),
+            config.groups.clone(),
+        ));
     // WorldMapModule.OnRegisterCaps (272) registers MapLayer on every agent's
     // cap set. Its reply is the one layer GetOSDMapLayerResponse (301-311)
     // names, so the service holds no state and no scene; its name is disjoint
@@ -1276,7 +1289,15 @@ async fn stage_caps(
                         ),
                         inventory_caps,
                     ),
-                    experience_caps.service(),
+                    // The group panel's cap beside the experience caps: it reads
+                    // the groups connector too, its name is disjoint from every
+                    // name above and below it, and it sits before the media
+                    // capability for the reason the comment on the experience
+                    // caps above gives.
+                    ferroan_region::viewer_bakes::compose(
+                        experience_caps.service(),
+                        group_member_data_caps.service(),
+                    ),
                 ),
                 ferroan_region::viewer_bakes::compose(environment_caps.service(), media.service()),
             ),
@@ -4789,6 +4810,72 @@ mod tests {
              over, so the region ships a map service the configuration does not \
              name and `admin_refresh_map` answers the pin's null-module \
              `success` false in a region whose ini turns the module on"
+        );
+    }
+
+    /// Q762: `stage_caps` builds the group panel's cap and composes its service
+    /// into the chain the registry answers from.
+    ///
+    /// A source-structure witness for the reason Q646's is. No test drives
+    /// `stage_caps` — every reference to it in the repository is a string in a
+    /// source assertion, the one at Q646's and the one below — and the endpoint
+    /// tests build their own `CapsRegistry` over their own chain, so deleting
+    /// either the build or the compose layer leaves the suite green while a
+    /// shipped region answers 404 for the `GroupMemberData` path
+    /// `caps_policy::cap_grants` grants on every agent's seed. That path is what
+    /// the viewer's group panel reads a group's member list, titles and powers
+    /// through (`BunchOfCaps.cs` 207-211), and the refusal is silent: the seed
+    /// still names the cap, so the panel fails on a 404 and nothing in the log
+    /// says the region never built the handler. The compiler cannot stand in for
+    /// this either, because a wholesale deletion removes the binding with the
+    /// use.
+    ///
+    /// Both needles are read out of one whitespace-free run, so a reflow of the
+    /// chain cannot move them, and each carries the objects the handler reads:
+    /// the stage's own frame and the configuration's own connector. A comment
+    /// naming either cannot satisfy them.
+    #[test]
+    fn stage_caps_builds_and_composes_the_group_member_data_cap() {
+        let source = include_str!("startup.rs");
+        let (_, below) = source
+            .split_once("async fn stage_caps(")
+            .expect("stage_caps");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+
+        let built = stage
+            .find("ferroan_region::group_member_data::GroupMemberDataCaps::new(")
+            .expect(
+                "stage_caps must build the cap BunchOfCaps.OnRegisterCaps (207-211) \
+                 registers behind AllowCapGroupMemberData",
+            );
+        let registry = stage
+            .find("CapsRegistry::with_grants(")
+            .expect("stage_caps builds the region's cap registry");
+        assert!(
+            built < registry,
+            "the cap is built at {built} and the registry opens at {registry}, so the \
+             registry cannot be the one answering with it"
+        );
+
+        let chain: String = stage.chars().filter(|c| !c.is_whitespace()).collect();
+        // Both needles stop at the last argument and carry no closing paren or
+        // trailing comma: rustfmt's comma after the final argument is not stable
+        // across a reflow, and what the witness is for is the two objects and
+        // their order inside the call, not the punctuation after them.
+        assert!(
+            chain.contains(
+                "ferroan_region::group_member_data::GroupMemberDataCaps::new(\
+                 terrain.clone(),config.groups.clone()"
+            ),
+            "the cap must hold the stage's own frame — the one the parcel caps and the \
+             two saves read presence from — and the configuration's own connector, \
+             which is the one the (366) bridge and the experience caps read"
+        );
+        assert!(
+            chain.contains("compose(experience_caps.service(),group_member_data_caps.service()"),
+            "the cap's service must be composed into the chain the registry answers \
+             from and not only bound beside it, or the registry never reaches it"
         );
     }
 
