@@ -2914,6 +2914,27 @@ impl<T> Pending<T> {
     }
 }
 
+/// One slot in a caller's bound on the frame round trips it has outstanding
+/// (Q868). The caller's bound counted the slot up before handing this over; the
+/// slot goes back when it is dropped, so no slot outlives the work it stands
+/// for — not when the frame consumes the request it was posted with, and not
+/// when the frame drops a queued request without answering it.
+#[derive(Debug)]
+pub struct FramePermit(Arc<AtomicUsize>);
+
+impl FramePermit {
+    /// Hold one slot on `counter`, which the caller's bound has counted up.
+    pub fn new(counter: Arc<AtomicUsize>) -> Self {
+        Self(counter)
+    }
+}
+
+impl Drop for FramePermit {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 fn backup_channel() -> (
     tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
     tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>,
@@ -3940,9 +3961,19 @@ pub(crate) enum Request {
     /// (`MessageTransferModule.cs` 168 and 177 at Pin10). No answer, as
     /// [`Self::GiveAlert`] has none — the worker does not wait on the delivery,
     /// and the pin's own callback is empty (`LSLSystemAPI.cs` 1710).
+    ///
+    /// `permit` is `Some` only for a post from an inbound grid instant message
+    /// (Q868), and the caller's own bound then counts the post until this
+    /// request is consumed: [`FramePermit`] gives its slot back when it is
+    /// dropped, which is here when the frame applies the packet and is also
+    /// here when [`Self::Stop`] or [`TerrainFrame::stop`] drops this queued
+    /// request without answering. The caller's request channel is unbounded, so
+    /// a per-call byte limit leaves the number of deliveries waiting here
+    /// unrestricted; the permit is what makes that number observable.
     InstantMessageSend {
         to: Uuid,
         message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        permit: Option<FramePermit>,
     },
     /// Parsed interest settings. Culling is on only when the ini asks for it
     /// and the viewer object cache is off.
@@ -7003,7 +7034,36 @@ impl TerrainFrame {
         to: Uuid,
         message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
     ) -> Result<(), TerrainError> {
-        self.request(Request::InstantMessageSend { to, message })
+        self.request(Request::InstantMessageSend {
+            to,
+            message,
+            permit: None,
+        })
+    }
+
+    /// The same post for a delivery an inbound grid instant message owes a
+    /// recipient, carrying the [`FramePermit`] the caller's bound holds for it
+    /// (Q868).
+    ///
+    /// The permit gives its slot back where it is dropped, and the frame drops it
+    /// when it consumes the request, so the caller counts work this frame has not
+    /// done and not posts sitting in the channel. A post this frame refuses is
+    /// never carried anywhere: `request` builds the variant and drops it on a
+    /// stopped channel, which gives the slot back on that path too. So does a
+    /// frame that stops with the post still queued, dropping it without an answer
+    /// as [`Self::stop`] says of every queued request. No path leaves a slot
+    /// held by a post the frame will never apply.
+    pub fn send_instant_message_inbound(
+        &self,
+        to: Uuid,
+        message: Box<ferroan_protocol::msgs::ImprovedInstantMessage>,
+        permit: FramePermit,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::InstantMessageSend {
+            to,
+            message,
+            permit: Some(permit),
+        })
     }
 
     /// Install the door the give's off-region branch hands a stored copy's
@@ -13407,8 +13467,17 @@ fn answer(
             scene.instant_message = door;
             let _ = reply.send(());
         }
-        Request::InstantMessageSend { to, message } => {
+        Request::InstantMessageSend {
+            to,
+            message,
+            permit,
+        } => {
             scene.send(&to, AvatarPacket::InstantMessage(message));
+            // Q868: the frame has consumed the post whether or not the recipient
+            // had a viewer to seat it on, so `permit` goes out of scope here and
+            // gives its slot back to the caller's bound. It is named and dropped
+            // by hand so the drop happens after the send and not before it.
+            drop(permit);
         }
         Request::Interest { settings, reply } => {
             scene.interest = settings;

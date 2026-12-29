@@ -1894,6 +1894,25 @@ pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
 /// remaining scalars answer `im.field-bytes`. A body past the cap is refused
 /// before it is parsed, and answered 413 with no body.
 pub const IM_GRID_INBOUND_BODY: &str = "im.grid-inbound-body";
+/// Deliveries and presence reads one inbound `grid_instant_message` handler
+/// holds at the frame at once (`im.grid-inflight`, Q868). The pin has no
+/// equivalent: `MessageTransferModule.processXMLRPCGridInstantMessage` 402-411
+/// raises `EventManager.OnIncomingInstantMessage` on the scene's own thread and
+/// the event manager holds one subscription list with no queue, so the work is
+/// done where the caller stands. Ferroan's HTTP task raises the event instead and
+/// posts the delivery to the frame's request channel, which is unbounded
+/// (`TerrainFrame::request`), so a per-body byte limit leaves the number of
+/// outstanding deliveries and presence reads unrestricted and a caller faster
+/// than the frame grows that channel without bound. 256 is the depth
+/// `SCENE_INBOUND` gives the frame's own bounded inbound channel and for the same
+/// reason: a frame that runs at its own tick clears this in well under a second.
+/// A slot is held by a `FramePermit` and given back where the frame consumes the
+/// request, so no slot outlives its work. A delivery whose slot cannot be taken
+/// is not posted, is reported here and answers a warning that no longer calls it
+/// delivered; the XML-RPC reply is unaffected, because `EventManager.cs`
+/// 2136-2140 catches what a subscription does and continues, so the pin's own
+/// `successful` does not watch a delivery.
+pub const IM_GRID_INFLIGHT: &str = "im.grid-inflight";
 /// `fromAgentName` in an `ImprovedInstantMessage` the region writes to a
 /// viewer (`im.viewer-name-bytes`).
 pub const IM_VIEWER_NAME_BYTES: &str = "im.viewer-name-bytes";

@@ -42,10 +42,20 @@
 //! task would have to be posted to the frame and the subscriber would then post
 //! again. Raising where the pin raises keeps one post per message, which is
 //! [`TextSubscriber`]'s delivery and no more.
+//!
+//! [`Admission`] is the bound Q868's finding 6 asked for on that post and on the
+//! presence read that precedes it. A per-body byte limit leaves the number of
+//! outstanding frame requests unrestricted, and both reach the frame's
+//! unbounded request channel, so a slot is held from the post until the frame
+//! consumes it and saturation is reported under `im.grid-inflight` rather than
+//! left to grow the channel.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use ferroan_diag::{IM_GRID_INFLIGHT, Kind, refuse};
+use ferroan_scene::FramePermit;
 use ferroan_scene::TerrainFrame;
 use ferroan_scene::instant_message::{OutboundMessage, viewer_message};
 
@@ -53,6 +63,19 @@ use crate::instant_message::{GridInstantMessage, on_incoming};
 
 /// The target every line in this module carries.
 pub const TARGET: &str = "ferroan::incoming-instant-message";
+
+/// Deliveries and presence reads one inbound grid message handler may have
+/// outstanding at the frame at once (`im.grid-inflight`, Q868).
+///
+/// Ferroan's own number, as `im.grid-inbound-body` is: the pin raises the event
+/// on the scene's own thread and its `EventManager` holds one subscription list
+/// with no queue, so it has no backlog to bound. 256 is the depth
+/// `ferroan_scene::SCENE_INBOUND` gives the frame's own bounded inbound channel
+/// and for the same reason — a frame that runs at its own tick clears this in
+/// well under a second, so a handler still holding all of them is behind a frame
+/// that is not running, and refusing there tells the sending region to look the
+/// recipient up again rather than queue behind it.
+pub const GRID_INFLIGHT: usize = 256;
 
 /// What one subscription did with the message it was handed.
 ///
@@ -146,6 +169,76 @@ impl Dispatch {
     }
 }
 
+/// The deliveries and presence reads an inbound grid message handler holds at
+/// the frame, bounded by [`GRID_INFLIGHT`] and reported under
+/// `im.grid-inflight`.
+///
+/// A slot goes back where the work it stands for is consumed and not where the
+/// work is asked for: [`Admission::admit`] hands out a
+/// [`FramePermit`], the frame consumes a delivery request by dropping it, and a
+/// presence read drops its permit when the frame answers. The bound therefore
+/// counts the frame round trips this handler has outstanding and not the requests
+/// the HTTP server has accepted, and deliveries and reads share one budget
+/// because one request takes both.
+///
+/// No path leaves a slot held. [`TerrainFrame::stop`] drops the requests already
+/// queued without an answer, which drops their permits with them; a frame that
+/// has stopped refuses the post, and `frame.rs` builds the request and drops it
+/// on the stopped channel, which drops that permit too.
+#[derive(Debug)]
+pub struct Admission {
+    counter: Arc<AtomicUsize>,
+    limit: usize,
+}
+
+impl Admission {
+    pub fn new() -> Self {
+        Self {
+            counter: Arc::new(AtomicUsize::new(0)),
+            limit: GRID_INFLIGHT,
+        }
+    }
+
+    /// The bound, for the readout and for a line that says what was refused.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// How many slots are held now.
+    pub fn outstanding(&self) -> usize {
+        self.counter.load(Ordering::Acquire)
+    }
+
+    /// Take one slot, reporting the saturation under `im.grid-inflight` and
+    /// answering `None` when the bound is already reached.
+    ///
+    /// The report carries the bound and one past it, the shape every other
+    /// refusal in this tree uses, so a readout says the handler was holding
+    /// [`GRID_INFLIGHT`] and was asked for another. A refusal puts its slot back
+    /// before it reports, so a request the bound turned away holds nothing.
+    pub fn admit(&self) -> Option<FramePermit> {
+        let held = self.counter.fetch_add(1, Ordering::AcqRel);
+        if held >= self.limit {
+            self.counter.fetch_sub(1, Ordering::AcqRel);
+            refuse(
+                IM_GRID_INFLIGHT,
+                Kind::Hard,
+                self.limit as u64,
+                (held + 1) as u64,
+                "grid-instant-message",
+            );
+            return None;
+        }
+        Some(FramePermit::new(Arc::clone(&self.counter)))
+    }
+}
+
+impl Default for Admission {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The text subscriber: `InstantMessageModule.OnInstantMessage` 141-190 at
 /// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, which
 /// `OnGridInstantMessage` 196-204 calls with a null client and which
@@ -168,11 +261,12 @@ impl Dispatch {
 /// all, which [`crate::config::Messaging::text_subscriber`] decides at startup.
 pub struct TextSubscriber {
     frame: Option<Arc<TerrainFrame>>,
+    admission: Arc<Admission>,
 }
 
 impl TextSubscriber {
-    pub fn new(frame: Option<Arc<TerrainFrame>>) -> Self {
-        Self { frame }
+    pub fn new(frame: Option<Arc<TerrainFrame>>, admission: Arc<Admission>) -> Self {
+        Self { frame, admission }
     }
 }
 
@@ -190,7 +284,13 @@ impl Subscriber for TextSubscriber {
         let Some(frame) = self.frame.as_ref() else {
             return Outcome::Taken;
         };
-        deliver(frame, message, incoming.offline, incoming.timestamp)
+        deliver(
+            frame,
+            &self.admission,
+            message,
+            incoming.offline,
+            incoming.timestamp,
+        )
     }
 }
 
@@ -198,18 +298,31 @@ impl Subscriber for TextSubscriber {
 /// which is the pin's `im` after 141-190.
 ///
 /// The post answers nothing and the caller does not wait on it, which is what
-/// makes this safe from a task that is not the frame loop. A post the frame
-/// refuses is a failed delivery and not a delivered one, so the warning says it
-/// was not posted. The XML-RPC reply stays the presence search's, because
-/// `EventManager.cs` 2136-2140 catches what a subscription does and continues,
-/// so the pin's own `successful` at `MessageTransferModule.cs` 409 is untouched
-/// by a delivery that failed.
+/// makes this safe from a task that is not the frame loop.
+///
+/// A refusal is a failed delivery and not a delivered one, so neither warning
+/// calls the message posted: one when the bound is what turned it away, one when
+/// the frame would not take the post. Both leave the reply alone, because
+/// `EventManager.cs` 2136-2140 catches what a subscription does and continues
+/// and the pin's own `successful` at `MessageTransferModule.cs` 409 comes from
+/// the presence search and not from a delivery.
 fn deliver(
     frame: &Arc<TerrainFrame>,
+    admission: &Arc<Admission>,
     message: &GridInstantMessage,
     offline: u8,
     timestamp: u32,
 ) -> Outcome {
+    let Some(permit) = admission.admit() else {
+        tracing::warn!(
+            target: TARGET,
+            outstanding = admission.outstanding(),
+            limit = admission.limit(),
+            "A grid instant message to {} was not posted: the frame already holds the bound",
+            message.to_agent_id
+        );
+        return Outcome::Taken;
+    };
     let outbound = OutboundMessage {
         from_agent_id: message.from_agent_id,
         from_agent_name: message.from_agent_name.clone(),
@@ -225,9 +338,13 @@ fn deliver(
         region_id: message.region_id,
         timestamp,
     };
-    if let Err(error) =
-        frame.send_instant_message(message.to_agent_id, Box::new(viewer_message(&outbound)))
-    {
+    if let Err(error) = frame.send_instant_message_inbound(
+        message.to_agent_id,
+        Box::new(viewer_message(&outbound)),
+        permit,
+    ) {
+        // The frame refused the post and dropped it, so `permit` went with it and
+        // this caller holds no slot; the warning is the only record left.
         tracing::warn!(
             target: TARGET,
             "A grid instant message to {} was not posted to the frame: {error}",
@@ -249,9 +366,13 @@ fn unix_seconds() -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Dispatch, Outcome, Subscriber, TextSubscriber, Triggered};
+    use super::{
+        Admission, Dispatch, GRID_INFLIGHT, Outcome, Subscriber, TextSubscriber, Triggered,
+    };
     use crate::instant_message::GridInstantMessage;
-    use std::sync::Mutex;
+    use ferroan_diag::IM_GRID_INFLIGHT;
+    use ferroan_scene::{ObjectGroup, TerrainFrame};
+    use std::sync::{Arc, Mutex};
     use uuid::Uuid;
 
     /// A subscription that writes what it saw, which is what
@@ -364,7 +485,7 @@ mod tests {
     /// the message keeps the timestamp and the offline byte the wire gave it.
     #[test]
     fn the_text_subscription_refuses_a_dialog_the_viewer_does_not_show() {
-        let subscriber = TextSubscriber::new(None);
+        let subscriber = TextSubscriber::new(None, Arc::new(Admission::new()));
         let mut message = message(3, 1_700_000_000, 1);
         assert_eq!(subscriber.receive(&mut message), Outcome::Refused);
         assert_eq!(message.timestamp, 1_700_000_000, "162 did not run");
@@ -377,7 +498,7 @@ mod tests {
     /// client (196-204) and 158-159 is `if (client != null)`.
     #[test]
     fn the_text_subscription_takes_one_of_the_five_and_edits_only_the_stamp() {
-        let subscriber = TextSubscriber::new(None);
+        let subscriber = TextSubscriber::new(None, Arc::new(Admission::new()));
         let mut filled = message(0, 0, 1);
         assert_eq!(subscriber.receive(&mut filled), Outcome::Taken);
         assert!(
@@ -392,6 +513,91 @@ mod tests {
         assert_eq!(
             carried.timestamp, 1_700_000_000,
             "`if (im.timestamp == 0)` at 162 left the carried stamp"
+        );
+    }
+
+    /// Q868's finding 6: `im.grid-inflight` refuses past its own bound, reports
+    /// the refusal under that id so a readout says what was held and what crossed
+    /// it, and holds nothing for the request it turned away.
+    #[test]
+    fn the_bound_refuses_past_itself_reports_itself_and_holds_nothing() {
+        let admission = Admission::new();
+        assert_eq!(admission.limit(), GRID_INFLIGHT);
+        let mut held = Vec::new();
+        for index in 0..GRID_INFLIGHT {
+            let permit = admission.admit();
+            assert!(
+                permit.is_some(),
+                "slot {index} of {GRID_INFLIGHT} had room and was refused"
+            );
+            held.push(permit);
+        }
+        assert_eq!(admission.outstanding(), GRID_INFLIGHT);
+        assert!(
+            admission.admit().is_none(),
+            "the request past the bound is turned away"
+        );
+        assert_eq!(
+            admission.outstanding(),
+            GRID_INFLIGHT,
+            "a turned-away request holds nothing"
+        );
+        let readout = ferroan_diag::metrics();
+        assert!(
+            readout.contains(&format!(
+                "ferroan_limit_hits_total{{limit=\"{IM_GRID_INFLIGHT}\",action=\"refuse\"}}"
+            )),
+            "the refusal is reported under its own limit id, and the readout was\n{readout}"
+        );
+        drop(held.pop());
+        assert_eq!(admission.outstanding(), GRID_INFLIGHT - 1);
+        assert!(
+            admission.admit().is_some(),
+            "the freed slot is taken again, so a permit's drop is what releases it"
+        );
+    }
+
+    /// The other half of the same bound: a delivery's slot is held until the
+    /// frame **consumes** the post and not until the caller made it, which is
+    /// what makes the count a measure of outstanding frame work. A presence read
+    /// posted after the delivery runs after it on the frame's FIFO request
+    /// channel (`frame.rs` 12135), so its answer witnesses the packet was
+    /// applied and the slot went back.
+    #[tokio::test]
+    async fn a_delivery_holds_its_slot_until_the_frame_consumes_it() {
+        let frame = Arc::new(
+            TerrainFrame::with_objects(None, Arc::new(Vec::<ObjectGroup>::new()), None)
+                .expect("a frame with no stored objects"),
+        );
+        let admission = Arc::new(Admission::new());
+        let mut dispatch = Dispatch::new();
+        dispatch.subscribe(Arc::new(TextSubscriber::new(
+            Some(Arc::clone(&frame)),
+            Arc::clone(&admission),
+        )));
+        let mut message = GridInstantMessage {
+            dialog: 0,
+            ..GridInstantMessage::new(Uuid::nil(), Uuid::nil())
+        };
+        assert!(
+            dispatch.trigger(&mut message).taken,
+            "dialog 0 is one of the five, so the text subscription took it"
+        );
+        assert_eq!(
+            admission.outstanding(),
+            1,
+            "the post is queued and the frame has not consumed it"
+        );
+        frame
+            .presence_rows()
+            .expect("a running frame answers a read")
+            .wait()
+            .await
+            .expect("the read");
+        assert_eq!(
+            admission.outstanding(),
+            0,
+            "the frame consumed the post and gave the slot back"
         );
     }
 }

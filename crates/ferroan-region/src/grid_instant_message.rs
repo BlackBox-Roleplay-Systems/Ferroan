@@ -63,10 +63,22 @@
 //! `EventManager.OnIncomingInstantMessage` and sends nothing itself; what the
 //! recipient hears is the subscription `InstantMessageModule.RegionLoaded` 96
 //! makes, which [`crate::incoming_message`] holds and this handler raises on. The
-//! post that subscription makes is `frame.send_instant_message`, the post Q847's
-//! door doc reserves for a caller outside the frame loop, and this handler runs on
-//! the HTTP server's task, so it is fire-and-forget and the frame never waits on
-//! the network.
+//! post that subscription makes is `frame.send_instant_message_inbound`, and this
+//! handler runs on the HTTP server's task, so it is fire-and-forget and the frame
+//! never waits on the network.
+//!
+//! Fire-and-forget on an unbounded channel is how the post gets saturated, and
+//! this handler makes a second unbounded post of its own: the presence read at
+//! 402-411 is `TerrainFrame::presence_rows`, which posts the same way as
+//! `send_instant_message_inbound`. Both count against `im.grid-inflight`, one
+//! counter the handler and its text subscription share, so the slots held are the
+//! frame round trips this handler has outstanding and nothing else. A slot goes
+//! back where the frame consumes the request: when the read answers, and when the
+//! packet is applied. A request the bound refuses before the read is answered
+//! `FALSE`, which is what the pin answers when its search finds nobody or its
+//! `m_Scenes[0]` throws (421-429); a delivery the bound refuses keeps the pin's
+//! `"TRUE"`, because 409 sets `successful` from the presence loop and
+//! `EventManager.cs` 2136-2140 swallows a subscriber's failure.
 //!
 //! Not here, and recorded in the crate's entry: the outbound send
 //! (`SendGridInstantMessageViaXMLRPC` 455-464 and
@@ -93,7 +105,7 @@ use ferroan_diag::{IM_GRID_INBOUND_BODY, Kind, refuse};
 use ferroan_http::control_plane::{ControlPlaneAccess, normalize_address};
 use ferroan_scene::TerrainFrame;
 
-use crate::incoming_message::{Dispatch, TextSubscriber};
+use crate::incoming_message::{Admission, Dispatch, TextSubscriber};
 use crate::instant_message::{InboundFields, MessageTransfer, RemoteCaller, SceneAgent};
 use crate::remote_admin::{MethodCall, RemoteAdmin, Reply, Value, is_gzip, response, sample};
 
@@ -160,6 +172,13 @@ pub struct Handler {
     /// pin's loop at 402-411 raises on. Built here and not per request, as
     /// `InstantMessageModule.RegionLoaded` 96 subscribes once per scene.
     dispatch: Arc<Dispatch>,
+    /// `im.grid-inflight`: the frame round trips this handler has outstanding.
+    /// The presence read at 402-411 takes a slot and gives it back when the
+    /// frame answers, and the text subscription's delivery post takes one and
+    /// gives it back where the frame applies the packet, so the two share this
+    /// counter and it counts work the frame has not done rather than requests
+    /// the HTTP server has accepted.
+    admission: Arc<Admission>,
 }
 
 impl Handler {
@@ -177,14 +196,19 @@ impl Handler {
         text_subscriber: bool,
     ) -> Self {
         let mut dispatch = Dispatch::new();
+        let admission = Arc::new(Admission::new());
         if text_subscriber {
-            dispatch.subscribe(Arc::new(TextSubscriber::new(frame.clone())));
+            dispatch.subscribe(Arc::new(TextSubscriber::new(
+                frame.clone(),
+                Arc::clone(&admission),
+            )));
         }
         Self {
             frame,
             control_plane,
             message_key,
             dispatch: Arc::new(dispatch),
+            admission,
         }
     }
 
@@ -300,10 +324,24 @@ impl Handler {
         // pin holds its scene list for the module's life; Ferroan reads the live
         // one per request, because a snapshot would be staler than the frame and
         // would answer `Delivery::None` for an agent who arrived since.
+        //
+        // That read is a post on the frame's unbounded request channel exactly as
+        // a delivery is (`TerrainFrame::presence_rows` reaches it the same way
+        // `send_instant_message_inbound` does), so it takes an `im.grid-inflight`
+        // slot and gives it back when the frame answers. A request the bound
+        // refuses is answered `FALSE` without the post: the pin reaches the same
+        // answer when its search finds nobody and falls through to 412, and when
+        // `m_Scenes[0]` throws and 425-429 catches it.
+        let Some(permit) = self.admission.admit() else {
+            return refusal();
+        };
         let scenes = match self.scenes().await {
             Ok(scenes) => scenes,
             Err(()) => return refusal(),
         };
+        // The read answered, so the slot is free. The delivery this presence
+        // search earns takes its own in `crate::incoming_message`.
+        drop(permit);
         // 303 hands the dialog and the endpoint to
         // `ControlPlaneAccess.AuthorizePrivilegedInstantMessage` 221-227, which
         // returns true before any address is compared for a dialog
@@ -630,5 +668,58 @@ fn bind(members: &[(String, Value)]) -> InboundFields {
         region_id: text_of(members, "region_id"),
         binary_bucket: text_of(members, "binary_bucket"),
         message_key: text_of(members, "message_key"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ControlPlaneAccess, Handler, IpAddr, TerrainFrame, refusal};
+    use crate::incoming_message::GRID_INFLIGHT;
+    use ferroan_scene::ObjectGroup;
+    use std::sync::Arc;
+
+    /// Q868's finding 6: the handler's own frame round trip is inside the bound,
+    /// so a request the bound turns away is answered `FALSE` and posts nothing.
+    /// `FALSE` is the pin's answer when its search at 402-411 finds nobody and
+    /// falls through to 412, and when `m_Scenes[0]` throws and 425-429 catches
+    /// it; a request the bound will not admit is the second of those.
+    #[tokio::test]
+    async fn a_saturated_bound_answers_false_without_posting_a_read() {
+        let frame = Arc::new(
+            TerrainFrame::with_objects(None, Arc::new(Vec::<ObjectGroup>::new()), None)
+                .expect("a frame with no stored objects"),
+        );
+        let handler = Handler::new(
+            Some(Arc::clone(&frame)),
+            ControlPlaneAccess::default(),
+            String::new(),
+            true,
+        );
+        let mut held = Vec::new();
+        for index in 0..GRID_INFLIGHT {
+            let permit = handler.admission.admit();
+            assert!(
+                permit.is_some(),
+                "slot {index} of {GRID_INFLIGHT} had room and was refused"
+            );
+            held.push(permit);
+        }
+        // The smallest body that reaches the bound: `bind` reads whatever the
+        // struct carries and `cast_fault` finds no member to cast, so nothing
+        // past the bound is exercised and nothing past it can fail.
+        let body = "<methodCall><methodName>grid_instant_message</methodName><params>\
+                    <param><value><struct></struct></value></param></params></methodCall>";
+        assert_eq!(
+            handler
+                .reply(body.as_bytes(), IpAddr::from([127, 0, 0, 1]), false)
+                .await,
+            refusal(),
+            "the bound turned the request away and the pin's answer is false"
+        );
+        assert_eq!(
+            handler.admission.outstanding(),
+            GRID_INFLIGHT,
+            "the turned-away request posted nothing and holds nothing"
+        );
     }
 }
