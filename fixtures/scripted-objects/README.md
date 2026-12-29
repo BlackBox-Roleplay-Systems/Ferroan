@@ -13,11 +13,18 @@ it.
 
 ## What a set carries
 
-Every registered scenario takes a set except `login`: that scenario's comparison
-counts logins, the witness logs both harness accounts in before each leg runs,
-and its capture check would read the witness's own logins as the scenario's, so
-the harness refuses the combination by name. [docs/found/Q895.md](../../docs/found/Q895.md)
-records the run that showed it.
+Every registered scenario takes a set, `login` included. It used to be refused:
+the witness logged both harness accounts in before each leg ran, that scenario's
+comparison counts logins, and its capture check would read the witness's own
+logins as the scenario's, so the harness refused the combination by name. The
+witness now logs in as the chat account alone and ahead of every leg's scenario,
+which leaves that check and the exactly-`login_circuits` owner circuit
+count `avatars_capture::prove_owner_appearance` makes
+(`avatars_capture.rs` 397-402) reading the scenario's own logins alone, and
+leaves the owner's stored position — which the pin moves on every arrival and
+every logout (`ActivityDetector.cs` 90-91 and 120-122 at Pin10) — standing
+where the scenario's own login expects it rather than at the witness's feet.
+[docs/found/Q895.md](../../docs/found/Q895.md) records both runs.
 
 `set.json` is the whole of a set's data:
 
@@ -141,9 +148,9 @@ lists on channel 0 and says the same line again when it hears
 `ferroan scripted ask`. The plate says its line from `changed` as well, which
 Q873's split point (a) asks for so a reset is witnessed too.
 
-`ferroan_bot::scripted_objects::witness` is the bot's one function: it logs both
-harness accounts in, sends the ask, waits until every script of the set has said
-its line and names the ones that did not. What it waits for is a **pair** — the
+`ferroan_bot::scripted_objects::witness` is the bot's one function: it logs the
+chat account in, sends the ask, waits until every script of the set has said its
+line and names the ones that did not. What it waits for is a **pair** — the
 line and the UUID of the object that owes it — because `ChatModule.cs` 246 at
 Pin10 sends an object's chat with the object's own `prims.UUID` as its sender,
 and a waiter that matched text alone would take a line from any sender as a

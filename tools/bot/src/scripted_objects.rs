@@ -30,6 +30,15 @@
 //! compilation failure for the falling object's item and the run still printed
 //! `all 2 witness lines heard` and exited 0. Matching the pair is what leaves
 //! the second object's line missing when its script does not run.
+//!
+//! # Who does the waiting
+//!
+//! The **chat** account, alone. `run_bot` calls this once per leg and ahead of
+//! the leg's scenario, and one registered scenario — `login` — compares logins:
+//! it reads the estate owner's `setposition` records and counts the owner's
+//! circuits. A witness that logged the owner in would post a login the scenario
+//! never made and be read as one of its own, so the estate owner is never used
+//! here; the reason is spelled out at the call in [`witness`].
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -73,14 +82,13 @@ pub struct Expected {
     pub line: String,
 }
 
-/// Log both harness accounts in, ask every script to say its line, and wait
-/// until every pair [`Harness::scripted_witnesses`] names has been heard from
-/// the object that owes it.
+/// Log the chat account in, ask every script to say its line, and wait until
+/// every pair [`Harness::scripted_witnesses`] names has been heard from the
+/// object that owes it.
 ///
 /// The chat type is checked and both halves of the pair are matched exactly, so
 /// a witness line can only be heard from the script of the installed set that
-/// says it. The source is not compared, because a script's `llSay` carries the
-/// object rather than the bot that asked.
+/// says it.
 pub async fn witness(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
     let expected: BTreeSet<(Uuid, String)> = harness
         .scripted_witnesses
@@ -90,14 +98,28 @@ pub async fn witness(http: &reqwest::Client, harness: &Harness) -> Result<String
     if expected.is_empty() {
         return Err("the harness was asked to witness a set and names no lines".to_string());
     }
-    let (mut speaker, _) = scenario::enter(http, harness, &harness.owner, "last").await?;
-    let (mut listener, _) = scenario::enter(http, harness, &harness.chat, "last").await?;
 
-    // Both accounts hear channel 0, so either may be the one the region's echo
-    // lands on; the ask is sent once and both inboxes are drained.
-    let mut ask = world::say(speaker.agent(), ASK);
+    // One account, and not the estate owner's. A live run's comparisons count
+    // logins, and the estate owner is the account they count:
+    // `login_capture::verify_login_set_position` keeps the `POST /griduser`
+    // `setposition` records whose `UserID` is `live::ESTATE_OWNER` and refuses two
+    // of them for one principal and region as ambiguous (`grid_capture.rs`
+    // 246-276), and `avatars_capture::prove_owner_appearance` refuses a run whose
+    // owner circuit count is not the one `xtask/src/grid.rs` 2910-2914 predicts
+    // (`avatars_capture.rs` 397-402). A witness that logged the owner in would be
+    // read as one of the scenario's own logins and the scenario would fail on the
+    // witness's behalf. The chat account is the one no comparison counts.
+    //
+    // One account is enough to hear the answer even though the ask is spoken on
+    // channel 0 and the reply is `llSay`: `ChatModule.cs` 294-329 at Pin10
+    // broadcasts an object's chat through `scene.ForEachScenePresence` to every
+    // presence in range and excludes no sender, so the avatar that asked hears
+    // what the object replies.
+    let (mut session, _) = scenario::enter(http, harness, &harness.chat, "last").await?;
+
+    let mut ask = world::say(session.agent(), ASK);
     ask.chat_data.channel = 0;
-    speaker
+    session
         .send(&ask, true)
         .await
         .map_err(|error| error.to_string())?;
@@ -105,26 +127,19 @@ pub async fn witness(http: &reqwest::Client, harness: &Harness) -> Result<String
     let mut heard: BTreeSet<(Uuid, String)> = BTreeSet::new();
     let deadline = Instant::now() + WAIT;
     while Instant::now() < deadline && heard.len() < expected.len() {
-        speaker
+        session
             .drive(STEP)
             .await
             .map_err(|error| error.to_string())?;
-        listener
-            .drive(STEP)
-            .await
-            .map_err(|error| error.to_string())?;
-        drain(&mut speaker, &expected, &mut heard);
-        drain(&mut listener, &expected, &mut heard);
+        drain(&mut session, &expected, &mut heard);
     }
 
     let missing: Vec<String> = expected
         .difference(&heard)
         .map(|(object, line)| format!("{object} ({line})"))
         .collect();
-    let speaker_out = scenario::leave(harness, &mut speaker, &harness.owner).await;
-    let listener_out = scenario::leave(harness, &mut listener, &harness.chat).await;
-    speaker_out?;
-    listener_out?;
+    let out = scenario::leave(harness, &mut session, &harness.chat).await;
+    out?;
 
     if !missing.is_empty() {
         return Err(format!(

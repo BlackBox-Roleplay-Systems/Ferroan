@@ -3017,12 +3017,31 @@ fn run_bot(
     // reached once per scenario of a selection, and a set is witnessed once per
     // run; the three arms above the general path build their own report and never
     // reach it at all. Outside the HTTP trace scope on purpose: the witness is the
-    // set-up and not the scenario's evidence, and its two logins would otherwise
-    // be recorded as though the scenario had made them. Once per *leg* is once
-    // per run for every scenario that can carry a set, because the caller's two
-    // second-leg calls belong to `row.login_probe` and `login` is the one row
-    // that sets it - and the one whose comparison counts logins, so
-    // `enforce_flags` refuses a set for it (`docs/found/Q895.md`).
+    // set-up and not the scenario's evidence, and its login would otherwise be
+    // recorded as though the scenario had made it.
+    //
+    // Once per *leg*, so twice for the one row that sets `row.login_probe`, and
+    // that row is the one whose comparison counts logins, so the witness has to
+    // stay out of the way of every observation that row makes. It does, by two
+    // facts, both of them the witness's own (`tools/bot/src/scripted_objects.rs`):
+    //
+    // It logs in as the chat account and never as the estate owner, so nothing it
+    // does is recorded against the principal the comparisons count.
+    // `login_capture::verify_login_set_position` (`grid_capture.rs` 246-276) keeps
+    // only the `setposition` records whose `UserID` is `live::ESTATE_OWNER` and
+    // `avatars_capture::prove_owner_appearance` (`avatars_capture.rs` 397-402)
+    // refuses a run whose owner circuits are not the `login_circuits` below
+    // predicts; and the owner's stored position is the one the pin moves on every
+    // arrival and logout (`ActivityDetector.cs` 90-91 and 120-122 at Pin10), so a
+    // witness that logged the owner in left it standing at the witness's own feet
+    // and the scenario's `enter(…, "last")` started there rather than where the
+    // scenario means it to.
+    //
+    // And it runs *ahead* of the scenario in every leg, so nothing it does lands
+    // between a leg's settle and the snapshot cut out of it: `snapshot_first_login`
+    // and `snapshot_second_login` (`grid_capture.rs` 1699 and 1724) and
+    // `snapshot_online_leg` (1688) hold the leg's own observation.
+    // `docs/found/Q895.md` records the run that showed the refusal this replaced.
     let witnessed = if harness.scripted_witnesses.is_empty() {
         String::new()
     } else {
