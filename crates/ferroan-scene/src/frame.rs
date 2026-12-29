@@ -924,6 +924,14 @@ mod scene_temp_objects;
 // declaration and the caller `apply_collision_delivery` below are the whole
 // of its edit here, in the shape Q837's and Q758's rows set.
 mod scene_avatar_collision;
+// Q844b's URL-response row (P4.33b, P4.F3.10): the four bodies that answer and
+// read an inbound request — `llHTTPResponse`, `llGetHTTPHeader`,
+// `llSetContentType` and `osSetContentType` — with the mime table and the
+// owner's-viewer test, over the bridges Q844a's source boxes. New methods of
+// this row land there and not in this file, which is busy; the declaration and
+// the four dispatch arms are the whole of its edit here, as Q844a's and Q483's
+// rows did.
+mod scene_url_response;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -24896,6 +24904,18 @@ impl Scene {
             SCENE_LISTEN_REMOVE => self.scene_listen_remove(call),
             SCENE_OS_LISTEN_REGEX => self.scene_os_listen_regex(call),
             SCENE_HTTP_REQUEST => self.scene_http_request(call),
+            // The four of P4.33b (Q844b), which answer and read the request
+            // `llHTTPRequest`'s counterpart brings in: `llHTTPResponse` stores
+            // the answer, `llGetHTTPHeader` reads one of the request's headers,
+            // and `llSetContentType` and `osSetContentType` store the content
+            // type the answer is wrapped under, the `os` form as given and
+            // behind the gate. The bodies, the mime table and
+            // `IsFromOwnersViewerInRegion` are in `scene_url_response.rs`, and
+            // the arms are in name order as the row's four are.
+            SCENE_GET_HTTP_HEADER => self.scene_get_http_header(call),
+            SCENE_HTTP_RESPONSE => self.scene_http_response(call),
+            SCENE_OS_SET_CONTENT_TYPE => self.scene_os_set_content_type(call),
+            SCENE_SET_CONTENT_TYPE => self.scene_set_content_type(call),
             SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN => self.scene_set_remote_script_access_pin(call),
             SCENE_REMOTE_LOAD_SCRIPT_PIN => self.scene_remote_load_script_pin(call),
             // Q561's `iw` form (P4.G27.5): the pin's `doShout` false gates only
