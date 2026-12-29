@@ -439,8 +439,8 @@ fn pose_of(frame: &TerrainFrame, agent: Uuid) -> [f32; 3] {
 /// 533's second argument is `AbsolutePosition` (`ScenePresence.cs` 783-822),
 /// and for a seated presence 812-818 recomposes it from the seat group's
 /// position and the seat offset turned by the root's rotation **on the call** —
-/// not the pose the sit doors wrote once at boarding (`frame.rs` 18626-18632
-/// and 19633), which nothing writes again while the avatar sits. The seat below
+/// not the pose the sit doors wrote once at boarding (`frame.rs` 18677-18683
+/// and 19684), which nothing writes again while the avatar sits. The seat below
 /// stands fourteen metres from the recipient's camera and then moves six metres
 /// towards it, so the sender is eight out and the strict bound answers the other
 /// way. A walk still reading the boarding pose loses the recipient on the second
