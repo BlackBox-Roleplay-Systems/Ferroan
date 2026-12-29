@@ -720,6 +720,11 @@ fn services(scope: Uuid, accounts_uri: String, map_image: MapImageService) -> Ad
         grid: GridClient::from_base(IDLE),
         inventory: None,
         region_id: Uuid::nil(),
+        // The handle `admin_update_user` compares a requested position against
+        // when it decides the destination is this region's own (Q694d FIX 1). No
+        // other remote-admin body reads it, and no body this file drives writes a
+        // home, so the nil region above pairs with a zero handle.
+        region_handle: 0,
     }
 }
 

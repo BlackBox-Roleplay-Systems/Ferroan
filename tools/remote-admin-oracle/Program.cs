@@ -23,6 +23,8 @@ using OpenSim.Framework;
 using OpenSim.Framework.Servers;
 using OpenSim.Framework.Servers.HttpServer;
 using OpenSim.Region.CoreModules.Avatar.Dialog;
+using OpenSim.Region.CoreModules.ServiceConnectorsOut.Grid;
+using OpenSim.Region.CoreModules.ServiceConnectorsOut.UserAccounts;
 using OpenSim.Region.CoreModules.World.Land;
 using OpenSim.Region.CoreModules.World.Serialiser;
 using OpenSim.Region.CoreModules.World.Terrain;
@@ -1180,9 +1182,16 @@ static class Program
         return node;
     }
     /// <summary>A loopback port nothing is listening on, found by binding it.</summary>
-    static int FreePort()
+    static int FreePort() => FreePortFrom(19400);
+
+    /// <summary>
+    /// <see cref="FreePort"/> over the part of the range at or above <c>from</c>.
+    /// The caller that needs two servers in one run never to share a number asks
+    /// with a floor it moves on; see <see cref="NextFreePort"/>.
+    /// </summary>
+    static int FreePortFrom(int from)
     {
-        for (var port = 19400; port < 19600; port++)
+        for (var port = from; port < 19600; port++)
         {
             try
             {
@@ -1196,7 +1205,58 @@ static class Program
                 // Taken; try the next one.
             }
         }
-        throw new InvalidOperationException("no free loopback port in 19400-19599");
+        throw new InvalidOperationException($"no free loopback port in {from}-19599");
+    }
+
+    /// <summary>
+    /// The lowest port the next server of a run that starts its own servers per
+    /// case may take, and the floor that moves past it.
+    /// </summary>
+    /// <remarks>
+    /// A case that disposes its server before the next case asks hands
+    /// <see cref="FreePort"/> the same number back, and the process still holds
+    /// the keep-alive connection <see cref="OpenSim.Framework.Servers.HttpServer"/>
+    /// pooled to it: <c>SynchronousRestFormsRequester.MakeRequest</c> writes the
+    /// next POST down that dead connection and the new listener never sees it, so
+    /// <c>UserAccountServicesConnector.SendAndGetReply</c> 379-384 catches the
+    /// failure and answers null. The recording then carries a case whose lookup
+    /// missed with no post behind it, which reads as a behaviour and is not one.
+    /// That is what the first recording of <c>update-user.json</c> carried on its
+    /// second case, and a moving floor is what stops it.
+    /// </remarks>
+    static int NextFreePort()
+    {
+        s_freePortFloor = FreePortFrom(s_freePortFloor) + 1;
+        return s_freePortFloor - 1;
+    }
+
+    /// <summary>The floor <see cref="NextFreePort"/> moves; see its remarks.</summary>
+    static int s_freePortFloor = 19400;
+
+    /// <summary>
+    /// Waits up to five seconds for a loopback <paramref name="port"/> to accept a
+    /// connection, and throws when it never does. A server whose <c>Start</c>
+    /// swallowed a bind failure would otherwise record a case against nothing at
+    /// all, and the recording would read as the server's behaviour.
+    /// </summary>
+    static void WaitListening(int port)
+    {
+        for (var attempt = 0; attempt < 500; attempt++)
+        {
+            try
+            {
+                using var probe = new TcpClient();
+                probe.Connect(IPAddress.Loopback, port);
+                return;
+            }
+            catch (SocketException)
+            {
+                // Not listening yet.
+            }
+            Thread.Sleep(10);
+        }
+        throw new InvalidOperationException(
+            $"the loopback server never listened on port {port}");
     }
 
     /// <summary>
@@ -4527,6 +4587,51 @@ static class Program
     const int UpdateUserRegionX = 1000;
     const int UpdateUserRegionY = 1001;
 
+    /// <summary>
+    /// Where the fixture scene itself sits, in region units, and the one position
+    /// the cases ask for that is the scene's own (Q694d FIX 1).
+    ///
+    /// <para>
+    /// Every case's scene carries it as <c>WorldLocX</c>/<c>WorldLocY</c>
+    /// (<c>RegionInfo.cs</c> 67-68), which is what
+    /// <c>RegionInfo.RegionHandle</c> 427-429 packs into the number
+    /// <c>RegionGridServicesConnector.AddRegion</c> 152-153 caches the running
+    /// region under and what <c>RegionInfoCache.TryGet</c> 422-424 rebuilds from a
+    /// requested position. Nothing else in the body reads it — 1402 reads the
+    /// scene's <c>ScopeID</c> and nothing else off its <c>RegionInfo</c> — so the
+    /// twenty-two cases recorded against a stub grid service record the same lines
+    /// they always did, and what the recording gains is the one fact FIX 1's
+    /// lookup needs and the fixture never carried: which region the process under
+    /// test hosts.
+    /// </para>
+    ///
+    /// <para>
+    /// Distinct from <see cref="UpdateUserRegionX"/>/<see cref="UpdateUserRegionY"/>
+    /// on purpose. A position the cases already ask for would make the cached entry
+    /// answer them too, and <c>RegionInfoCache</c>'s five dictionaries are
+    /// <c>static</c> (47-52), so one case's entry would reach every later case in
+    /// the process.
+    /// </para>
+    /// </summary>
+    const int UpdateUserSceneX = 2000;
+    const int UpdateUserSceneY = 2001;
+
+    /// <summary>The scene's own world position, in metres.</summary>
+    static uint UpdateUserSceneWorldX => (uint)(UpdateUserSceneX * 256);
+    static uint UpdateUserSceneWorldY => (uint)(UpdateUserSceneY * 256);
+
+    /// <summary>
+    /// The number the pin caches the running region under, as the fixture records
+    /// it: <c>Util.UIntsToLong(WorldLocX, WorldLocY)</c> (Util.cs 445-448), which
+    /// is the same packing <c>RegionInfo.RegionHandle</c> 427-429 answers and
+    /// Ferroan's <c>RegionConfig::handle()</c> computes from
+    /// <c>[RegionInfo] Location</c>. Recorded as a decimal string because it is a
+    /// 64-bit number and a JSON integer reader is not obliged to hold one.
+    /// </summary>
+    static string UpdateUserSceneHandle() => Util
+        .UIntsToLong(UpdateUserSceneWorldX, UpdateUserSceneWorldY)
+        .ToString(CultureInfo.InvariantCulture);
+
     /// <summary>The log lines the update-user cases capture.</summary>
     static readonly CapturingLoggerFactory s_updateUserLogs = new();
 
@@ -4542,26 +4647,46 @@ static class Program
     /// <para>
     /// The four services are the ones 1402-1435 reads off the scene, and the two the
     /// <c>ChangeUserPassword</c> helper (2637-2663) re-reads through the same two
-    /// getters at 2640-2641. <c>UserAccountService</c> and <c>GridUserService</c> are
-    /// the recording stubs the create and user-exists cases already carry, with the
-    /// by-name lookup and the home write implemented; <c>GridService</c> and
-    /// <c>AuthenticationService</c> are dispatch proxies over the pinned interfaces
-    /// that answer the one member each reaches and throw on every other, so an
-    /// unnoticed dependency cannot pass silently. All four write into the case's
-    /// single call list, because the body interleaves them — the password step's
-    /// second lookup at 2643 falls between the account lookup at 1404 and the
-    /// position lookup at 1430 — and a per-service list concatenated afterwards would
-    /// report an order the pin never used.
+    /// getters at 2640-2641. <c>GridUserService</c> is the recording stub the create
+    /// and user-exists cases already carry, with the home write implemented;
+    /// <c>GridService</c> and <c>AuthenticationService</c> are dispatch proxies over
+    /// the pinned interfaces that answer the one member each reaches and throw on
+    /// every other, so an unnoticed dependency cannot pass silently. All four write
+    /// into the case's single call list, because the body interleaves them — the
+    /// password step's second lookup at 2643 falls between the account lookup at 1404
+    /// and the position lookup at 1430 — and a per-service list concatenated
+    /// afterwards would report an order the pin never used.
     /// </para>
     ///
     /// <para>
-    /// The password step posts nothing and is recorded as no service call, exactly as
-    /// the create section records it: the region's authentication service is the
-    /// pin's remote <c>AuthenticationServicesConnector</c>, whose <c>SetPassword</c>
-    /// (155-159) is a bare <c>false</c> under the comment "nope, we don't do this" and
-    /// opens no socket. What the step did run is witnessed by the two lines it writes
-    /// and not by a call: the debug at 1411 and the warning at 2652 the connector's
-    /// false draws.
+    /// <c>UserAccountService</c> is none of those and gets a paragraph of its own: it
+    /// is the connector <c>Grid.ini</c> 19 ships and not a stub (Q694d FIX 2),
+    /// <c>RemoteUserAccountServicesConnector</c> standing over a loopback accounts
+    /// server. Its <c>m_Cache</c> is an instance field, the by-name override
+    /// 145-158 consults it and returns on a hit at 149-151 without reaching the wire,
+    /// and <c>UserAccountCache.Cache</c> stores a hit under <c>Name</c> lowercased
+    /// (86-95) while a null goes only to <c>m_UUIDCache</c>. So 1404's scoped lookup
+    /// and 2643's zero-scope one are two interface calls and one POST, and no stub
+    /// can witness that: a stub either posts twice or caches with no wire behind it.
+    /// A subclass records the interface call and whether it posted, and the stream
+    /// behind the connector records the path and the form, so a port that posted the
+    /// zero scope or a second form for the cached lookup is read against the bytes
+    /// the pin put on the wire and not against a count of calls. One connector per
+    /// case and not one for the section: the cache is per connector.
+    /// </para>
+    ///
+    /// <para>
+    /// The password step's <c>SetPassword</c> is recorded as a service call carrying
+    /// the two arguments 2648 passes — the principal the lookup at 2643 returned and
+    /// the password the request carried — and the answer (Q694d FIX 3). The answer is
+    /// the bare <c>false</c> the pin's own connector gives (155-159, "nope, we don't
+    /// do this") and the proxy answers the same, so no socket opens and the count of
+    /// outgoing authentication requests stays zero. Recording the invocation is what
+    /// makes those two arguments observable: with the call replaced by a constant
+    /// false every case and the socket comparison still passed, which is the mutation
+    /// the review ran. The two lines the step writes are recorded beside it, as they
+    /// always were: the debug at 1411 and the warning at 2652 the connector's false
+    /// draws.
     /// </para>
     ///
     /// <para>
@@ -4610,6 +4735,15 @@ static class Program
                 {
                     ["region_name"] = UpdateUserSceneName,
                     ["region_id"] = UpdateUserSceneRegion,
+                    // The handle the region under test is cached under (Q694d FIX
+                    // 1): `Util.UIntsToLong(WorldLocX, WorldLocY)` over the scene's
+                    // own position, which is the number
+                    // `RegionGridServicesConnector.AddRegion` 152 stores and
+                    // `RegionInfoCache.TryGet` 422-424 rebuilds from a requested
+                    // position, and the same packing Ferroan's
+                    // `RegionConfig::handle()` computes from `[RegionInfo] Location`.
+                    // A decimal string because it is a 64-bit number.
+                    ["region_handle"] = UpdateUserSceneHandle(),
                 },
                 // The row every case updates, and the principal it carries: what the
                 // reply's `avatar_uuid` (1445) holds and what the home write (1435)
@@ -4655,15 +4789,24 @@ static class Program
         region.RegionName = UpdateUserSceneName;
         region.RegionID = new UUID(UpdateUserSceneRegion);
         region.ScopeID = new UUID(UpdateUserScope);
+        // Where the region under test sits (Q694d FIX 1). Nothing below reads it —
+        // 1402 takes the scene's `ScopeID` and no other cell of its `RegionInfo` —
+        // so no case recorded against a stub grid service moves, and what the
+        // recording gains is the number the fixture now carries beside the scene's
+        // name and id.
+        region.WorldLocX = UpdateUserSceneWorldX;
+        region.WorldLocY = UpdateUserSceneWorldY;
         var scene = new Scene(region);
 
-        var accounts = new StubAccountService
-        {
-            Calls = calls,
-            ZeroScopeMisses = spec.ZeroScopeMisses,
-        };
-        if (!spec.AccountMissing)
-            accounts.ByName[(UpdateUserFirst, UpdateUserLast)] = new UUID(UpdateUserAvatar);
+        // The shipped connector and not a stub (Q694d FIX 2). `Grid.ini` 19
+        // selects `RemoteUserAccountServicesConnector`, whose by-name override
+        // 145-158 consults `m_Cache` and returns on a hit without reaching the
+        // wire, so 1404's scoped lookup and 2643's zero-scope one are two
+        // interface calls and one POST. The subclass below records the interface
+        // call and whether it posted; the stream below is the accounts server
+        // behind it, on a loopback port nothing else binds.
+        var accounts = new UpdateUserAccounts(NextFreePort(), calls, !spec.AccountMissing);
+        using var accountsLease = accounts;
 
         var gridUsers = new StubGridUserService { Calls = calls, HomeResult = spec.HomeResult };
 
@@ -4673,28 +4816,41 @@ static class Program
             _ => throw new NotSupportedException(
                 $"IGridService.{method} is not part of the update-user fixture"),
         });
+        // The one case whose destination the region under test hosts itself
+        // (Q694d FIX 1): the pin's own connector, enabled standalone and holding the
+        // scene, so 1430's `GetRegionByPosition` is answered by the entry
+        // `AddRegion` 152-153 cached at 263-265 and reaches no service at all. Every
+        // other case keeps the proxy above, whose cache is empty because no
+        // connector stands in front of it.
+        var localGrid = spec.LocalHome ? UpdateUserLocalGrid() : null;
         var authentication = SceneProxy.For<IAuthenticationService>((method, args) => method switch
         {
             // The region's authentication service is the pin's remote
             // AuthenticationServicesConnector, whose SetPassword (155-159) is a bare
-            // `false` under the comment "nope, we don't do this" and opens no socket.
-            // So the stub answers false and records no service call: the password
-            // step posts nothing, and the warning at 2652 the false draws is what the
-            // fixture's logs carry. The password itself (args[1]) is never read and
-            // never recorded.
-            "SetPassword" => (object)false,
+            // `false` under the comment "nope, we don't do this" and opens no socket,
+            // so the proxy answers the same false and the password step still posts
+            // nothing. What it now records is the invocation itself — the principal
+            // 2643's lookup returned and the password the request carried, the two
+            // arguments 2648 passes (Q694d FIX 3). Both discarding the answer is why
+            // the call had no witness at all: a port could answer a constant false
+            // and every case still pass. The password is this file's own synthetic
+            // constant, already in the recorded request, and not a credential.
+            "SetPassword" => UpdateUserSetPassword(calls, args),
             _ => throw new NotSupportedException(
                 $"IAuthenticationService.{method} is not part of the update-user fixture"),
         });
 
         // `Scene.GridService` throws when the field is null (Scene.cs 654-670) rather
-        // than answering null, so the grid service and the two stubs are always
-        // seeded. `ChangeUserPassword` 2639-2641 re-reads the scene and its two
-        // services through the same getters, which is what makes the second name
+        // than answering null, so the grid service, the two stubs and the connector
+        // are always seeded. `ChangeUserPassword` 2639-2641 re-reads the scene and its
+        // two services through the same getters, which is what makes the second name
         // lookup at 2643 the zero-scope one.
-        SetField(scene, "m_UserAccountService", accounts);
+        SetField(scene, "m_UserAccountService", accounts.Connector);
         SetField(scene, "m_GridUserService", gridUsers);
-        SetField(scene, "m_GridService", gridService);
+        SetField(scene, "m_GridService", localGrid is null ? gridService : localGrid);
+        // After the field, so the registration 150 makes is the scene's own and the
+        // cached entry is the one 263-265 reads back.
+        localGrid?.AddRegion(scene);
         // `Scene.AuthenticationService` is the `??=` getter (Scene.cs 713-718), which
         // answers null on a scene no module registered one rather than throwing, so
         // the one case whose seed names none leaves the field unset and records the
@@ -4761,6 +4917,12 @@ static class Program
             ["logs"] = UpdateUserLines(
                 s_updateUserLogs, UpdateUserMethod, error, error is null),
             ["service_calls"] = serviceCalls,
+            // How many forms the connector posted for this case (Q694d FIX 2). The
+            // two `GetUserAccount` lines above are the two interface calls 1404 and
+            // 2643 make; this is how many of them reached the wire, and the shipped
+            // connector's name cache makes it one wherever the body gets that far.
+            // A port that posts per call reddens this and not only the log.
+            ["account_posts"] = accounts.Posts,
         };
     }
 
@@ -4915,20 +5077,6 @@ static class Program
             Label = "the password member is set through the authentication service, which refuses it, and the reply still says success",
             Members = withPassword,
         };
-        // 2643 asks the second lookup at `UUID.Zero`, and this case is the accounts
-        // service answering the two scopes differently: the row is there at the
-        // scene's scope and not at the zero one. The pin's own local service cannot
-        // be in that state — its zero-scope query is the unfiltered one
-        // (UserAccountService.cs 191-196) and so is broader than a scoped one — but
-        // the connector posts `ScopeID` as a cell (UserAccountServicesConnector.cs
-        // 97) and a service that honours it can. The branch it reaches is the
-        // `LogError` at 2660 and the false it returns into the discard at 1412.
-        yield return new UpdateUserSeed
-        {
-            Label = "the zero-scope lookup ChangeUserPassword makes misses, logs No such user, and the reply still says success",
-            Members = withPassword,
-            ZeroScopeMisses = true,
-        };
         // The second lookup still runs — 2643 precedes the guard at 2647 — so the
         // recording carries that one call and the warning the null draws. The
         // create body's step at 2585-2591 answers this scene with no warning at all,
@@ -4972,6 +5120,20 @@ static class Program
             Label = "the position the grid holds a region for homes the account on it",
             Members = named,
             Home = home,
+        };
+        // Q694d FIX 1: the destination the region under test hosts itself. Its own
+        // connector cached the scene at `AddRegion` 152-153, so 1430's lookup is
+        // answered from the cache at 263-265 and reaches no service — no
+        // `GetRegionByPosition` line at all — and the `SetHome` at 1435 names the
+        // scene's own region rather than one a grid answered. No password member, so
+        // the replay's one password-carrying home case stays the one case.
+        yield return new UpdateUserSeed
+        {
+            Label = "the destination the region hosts itself is answered from its own cache and no grid service is asked",
+            Members = baseMembers
+                + I4("start_region_x", UpdateUserSceneX)
+                + I4("start_region_y", UpdateUserSceneY),
+            LocalHome = true,
         };
         // 1432-1433 is the whole of the null face here: a warning and no home. The
         // create body falls back to the grid's default regions and then to the
@@ -5096,11 +5258,13 @@ static class Program
         public bool AccountMissing;
 
         /// <summary>
-        /// The accounts service holds the row at the scene's scope and none at
-        /// <c>UUID.Zero</c>, the scope <c>ChangeUserPassword</c> 2643 asks at. See
-        /// <see cref="StubAccountService.ZeroScopeMisses"/> for what state that is.
+        /// The scene's grid service is the pin's own
+        /// <c>RegionGridServicesConnector</c>, enabled standalone and holding the
+        /// scene, so the position lookup at 1430 is answered from the entry
+        /// <c>AddRegion</c> 152-153 cached (Q694d FIX 1). Every other case keeps a
+        /// dispatch proxy with an empty cache.
         /// </summary>
-        public bool ZeroScopeMisses;
+        public bool LocalHome;
 
         /// <summary>
         /// Leaves <c>m_AuthenticationService</c> unset, so the scene's own getter
@@ -5121,6 +5285,223 @@ static class Program
         /// before the body runs.
         /// </summary>
         public bool NoPassword;
+    }
+
+    // ------------------------------------------- the update-user's own connectors
+
+    /// <summary>
+    /// The accounts service behind the update-user cases (Q694d FIX 2): the
+    /// connector `Grid.ini` 19 selects, enabled over a loopback accounts server on a
+    /// port nothing else binds, writing into the case's one shared call list.
+    ///
+    /// <para>
+    /// A recording subclass and not a stub. <c>StubAccountService</c> answers the
+    /// interface and nothing else, so it cannot say whether a lookup reached the
+    /// wire, and the claim FIX 2 turns on is that the two interface calls 1404 and
+    /// 2643 make are one POST. Only the shipped connector's own
+    /// <c>UserAccountCache</c> can produce that, so the cache is the pin's and not
+    /// this file's.
+    /// </para>
+    ///
+    /// <para>
+    /// One connector per case and not one for the section: the cache is per
+    /// connector, and a section-wide one would answer the second case's lookup with
+    /// the first case's row and leave <c>account_posts</c> at zero for every case
+    /// after the first. Disposed with the case, which stops the server.
+    /// </para>
+    /// </summary>
+    sealed class UpdateUserAccounts : IDisposable
+    {
+        private readonly BaseHttpServer server;
+        private readonly AccountStream recorder;
+
+        /// <summary>The connector the scene carries.</summary>
+        public RecordingAccountConnector Connector { get; }
+
+        /// <summary>How many forms the connector posted for the case.</summary>
+        public int Posts => recorder.Count();
+
+        public UpdateUserAccounts(int port, List<string> calls, bool seeded)
+        {
+            recorder = new AccountStream();
+            server = new BaseHttpServer((uint)port) { ListenIPAddress = IPAddress.Loopback };
+            server.AddStreamHandler(recorder);
+            server.Start(false, false);
+            // `Start` 1987-2034 catches every exception a bind raises into a log
+            // line, so a server that never listened would leave the connector's
+            // POST to be refused and caught by `SendAndGetReply` 379-384 as a
+            // null: a wrong fixture and not an error. Wait for the port to accept
+            // and fail the recording if it never does.
+            WaitListening(port);
+
+            var source = new IniConfigSource();
+            source.AddConfig("Modules");
+            source.AddConfig("UserAccountService");
+            source.Configs["Modules"].Set(
+                "UserAccountServices", "RemoteUserAccountServicesConnector");
+            source.Configs["UserAccountService"].Set(
+                "UserAccountServerURI", $"http://127.0.0.1:{port}");
+
+            Connector = new RecordingAccountConnector { Calls = calls, Recorder = recorder };
+            Connector.Initialise(source);
+
+            // The reply every form is answered with, written by the pin's own
+            // `ServerUtils.BuildXmlResponse` (417-432) and not by hand: it is the
+            // shape `UserAccountServicesConnector.SendAndGetReply` 388-397 reads
+            // back, and a case whose seed holds no row is answered with an empty
+            // response, which `ParseXmlResponse` 509-526 scans to an empty
+            // dictionary and the connector's `ContainsKey("result")` then answers
+            // null for.
+            recorder.NextReply = Encoding.UTF8.GetBytes(
+                seeded ? UpdateUserAccountRow() : UpdateUserNoRow());
+        }
+
+        public void Dispose() => server.Stop(true);
+    }
+
+    /// <summary>
+    /// The row the loopback accounts server answers a seeded case with. The three
+    /// cells are the ones the connector's own read needs: <c>UserAccount</c>'s
+    /// dictionary constructor (125-170) makes every cell optional,
+    /// <c>PrincipalID</c> is what 1435 and the reply's <c>avatar_uuid</c> carry,
+    /// and <c>FirstName</c>/<c>LastName</c> are what <c>Name</c> 102-105 spells —
+    /// the key <c>UserAccountCache.Cache</c> 86-95 stores a hit under and
+    /// <c>Get(string)</c> 111-121 looks up. A row without them would cache under a
+    /// single space and the second lookup would miss it, which is the one thing this
+    /// fixture exists to witness does not happen.
+    /// </summary>
+    static string UpdateUserAccountRow() => OpenSim.Server.Base.ServerUtils.BuildXmlResponse(
+        new Dictionary<string, object>
+        {
+            ["result"] = new Dictionary<string, object>
+            {
+                ["PrincipalID"] = UpdateUserAvatar,
+                ["FirstName"] = UpdateUserFirst,
+                ["LastName"] = UpdateUserLast,
+            },
+        });
+
+    /// <summary>The answer a case whose seed holds no row for the name gets.</summary>
+    static string UpdateUserNoRow() =>
+        OpenSim.Server.Base.ServerUtils.BuildXmlResponse(new Dictionary<string, object>());
+
+    /// <summary>
+    /// The loopback accounts server's stream handler: takes the POST at
+    /// <c>/accounts</c> — the path <c>UserAccountServicesConnector.SendAndGetReply</c>
+    /// 369 builds from the configured URI — keeps the body it was given and answers
+    /// with the reply the case named. The shape <c>AuthRecorder</c> carries and for
+    /// the same reason: the count is the witness FIX 2 turns on, and the body is what
+    /// says which scope the form asked at.
+    /// </summary>
+    sealed class AccountStream : BaseStreamHandler
+    {
+        public readonly List<(string Path, string ContentType, string Body)> Posts = new();
+
+        /// <summary>The bytes every request is answered with.</summary>
+        public byte[] NextReply = [];
+
+        public AccountStream()
+            : base("POST", "/accounts")
+        {
+        }
+
+        protected override byte[] ProcessRequest(string path, Stream requestData,
+                IOSHttpRequest httpRequest, IOSHttpResponse httpResponse)
+        {
+            string body = new StreamReader(requestData, Encoding.UTF8).ReadToEnd();
+            lock (Posts)
+                Posts.Add((path, httpRequest.ContentType, body));
+            return NextReply;
+        }
+
+        public int Count()
+        {
+            lock (Posts)
+                return Posts.Count;
+        }
+    }
+
+    /// <summary>
+    /// The shipped connector with the interface call recorded (Q694d FIX 2). The
+    /// override writes one line and decides nothing: the cache check, the post and
+    /// the parse are <c>RemoteUserAccountServicesConnector</c>'s own 145-158 over
+    /// <c>UserAccountServicesConnector</c>'s 89-102, and this subclass adds no cell
+    /// to either.
+    /// </summary>
+    sealed class RecordingAccountConnector : RemoteUserAccountServicesConnector
+    {
+        /// <summary>The case's one shared call list.</summary>
+        public List<string> Calls = new();
+
+        /// <summary>The server behind the connector, for the post count.</summary>
+        public AccountStream Recorder;
+
+        public override UserAccount GetUserAccount(UUID scopeID, string firstName, string lastName)
+        {
+            int before = Recorder.Count();
+            var found = base.GetUserAccount(scopeID, firstName, lastName);
+            // Counted rather than assumed. A hit in `m_Cache` returns at 149-151
+            // without reaching `SendAndGetReply`, so no form is posted and the line
+            // says so; the two interface calls the fixture carries and the one post
+            // it counts beside them are two witnesses and not one.
+            var posted = Recorder.Count() > before;
+            Calls.Add(
+                $"GetUserAccount name={firstName} {lastName} scope={scopeID} -> "
+                + (found is null ? "missing" : "found principal " + found.PrincipalID)
+                + (posted ? "" : " (cached)"));
+            return found;
+        }
+    }
+
+    /// <summary>
+    /// The grid service the one local-home case carries (Q694d FIX 1): the pin's own
+    /// connector, initialised standalone and never given a remote service.
+    /// </summary>
+    static RegionGridServicesConnector UpdateUserLocalGrid()
+    {
+        // The ini `SceneHelpers.StartGridService` (SceneHelpers.cs 270-284) uses and
+        // the agents section's scenes already run on: the connector enabled through
+        // `[Modules] GridServices`, which its own `Initialise` 82 compares against
+        // `Name` 72-75; a local service loaded from `[GridService] LocalServiceModule`
+        // 104-112 against the null data store; and no `NetworkConnector`, so
+        // `m_RemoteGridService` stays null and `Initialise` 87 logs the standalone
+        // mode. That is the state FIX 1 names — the destination hosted locally with
+        // its remote grid lookup unavailable.
+        //
+        // The loaded service is never reached on this case, because the cache answers
+        // at 263-265. It is what makes `InitialiseServices` 95-133 return true and so
+        // `m_Enabled` true, without which `AddRegion` 145-147 caches nothing; and a
+        // case whose position were not cached would fall through to it and find
+        // nothing in the null store rather than answer quietly.
+        var source = new IniConfigSource();
+        source.AddConfig("Modules");
+        source.AddConfig("GridService");
+        source.Configs["Modules"].Set("GridServices", "RegionGridServicesConnector");
+        source.Configs["GridService"].Set("StorageProvider", "OpenSim.Data.Null.dll:NullRegionData");
+        source.Configs["GridService"].Set(
+            "LocalServiceModule", "OpenSim.Services.GridService.dll:GridService");
+        source.Configs["GridService"].Set("ConnectionString", "!static");
+        var connector = new RegionGridServicesConnector();
+        connector.Initialise(source);
+        return connector;
+    }
+
+    /// <summary>
+    /// The invocation FIX 3 asks the fixture to carry (Q694d): 2648's
+    /// <c>SetPassword</c>, its two arguments and the answer. The answer is the bare
+    /// false the pin's own connector gives (155-159, "nope, we don't do this") and
+    /// the proxy answers the same, so neither opens a socket and the count of
+    /// outgoing authentication requests stays zero. What the line adds is the two
+    /// arguments — the principal 2643's lookup returned and the password the request
+    /// carried — which no earlier witness read, and which is why a port could answer
+    /// a constant false with every case still passing. The password is this file's
+    /// own synthetic constant and already in the recorded request; it is not a
+    /// credential.
+    /// </summary>
+    static object UpdateUserSetPassword(List<string> calls, object[] args)
+    {
+        calls.Add($"SetPassword principal={args[0]} password={args[1]} -> False");
+        return false;
     }
 
     // -------------------------------------------------------------------- acl
@@ -10731,31 +11112,6 @@ sealed class StubAccountService : IUserAccountService
     /// <summary>What the next <c>StoreUserAccount</c> answers.</summary>
     public bool StoreResult { get; set; } = true;
 
-    /// <summary>
-    /// True when the accounts service holds a row at the scene's own scope and none
-    /// at <c>UUID.Zero</c>, the scope <c>ChangeUserPassword</c> 2643 asks the second
-    /// lookup at.
-    ///
-    /// <para>
-    /// This stub keys its rows by name alone, which is what the pin's own
-    /// <c>UserAccountService</c> does for a zero scope: its scoped query is
-    /// <c>ScopeID</c>, <c>FirstName</c>, <c>LastName</c> and falls back to the zero
-    /// scope (UserAccountService.cs 179-190), while its zero-scope query is
-    /// <c>FirstName</c>, <c>LastName</c> with no scope at all (191-196). The second is
-    /// therefore broader than the first and cannot miss a row the first found, so no
-    /// state of the local service reaches the <c>LogError</c> at 2660.
-    /// </para>
-    ///
-    /// <para>
-    /// An accounts service that honours the <c>ScopeID</c> cell
-    /// <c>UserAccountServicesConnector.GetUserAccount</c> posts (97) can answer the
-    /// two lookups differently, and that is the state this flag stands in for.
-    /// Opt-in and false by default, so the two recordings already on disk — which
-    /// never set it — answer what they answer.
-    /// </para>
-    /// </summary>
-    public bool ZeroScopeMisses { get; set; }
-
     /// <summary>The account the last <c>StoreUserAccount</c> received, or null.</summary>
     public UserAccount Stored { get; private set; }
 
@@ -10775,11 +11131,7 @@ sealed class StubAccountService : IUserAccountService
 
     public UserAccount GetUserAccount(UUID scopeID, string FirstName, string LastName)
     {
-        // `ZeroScopeMisses` is the one state this stub answers that its own
-        // dictionary does not hold; see the property for what it stands in for and
-        // why the pin's local service cannot be in it.
-        var found = ByName.TryGetValue((FirstName, LastName), out var principal)
-            && !(ZeroScopeMisses && scopeID == UUID.Zero);
+        var found = ByName.TryGetValue((FirstName, LastName), out var principal);
         Calls.Add(
             $"GetUserAccount name={FirstName} {LastName} scope={scopeID} -> {(found ? "found principal " + principal : "missing")}");
         return found ? new UserAccount(principal) : null;

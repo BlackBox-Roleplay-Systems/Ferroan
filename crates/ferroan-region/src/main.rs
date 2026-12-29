@@ -10971,15 +10971,19 @@ mod tests {
     /// without answers the identical `success` true reply and writes nothing
     /// (`a_region_without_a_frame_answers_the_reply_and_writes_nothing`), so the
     /// reply alone cannot tell the two apart. What no test could see is that
-    /// `serve` passes the frame and not `None`: both behavioural tests build
-    /// their own admin, so replacing `terrain.clone()` with `None` in the
-    /// `admin_region` closure leaves every one of them green while a reset
-    /// silently writes no parcel.
+    /// `serve` passes the frame and not `None`: every behavioural test builds its
+    /// own admin, and Q694d's FIX 4 mount builds one through `build_admin_region`
+    /// with `&None` as its frame, because the update body reads no parcel — so
+    /// replacing `terrain.clone()` with `None` in the builder leaves all three
+    /// green while a reset silently writes no parcel.
     /// The arrangement is `serve_installs_the_terrain_row_and_the_handshake_builder`'s,
     /// for the same reason: `serve`'s body is the subject, so the argument is
     /// asserted in it. A test that built an admin from `terrain` and drove a
     /// reset would pass with `serve`'s argument deleted, which is the mutation
-    /// this one exists to refuse.
+    /// this one exists to refuse. Q694d's FIX 4 moved the field out of
+    /// `stage_listeners`' closure into the builder that closure calls, so the
+    /// assertion reads the builder's own text and the hand-off to it off the
+    /// stage's, and both halves of the chain are pinned.
     #[test]
     fn serve_hands_the_loaded_frame_to_the_remote_admin() {
         let source = include_str!("startup.rs");
@@ -11069,12 +11073,33 @@ mod tests {
              link Q689 adds; skipping one writes no parcel, answers the throw,
              or restarts the region when the pin ends the process"
         );
-        // The region's frame is the loaded one: `frame: None` in the closure is
-        // the mutation this refuses, in the shape `serve` now carries it.
+        // The region's frame is the loaded one: `frame: None` in the builder is
+        // the mutation this refuses. Q694d's FIX 4 moved the three builders out
+        // of `stage_listeners` and into functions of their own so a test can run
+        // them, which leaves the stage with a one-line call; the field is read
+        // off the builder's own text and the hand-off to it off the stage's.
+        let open = below
+            .find("pub(crate) fn build_admin_region(")
+            .expect("the region builder");
+        let builder = &below[open..];
+        let close = builder.find("\n}\n").expect("the builder's close");
+        let squashed_builder: String = builder[..close + 3]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
         assert_eq!(
-            squashed.matches("frame:terrain.clone()").count(),
+            squashed_builder.matches("frame:terrain.clone()").count(),
             1,
-            "the admin region closure hands the loaded frame to the region, not `None`"
+            "the region builder hands the loaded frame to the region, not `None`"
+        );
+        assert_eq!(
+            squashed
+                .matches("admin_region=||build_admin_region(config,terrain,stop_slot)")
+                .count(),
+            1,
+            "`stage_listeners` hands the frame it was given to the builder, once, \
+             for both binds; a fresh `None` there answers a reset with `success` \
+             true and writes no parcel"
         );
     }
 
@@ -11129,10 +11154,33 @@ mod tests {
             squashed_stage.contains("stop_slot:&Arc<ferroan_region::remote_admin::StopSlot>"),
             "`stage_listeners` takes the slot as a parameter"
         );
+        // The slot's destination moved with Q694d's FIX 4, which hoisted the
+        // region builder out of the stage so a test can run it: the field is read
+        // off the builder's own text and the hand-off to it off the stage's, so
+        // the two halves of the chain are still both pinned.
+        let region_at = below
+            .find("pub(crate) fn build_admin_region(")
+            .expect("the region builder");
+        let region_builder = &below[region_at..];
+        let region_close = region_builder.find("\n}\n").expect("the builder's close");
+        let squashed_region: String = region_builder[..region_close + 3]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
         assert_eq!(
-            squashed_stage.matches("stop:Arc::clone(stop_slot)").count(),
+            squashed_region
+                .matches("stop:Arc::clone(stop_slot)")
+                .count(),
             1,
-            "the region closure hands the slot to `AdminRegion`, once, for both binds"
+            "the region builder hands the slot to `AdminRegion`, once, for both binds"
+        );
+        assert_eq!(
+            squashed_stage
+                .matches("admin_region=||build_admin_region(config,terrain,stop_slot)")
+                .count(),
+            1,
+            "`stage_listeners` hands the slot it was given to the builder; a fresh \
+             slot there installs the handle where no listener reads it"
         );
         // The install sits in the gap between the two stages that bracket it:
         // `stage_workers` yields the simulation the handle stops and

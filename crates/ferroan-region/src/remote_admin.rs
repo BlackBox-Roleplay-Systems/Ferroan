@@ -500,7 +500,11 @@ pub struct AdminServices {
     /// module registered (`Scene.cs` 713–720): `XmlRpcAuthenticateUserMethod`
     /// then throws its own `no authentication module loaded` (1560–1565) and
     /// `CreateUser` skips its password step without even a warning (2585).
-    pub auth: Option<crate::authentication::AuthClient>,
+    ///
+    /// The client behind it is [`crate::authentication::AuthClient`] and the
+    /// trait is [`crate::authentication::AuthenticationService`], which exists so
+    /// a test can see the two arguments `SetPassword` is called with (Q694d).
+    pub auth: Option<Arc<dyn crate::authentication::AuthenticationService>>,
     /// `[GridService] GridServerURI`, behind [`crate::grid::GridClient`], which
     /// posts `METHOD=get_region_by_position` for the home (1201–1202) and
     /// `METHOD=get_default_regions` when the home is zero (2599). The pin reads
@@ -521,6 +525,32 @@ pub struct AdminServices {
     /// is zero and the grid's default regions are empty, so Teleport Home has a
     /// region rather than none (2593–2595).
     pub region_id: Uuid,
+    /// The region this process runs, as the pin's `RegionInfo.RegionHandle`
+    /// (`Util.UIntsToLong(RegionLocX, RegionLocY)`, `IGridService.cs`
+    /// 496–498) and as [`crate::config::RegionConfig::handle`] computes it: the
+    /// two base coordinates each shifted left by eight and packed, one per 32-bit
+    /// half.
+    ///
+    /// `RegionGridServicesConnector.AddRegion` caches a `GridRegion` built from
+    /// the running scene's own `RegionInfo` at `RegionGridServiceConnector.cs`
+    /// 152–153, keyed by `RegionHandle & 0xffffff00ffffff00`
+    /// (`RegionInfoCache.cs` 121 and 136), and `GetRegionByPosition` consults
+    /// that cache at 263–265 **before** it asks the local service at 267 or the
+    /// remote one at 276–278. A home move to the region the request was made to
+    /// therefore never reaches a grid service at all, and the id written is the
+    /// running region's own. [`crate::update_user`] reads this field for exactly
+    /// that comparison (Q694d); the position half of the key is
+    /// `HANDLECOORDMASK = 0xffffff00` per coordinate (`RegionInfoCache.cs` 43
+    /// and 422–424), so a sub-region offset inside a 256 m region masks away and
+    /// still hits.
+    ///
+    /// The field carries the handle and not the two coordinates because the pin's
+    /// cache is keyed by the packed handle, and because
+    /// [`crate::config::RegionConfig::handle`] is already that packing: masking
+    /// it again is a no-op the comparison below performs anyway, so the two sides
+    /// of the test agree on one representation rather than on two that happen to
+    /// agree.
+    pub region_handle: u64,
     /// `[MapImageService]`, behind [`crate::map_upload::MapImageService`], which
     /// is the pin's `MapImageServiceModule`: `XmlRpcRefreshMap` (2336–2363)
     /// asks the scene for its `IMapImageUploadModule` and uploads through it,

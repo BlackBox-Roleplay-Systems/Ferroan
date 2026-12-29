@@ -4,7 +4,8 @@
   "scope_id": "00000000-0000-4000-8000-000000000d04",
   "scene": {
     "region_name": "UpdateUserFixture",
-    "region_id": "44444444-5555-4666-8777-888888888888"
+    "region_id": "44444444-5555-4666-8777-888888888888",
+    "region_handle": "2199023256064256"
   },
   "avatar": {
     "first": "Alpha",
@@ -48,7 +49,8 @@
       ],
       "service_calls": [
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06"
-      ]
+      ],
+      "account_posts": 1
     },
     {
       "label": "the password member is set through the authentication service, which refuses it, and the reply still says success",
@@ -80,41 +82,10 @@
       ],
       "service_calls": [
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
-        "GetUserAccount name=Alpha Avatar scope=00000000-0000-0000-0000-000000000000 -\u003E found principal 00000000-0000-4000-8000-000000000f06"
-      ]
-    },
-    {
-      "label": "the zero-scope lookup ChangeUserPassword makes misses, logs No such user, and the reply still says success",
-      "method": "admin_update_user",
-      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_password\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Ealpha-avatar-new-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
-      "body_ran": true,
-      "auth_module": true,
-      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d343030302d383030302d3030303030303030306630363c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
-      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-000000000f06\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
-      "reply_members": [
-        {
-          "name": "avatar_uuid",
-          "type": "String",
-          "value": "00000000-0000-4000-8000-000000000f06"
-        },
-        {
-          "name": "success",
-          "type": "Boolean",
-          "value": 1
-        }
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-0000-0000-000000000000 -\u003E found principal 00000000-0000-4000-8000-000000000f06 (cached)",
+        "SetPassword principal=00000000-0000-4000-8000-000000000f06 password=alpha-avatar-new-pass -\u003E False"
       ],
-      "logs": [
-        "[RADMIN]: UpdateUserAccount: new request",
-        "[RADMIN]: This method needs update for 0.7",
-        "[RADMIN]: UpdateUserAccount: updating password for avatar Alpha Avatar",
-        "[RADMIN]: No such user",
-        "[RADMIN]: UpdateUserAccount: account for user Alpha Avatar updated, UUID 00000000-0000-4000-8000-000000000f06",
-        "[RADMIN]: UpdateUserAccount: request complete"
-      ],
-      "service_calls": [
-        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
-        "GetUserAccount name=Alpha Avatar scope=00000000-0000-0000-0000-000000000000 -\u003E missing"
-      ]
+      "account_posts": 1
     },
     {
       "label": "a scene with no authentication service warns of the password it did not set and still answers success",
@@ -146,8 +117,9 @@
       ],
       "service_calls": [
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
-        "GetUserAccount name=Alpha Avatar scope=00000000-0000-0000-0000-000000000000 -\u003E found principal 00000000-0000-4000-8000-000000000f06"
-      ]
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-0000-0000-000000000000 -\u003E found principal 00000000-0000-4000-8000-000000000f06 (cached)"
+      ],
+      "account_posts": 1
     },
     {
       "label": "an empty password member skips the password step",
@@ -177,7 +149,8 @@
       ],
       "service_calls": [
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06"
-      ]
+      ],
+      "account_posts": 1
     },
     {
       "label": "a nil password member skips the password step",
@@ -207,7 +180,8 @@
       ],
       "service_calls": [
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06"
-      ]
+      ],
+      "account_posts": 1
     },
     {
       "label": "a boolean password member is refused by the string cast",
@@ -239,7 +213,8 @@
         "[RADMIN]: This method needs update for 0.7",
         "[RADMIN]: Method admin_update_user failed.  Exception Unable to cast object of type \u0027System.Boolean\u0027 to type \u0027System.String\u0027."
       ],
-      "service_calls": []
+      "service_calls": [],
+      "account_posts": 0
     },
     {
       "label": "an integer password member is refused by the string cast",
@@ -271,7 +246,8 @@
         "[RADMIN]: This method needs update for 0.7",
         "[RADMIN]: Method admin_update_user failed.  Exception Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027."
       ],
-      "service_calls": []
+      "service_calls": [],
+      "account_posts": 0
     },
     {
       "label": "the position the grid holds a region for homes the account on it",
@@ -304,7 +280,41 @@
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d04 x=256000 y=256256 -\u003E region 55555555-6666-4777-8888-999999999999 HomeRegion at (256000, 256256)",
         "SetHome userID=00000000-0000-4000-8000-000000000f06 home=55555555-6666-4777-8888-999999999999 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True"
-      ]
+      ],
+      "account_posts": 1
+    },
+    {
+      "label": "the destination the region hosts itself is answered from its own cache and no grid service is asked",
+      "method": "admin_update_user",
+      "request": "\u003CmethodCall\u003E\u003CmethodName\u003Eadmin_update_user\u003C/methodName\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Epassword\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003Es3cret-pass\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_firstname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAlpha\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Euser_lastname\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003EAvatar\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_x\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E2000\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Estart_region_y\u003C/name\u003E\u003Cvalue\u003E\u003Ci4\u003E2001\u003C/i4\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodCall\u003E",
+      "body_ran": true,
+      "auth_module": true,
+      "reply_hex": "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f64526573706f6e73653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e6176617461725f757569643c2f6e616d653e3c76616c75653e3c737472696e673e30303030303030302d303030302d343030302d383030302d3030303030303030306630363c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e737563636573733c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f64526573706f6e73653e",
+      "reply": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\u003CmethodResponse\u003E\u003Cparams\u003E\u003Cparam\u003E\u003Cvalue\u003E\u003Cstruct\u003E\u003Cmember\u003E\u003Cname\u003Eavatar_uuid\u003C/name\u003E\u003Cvalue\u003E\u003Cstring\u003E00000000-0000-4000-8000-000000000f06\u003C/string\u003E\u003C/value\u003E\u003C/member\u003E\u003Cmember\u003E\u003Cname\u003Esuccess\u003C/name\u003E\u003Cvalue\u003E\u003Cboolean\u003E1\u003C/boolean\u003E\u003C/value\u003E\u003C/member\u003E\u003C/struct\u003E\u003C/value\u003E\u003C/param\u003E\u003C/params\u003E\u003C/methodResponse\u003E",
+      "reply_members": [
+        {
+          "name": "avatar_uuid",
+          "type": "String",
+          "value": "00000000-0000-4000-8000-000000000f06"
+        },
+        {
+          "name": "success",
+          "type": "Boolean",
+          "value": 1
+        }
+      ],
+      "logs": [
+        "[RADMIN]: UpdateUserAccount: new request",
+        "[RADMIN]: This method needs update for 0.7",
+        "[RADMIN]: Set home region 44444444-5555-4666-8777-888888888888 for updated user account Alpha Avatar",
+        "[RADMIN]: UpdateUserAccount: account for user Alpha Avatar updated, UUID 00000000-0000-4000-8000-000000000f06",
+        "[RADMIN]: UpdateUserAccount: request complete"
+      ],
+      "service_calls": [
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
+        "SetHome userID=00000000-0000-4000-8000-000000000f06 home=44444444-5555-4666-8777-888888888888 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True"
+      ],
+      "account_posts": 1
     },
     {
       "label": "no region at the position warns and no home is written",
@@ -336,7 +346,8 @@
       "service_calls": [
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d04 x=256000 y=256256 -\u003E none"
-      ]
+      ],
+      "account_posts": 1
     },
     {
       "label": "the x member alone asks for no position lookup",
@@ -366,7 +377,8 @@
       ],
       "service_calls": [
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06"
-      ]
+      ],
+      "account_posts": 1
     },
     {
       "label": "the y member alone asks for no position lookup",
@@ -396,7 +408,8 @@
       ],
       "service_calls": [
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06"
-      ]
+      ],
+      "account_posts": 1
     },
     {
       "label": "the coordinates as string members convert to the same position",
@@ -429,7 +442,8 @@
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d04 x=256000 y=256256 -\u003E region 55555555-6666-4777-8888-999999999999 HomeRegion at (256000, 256256)",
         "SetHome userID=00000000-0000-4000-8000-000000000f06 home=55555555-6666-4777-8888-999999999999 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E True"
-      ]
+      ],
+      "account_posts": 1
     },
     {
       "label": "the zero position is looked up like any other and warns when no region is there",
@@ -461,7 +475,8 @@
       "service_calls": [
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d04 x=0 y=0 -\u003E none"
-      ]
+      ],
+      "account_posts": 1
     },
     {
       "label": "a negative coordinate is refused by the uint32 conversion",
@@ -493,7 +508,8 @@
         "[RADMIN]: This method needs update for 0.7",
         "[RADMIN]: Method admin_update_user failed.  Exception Value was either too large or too small for a UInt32."
       ],
-      "service_calls": []
+      "service_calls": [],
+      "account_posts": 0
     },
     {
       "label": "a coordinate that is not a number is refused by the uint32 conversion",
@@ -525,7 +541,8 @@
         "[RADMIN]: This method needs update for 0.7",
         "[RADMIN]: Method admin_update_user failed.  Exception The input string \u0027north\u0027 was not in a correct format."
       ],
-      "service_calls": []
+      "service_calls": [],
+      "account_posts": 0
     },
     {
       "label": "a coordinate beyond the uint32 range is refused by the uint32 conversion",
@@ -557,7 +574,8 @@
         "[RADMIN]: This method needs update for 0.7",
         "[RADMIN]: Method admin_update_user failed.  Exception Value was either too large or too small for a UInt32."
       ],
-      "service_calls": []
+      "service_calls": [],
+      "account_posts": 0
     },
     {
       "label": "the account the name lookup does not find throws and the reply carries the zero id",
@@ -591,7 +609,8 @@
       ],
       "service_calls": [
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E missing"
-      ]
+      ],
+      "account_posts": 1
     },
     {
       "label": "the first name is missing",
@@ -628,7 +647,8 @@
         "[RADMIN]: This method needs update for 0.7",
         "[RADMIN]: Method admin_update_user failed.  Exception missing string parameter user_firstname"
       ],
-      "service_calls": []
+      "service_calls": [],
+      "account_posts": 0
     },
     {
       "label": "the last name is missing",
@@ -665,7 +685,8 @@
         "[RADMIN]: This method needs update for 0.7",
         "[RADMIN]: Method admin_update_user failed.  Exception missing string parameter user_lastname"
       ],
-      "service_calls": []
+      "service_calls": [],
+      "account_posts": 0
     },
     {
       "label": "the first name is empty",
@@ -702,7 +723,8 @@
         "[RADMIN]: This method needs update for 0.7",
         "[RADMIN]: Method admin_update_user failed.  Exception parameter user_firstname is empty"
       ],
-      "service_calls": []
+      "service_calls": [],
+      "account_posts": 0
     },
     {
       "label": "the plugin\u0027s own password check refuses before the body runs",
@@ -732,7 +754,8 @@
       "logs": [
         "[RADMIN]: Method admin_update_user failed.  Exception missing string parameter password"
       ],
-      "service_calls": []
+      "service_calls": [],
+      "account_posts": 0
     },
     {
       "label": "the home the grid user service refuses is recorded and the method still answers success",
@@ -765,10 +788,12 @@
       ],
       "service_calls": [
         "GetUserAccount name=Alpha Avatar scope=00000000-0000-4000-8000-000000000d04 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
-        "GetUserAccount name=Alpha Avatar scope=00000000-0000-0000-0000-000000000000 -\u003E found principal 00000000-0000-4000-8000-000000000f06",
+        "GetUserAccount name=Alpha Avatar scope=00000000-0000-0000-0000-000000000000 -\u003E found principal 00000000-0000-4000-8000-000000000f06 (cached)",
+        "SetPassword principal=00000000-0000-4000-8000-000000000f06 password=alpha-avatar-new-pass -\u003E False",
         "GetRegionByPosition scope=00000000-0000-4000-8000-000000000d04 x=256000 y=256256 -\u003E region 55555555-6666-4777-8888-999999999999 HomeRegion at (256000, 256256)",
         "SetHome userID=00000000-0000-4000-8000-000000000f06 home=55555555-6666-4777-8888-999999999999 position=(128, 128, 0) lookAt=(0, 1, 0) -\u003E False"
-      ]
+      ],
+      "account_posts": 1
     }
   ]
 }

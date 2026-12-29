@@ -32,8 +32,13 @@
 //   Source/OpenSim.Services.Connectors/UserAccounts/UserAccountServicesConnector.cs
 //   Source/OpenSim.Services.Connectors/GridUser/GridUserServicesConnector.cs
 //   Source/OpenSim.Services.Connectors/Authentication/AuthenticationServicesConnector.cs
+//   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/UserAccounts/RemoteUserAccountServiceConnector.cs
+//   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/UserAccounts/UserAccountCache.cs
+//   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Grid/RegionGridServiceConnector.cs
+//   Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Grid/RegionInfoCache.cs
 //   Source/OpenSim.Region.Framework/Scenes/Scene.cs
 //   Source/OpenSim.Framework/Util.cs
+//   Source/OpenSim.Server.RegionServer/AppData/config-include/Grid.ini
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -83,6 +88,133 @@ const LOG: &str = "ferroan::remote-admin";
 
 /// `UUID.Zero.ToString()` (1453), the avatar the catch answers on every throw.
 const ZERO_UUID: &str = "00000000-0000-0000-0000-000000000000";
+
+/// `RegionInfoCache.HANDLEMASK` (`RegionInfoCache.cs` 42), the mask a region's
+/// handle is stored and looked up under: the low byte of each of the two packed
+/// coordinates cleared, so a position anywhere inside a 256 m region names the
+/// region that holds it.
+const HANDLEMASK: u64 = 0xffff_ff00_ffff_ff00;
+
+/// `RegionInfoCache.HANDLECOORDMASK` (`RegionInfoCache.cs` 43), the mask one
+/// coordinate of a looked-up position is reduced by before it is packed
+/// (422–424).
+const HANDLECOORDMASK: u64 = 0xffff_ff00;
+
+/// `RegionGridServiceConnector.cs` 262–265, the region-info cache read that
+/// precedes every grid service call.
+///
+/// `AddRegion` (144–157) builds a `GridRegion` from the running scene's own
+/// `RegionInfo` and caches it through `CacheLocal` (153), which is
+/// `AddOrUpdate(rinfo, 100000)` (`RegionInfoCache.cs` 164–167). That keys the
+/// entry on `rinfo.RegionHandle & HANDLEMASK` (121) and stores it in
+/// `m_byHandler` (136); `RegionHandle` itself is
+/// `Util.UIntsToLong(RegionLocX, RegionLocY)` (`IGridService.cs` 496–498), the
+/// two base coordinates in metres packed one per 32-bit half — which is exactly
+/// what [`crate::config::RegionConfig::handle`] computes from `[RegionInfo]`
+/// `Location`, so [`AdminServices::region_handle`] is the same number the pin
+/// stored.
+///
+/// The lookup side rebuilds the key the same way. `TryGet(uint x, uint y)`
+/// computes `(x & HANDLECOORDMASK) << 32 | (y & HANDLECOORDMASK)` (422–424) and
+/// reads `m_byHandler` (426); the range checks at 433–456 belong to the
+/// `m_innerHandles` fallback a 256 m region never populates (507–508 returns
+/// when both sizes are under 257), and the scope is not part of the key at all —
+/// `Get(scopeID, x, y, out inCache)` (345–349) drops it. So the whole of the
+/// cache a Ferroan region must reproduce for this body is the one entry
+/// `AddRegion` puts there, and the comparison is against a single `u64`: nothing
+/// is allocated from the request, nothing is retained between requests and no
+/// size from outside enters it, which is why it adds no bound and no
+/// `docs/limits/` row.
+///
+/// `addToInner` (502–527) is **not** carried over. It indexes the handles inside
+/// a region larger than 256 m, and the number of entries it would add is the
+/// region's size in metres per 256, squared — a size that comes from the
+/// configuration and that nothing in Ferroan bounds, so reproducing it would mean
+/// adding a limit and a diagnostic for a cache this body does not read.
+/// [docs/found/Q694d.md](../../../docs/found/Q694d.md) records the divergence.
+fn home_region(services: &AdminServices, world_x: i32, world_y: i32) -> Option<Uuid> {
+    let key = ((world_x as u32 as u64) & HANDLECOORDMASK) << 32
+        | (world_y as u32 as u64 & HANDLECOORDMASK);
+    (key == services.region_handle & HANDLEMASK).then_some(services.region_id)
+}
+
+/// The name-keyed memo the configured connector's account cache is reproduced by
+/// for this request (Q694d).
+///
+/// `Grid.ini` 19 selects `RemoteUserAccountServicesConnector`, whose by-name
+/// override (`RemoteUserAccountServiceConnector.cs` 145–158) consults
+/// `m_Cache.Get(firstName + " " + lastName)` at 149 and returns on a hit at
+/// 150–151 **without calling the base**, so a scoped lookup and a zero-scope
+/// lookup for one name make one post between them. The cache writes under the
+/// account's own name — `UserAccountCache.Cache` stores at
+/// `account.Name.ToLowerInvariant()` (`UserAccountCache.cs` 86 and 91), and
+/// `UserAccount.Name` is `FirstName + " " + LastName`
+/// (`IUserAccountService.cs` 102–105) — and reads it lowercased too (116). The
+/// scope is not part of the key and neither is the principal id.
+///
+/// A miss is not cached: 154–155 guards the write on the account being non-null,
+/// and within this body a miss cannot reach the second lookup anyway, because
+/// 1406–1407 throws before 1412. So the memo holds at most the one row this
+/// request found, keyed by the one name it asked for, and its size is bounded by
+/// the request rather than by anything outside it — which is why it adds no bound
+/// and no `docs/limits/` row. The key is built from the two names the request
+/// carried and is therefore bounded by
+/// `remote-admin.request-body` (`docs/limits/remote-admin.request-body.md`), the
+/// same limit the request's own text is under.
+///
+/// What it does **not** reproduce is the cache living on the connector across
+/// requests: the pin's is an `ExpiringCacheOS<UserAccount>` whose entries expire
+/// after 3600 s — 172800 for an account off this grid and 600 for a null, swept
+/// every 300 s (`UserAccountCache.cs` 37–39, 44–45) — so a repeat request for a
+/// name looked up moments earlier posts nothing there and one post here.
+/// [docs/found/Q694d.md] records that divergence and the reason: a shared cache
+/// would need a bound, a limit id and an expiry this body has no read of.
+#[derive(Default)]
+struct NameMemo {
+    /// The key the pin's cache reads and writes, lowercased.
+    key: String,
+    /// The principal the first lookup found, or `None` while nothing is cached.
+    principal: Option<Uuid>,
+}
+
+impl NameMemo {
+    /// The memo for the one name this request asks about.
+    fn new(first: &str, last: &str) -> Self {
+        Self {
+            key: format!("{first} {last}").to_lowercase(),
+            principal: None,
+        }
+    }
+}
+
+/// [`crate::grid::account_principal_by_name`] behind [`NameMemo`], so the two
+/// interface calls at 1404 and 2643 are both made and only the first reaches the
+/// wire. `scope` is the cell the body posts and the memo does not read: the
+/// pin's cache is not scoped either, which is why the two lookups agree.
+async fn account_named(
+    services: &AdminServices,
+    memo: &mut NameMemo,
+    scope: Uuid,
+    first: &str,
+    last: &str,
+) -> Result<Option<Uuid>, crate::grid::GridError> {
+    let key = format!("{first} {last}").to_lowercase();
+    // 149–151: the hit returns the cached account and the base is never called,
+    // so nothing is posted. Both halves are read together because the cache is
+    // keyed on the name alone: a principal stored under another name is not this
+    // request's, and one this request stored as a miss is `None`.
+    let cached = (key == memo.key).then_some(memo.principal).flatten();
+    if let Some(principal) = cached {
+        return Ok(Some(principal));
+    }
+    let found = account_principal_by_name(&services.accounts_uri, scope, first, last).await?;
+    // 153–155: a null is not cached, and a name other than this request's is not
+    // the one this memo is keyed on.
+    if let (Some(principal), true) = (found, key == memo.key) {
+        memo.principal = Some(principal);
+    }
+    Ok(found)
+}
 
 /// `XmlRpcUpdateUserAccountMethod` (1345–1459), with the `ChangeUserPassword`
 /// helper (2637–2663) behind its password step. `members` is the request struct
@@ -165,13 +297,16 @@ async fn update_user_body(
         return Err(NULL_REFERENCE.to_owned());
     };
     let scope = services.scope_id;
+    // The memo the configured connector's account cache is reproduced by, keyed on
+    // the one name this request asks about and shared with the password step's
+    // second lookup at 2643 below (Q694d).
+    let mut memo = NameMemo::new(first, last);
     // 1404–1407: the account, or null when no row holds the name. A failed call
     // reads as the same null — the connector's catch answers it
     // (`UserAccountServicesConnector.cs` 382–400) — so a name no account holds and
     // an account service that does not answer are one face here, as Q694a recorded
     // for the exists body, and both throw.
-    let account = match account_principal_by_name(&services.accounts_uri, scope, first, last).await
-    {
+    let account = match account_named(services, &mut memo, scope, first, last).await {
         Ok(Some(principal)) => principal,
         _ => return Err(format!("avatar {first} {last} does not exist")),
     };
@@ -182,7 +317,7 @@ async fn update_user_body(
             target: LOG,
             "UpdateUserAccount: updating password for avatar {first} {last}"
         );
-        change_user_password(services, first, last, password).await;
+        change_user_password(services, &mut memo, first, last, password).await;
     }
     // 1428–1438: the home, asked for only when both halves of the position are
     // there. The pin never compares the region it is given with the position it was
@@ -193,11 +328,24 @@ async fn update_user_body(
         // cast at 1431 wraps as its own.
         let world_x = region_x.wrapping_shl(8) as i32;
         let world_y = region_y.wrapping_shl(8) as i32;
-        match services
-            .grid
-            .region_id_by_position(scope, world_x, world_y)
-            .await
-        {
+        // 262–265: the region-info cache first, and a hit returns before the
+        // local service at 267 and the remote one at 276–278 are reached at all.
+        // The one entry the pin guarantees is the running region's own, which
+        // `AddRegion` caches at `RegionGridServiceConnector.cs` 152–153, so a
+        // home move to the region this request was made to is resolved here and
+        // posts nothing — the face a region whose grid is unreachable would
+        // otherwise lose silently, warning at 1433 and answering success at 1444
+        // with no home written (Q694d).
+        let found = match home_region(services, world_x, world_y) {
+            Some(home) => Ok(Some(home)),
+            None => {
+                services
+                    .grid
+                    .region_id_by_position(scope, world_x, world_y)
+                    .await
+            }
+        };
+        match found {
             Ok(Some(home)) => {
                 // 1435: `SetHome` with the two fixed vectors, and its answer
                 // discarded — the create body warns on a false (2606–2609) and this
@@ -251,27 +399,50 @@ async fn update_user_body(
 /// `UUID.Zero`, and not at the scope the body's own lookup used (2643) — and then
 /// asks the authentication service for the set.
 ///
-/// The second lookup is a second call over the wire with a different `ScopeID`
-/// cell (`UserAccountServicesConnector.cs` 97), so an accounts service that honours
-/// that cell can answer the two differently and this helper can fail where the body
-/// found its account. The pin's own local service cannot be in that state: its
-/// scoped query is `ScopeID`, `FirstName`, `LastName` and falls back to the zero
-/// scope (`UserAccountService.cs` 179–190), while its zero-scope query is
-/// `FirstName` and `LastName` with no scope at all (191–196), so the second is the
-/// broader of the two. [`fixtures/remote-admin/update-user.json`] carries both
-/// faces.
+/// The second lookup is a second call on the **interface** and not a second call
+/// over the wire. `Grid.ini` 19 ships `RemoteUserAccountServicesConnector`, whose
+/// by-name override consults its cache before it reaches the base
+/// (`RemoteUserAccountServiceConnector.cs` 145–158), and that cache is keyed on
+/// the account's name and not on any scope (`UserAccountCache.cs` 86, 91 and 116)
+/// — so the two lookups return the same principal and the second posts nothing.
+/// [`NameMemo`] reproduces that for this request, and
+/// [`fixtures/remote-admin/update-user.json`] records the post count beside the
+/// two interface calls so the replay can tell the two readings apart (Q694d).
+///
+/// What the cache does *not* remove is the difference in the `ScopeID` cell the
+/// base would post (`UserAccountServicesConnector.cs` 97): an accounts service
+/// reached directly, or one whose reply name is not the requested one and so keys
+/// the cache differently, can answer the two differently. For this caller it cannot
+/// get there. The memo holds the row 1404 found under the name 2643 asks for, and a
+/// body whose first lookup answered null throws at 1406–1407 before the step runs,
+/// so the `LogError` at 2660 has no path from [`admin_update_user`] under the
+/// shipped configuration and no recorded case draws it. The line is kept because the
+/// pin has it and because the helper's contract is the pin's and not this caller's.
+/// The pin's own local service cannot be in the state either: its scoped query is
+/// `ScopeID`, `FirstName`, `LastName` and falls back to the zero scope
+/// (`UserAccountService.cs` 179–190), while its zero-scope query is `FirstName` and
+/// `LastName` with no scope at all (191–196), so the second is the broader of the
+/// two.
 ///
 /// Its answer is discarded at 1412, so nothing here can fail the request: the two
 /// failures it has are a log line and a `false` the caller never reads.
-async fn change_user_password(services: &AdminServices, first: &str, last: &str, password: &str) {
-    // 2643: the lookup at the zero scope. A null is the `LogError` at 2660 — a name
-    // no row holds at this scope, or a call that never reached a server, which the
-    // connector answers the same null from (382–400).
-    let found =
-        match account_principal_by_name(&services.accounts_uri, Uuid::nil(), first, last).await {
-            Ok(Some(principal)) => Some(principal),
-            _ => None,
-        };
+async fn change_user_password(
+    services: &AdminServices,
+    memo: &mut NameMemo,
+    first: &str,
+    last: &str,
+    password: &str,
+) {
+    // 2643: the lookup at the zero scope, through the memo the body's own lookup
+    // filled. A null is the `LogError` at 2660 — a name no row holds at this
+    // scope, or a call that never reached a server, which the connector answers
+    // the same null from (382–400). This caller cannot draw it: the memo holds
+    // 1404's row under the name asked here, and a null there throws at
+    // 1406–1407 before the step runs. The pin's line is kept as the pin's.
+    let found = match account_named(services, memo, Uuid::nil(), first, last).await {
+        Ok(Some(principal)) => Some(principal),
+        _ => None,
+    };
     let Some(found) = found else {
         tracing::error!(target: LOG, "No such user");
         return;

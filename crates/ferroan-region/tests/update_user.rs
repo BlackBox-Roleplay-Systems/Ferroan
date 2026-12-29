@@ -8,9 +8,12 @@
 //! `XmlRpcUpdateUserAccountMethod` (`RemoteAdminPlugin.cs` 1345-1459) and the
 //! `ChangeUserPassword` helper behind its password step (2637-2663) run through
 //! the pin's own `InvokeXmlRpcMethod` (215-242) over a real pinned `Scene` whose
-//! account, grid, grid-user and authentication services are recording stubs, with
-//! every recorded request, the reply the pin's serializer wrote, the `[RADMIN]:`
-//! lines the pin's logger emitted and the calls the pin's services were asked for.
+//! account service is the connector `Grid.ini` 19 ships and no stub, standing over
+//! a loopback accounts server, and whose grid, grid-user and authentication
+//! services are recording stubs. Every recorded request, the reply the pin's
+//! serializer wrote, the `[RADMIN]:` lines the pin's logger emitted, the calls the
+//! pin's services were asked for and the forms the accounts connector posted are
+//! in the fixture.
 //!
 //! Nothing here is compared against a Ferroan round trip. Each case serves the
 //! fixture's own service cells from a stub of the three services on one loopback
@@ -23,13 +26,13 @@
 //! # Two differences from `create_user.rs`'s harness, both of them this row
 //!
 //! The stub's dispatch key carries the scope cell as well as the path and the
-//! method, because `ChangeUserPassword` 2643 asks the account service the same
-//! question a second time at `UUID.Zero` and the two answers are a fact of this
-//! body. Keyed by `(path, METHOD)` alone — the key `create_user.rs` and
-//! `user_exists.rs` use, where each service carries one call of each method — the
-//! second `getaccount` would be served the first one's row, and a port that posted
-//! the scene's scope twice would answer every recorded reply unchanged while the
-//! one divergence this file exists to witness went unwitnessed.
+//! method. `ChangeUserPassword` 2643 asks the account service the same question a
+//! second time at `UUID.Zero`, and the connector `Grid.ini` 19 ships answers that
+//! one from its own `UserAccountCache` — two interface calls and one posted form —
+//! so the only form a case posts to the account service carries the scene's scope.
+//! Keyed by `(path, METHOD)` alone, the key `create_user.rs` and `user_exists.rs`
+//! use, a body that posted the zero scope would still be served the recorded row
+//! and the one divergence this file exists to witness would go unwitnessed.
 //!
 //! And there is no principal to substitute. The body mints nothing: 1404 looks a
 //! name up and 1445 writes back the principal the service answered, so the
@@ -55,7 +58,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
-use ferroan_region::authentication::AuthClient;
+use ferroan_region::authentication::{AuthClient, AuthenticationService};
 use ferroan_region::config::RemoteAdminSettings;
 use ferroan_region::grid::{GridClient, GridUserClient};
 use ferroan_region::map_upload::MapImageService;
@@ -300,6 +303,32 @@ type PostField = (String, String);
 /// What the recording expects posted, keyed by the same triple the replies are.
 type Expected = HashMap<Key, Vec<PostField>>;
 
+/// The region's authentication service, recording the invocation Q694d's FIX 3
+/// asks to be witnessed and answering with the production client's own bare false.
+///
+/// `AdminServices::auth` is a trait object rather than an `AuthClient` so a test
+/// can stand here: the pin's remote `AuthenticationServicesConnector.SetPassword`
+/// 155-159 is a bare false under the comment "nope, we don't do this" and opens no
+/// socket, so without a witness of its own the call had no observation at all — a
+/// body could hand `SetPassword` a constant and every case below still passed,
+/// which is what the review's mutation showed. The client is still the production
+/// one and still answers the false that draws the warning at 2652; only the fact
+/// that it was reached, with which principal and which password, is new here.
+struct RecordingAuth {
+    client: AuthClient,
+    seen: Arc<Mutex<Vec<(Uuid, String)>>>,
+}
+
+impl AuthenticationService for RecordingAuth {
+    fn set_password(&self, principal: Uuid, password: &str) -> bool {
+        self.seen
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push((principal, password.to_owned()));
+        self.client.set_password(principal, password)
+    }
+}
+
 /// The three services on one loopback port, answering each recorded call with
 /// the body the case's recording names, and recording every request it took. One
 /// connection per request, closed after the reply, which is what the pin's
@@ -381,16 +410,45 @@ fn after_arrow<'a>(text: &'a str, label: &str, line: &str) -> &'a str {
         .unwrap_or_else(|| panic!("{label}: {line:?} has no outcome"))
 }
 
-/// One recorded service call, parsed into the three things this test needs: the
-/// key the stub answers it on, the reply body that produces the recorded outcome,
-/// and the fields Ferroan's client must post to earn it.
+/// One recorded service call, parsed into what the replay needs from it.
 ///
-/// The `GetUserAccount` arm is the one `create_user.rs`'s cannot be: its key
-/// carries the scope the recording names, so the body's first lookup at 1404 and
-/// the second `ChangeUserPassword` makes at 2643 are answered from two cells and
-/// a port that posted one scope twice is refused here and not served the recorded
-/// reply.
-fn parse_call(line: &str, label: &str) -> (Key, Answer, Vec<PostField>) {
+/// Three shapes, and the split is Q694d's FIX 2 and FIX 3. The pin's account
+/// connector caches the first hit by name (`RemoteUserAccountServiceConnector.cs`
+/// 145-158 over `UserAccountCache.cs` 86-95), so a case that runs the password
+/// step makes two interface calls and posts one form: the recording carries both
+/// calls, marks the second `(cached)` and counts the form beside them in
+/// `account_posts`. Ferroan's `NameMemo` answers the second call the same way, so
+/// a `Cached` line is one the replay must post *nothing* for and still reach the
+/// principal the line names.
+///
+/// `SetPassword` is not a call to any service on the wire at all. 2648 hands the
+/// principal the lookup at 2643 returned and the password the request carried to
+/// the region's authentication service, whose `SetPassword` the pin's remote
+/// connector answers with a bare false over no socket, so the line is an argument
+/// pair and not an endpoint — and the pair is what FIX 3 asks to be witnessed.
+enum Call {
+    /// A call the pin put on the wire, so the replay posts one form for it: the
+    /// key the stub answers it on, the reply body that produces the recorded
+    /// outcome, and the fields Ferroan's client must post to earn it.
+    Posted(Key, Answer, Vec<PostField>),
+    /// A call the pin answered from its own cache, so the replay posts nothing for
+    /// it and must still reach the principal the line names, or `None` where the
+    /// cached answer was a miss.
+    Cached(Option<String>),
+    /// The pin's `SetPassword` invocation at 2648: the principal, the password and
+    /// the false the connector answered.
+    SetPassword {
+        principal: String,
+        password: String,
+        outcome: String,
+    },
+}
+
+/// The outcome marker the oracle appends to a line the connector answered from
+/// `m_Cache` and posted no form for.
+const CACHED: &str = " (cached)";
+
+fn parse_call(line: &str, label: &str) -> Call {
     if let Some(rest) = line.strip_prefix("GetRegionByPosition ") {
         let scope = between(rest, "scope=", " x=", label, line);
         let x = between(rest, " x=", " y=", label, line);
@@ -409,7 +467,7 @@ fn parse_call(line: &str, label: &str) -> (Key, Answer, Vec<PostField>) {
         } else {
             panic!("{label}: a GetRegionByPosition outcome this test does not read: {outcome:?}");
         };
-        (
+        Call::Posted(
             (
                 "/grid".to_owned(),
                 "get_region_by_position".to_owned(),
@@ -433,6 +491,11 @@ fn parse_call(line: &str, label: &str) -> (Key, Answer, Vec<PostField>) {
             !last.contains(' '),
             "{label}: the recorded name is not two words: {line:?}"
         );
+        // The marker is read off the outcome before the outcome is read for a
+        // principal, so a cached line's own text is never mistaken for one.
+        if let Some(outcome) = outcome.strip_suffix(CACHED) {
+            return Call::Cached(outcome.strip_prefix("found principal ").map(str::to_owned));
+        }
         let reply = if outcome == "missing" {
             MISS.to_owned()
         } else if let Some(found) = outcome.strip_prefix("found principal ") {
@@ -442,7 +505,7 @@ fn parse_call(line: &str, label: &str) -> (Key, Answer, Vec<PostField>) {
         } else {
             panic!("{label}: a GetUserAccount outcome this test does not read: {outcome:?}");
         };
-        (
+        Call::Posted(
             (
                 "/accounts".to_owned(),
                 "getaccount".to_owned(),
@@ -455,6 +518,14 @@ fn parse_call(line: &str, label: &str) -> (Key, Answer, Vec<PostField>) {
                 ("ScopeID".to_owned(), scope.to_owned()),
             ],
         )
+    } else if let Some(rest) = line.strip_prefix("SetPassword ") {
+        let principal = between(rest, "principal=", " password=", label, line);
+        let password = between(rest, " password=", " -> ", label, line);
+        Call::SetPassword {
+            principal: principal.to_owned(),
+            password: password.to_owned(),
+            outcome: after_arrow(rest, label, line).to_owned(),
+        }
     } else if let Some(rest) = line.strip_prefix("SetHome ") {
         let user = between(rest, "userID=", " home=", label, line);
         let home = between(rest, "home=", " position=", label, line);
@@ -473,7 +544,7 @@ fn parse_call(line: &str, label: &str) -> (Key, Answer, Vec<PostField>) {
         } else {
             panic!("{label}: a SetHome outcome this test does not read: {outcome:?}");
         };
-        (
+        Call::Posted(
             ("/griduser".to_owned(), "sethome".to_owned(), String::new()),
             Answer::ok(reply),
             vec![
@@ -577,6 +648,18 @@ async fn the_recorded_update_user_cases_answer_what_the_pin_answers() {
         .expect("the scene region")
         .parse()
         .expect("a scene region uuid");
+    // The handle the recorded scene is cached under, which is the number the pin's
+    // `RegionGridServicesConnector.AddRegion` 152-153 stored and `GetRegionByPosition`
+    // 263-265 reads back. It comes from the fixture and not from a position this
+    // file chose: the one case whose destination the region hosts itself asks for
+    // exactly it, and every other case asks for a position it must not match — the
+    // zero position included — so a stand-in handle of this file's own would answer
+    // a lookup the pin asked the grid for.
+    let scene_handle: u64 = recorded["scene"]["region_handle"]
+        .as_str()
+        .expect("the scene region handle")
+        .parse()
+        .expect("a region handle");
     // The principal the fixture seeds and the body writes back at 1445. Every
     // case's reply carries it or carries the zero id, and neither is generated.
     let avatar = recorded["avatar"]["principal"]
@@ -616,9 +699,9 @@ async fn the_recorded_update_user_cases_answer_what_the_pin_answers() {
             .unwrap_or_else(|| panic!("{label}: the case says whether its body ran"));
         let request = case["request"].as_str().expect("a request");
         // The cases whose request names a `user_password` member, counted here and
-        // asserted after the loop. Eight carry the member and four run the step at
+        // asserted after the loop. Seven carry the member and three run the step at
         // 1409, so the count is of the member's faces and not of the step's: the
-        // empty, the nil and the two the cast at 1378 refuses are four of the eight,
+        // empty, the nil and the two the cast at 1378 refuses are four of the seven,
         // and a fixture that lost one of those four would still answer every assert
         // below with the others in place.
         with_password += usize::from(request.contains("<member><name>user_password</name>"));
@@ -627,16 +710,39 @@ async fn the_recorded_update_user_cases_answer_what_the_pin_answers() {
         // The recording's calls in the order it made them, kept beside the two maps
         // below: one list serves all three services, so this sequence is the order
         // the pin's body asked for them in, and the maps hold the same set whatever
-        // order the calls arrived in.
+        // order the calls arrived in. Only the calls the pin put on the wire are in
+        // it. The ones its account connector answered from its own cache posted no
+        // form and are counted beside it, and `SetPassword` reaches no service at
+        // all and is collected as the argument pair it is.
         let mut recorded_order: Vec<Key> = Vec::new();
+        let mut cached: Vec<Option<String>> = Vec::new();
+        let mut set_password: Vec<(String, String, String)> = Vec::new();
         for line in case["service_calls"].as_array().expect("the service calls") {
             let line = line.as_str().expect("a service call line");
-            let (key, reply, fields) = parse_call(line, label);
-            recorded_order.push(key.clone());
-            replies.insert(key.clone(), reply);
-            expected.insert(key, fields);
+            match parse_call(line, label) {
+                Call::Posted(key, reply, fields) => {
+                    recorded_order.push(key.clone());
+                    replies.insert(key.clone(), reply);
+                    expected.insert(key, fields);
+                }
+                Call::Cached(principal) => cached.push(principal),
+                Call::SetPassword {
+                    principal,
+                    password,
+                    outcome,
+                } => set_password.push((principal, password, outcome)),
+            }
         }
+        // How many forms the pin's accounts connector posted for the case, recorded
+        // beside the calls it made. Two interface calls and one POST is the whole of
+        // FIX 2's observation, and the two numbers are counted separately so a
+        // replay that posted for a call the pin answered from its cache reddens here
+        // rather than being served a reply it was never given.
+        let account_posts = case["account_posts"].as_i64().unwrap_or_else(|| {
+            panic!("{label}: the case says how many forms its connector posted")
+        });
         let (base, serving, posted) = serve(replies).await;
+        let seen: Arc<Mutex<Vec<(Uuid, String)>>> = Arc::new(Mutex::new(Vec::new()));
         let admin = RemoteAdmin::new(&settings("s3cret-pass"))
             .unwrap_or_else(|error| panic!("{label}: {error}"))
             .with_services(AdminServices {
@@ -645,15 +751,27 @@ async fn the_recorded_update_user_cases_answer_what_the_pin_answers() {
                 grid_user: GridUserClient::new(&base),
                 // The oracle seeds an authentication service on every scene but the
                 // one case whose seed names none, so the client stands or falls with
-                // the case's own reading. Its `set_password` is the pin connector's
-                // own bare false and posts nothing, so the warning at 2652 is drawn
-                // whenever the client is there and never by a post.
-                auth: auth_module.then(|| AuthClient::new(&base)),
+                // the case's own reading. It answers the pin connector's own bare
+                // false and posts nothing, so the warning at 2652 is drawn whenever
+                // the client is there and never by a post; what it records beside
+                // that is the invocation FIX 3 asks to be witnessed.
+                auth: auth_module.then(|| {
+                    Arc::new(RecordingAuth {
+                        client: AuthClient::new(&base),
+                        seen: Arc::clone(&seen),
+                    }) as Arc<dyn AuthenticationService>
+                }),
                 grid: GridClient::from_base(&base),
                 // `XmlRpcUpdateUserAccountMethod` reads no inventory service, so the
                 // body carries none and no recorded reply moves.
                 inventory: None,
                 region_id: scene_region,
+                // The recorded scene's own handle, the number the pin's connector
+                // cached the scene under. The one case whose destination the region
+                // hosts itself asks for exactly this position and is answered from
+                // it; the other twenty-two ask for positions it is not, the zero
+                // position included, so each of those still reaches the grid.
+                region_handle: scene_handle,
                 // The map image module P5.77b (Q698) attaches for
                 // `admin_refresh_map`. This body reads no module, so it carries the
                 // off one.
@@ -818,6 +936,72 @@ async fn the_recorded_update_user_cases_answer_what_the_pin_answers() {
                 );
             }
         }
+        // FIX 2's wire half: the forms the run posted to the account service, against
+        // the count the pin's own connector posted. The order above compares the run's
+        // posts with the recording's calls; this number is the pin's independent count
+        // of its forms, so a recording whose two halves disagreed reddens here too.
+        let account_forms = requests
+            .iter()
+            .filter(|request| request.path == "/accounts")
+            .count();
+        assert_eq!(
+            i64::try_from(account_forms).expect("a count of posted forms"),
+            account_posts,
+            "{label}: the forms posted to the account service, against the {account_posts} \
+             the pin's connector posted for {} interface calls",
+            account_forms + cached.len()
+        );
+        // FIX 2's cache half: every call the pin answered from its own cache named the
+        // seeded principal, which is the principal the run's memo has to reach for the
+        // same name without posting. Asserted against the fixture's seeded row and not
+        // against the run, because for the one case whose scene carries no
+        // authentication service there is no invocation below to read it back out of.
+        for principal in cached.iter().flatten() {
+            assert_eq!(
+                principal, &avatar,
+                "{label}: the call the pin's connector answered from its cache"
+            );
+        }
+        // FIX 3: the `SetPassword` the pin made at 2648 and the two arguments it
+        // handed. The count is asserted first so a run that reached the call the
+        // recording does not name, or one it named and the run did not, fails here and
+        // not on a shorter comparison; then each pair; and then the password against
+        // the request the fixture recorded, which is what says the body handed over
+        // the member 1378 read and not a constant of its own. The refusal is the pin's
+        // and is kept: the connector's bare false draws the warning at 2652, which the
+        // log comparison below holds to.
+        let observed = seen
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        assert_eq!(
+            observed.len(),
+            set_password.len(),
+            "{label}: the SetPassword invocations the run made and the ones recorded"
+        );
+        for ((principal, password), (want_principal, want_password, outcome)) in
+            observed.iter().zip(&set_password)
+        {
+            assert_eq!(
+                principal.to_string(),
+                want_principal.as_str(),
+                "{label}: the principal 2648 was handed"
+            );
+            assert_eq!(
+                password, want_password,
+                "{label}: the password 2648 was handed"
+            );
+            assert_eq!(
+                outcome, "False",
+                "{label}: the pin's authentication service refuses the password"
+            );
+            assert!(
+                request.contains(&format!(
+                    "<member><name>user_password</name><value><string>{password}</string>"
+                )),
+                "{label}: the password handed over is the one the recorded request carried"
+            );
+        }
         drop(requests);
         // The lines the pin's logger emitted, in its order, with the prefix stripped
         // as Q688's convention has it. The count is not asserted against a constant
@@ -907,8 +1091,8 @@ async fn the_recorded_update_user_cases_answer_what_the_pin_answers() {
         "the case whose scene has no authentication service still warns of the password it did not set"
     );
     assert_eq!(
-        with_password, 8,
-        "the fixture carries the eight cases whose request names a password member"
+        with_password, 7,
+        "the fixture carries the seven cases whose request names a password member"
     );
     through_the_region_s_own_listener(&recorded, cases).await;
 }
@@ -922,10 +1106,11 @@ async fn the_recorded_update_user_cases_answer_what_the_pin_answers() {
 /// bounds, its `ConnectInfo` and the reply's status and headers sit between a
 /// caller and the body, and Q694a recorded that a link appended after the
 /// witness's needle is outside it. The case driven here is the one that names a
-/// password and a position and is answered with a home, so the run makes four
-/// calls — the account lookup at the scene's scope, the one `ChangeUserPassword`
-/// makes at `UUID.Zero`, the position and the home — and the stub holds all four
-/// by the time the reply is read.
+/// password and a position and is answered with a home, so the pin makes four
+/// interface calls and posts three forms — the account lookup at the scene's
+/// scope, the position and the home, the fourth call being the one
+/// `ChangeUserPassword` makes at `UUID.Zero` that its connector answers from its
+/// own cache — and the stub holds all three by the time the reply is read.
 ///
 /// A helper of the test above and not a second `#[tokio::test]` in this file, for
 /// the reason the comment inside that test's loop gives: a second test here drove
@@ -969,13 +1154,28 @@ async fn through_the_region_s_own_listener(recorded: &Value, cases: &[Value]) {
         .expect("the scene region")
         .parse()
         .expect("a scene region uuid");
+    // As in the test above: the recorded scene's own handle, which this case asks
+    // the grid for at a position the scene is not cached under.
+    let scene_handle: u64 = recorded["scene"]["region_handle"]
+        .as_str()
+        .expect("the scene region handle")
+        .parse()
+        .expect("a region handle");
 
     let mut replies: Replies = HashMap::new();
     let mut expected: Expected = HashMap::new();
     for line in case["service_calls"].as_array().expect("the service calls") {
-        let (key, reply, fields) = parse_call(line.as_str().expect("a service call line"), label);
-        replies.insert(key.clone(), reply);
-        expected.insert(key, fields);
+        // Only the calls the pin posted are served here. The one `ChangeUserPassword`
+        // makes at `UUID.Zero` its connector answers from its own cache is not in the
+        // map, and a body that posted for it would find no cell to answer from — which
+        // is the same refusal the test above's post count makes, seen from the other
+        // end.
+        if let Call::Posted(key, reply, fields) =
+            parse_call(line.as_str().expect("a service call line"), label)
+        {
+            replies.insert(key.clone(), reply);
+            expected.insert(key, fields);
+        }
     }
     let (base, serving, posted) = serve(replies).await;
     let admin = RemoteAdmin::new(&settings("s3cret-pass"))
@@ -984,10 +1184,11 @@ async fn through_the_region_s_own_listener(recorded: &Value, cases: &[Value]) {
             accounts_uri: base.clone(),
             scope_id: scope,
             grid_user: GridUserClient::new(&base),
-            auth: Some(AuthClient::new(&base)),
+            auth: Some(Arc::new(AuthClient::new(&base)) as Arc<dyn AuthenticationService>),
             grid: GridClient::from_base(&base),
             inventory: None,
             region_id: scene_region,
+            region_handle: scene_handle,
             map_image: MapImageService::off(),
         });
 
@@ -1042,14 +1243,34 @@ async fn through_the_region_s_own_listener(recorded: &Value, cases: &[Value]) {
         .as_array()
         .expect("the service calls")
         .iter()
-        .map(|line| {
-            let (key, _, _) = parse_call(line.as_str().expect("a service call line"), label);
-            key
+        .filter_map(|line| {
+            let line = line.as_str().expect("a service call line");
+            match parse_call(line, label) {
+                Call::Posted(key, _, _) => Some(key),
+                // The call the pin's connector answered from its own cache posted no
+                // form, and `SetPassword` reaches no service at all, so neither is in
+                // an order the run's posts can be held to.
+                Call::Cached(_) | Call::SetPassword { .. } => None,
+            }
         })
         .collect();
     assert_eq!(
         posted_order, recorded_order,
         "{label}: the calls the listener's run made, in the order the pin made them"
+    );
+    // FIX 2 through the listener as well: the pin's own count of the forms its
+    // accounts connector posted for this case, against the count the run posted.
+    let account_posts = case["account_posts"]
+        .as_i64()
+        .unwrap_or_else(|| panic!("{label}: the case says how many forms its connector posted"));
+    let account_forms = requests
+        .iter()
+        .filter(|request| request.path == "/accounts")
+        .count();
+    assert_eq!(
+        i64::try_from(account_forms).expect("a count of posted forms"),
+        account_posts,
+        "{label}: the forms posted through the listener, against the {account_posts} the pin's posted"
     );
     for request in requests.iter() {
         let key = (

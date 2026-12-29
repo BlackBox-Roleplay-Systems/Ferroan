@@ -816,13 +816,19 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
                 // present and its `set_password` — the pin connector's own bare
                 // false — always warns the step it reaches. The inventory client
                 // stands or falls with the case's own `inventory_module`.
-                auth: Some(AuthClient::new(&base)),
+                auth: Some(Arc::new(AuthClient::new(&base))),
                 grid: GridClient::from_base(&base),
                 inventory: inventory_module.then(|| {
                     InventoryClient::new(&base, reqwest::Client::new())
                         .expect("a configured inventory client")
                 }),
                 region_id: scene_region,
+                // The handle `admin_update_user` compares a requested position
+                // against when it decides the destination is this region's own
+                // (Q694d FIX 1). `XmlRpcCreateUserMethod` reads no home and no
+                // position, so this construction carries a zero handle beside the
+                // scene's id and no recorded reply moves.
+                region_handle: 0,
                 // The map image module P5.77b (Q698) attaches for
                 // `admin_refresh_map`. `XmlRpcCreateUserMethod` reads no module,
                 // so this body carries the off one and no recorded reply moves.

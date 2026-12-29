@@ -361,6 +361,41 @@ impl AuthClient {
     }
 }
 
+/// The scene's `IAuthenticationService` (`IAuthenticationService.cs`), the seam
+/// [`crate::remote_admin::AdminServices`] carries as `auth` (Q694d).
+///
+/// A shipped region's implementation is [`AuthClient`], which is the pin's remote
+/// connector: its `SetPassword` (`AuthenticationServicesConnector.cs` 155-159)
+/// is a bare `false` under the comment `// nope, we don't do this` and opens no
+/// socket, so the trait adds no wire, no deadline and no bound of its own.
+///
+/// It exists so the call can be **observed**. `SetPassword` takes the principal
+/// and the password and answers a bool, and both callers discard the bool —
+/// `CreateUser` 2585-2591 and `ChangeUserPassword`'s own at `RemoteAdminPlugin.cs`
+/// 1412 — so neither the reply nor the log names either argument. A region that
+/// never called it, that called it with another account's principal, or that
+/// passed another request's password would answer byte-identically and log the
+/// same line. `fixtures/remote-admin/update-user.json` records the invocation
+/// with both arguments, and a test that installs an implementation forwarding to
+/// [`AuthClient`] reads the two the pin passed back off the call itself, so the
+/// production answer still comes from the production client and the arguments are
+/// still checked. Without the seam there is nothing to install one on, and the
+/// call is untestable however many cases the fixture carries.
+pub trait AuthenticationService: Send + Sync {
+    /// `IAuthenticationService.SetPassword` (`IAuthenticationService.cs` 98),
+    /// called at `RemoteAdminPlugin.cs` 2648 with the principal the name lookup
+    /// at 2643 returned and the password the request carried at 1378.
+    fn set_password(&self, principal: Uuid, password: &str) -> bool;
+}
+
+impl AuthenticationService for AuthClient {
+    /// Forwards to the inherent method above, which is the pin connector's own
+    /// answer and posts nothing.
+    fn set_password(&self, principal: Uuid, password: &str) -> bool {
+        AuthClient::set_password(self, principal, password)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

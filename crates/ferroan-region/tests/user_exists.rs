@@ -380,6 +380,12 @@ async fn the_recorded_user_exists_cases_answer_what_the_pin_answers() {
                 grid: GridClient::from_base(&base),
                 inventory: None,
                 region_id: Uuid::nil(),
+                // The handle `admin_update_user` compares a requested position
+                // against when it decides the destination is this region's own
+                // (Q694d FIX 1). `XmlRpcUserExistsMethod` reads no home and no
+                // position, so this construction carries a zero handle beside the
+                // nil region and the recorded replies do not move.
+                region_handle: 0,
                 // The map image module P5.77b (Q698) attaches for
                 // `admin_refresh_map`. `admin_exists_user` reads no module, so
                 // this body carries the off one and the recorded replies do not
