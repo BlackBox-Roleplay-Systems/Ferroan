@@ -43,21 +43,43 @@
 //!   `GroupPositionX/Y/Z` is its `GroupPosition` (1769-1778), so a root object
 //!   stores the set's position in the group columns and zeroes in the offset
 //!   columns.
-//! * `ObjectFlags` carries the `Physics` (0x1) and `Temporary` (0x40000000)
-//!   bits the set names and **not** `Scripted` (0x40): the region adds that bit
-//!   itself when it starts the script (`SceneObjectPartInventory.cs` 492 at
-//!   Pin10) and clears it on the root while loading, so a stored bit would be a
-//!   claim the load removes. The two bits and their names are Ferroan's own
-//!   decode table at `crates/ferroan-scene/src/xml.rs` 1126-1157, which is the
-//!   same `PrimFlags` the pin reads at 1757.
+//! * `ObjectFlags` carries the `Physics` (0x1) and `TemporaryOnRez`
+//!   (0x20000000) bits the set names and **not** `Scripted` (0x40): the region
+//!   adds that bit itself when it starts the script
+//!   (`SceneObjectPartInventory.cs` 492 at Pin10) and clears it on the root
+//!   while loading, so a stored bit would be a claim the load removes. The two
+//!   bits and their names are Ferroan's own decode table at
+//!   `crates/ferroan-scene/src/xml.rs` 1127-1160, which is the same `PrimFlags`
+//!   the pin casts `ObjectFlags` to at `SQLiteSimulationData.cs` 1757.
+//! * The expiry bit is `TemporaryOnRez`, not the next row down, `Temporary`
+//!   (0x40000000). The pin reads `TemporaryOnRez` for
+//!   `SceneObjectGroup.IsTemporary` (`SceneObjectGroup.cs` 526), for the
+//!   `CleanTempObjects` sweep (`Scene.cs` 6022) and for a script's own
+//!   `PRIM_TEMP_ON_REZ` (`LSL_Api.cs` 12153, reached through
+//!   `GetEffectiveObjectFlags`, `SceneObjectPart.cs` 2645-2651); it reads
+//!   `Temporary` in one place only, `SimulationDataService.StoreObject` 75,
+//!   which skips *saving* an object carrying either bit. A stored `Temporary`
+//!   therefore installs an object every reader calls permanent and whose script
+//!   reports 0, which is what this harness used to write.
+//! * A temporary object this harness installs is due for deletion the moment it
+//!   loads, on C# and here alike, and the harness does not repair that. The
+//!   store carries no expiry column: `m_expires` is set only by
+//!   `SceneObjectPart.ResetExpire()` (`SceneObjectPart.cs` 2153-2156, a 600 s
+//!   life), which `AddFlag` 2165-2166 and `FromXml` 2589-2590 call, and the DB
+//!   load path calls neither - it assigns `Flags` through the property setter at
+//!   1605-1614, which does not touch the expiry. So `Expires` is still
+//!   `DateTime.MinValue` when `CleanTempObjects` 6022 tests
+//!   `grp.RootPart.Expires <= now` and deletes the group. The set format keeps
+//!   `temporary` because the bit is what a viewer and a script both read, and a
+//!   run that witnesses one is a run inside that window.
 //! * `PhysicsShapeType` is 0, `PhysShapeType.prim`, for every object, which is
 //!   [`PHYS_SHAPE_PRIM`] and the pin's own default for a non-mesh shape
-//!   (`DefaultPhysicsShapeType`, `SceneObjectPart.cs` 1857-1867, `prim` at
-//!   1864). The enum is `prim = 0`, `none = 1`, `convex = 2`, `invalid = 255`
+//!   (`DefaultPhysicsShapeType`, `SceneObjectPart.cs` 1857-1867). The enum is
+//!   `prim = 0`, `none = 1`, `convex = 2`, `invalid = 255`
 //!   (`ExtraPhysicsData.cs` 30-37 at Pin10, `prim` at 32 and `none` at 33), so
 //!   1 is `none`: it makes `PhysicsCost` return 0 and `UsesComplexCost` return
-//!   true (`SceneObjectPart.cs` 1874 and 1886). C# never shows a stored `none`
-//!   on a root, because `buildPrim` assigns the column through the
+//!   true (`SceneObjectPart.cs` 1874 and 1886-1887). C# never shows a stored
+//!   `none` on a root, because `buildPrim` assigns the column through the
 //!   `PhysicsShapeType` property (`SQLiteSimulationData.cs` 1898) and that
 //!   setter replaces `none` with `DefaultPhysicsShapeType()` while the part is
 //!   the root (`SceneObjectPart.cs` 1943-1944); `ApplyPhysics` repairs it again
@@ -184,12 +206,20 @@ const FLAG_PHYSICS: i64 = 0x1;
 /// `PhysShapeType.prim`, `ExtraPhysicsData.cs` 32 at Pin10, and what
 /// `DefaultPhysicsShapeType()` (`SceneObjectPart.cs` 1857-1867, `prim` at 1864)
 /// returns for a shape that is not a mesh. `none` is 1, so storing 1 would store
-/// the pin's "no physics shape", and C# would only ever show 0 because its own
+/// the pin's "no physics shape" and C# would only ever show 0 because its own
 /// loader repairs a root's `none` (`SceneObjectPart.cs` 1943-1944).
 const PHYS_SHAPE_PRIM: i64 = 0;
-/// `PrimFlags.Temporary`, the same table's 0x40000000 row,
-/// `crates/ferroan-scene/src/xml.rs` 1158.
-const FLAG_TEMPORARY: i64 = 0x4000_0000;
+/// `PrimFlags.TemporaryOnRez`, the same table's 0x20000000 row,
+/// `crates/ferroan-scene/src/xml.rs` 1157. This is the bit the pin reads for a
+/// temporary object in all three places that matter: `SceneObjectGroup.IsTemporary`
+/// (`SceneObjectGroup.cs` 526), the expiry sweep `Scene.CleanTempObjects`
+/// (`Scene.cs` 6022) and the script's own `PRIM_TEMP_ON_REZ`
+/// (`LSL_Api.cs` 12153). `PrimFlags.Temporary` is the next row down, 0x40000000
+/// (`crates/ferroan-scene/src/xml.rs` 1158), and nothing in the pin's load or
+/// script path reads it for an object a region loaded from the store:
+/// `SimulationDataService.cs` 75 tests it only when deciding whether a *saved*
+/// object is temporary enough to skip.
+const FLAG_TEMPORARY_ON_REZ: i64 = 0x2000_0000;
 /// The creation date the committed stores carry for their seeded parts.
 const CREATION_DATE: i64 = 1_700_000_000;
 /// The committed asset store, which `crate::assets::seed_database` already
@@ -656,7 +686,7 @@ fn prim_row(object: &Object, region: &Uuid) -> Row {
         flags |= FLAG_PHYSICS;
     }
     if object.temporary {
-        flags |= FLAG_TEMPORARY;
+        flags |= FLAG_TEMPORARY_ON_REZ;
     }
     let mut row = Row::default();
     // A root is the row whose `UUID` and `SceneGroupID` are equal, which is the
@@ -1799,8 +1829,8 @@ mod tests {
         assert_eq!(row.try_get::<f64, _>(4).unwrap(), 26.0);
         // The literal, not [`PHYS_SHAPE_PRIM`]: a constant that moved would move
         // this with it and prove nothing. 0 is `PhysShapeType.prim`
-        // (`ExtraPhysicsData.cs` 32 at Pin10) and 1 is `none` (33), the one
-        // value C# repairs away on a root while loading
+        // (`ExtraPhysicsData.cs` 32 at Pin10) and 1 is `none` (33), the one value
+        // C# repairs away on a root while loading
         // (`SceneObjectPart.cs` 1943-1944) and Ferroan reads as stored.
         assert_eq!(
             row.try_get::<i64, _>(5).unwrap(),
@@ -1889,6 +1919,59 @@ mod tests {
             count(&db, "prims"),
             before,
             "a refused installation writes nothing"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A set asking for a temporary object stores the bit every reader of the
+    /// pin calls temporary, and not the bit one row further down that no reader
+    /// of a loaded object calls it.
+    #[test]
+    fn a_temporary_object_stores_the_expiry_bit_and_not_the_temporary_bit() {
+        let dir = scratch("temporary-flags");
+        let db = dir.join("OpenSim.db");
+        fs::copy(
+            crate::repo_root().join("fixtures/regionstore/objects.db"),
+            &db,
+        )
+        .unwrap();
+        let region = Uuid::parse_str(crate::live::REGION_UUID).unwrap();
+        let mut set = sample();
+        set.objects[0].physics = false;
+        set.objects[0].temporary = true;
+        install_region_store(&db, &set, &region).unwrap();
+
+        let rows = with_rows(
+            &db,
+            "SELECT ObjectFlags, PhysicsShapeType FROM prims WHERE UUID = ?",
+            &set.objects[0].id.to_string(),
+        );
+        assert_eq!(rows.len(), 1, "the prim is not in the store");
+        // The literals, not [`FLAG_TEMPORARY_ON_REZ`]: a constant that moved to
+        // the wrong row would move this assertion with it and prove nothing.
+        // 0x20000000 is `PrimFlags.TemporaryOnRez`
+        // (`crates/ferroan-scene/src/xml.rs` 1157), the bit
+        // `SceneObjectGroup.IsTemporary` 526, `Scene.CleanTempObjects` 6022 and
+        // a script's `PRIM_TEMP_ON_REZ` (`LSL_Api.cs` 12153) all read.
+        assert_eq!(
+            rows[0].try_get::<i64, _>(0).unwrap(),
+            0x2000_0000,
+            "a temporary object stores PrimFlags.TemporaryOnRez"
+        );
+        assert_eq!(
+            rows[0].try_get::<i64, _>(0).unwrap() & 0x4000_0000,
+            0,
+            "PrimFlags.Temporary (0x40000000) is not the expiry bit, and a set \
+             asking for `temporary` must not store it: nothing that reads a \
+             loaded object treats it as temporary"
+        );
+        // `physics: false` stores no `Physics` bit, so the flags are the expiry
+        // bit alone and the assertion above is not a sum of two bits.
+        assert_eq!(
+            rows[0].try_get::<i64, _>(1).unwrap(),
+            0,
+            "the shape is unaffected by the flags"
         );
 
         let _ = fs::remove_dir_all(&dir);

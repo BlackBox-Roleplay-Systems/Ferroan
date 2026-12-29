@@ -29,7 +29,7 @@ records the run that showed it.
 | `objects[].size` | `[x, y, z]` metres, `primshapes.ScaleX/Y/Z` |
 | `objects[].owner` | `estate`, `chat`, or a UUID; `prims.OwnerID`, `CreatorID`, `RezzerID` |
 | `objects[].physics` | `ObjectFlags` bit `0x1` (`PrimFlags.Physics`) |
-| `objects[].temporary` | `ObjectFlags` bit `0x40000000` (`PrimFlags.Temporary`) |
+| `objects[].temporary` | `ObjectFlags` bit `0x20000000` (`PrimFlags.TemporaryOnRez`) |
 | `objects[].scripts[].name` | the `primitems.name` of the script entry |
 | `objects[].scripts[].source` | the LSL file beside `set.json`, read as UTF-8; a bare file name, never a path |
 | `objects[].scripts[].item` | the `primitems.itemID`, fixed |
@@ -38,8 +38,27 @@ records the run that showed it.
 
 The two flag bits are the ones the store column carries: `SQLiteSimulationData.cs`
 1757 at Pin10 casts `ObjectFlags` to `PrimFlags` when it reads a row back, and
-`crates/ferroan-scene/src/xml.rs` 1128 and 1158 carry the same two values in the
+`crates/ferroan-scene/src/xml.rs` 1128 and 1157 carry the same two values in the
 table Ferroan names those bits with.
+
+`temporary` writes `TemporaryOnRez`, the bit at 0x20000000, and not the row below
+it, `Temporary` at 0x40000000: the pin reads `TemporaryOnRez` for
+`SceneObjectGroup.IsTemporary` (`SceneObjectGroup.cs` 526), for the
+`CleanTempObjects` sweep (`Scene.cs` 6022) and for a script's own
+`PRIM_TEMP_ON_REZ` (`LSL_Api.cs` 12153), while `Temporary` is read in one place
+only, `SimulationDataService.StoreObject` 75, which skips *saving* an object
+carrying either bit. A set that asked for `temporary` therefore used to install
+an object every reader called permanent.
+
+It still installs one that is due for deletion the moment it loads, and no set
+committed here asks for it. The store carries no expiry column, `m_expires` is
+set only by `SceneObjectPart.ResetExpire()` (2153-2156, a 600 s life) which
+`AddFlag` (2165-2166) and `FromXml` (2589-2590) call, and the DB load path calls
+neither — it assigns `Flags` through the property setter at 1605-1614, which does
+not touch the expiry — so `Expires` is still `DateTime.MinValue` when the sweep
+tests `grp.RootPart.Expires <= now` and deletes the group. A run that witnesses a
+temporary object is a run inside that window, and both servers do the same
+deletion, so it is not a comparison the two arms disagree about.
 
 `estate` is `live::ESTATE_OWNER` and `chat` is `live::CHAT_USER`, both from
 `xtask/src/live.rs` 25-27. The committed sets name the estate owner, because
