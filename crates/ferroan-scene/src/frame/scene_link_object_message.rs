@@ -13,12 +13,37 @@
 //!
 //! The 50 ms back-pressure the link call can raise after its posts
 //! (`LinkMessageBackPressure`, `LSLSystemAPI.cs` 305-323) is P4.23/Q275's,
-//! which is not merged: this row leaves the sleep to it, and both handlers
-//! answer without it. YEngine's single-prim link number 0 (`LSL_Api.cs`
-//! 5815-5817) is a divergence the Phlox reference does not have and this row
-//! does not reproduce (D124).
+//! which has landed since: `llMessageLinked` walks its receivers under
+//! `[InWorldz.Phlox] LinkMessageThrottle` and answers with the pause
+//! [`crate::sleeps::LINK_BACK_PRESSURE_SLEEP_MS`] carries. `osMessageObject`
+//! does not — the pin's `PostObjectEvent` path runs no back-pressure
+//! (13047-13058) — and it answers without one. YEngine's single-prim link
+//! number 0 (`LSL_Api.cs` 5815-5817) is a divergence the Phlox reference does
+//! not have and this row does not reproduce (D124).
 
 use super::*;
+use crate::sleeps::link_back_pressure_sleep;
+use ferroan_diag::SCRIPT_LINK_MESSAGE_FANOUT;
+
+/// The items one `llMessageLinked` call may reach (Q275), the fan-out's count
+/// bound beside [`POST_LINK_TEXT_BYTES`]'s text bound. 4,096 is the region's
+/// script capacity at one instant — `script.region-held`'s 64 held scripts
+/// times `script.event-queue`'s 64 queued events, and a `link_message` is an
+/// ordinary event, the kind the pin drops past that depth while it keeps
+/// `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER` (`OverflowsQueueLimit`,
+/// `PhloxExecutionScheduler.cs` 1995-1997 at Pin10) — so a walk past it offers
+/// the message to a region that cannot hold the offers: the command channel
+/// takes 64 (`script.command-queue`) and refuses the rest, each reporting on
+/// that id where the post is made. The pin caps no count — `ScriptItemsIn`
+/// appends every LSL item of every targeted prim to a `List<UUID>`
+/// (`LSLSystemAPI.cs` 326-338 at Pin10) — so this is Ferroan's own bound,
+/// reported on `script.link-message-fanout`, the same figure and arithmetic
+/// `scene_linkset_data_write_read.rs`'s `LINKSET_DATA_FANOUT` carries for the
+/// other event of this shape, and the
+/// message is dropped rather than cut —
+/// [`docs/limits/script.link-message-fanout.md`](../../../../docs/limits/script.link-message-fanout.md)
+/// holds the row and the arithmetic.
+pub(crate) const LINK_MESSAGE_FANOUT: usize = 4_096;
 
 impl Scene {
     /// `llMessageLinked` (Q371, P4.F3.7): the pin's body at
@@ -44,8 +69,28 @@ impl Scene {
     /// `OfferToOtherEngines` (3093-3126) has no other engine to offer:
     /// Ferroan runs one script engine per region, and the posts below reach
     /// every item of every targeted prim. `LinkMessageBackPressure`
-    /// (305-323) is P4.23/Q275's, which is not merged; the sleep is left to
-    /// that row and this call answers without it.
+    /// (305-323) runs after that walk, under `[InWorldz.Phlox]
+    /// LinkMessageThrottle`: the pin's `ScriptItemsIn(targets)` (3087) is the
+    /// list of LSL items the posts went to, and the first of them whose event
+    /// queue has 20% or less free leaves the call asleep for 50 ms
+    /// ([`crate::sleeps::LINK_BACK_PRESSURE_SLEEP_MS`]). The depth read is the
+    /// script thread's own publication for that item
+    /// ([`SharedRuntime::queue_depth`]), the reading Q372's queue-pressure
+    /// sleep takes for the same figure, and `docs/found/Q372.md` records how
+    /// it differs: two queues here, one at the pin, each capped, so the sum
+    /// can read twice its figure. The thread publishes as each post lands and
+    /// not only at a drive's start — and only on the paths that go through
+    /// `post_region_event`, whose four branches each publish
+    /// (`crates/ferroan-scripting/src/thread.rs` 5381, 5390, 5405 and 5436),
+    /// beside `drive_held`'s own figure at the drive's start (4250) and the
+    /// end-of-pass sweep over every held session (5592). The command posts
+    /// `script_main` pushes beside the link message's own publish (10856)
+    /// publish nothing at their push and are counted by the pass that
+    /// follows, so the window between an asynchronous post and that pass is
+    /// uncounted; the entry records both readings and `docs/found/Q275.md`
+    /// carries the bullet that first stated only the first of them.
+    /// `sleeps_run.rs` witnesses the wiring on the recording's two figures,
+    /// filling the receiver with real posts.
     pub(super) fn scene_message_linked(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let (Some(str_text), Some(id_text)) = (call.args.texts.first(), call.args.texts.get(1))
@@ -143,32 +188,100 @@ impl Scene {
             }
             return gone;
         };
+        // The pin's `ScriptItemsIn(targets)` (3087, 326-338): the LSL items of
+        // the targeted prims, in the same order the posts below go to them,
+        // and the list `LinkMessageBackPressure` walks after them. An item
+        // whose post was refused stays on it — the pin builds the list from
+        // the inventory and ignores `PostObjectEvent`'s answer — and so does
+        // one whose depth the thread publishes nothing for.
+        //
+        // The pin appends to that list with no cap, and the two bounds that do
+        // exist cap neither their product nor the list it makes: the link
+        // argument is the caller's own, `LINK_SET` selects its whole linkset of
+        // up to `region.linkset-prims` parts, and one stored part may carry
+        // `object.task-items` items. So the walk collects under
+        // [`LINK_MESSAGE_FANOUT`] and refuses before the first post, as
+        // `fan_out_linkset_data` refuses the other event of this shape, and the
+        // message is dropped rather than cut. Each part is read through
+        // `StoredScene::script_item_ids` — the resolution `script_part` runs
+        // and the pin's own `AssetType.LSLText` filter (`PhloxEngine.cs`
+        // 2036-2044) — which clones neither the part nor its inventory: a group
+        // ten thousand parts wide must not cost the frame thread a snapshot per
+        // part to read one column off it.
+        let mut receivers: Vec<Uuid> = Vec::new();
         for target in &targets {
             // The pin's `PostObjectEvent` answers false for a part the world
             // does not have (`PhloxEngine.cs` 1970-1971), and its callers
             // ignore the answer; a part the stored scene does not resolve
-            // posts nothing here, as that answer's silence is.
-            let Some(part) = self.objects.script_part(*target) else {
+            // posts nothing here, as that answer's silence is. A hidden part
+            // answers `None` from both reads, as `script_item_ids`'s own note
+            // says.
+            let Some(item_ids) = self.objects.script_item_ids(*target) else {
                 continue;
             };
-            // The lane's walk (2022-2059): every LSL item of the prim — the
-            // asset-type column, not the inventory-type column beside it — in
-            // the stored order the clone's dictionary keeps, and each item its
-            // own post, as the lane makes each item its own
-            // `PostScriptEvent`. A refusal is logged and the message goes no
-            // further to that item, as the pin's pump ignores
-            // `PostScriptEvent`'s answer.
-            for item in part
-                .items
-                .iter()
-                .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
-            {
-                if let Err(error) = thread.post_link_message(item.item_id, post.clone()) {
-                    log::warn!(
-                        "ferroan-scene: the link message did not reach {}: {error}",
-                        item.item_id
+            for item_id in item_ids {
+                if receivers.len() >= LINK_MESSAGE_FANOUT {
+                    let cap = u64::try_from(LINK_MESSAGE_FANOUT).unwrap_or(u64::MAX);
+                    refuse(
+                        SCRIPT_LINK_MESSAGE_FANOUT,
+                        Kind::Hard,
+                        cap,
+                        cap.saturating_add(1),
+                        "link-message-fanout",
                     );
+                    log::warn!(
+                        "ferroan-scene: an llMessageLinked fan-out passed its item bound; it was \
+                         refused before the first post and no script of the linkset hears it"
+                    );
+                    return gone;
                 }
+                receivers.push(item_id);
+            }
+        }
+        // The lane's walk (2022-2059), behind the bound now: every item the
+        // collection took, in the group's own order, each its own post, as the
+        // lane makes each item its own `PostScriptEvent`. A refusal is logged
+        // and the message goes no further to that item, as the pin's pump
+        // ignores `PostScriptEvent`'s answer — and one line for the whole
+        // fan-out and not one per item, since the call may now offer four
+        // thousand and change posts and the recent-events ring holds a thousand
+        // lines. Each refusal still reports on `script.command-queue` inside
+        // `post_link_message`, whose readout suppresses the repeats within its
+        // minute.
+        let offered = receivers.len();
+        let mut refused = 0usize;
+        let mut first = None;
+        for item_id in receivers.iter().copied() {
+            match thread.post_link_message(item_id, post.clone()) {
+                Ok(()) => {}
+                Err(error) => {
+                    refused += 1;
+                    if first.is_none() {
+                        first = Some(error);
+                    }
+                }
+            }
+        }
+        if let Some(error) = first {
+            log::warn!(
+                "ferroan-scene: {refused} of {offered} link message posts did not reach the \
+                 script thread; the first refusal was {error}"
+            );
+        }
+        // `LinkMessageBackPressure` (305-323), after the walk and under the
+        // engine's switch. The pin returns at the first low receiver, so this
+        // walks in the pin's order and stops at the first `Some`; the free
+        // space and the 50 ms are [`crate::sleeps`]'s.
+        if self.link_message_throttle {
+            let runtime = self.script_runtime.as_ref();
+            if let Some(sleep_ms) = link_back_pressure_sleep(receivers.iter().map(|item| {
+                runtime.and_then(|runtime| runtime.queue_depth(SessionId::Item(*item)))
+            })) {
+                return SceneAnswer::ValueDelayed {
+                    value: SceneValue::Void,
+                    sleep_ms,
+                    shout: None,
+                };
             }
         }
         gone

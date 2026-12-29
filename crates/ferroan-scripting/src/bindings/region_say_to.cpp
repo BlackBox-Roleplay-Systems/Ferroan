@@ -43,8 +43,11 @@
 // the destination and the one agent the Direct packet is for — to the installed
 // scene-chat sink. The refusal rides the answer's shout, the shape the pin's
 // other in-call `ShoutError`s take; the 15 ms `ChatSleep` is the P4.19o
-// recording and its implementation is P4.23 (Q275), so this call carries no
-// pause here. The pin's `DeliverMessageTo` (1668-1673) is the core WorldComm's
+// recording and P4.23 (Q275) carries it now, on the answer the handler gives —
+// the spoken line's and the `DEBUG_CHANNEL` refusal's, that one being a
+// `ScriptShoutError` (269-272) whose own `ChatSleep` runs. This trampoline
+// still carries no pause of its own. The pin's `DeliverMessageTo` (1668-1673)
+// is the core WorldComm's
 // YEngine listeners and is not ported, the same absence Q364 records.
 //
 // The destination crosses through the scene key reader into this trampoline's

@@ -178,8 +178,12 @@ fn walk_flags_at(scene: &mut Scene, agent: Uuid, now_ms: u64, sequence: u32, fla
 /// The owner is the region's ini and nothing else (Q153c, D38).
 #[test]
 fn the_owner_is_the_regions_ini_and_only_the_regions_ini() {
-    let jolt = Config::parse("[Startup]\nphysics = Jolt\n").expect("the ini parses");
-    let other = Config::parse("[Startup]\nphysics = ubODE\n").expect("the ini parses");
+    let jolt =
+        Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
+            .expect("the ini parses");
+    let other =
+        Config::parse("[Startup]\nphysics = ubODE\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
+            .expect("the ini parses");
     let absent = Config::default();
     assert_eq!(
         PoseOwner::resolve(true, &jolt),
@@ -254,7 +258,12 @@ fn the_region_names_the_owner_of_the_pose_it_resolved() {
         .expect("the region frame opens")
     };
     let jolt = capture_pose_owner_lines(|| {
-        let _frame = opened(Config::parse("[Startup]\nphysics = Jolt\n").expect("the region ini"));
+        let _frame = opened(
+            Config::parse(
+                "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
+            )
+            .expect("the region ini"),
+        );
     });
     assert!(
         jolt.contains("[POSE OWNER] characters"),
@@ -265,7 +274,12 @@ fn the_region_names_the_owner_of_the_pose_it_resolved() {
         "one start names one owner; captured:\n{jolt}"
     );
     let stand_in = capture_pose_owner_lines(|| {
-        let _frame = opened(Config::parse("[Startup]\nphysics = ubODE\n").expect("the region ini"));
+        let _frame = opened(
+            Config::parse(
+                "[Startup]\nphysics = ubODE\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
+            )
+            .expect("the region ini"),
+        );
     });
     assert!(
         stand_in.contains("[POSE OWNER] stand-in"),
@@ -647,7 +661,7 @@ fn the_arrivals_terrain_and_the_workers_cooked_field_are_one_number() {
     let cells: Vec<f32> = (0..REGION_SIZE[1])
         .flat_map(|_y| (0..REGION_SIZE[0]).map(move |x| 10.0 + x as f32 * 0.25))
         .collect();
-    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n")
+    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
         .expect("the rig's ini");
     let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
     physics.set_scene_terrain(&cells).expect("the terrain");
@@ -1261,7 +1275,7 @@ fn the_feed_scales_the_request_by_the_workers_tuning() {
 /// recorded `fixtures/jolt-record/drop/config.txt`.
 #[test]
 fn the_worker_answers_the_tuning_the_ini_carried() {
-    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nAvatarJumpSpeed = 7.5\nAvatarWalkSpeedFactor = 1.25\nAvatarRunSpeedFactor = 2.5\nAvatarFlySpeedFactor = 3.75\nAvatarFlyDownSpeedFactor = 4.25\n").expect("the region's ini parses");
+    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nAvatarJumpSpeed = 7.5\nAvatarWalkSpeedFactor = 1.25\nAvatarRunSpeedFactor = 2.5\nAvatarFlySpeedFactor = 3.75\nAvatarFlyDownSpeedFactor = 4.25\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").expect("the region's ini parses");
     let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
     let tuning = physics.avatar_tuning();
     assert_eq!(
@@ -1751,7 +1765,7 @@ fn a_frame_walks_its_avatar_on_jolt_terrain_and_onto_a_prim() {
     const PLATFORM: ([f32; 3], [f32; 3]) = ([12.0, 12.0, 0.15], [128.0, 128.0, 25.15]);
     const FRAMES: u32 = 200;
 
-    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").unwrap();
+    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").unwrap();
     let physics = Physics::start(&config, FRAME_TIME).unwrap();
     let cells = REGION_SIZE[0] as usize * REGION_SIZE[1] as usize;
     physics.set_scene_terrain(&vec![TERRAIN; cells]).unwrap();
@@ -1951,7 +1965,7 @@ fn slope_cells(base: f32, slope: f32) -> Vec<f32> {
 /// the same cells, and one presence arrived 3 m above the cell under its seat.
 fn plane_rig_over(agent: u128, cells: Vec<f32>, seat: f32) -> (Physics, Scene, Uuid, Heightmap) {
     let config =
-        Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+        Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").expect("ini");
     let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
     physics.set_scene_terrain(&cells).expect("the terrain");
     let mut scene = object_scene(Vec::new(), plane_cull());
@@ -2931,7 +2945,7 @@ fn a_frame_walks_its_avatar_state_for_state_against_the_recording() {
 
     let beat = (1.0 / f64::from(record.rate_hz)) as f32;
     let config =
-        Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+        Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").expect("ini");
     let physics = Physics::start(&config, beat).expect("the worker");
     // The course the recording's own rows carry, in the map's `y * 256 + x`
     // order, and the same course as the region's heightmap.
@@ -3161,7 +3175,7 @@ fn a_same_region_position_set_reaches_the_character_and_survives_the_drain() {
     const TERRAIN: f32 = 25.0;
 
     let config =
-        Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n").expect("ini");
+        Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").expect("ini");
     let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
     physics
         .set_scene_terrain(&vec![TERRAIN; (REGION_SIZE[0] * REGION_SIZE[1]) as usize])

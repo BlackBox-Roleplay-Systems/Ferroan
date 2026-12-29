@@ -104,12 +104,15 @@
 //! 2718-2725 and `GetPartCenterOfMass` 2727-2731.
 //!
 //! `llGetAccel` (`LSLSystemAPI.cs` 2128-2133) is **Q465b's** and this row
-//! does not bind it: id 46501 stays free for it, and Ferroan carries no
-//! acceleration primitive for a handler to read — `ObjectPart.acceleration`
-//! (`objects.rs` 200) is written only by the archive and store loaders and
-//! read only by the outbound encoders, and the pin's own Jolt actor answers
-//! `Vector3.Zero` from a setter that discards its argument
-//! (`JoltPrim.cs` 1991).
+//! does not bind it: id 46501 stays free for it. What Q465b's first half
+//! landed is the primitive under it — `ScenePrimState.acceleration`, drained
+//! per step by `RegionScene::drain_accelerations` in `ferroan-physics` — so a
+//! handler now has a body's acceleration to read. The stored
+//! `ObjectPart.acceleration` (`objects.rs` 202) is still written only by the
+//! archive and store loaders and read only by the outbound encoders, and the
+//! pin's own Jolt actor still answers `Vector3.Zero` from a setter that
+//! discards its argument (`JoltPrim.cs` 1991). The binding, the three gates
+//! and the recording are the row's next part.
 //!
 //! The three attachment branches — `llGetVel`'s and `llGetMass`'s wearer
 //! read and `llGetObjectMass`'s presence arm — are **Q465a's**, over the

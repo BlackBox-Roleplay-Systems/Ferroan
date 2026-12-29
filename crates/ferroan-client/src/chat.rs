@@ -2857,6 +2857,47 @@ mod tests {
             .unwrap_or_else(|| panic!("the recording holds no {name} section"))
     }
 
+    /// A region start's every say, gathered from its note sink to the end of the
+    /// state entry.
+    ///
+    /// A chat call carries the pin's `ChatSleep` (P4.23/Q275), which parks the
+    /// handler at the drive's next safepoint and ends that drive holding the
+    /// session, so the outcome a start answers with is that first drive's
+    /// readout and the says after the pause ride the drives the script thread's
+    /// scheduler resumes the session with. The sink is handed the first drive's
+    /// says and every later drive's, so what it carries is the whole list and
+    /// not the outcome's.
+    ///
+    /// The wait ends on the completion note and not on a line of text: a run that
+    /// faults or is killed never carries the note, so it answers the deadline
+    /// rather than hanging.
+    fn drain_state_entry(
+        notes: &std::sync::mpsc::Receiver<ferroan_scripting::RegionNote>,
+        what: &str,
+    ) -> Vec<ferroan_scene::HostSay> {
+        use ferroan_scripting::{RanEvent, RegionNote};
+        let wait = std::time::Duration::from_secs(60);
+        let mut says: Vec<ferroan_scene::HostSay> = Vec::new();
+        loop {
+            match notes.recv_timeout(wait) {
+                Ok(RegionNote::Says(more)) => says.extend(more),
+                Ok(RegionNote::Ran(ran)) => {
+                    if ran
+                        .iter()
+                        .any(|&(event, ran_ok)| event == RanEvent::StateEntry && ran_ok)
+                    {
+                        return says;
+                    }
+                }
+                Ok(RegionNote::Fault(fault)) => panic!("{what} faulted: {fault}"),
+                Ok(RegionNote::Killed { message }) => panic!("{what} was killed: {message}"),
+                Err(error) => panic!(
+                    "{what} did not reach the end of its state entry within {wait:?}: {error}"
+                ),
+            }
+        }
+    }
+
     /// One of the recording's speakers driven through the real region-start
     /// path: the frame holds the part under the recording's own uuid, name,
     /// owner and pose, the chat sink collects what the chat path hands it, and
@@ -2917,6 +2958,7 @@ mod tests {
         // The layout the shipped ini gives a region, as the scene crate's own
         // whisper and shout tests use: Phlox the default, both engines loaded,
         // and no saved state.
+        let (tx, notes) = std::sync::mpsc::channel();
         let outcome = frame
             .start_region_script(
                 ferroan_scene::RegionScriptItem {
@@ -2926,17 +2968,23 @@ mod tests {
                 },
                 source.as_bytes(),
                 true,
-                Box::new(|_| {}),
+                Box::new(move |note| {
+                    let _ = tx.send(note);
+                }),
                 ferroan_scene::EngineLayout::from_region("InWorldz.Phlox", true, true),
             )
             .expect("the start is taken")
             .blocking_wait()
             .expect("the start answers");
 
-        let says = match outcome {
-            ferroan_scene::RegionScriptOutcome::Started { says, .. } => says,
+        match outcome {
+            ferroan_scene::RegionScriptOutcome::Started { .. } => {}
             other => panic!("the item did not start: {other:?}"),
-        };
+        }
+        // The whole list is the sink's and not the outcome's, for the reason
+        // `drain_state_entry` carries: a chat call's pause parks the handler and
+        // the outcome is that first drive's readout.
+        let says = drain_state_entry(&notes, "the start");
         let mut guard = collected
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
@@ -3729,9 +3777,10 @@ mod tests {
         }
 
         /// One section's script run on the frame, and the two things it answers
-        /// with: every line the chat sink took and every say the start's outbox
-        /// carries, in the order they were made. The sink is drained before the
-        /// start, so what comes back is this section's and not the last one's.
+        /// with: every line the chat sink took and every say the start's note
+        /// sink was handed, in the order they were made. The chat sink is drained
+        /// before the start, so what comes back is this section's and not the
+        /// last one's.
         fn run(
             &mut self,
             rec: &RsoRecording,
@@ -3756,6 +3805,7 @@ mod tests {
                 .speaker
                 .clone()
                 .ok_or_else(|| format!("the {} section names no speaker", section.name))?;
+            let (tx, notes) = std::sync::mpsc::channel();
             let outcome = self
                 .frame
                 .start_region_script(
@@ -3766,21 +3816,26 @@ mod tests {
                     },
                     source.as_bytes(),
                     true,
-                    Box::new(|_| {}),
+                    Box::new(move |note| {
+                        let _ = tx.send(note);
+                    }),
                     ferroan_scene::EngineLayout::from_region("InWorldz.Phlox", true, true),
                 )
                 .map_err(|error| format!("the start is taken: {error}"))?
                 .blocking_wait()
                 .map_err(|error| format!("the start answers: {error}"))?;
-            let says = match outcome {
-                ferroan_scene::RegionScriptOutcome::Started { says, .. } => says,
+            match outcome {
+                ferroan_scene::RegionScriptOutcome::Started { .. } => {}
                 other => {
                     return Err(format!(
                         "the {} item did not start: {other:?}",
                         section.name
                     ));
                 }
-            };
+            }
+            // The whole list is the sink's and not the outcome's, for the reason
+            // `drain_state_entry` carries.
+            let says = drain_state_entry(&notes, &format!("the {} section", section.name));
             let mut guard = self
                 .collected
                 .lock()

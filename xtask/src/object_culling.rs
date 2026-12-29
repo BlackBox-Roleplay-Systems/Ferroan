@@ -640,7 +640,7 @@ mod tests {
             ..ObjectUpdate::default()
         };
         let mut bytes = Vec::new();
-        build_packet(&message, sequence, true, false, &[], &mut bytes);
+        build_packet(&message, sequence, true, false, &[], &mut bytes).unwrap();
         Record {
             kind: Kind::UdpOut,
             time_ms: u64::from(sequence),
@@ -696,7 +696,7 @@ mod tests {
             omitted_trailing_blocks: 0,
         };
         let mut bytes = Vec::new();
-        build_packet(&kill, 3, true, false, &[], &mut bytes);
+        build_packet(&kill, 3, true, false, &[], &mut bytes).unwrap();
         records.push(Record {
             kind: Kind::UdpOut,
             time_ms: 3,
@@ -727,7 +727,7 @@ mod tests {
         let mut inbound = AgentUpdate::default();
         inbound.agent_data.agent_id = owner;
         let mut bytes = Vec::new();
-        build_packet(&inbound, 9, true, false, &[], &mut bytes);
+        build_packet(&inbound, 9, true, false, &[], &mut bytes).unwrap();
         let mut records = vec![Record {
             kind: Kind::UdpIn,
             time_ms: 1,
@@ -736,7 +736,7 @@ mod tests {
         let mut inbound = AgentUpdate::default();
         inbound.agent_data.agent_id = other;
         let mut bytes = Vec::new();
-        build_packet(&inbound, 4, true, false, &[], &mut bytes);
+        build_packet(&inbound, 4, true, false, &[], &mut bytes).unwrap();
         records.push(Record {
             kind: Kind::UdpIn,
             time_ms: 2,
@@ -753,7 +753,7 @@ mod tests {
                 let mut inbound = AgentUpdate::default();
                 inbound.agent_data.agent_id = other;
                 let mut bytes = Vec::new();
-                build_packet(&inbound, 9, true, false, &[], &mut bytes);
+                build_packet(&inbound, 9, true, false, &[], &mut bytes).unwrap();
                 bytes
             },
         });
