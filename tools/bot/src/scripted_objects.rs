@@ -289,12 +289,12 @@ async fn visit(
     // when every outstanding object has had one rather than when a clock says so.
     let visits = visits_of(&harness.scripted_witnesses);
     let mut visited: BTreeSet<Uuid> = BTreeSet::new();
-    // The loop ends when `next_step` returns `None`, which is either nothing
+    // The loop ends when `next_unvisited` returns `None`, which is either nothing
     // outstanding or every outstanding line belonging to an object already
     // visited, so walking again would only spend the budget on a script that
-    // has already had its ask.
-    while let Some((object, target)) = next_step(&visits, expected, &heard, &visited) {
-        visited.insert(object);
+    // has already had its ask. The insert is inside that call and not here, so
+    // no iteration can leave its object unrecorded however its work ends.
+    while let Some((object, target)) = next_unvisited(&visits, expected, &heard, &mut visited) {
         if needs_walk(here, target) {
             here = walk(session, handle, target, expected, &mut heard).await?;
         }
@@ -400,6 +400,32 @@ fn next_step(
     visits.iter().find_map(|(object, target)| {
         (!visited.contains(object) && owes(*object, expected, heard)).then_some((*object, *target))
     })
+}
+
+/// The same pick, with the object recorded as visited **before** the caller does
+/// any work on it. The insert lives here and not in either caller's loop because
+/// it is the one thing that makes the loop terminate: [`next_step`] returns an
+/// object only while `visited` does not hold it, so a loop that recorded nothing
+/// would spend a visit on the same object forever, and the bound
+/// `ARRIVAL + FIRST + N × (LAND + VISIT) + LAND` that `docs/LIVE.md` publishes
+/// would count waits for a circuit that never reached its end.
+///
+/// Both callers go through this one — [`visit`] for real, and the module's loop
+/// test for its selection alone — so the order is witnessed over the production
+/// code and not over a copy of it. A helper that re-implemented the loop would
+/// carry its own insert and stay green while the production loop lost its own,
+/// which is the shape the self-review of `fd53d9389d` found, and the mutation
+/// that shape allows: deleting the insert from [`visit`]'s loop left all 148 of
+/// the crate's lib tests passing.
+fn next_unvisited(
+    visits: &[(Uuid, Vec3)],
+    expected: &BTreeSet<(Uuid, String)>,
+    heard: &BTreeSet<(Uuid, String)>,
+    visited: &mut BTreeSet<Uuid>,
+) -> Option<(Uuid, Vec3)> {
+    let step = next_step(visits, expected, heard, visited)?;
+    visited.insert(step.0);
+    Some(step)
 }
 
 /// Whether the avatar has to move at all. Both chat bounds measure from the
@@ -782,16 +808,17 @@ mod tests {
     }
 
     /// Run the loop's selection to its end over a set where nothing answers, and
-    /// return the objects it walked to. This is `visit`'s loop without the
-    /// session: the same `next_step`, the same `visited`, and the same
-    /// insert-before-the-work order that makes the loop terminate.
+    /// return the objects it walked to. The selection is [`visit`]'s own
+    /// `next_unvisited` and not a copy of it, so the insert-before-the-work
+    /// order that makes the loop terminate is the production one — — a helper
+    /// that re-implemented the loop would carry its own insert and leave the
+    /// production loop free to lose its own unseen.
     fn walked(witnesses: &[Expected], heard: &BTreeSet<(Uuid, String)>) -> Vec<Uuid> {
         let visits = visits_of(witnesses);
         let pairs = pairs_of(witnesses);
         let mut visited: BTreeSet<Uuid> = BTreeSet::new();
         let mut out: Vec<Uuid> = Vec::new();
-        while let Some((object, _)) = next_step(&visits, &pairs, heard, &visited) {
-            visited.insert(object);
+        while let Some((object, _)) = next_unvisited(&visits, &pairs, heard, &mut visited) {
             out.push(object);
         }
         out
