@@ -17,6 +17,8 @@ ferroan-scene = { path = "../ferroan-scene" }
 ferroan-scripting = { path = "../ferroan-scripting" }
 ferroan-types = { path = "../ferroan-types" }
 glam = "0.34.1"
+icu_collator = "2.4"
+icu_locale_core = "2.4"
 thiserror = "2.0.21"
 tokio = { version = "1", features = ["net", "time", "sync"] }
 uuid = { version = "1.27.0", features = ["v4"] }

@@ -66,9 +66,9 @@ use uuid::Uuid;
 
 use crate::client_flags::{
     LinksetPermissions, OBJECT_MANIPULATE, OBJECT_SET_FOR_SALE, PartPermissions, PermissionMode,
-    ViewerPermissions,
+    TargetPart, ViewerPermissions,
 };
-use crate::{ObjectPart, objects::InventoryItem, parcels::Parcel};
+use crate::{objects::InventoryItem, parcels::Parcel};
 
 const ALLOW_REZ: u64 = 1 << 25;
 const CREATE_OBJECTS: u32 = 1 << 6;
@@ -88,9 +88,16 @@ pub enum PresenceState {
 }
 
 /// The addressed part and the root of its linkset, resolved by the caller.
-pub struct ActionTarget<'a> {
-    pub root: &'a ObjectPart,
-    pub part: &'a ObjectPart,
+///
+/// Both are [`TargetPart`]s and not parts: the contents door builds this
+/// **before** the file's byte bound runs, so a target that held a
+/// [`crate::ObjectPart`] would copy every inventory name and description in the
+/// addressed part on every viewer's open, admitted or refused (Q856).
+/// [`TargetPart`]'s own doc names the gates and the four scalars they read, which
+/// is the whole of what this carries.
+pub struct ActionTarget {
+    pub root: TargetPart,
+    pub part: TargetPart,
     pub masks: LinksetPermissions,
     pub attachment: bool,
     pub deleted: bool,
@@ -190,7 +197,7 @@ impl ActionPermissions<'_> {
     /// which is per-part data. A child carrying another group therefore answers
     /// for its own group, and a member of the root's group alone is refused the
     /// child as the pin refuses it (Q876's fifth review finding).
-    pub fn can_select(&self, target: Option<&ActionTarget<'_>>) -> bool {
+    pub fn can_select(&self, target: Option<&ActionTarget>) -> bool {
         target.is_some_and(|obj| {
             (self.mode == PermissionMode::NoModule || self.presence != PresenceState::Missing)
                 && PartPermissions::new(obj.part, obj.masks, obj.attachment).selectable(
@@ -222,7 +229,7 @@ impl ActionPermissions<'_> {
     /// for a stored entry, and the facade's no-handler answer (1287–1299) is
     /// [`crate::media_write::MediaGates`]' alone: the module's body never runs
     /// when none is installed.
-    pub fn can_control_media(&self, target: &ActionTarget<'_>) -> bool {
+    pub fn can_control_media(&self, target: &ActionTarget) -> bool {
         self.object_mask(target, true, self.administrator, false) & PERM_MODIFY != 0
     }
 
@@ -255,7 +262,7 @@ impl ActionPermissions<'_> {
     /// has no handler for the scene to consult, so `Scene.CanResetScript`
     /// (`Scene.Permissions.cs` 814–826) answers true. Ferroan's two modes are
     /// those two arms and [`PermissionMode::Enforce`] is the mask below.
-    pub fn can_reset_script(&self, target: &ActionTarget<'_>) -> bool {
+    pub fn can_reset_script(&self, target: &ActionTarget) -> bool {
         match self.mode {
             PermissionMode::NoModule => return true,
             PermissionMode::Bypass => return self.bypass_value,
@@ -303,7 +310,7 @@ impl ActionPermissions<'_> {
     /// is not here: the viewer's checkbox and reset always name a prim, and
     /// `Scene.SetScriptRunning` (3561–3574) passes the packet's object id
     /// straight through.
-    pub fn can_edit_script(&self, target: &ActionTarget<'_>, item: Option<&InventoryItem>) -> bool {
+    pub fn can_edit_script(&self, target: &ActionTarget, item: Option<&InventoryItem>) -> bool {
         match self.mode {
             PermissionMode::NoModule => return true,
             PermissionMode::Bypass => return self.bypass_value,
@@ -385,7 +392,7 @@ impl ActionPermissions<'_> {
 
     /// An unresolved object is passed as None. The scene's null/deleted guards
     /// run at different points for UUID and live-client calls.
-    pub fn allows(&self, action: ObjectAction<'_>, target: Option<&ActionTarget<'_>>) -> bool {
+    pub fn allows(&self, action: ObjectAction<'_>, target: Option<&ActionTarget>) -> bool {
         use ObjectAction::*;
         if self.mode == PermissionMode::NoModule {
             return true;
@@ -505,7 +512,7 @@ impl ActionPermissions<'_> {
 
     fn object_mask(
         &self,
-        obj: &ActionTarget<'_>,
+        obj: &ActionTarget,
         by_id: bool,
         privileged: bool,
         honor_lock: bool,
@@ -549,6 +556,7 @@ fn can_copy(mask: u32, own: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ObjectPart;
 
     fn no_service_powers(_: Uuid) -> Option<u64> {
         None
@@ -665,8 +673,8 @@ mod tests {
         root.owner_mask = PERM_ALL_EFFECTIVE;
         let masks = LinksetPermissions::from_parts(&root, &[]);
         let target = ActionTarget {
-            root: &root,
-            part: &root,
+            root: (&root).into(),
+            part: (&root).into(),
             masks,
             attachment: false,
             deleted: false,
@@ -745,8 +753,8 @@ mod tests {
         root.owner_mask = PERM_ALL_EFFECTIVE;
         let masks = LinksetPermissions::from_parts(&root, &[]);
         let target = ActionTarget {
-            root: &root,
-            part: &root,
+            root: (&root).into(),
+            part: (&root).into(),
             masks,
             attachment: false,
             deleted: false,
@@ -808,8 +816,8 @@ mod tests {
             "the everyone column carries none, so the None arm refuses"
         );
         let target = ActionTarget {
-            root: &root,
-            part: &root,
+            root: (&root).into(),
+            part: (&root).into(),
             masks,
             attachment: false,
             deleted: false,
@@ -861,7 +869,7 @@ mod tests {
     const SCRIPT_GROUP: u128 = 2;
 
     /// The actor the two gates run as, wired the way the frame's own by-id gates
-    /// wire one (`Scene::allows_by_id`, frame.rs 34928–34943): a single agent,
+    /// wire one (`Scene::allows_by_id`, frame.rs 37999–38015): a single agent,
     /// `Enforce`, no friend grant — Ferroan wires none, as [`no_friend`] says —
     /// and the group service the frame fills from the agent's login groups. That
     /// service is what the pin's user-id `GetObjectPermissions`
@@ -914,14 +922,15 @@ mod tests {
         root
     }
 
-    /// The target `with_target` (frame.rs 37056–37066) builds: one part and its
+    /// The target `with_target` (frame.rs 40173–40175) builds, over
+    /// `with_target_attachment` (40199): the four scalars of one part and of its
     /// own root, the masks derived from it, and neither the attachment nor the
     /// deleted flag either gate can reach from a packet.
-    fn script_target(root: &ObjectPart) -> ActionTarget<'_> {
+    fn script_target(root: &ObjectPart) -> ActionTarget {
         let masks = LinksetPermissions::from_parts(root, &[]);
         ActionTarget {
-            root,
-            part: root,
+            root: TargetPart::from(root),
+            part: TargetPart::from(root),
             masks,
             attachment: false,
             deleted: false,
@@ -929,13 +938,13 @@ mod tests {
     }
 
     /// [`script_target`] with the worn flag set, the one field
-    /// `Scene::with_target_attachment` (frame.rs 37080) fills from
-    /// `StoredScene::is_attachment` and `Scene::with_target` (37056) leaves false.
-    fn script_worn_target(root: &ObjectPart) -> ActionTarget<'_> {
+    /// `Scene::with_target_attachment` (frame.rs 40199) fills from
+    /// `StoredScene::is_attachment` and `Scene::with_target` (40173) leaves false.
+    fn script_worn_target(root: &ObjectPart) -> ActionTarget {
         let masks = LinksetPermissions::from_parts(root, &[]);
         ActionTarget {
-            root,
-            part: root,
+            root: TargetPart::from(root),
+            part: TargetPart::from(root),
             masks,
             attachment: true,
             deleted: false,
@@ -1424,7 +1433,7 @@ mod tests {
     /// arm answers zero, so the rule did not change and what changed is the flag
     /// it reads: both gates built their target through `Scene::with_target`,
     /// whose `attachment: false` is the derez path's on purpose (`frame.rs`
-    /// 37056–37066), and a viewer standing inside the object it is asking about
+    /// 40173–40175), and a viewer standing inside the object it is asking about
     /// was weighed as if the object were on the ground.
     ///
     /// The actor is a member of the object's group with no powers, so the group

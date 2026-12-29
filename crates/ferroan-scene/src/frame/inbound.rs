@@ -822,6 +822,21 @@ pub(super) enum Inbound {
         packet: u32,
         data: Vec<u8>,
     },
+    /// The viewer's `RequestTaskInventory` (289, Q856): the contents of one
+    /// prim. `HandleRequestTaskInventory` (`LLClientView.cs` 10592-10596)
+    /// invokes `OnRequestTaskInventory` with the client and the packet's
+    /// `InventoryData.LocalID`, `Scene.cs` 3686 wires that to
+    /// `Scene.RequestTaskInventory` (`Scene.Inventory.cs` 1882-1890), and that
+    /// resolves the local id and calls `RequestInventoryFile`
+    /// (`SceneObjectPartInventory.cs` 1521-1680). One post, and the answer is
+    /// the `ReplyTaskInventory` plus the file's registration with the download
+    /// machine; the chunks the viewer's own `RequestXfer` then earns ride the
+    /// feed as [`AvatarPacket::Xfer`]. `agent` is the client the packet arrived
+    /// on and the only one answered, as the pin's event carries one client.
+    RequestTaskInventory {
+        agent: Uuid,
+        local_id: u32,
+    },
     /// The region's decode worker's answer to a
     /// [`crate::TerrainDecodeJob`] (Q738): `TerrainModule.LoadFromStream`'s load
     /// half, run off the frame thread, as the decoded channel or as the loader's
@@ -1768,6 +1783,10 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             packet,
             data,
         } => scene.apply_xfer_upload_packet(agent, xfer_id, packet, &data, map.is_some()),
+        // Q856's task-inventory file: the viewer asked for one prim's contents.
+        Inbound::RequestTaskInventory { agent, local_id } => {
+            scene.apply_request_task_inventory(agent, local_id)
+        }
         Inbound::TerrainDecoded {
             agent,
             name,

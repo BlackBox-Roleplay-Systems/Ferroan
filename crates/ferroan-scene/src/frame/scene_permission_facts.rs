@@ -655,7 +655,7 @@ impl PermissionFacts<'_> {
     /// engine passes, so neither comparison ever decided anything.
     pub(super) fn actor<T>(
         &self,
-        target: Option<&ActionTarget<'_>>,
+        target: Option<&ActionTarget>,
         body: impl FnOnce(&ActionPermissions<'_>) -> T,
     ) -> T {
         let rights = self.scene.viewers.get(&self.agent);
