@@ -6197,10 +6197,12 @@ pub const NOTECARD_ASSET_JOBS: usize = 16;
 pub const INVENTORY_REZ_JOBS: usize = 16;
 
 /// `region.rez-new-script-jobs`: `RezScript` packets waiting for the region's
-/// new-script worker (Q897, P5.103a). One job is one viewer "New Script", and
-/// what the worker waits for is the one asset fetch the frame thread cannot make
-/// (D39) — the grid's default script asset, whose id the act stores on the row
-/// it writes. C# runs `Scene.RezScript` to completion on
+/// new-script worker (Q897, P5.103a). One job is one packet and every packet
+/// takes a slot, the viewer's "New Script" and one naming an item alike: the
+/// fork between the two is on the frame thread and not here, so the second is
+/// queued, answered as stopped and spends its slot. What the worker waits for is
+/// the one asset fetch the frame thread cannot make (D39) — the grid's default
+/// script asset, whose id the act stores on the row it writes. C# runs `Scene.RezScript` to completion on
 /// the packet's own handler thread (`LLClientView.cs` 10652-10686 over
 /// `Scene.Inventory.cs` 2575-2585), unqueued and with the asset read inside
 /// `CreateScriptInstance` (`SceneObjectPartInventory.cs` 533), so this is a

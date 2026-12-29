@@ -1051,11 +1051,14 @@ pub const REGION_INVENTORY_OP_JOBS: &str = "region.inventory-op-jobs";
 /// asset the frame thread cannot fetch (D39).
 pub const REGION_SCRIPT_REZ_JOBS: &str = "region.script-rez-jobs";
 /// New-script jobs the frame's queue holds (`region.rez-new-script-jobs`,
-/// Q897). One job is one `RezScript` (304) packet whose `InventoryBlock`
-/// carries a zero `ItemID` — the viewer's "New Script" — that has been decoded
-/// and is waiting for the region's worker to ask the frame for the gate and
-/// the write and then fetch the default script asset the frame thread cannot
-/// fetch (D39). The pin runs the whole act to completion on the packet's own
+/// Q897). One job is one `RezScript` (304) packet that has been decoded and is
+/// waiting for the region's worker to ask the frame for the gate and the write
+/// and then fetch the default script asset the frame thread cannot fetch (D39).
+/// Every packet takes a slot, the viewer's "New Script" included: the fork
+/// between it and `RezScriptFromAgentInventory` is on the frame thread in
+/// `Scene::apply_rez_new_script`, after the worker has taken the job, so a
+/// packet naming an item spends a slot of this bound here and is answered as
+/// stopped without the gate running. The pin runs the whole act to completion on the packet's own
 /// handler thread (`Scene.RezScript`, `Scene.Inventory.cs` 2575-2585) and caps
 /// nothing, so the bound is a Ferroan one and its shape is
 /// `region.inventory-rez-jobs`: sixteen jobs, the same figure the two
