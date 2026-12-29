@@ -3012,10 +3012,10 @@ fn run_bot(
         .enable_all()
         .build()
         .map_err(|error| format!("could not start tokio: {error}"))?;
-    // Q895: the installed set's witness, run once here and ahead of every dispatch
-    // arm below rather than from `ferroan_bot::scenario::run`. That function is
-    // reached once per scenario of a selection, and a set is witnessed once per
-    // run; the three arms above the general path build their own report and never
+    // Q895: the installed set's witness, run here and ahead of every dispatch
+    // arm below rather than from `ferroan_bot::scenario::run`, reached once
+    // per scenario of a selection. The three arms above the general path build
+    // their own report and never
     // reach it at all. Outside the HTTP trace scope on purpose: the witness is the
     // set-up and not the scenario's evidence, and its login would otherwise be
     // recorded as though the scenario had made it.

@@ -178,9 +178,12 @@ pub struct Harness {
     /// reachable: the pin bounds chat by distance, so the witness walks to the
     /// objects that stay silent where they stand rather than reporting a set-up
     /// failure that is only a long way off. Empty for every run that installed
-    /// no set, and the caller that fills it in calls the witness once per run
+    /// no set, and the caller that fills it in calls the witness once per leg
     /// rather than from [`run`]: a sequence scenario reaches `run` once per
-    /// scenario of its selection, and a set is witnessed once.
+    /// scenario of its selection, and `run_bot` is reached once per leg too, so
+    /// the one registered row that sets `login_probe` — `login`, `register.rs`
+    /// 589-602, guard `grid.rs` 2090 — runs the witness twice and every other
+    /// row once, though the report carries one witness line either way.
     pub scripted_witnesses: Vec<crate::scripted_objects::Expected>,
 }
 
