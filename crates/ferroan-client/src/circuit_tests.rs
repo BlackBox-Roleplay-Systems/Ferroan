@@ -1147,6 +1147,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::InventoryOffer(_)
             | SceneCall::InventoryResponse(_)
             | SceneCall::InventoryMove(_)
+            | SceneCall::InventoryRemove(_)
             | SceneCall::AlwaysRun(_)
             | SceneCall::InTransit(_)
             | SceneCall::AgentAnimation(_)
@@ -1228,6 +1229,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::SetRegionDebug(_)
             | SceneCall::CommitEstateTerrainTexture
             | SceneCall::EstateAccessDelta(_)
+            | SceneCall::EstateExperienceDelta(..)
             | SceneCall::BakeTerrain
             | SceneCall::RequestTerrain(_)
             | SceneCall::UploadTerrain(_)
@@ -5518,10 +5520,15 @@ fn captured_config() -> HandshakeConfig {
     config
 }
 
+/// One of this file's circuits: the agent handed in, one session and one
+/// generation beside it (Q720). The generation is not a nil, because a replayed
+/// admission keeps the session and moves the circuit and the test that reads the
+/// posted pair apart needs both halves to be something a nil could stand for.
 fn identity(agent_id: Uuid) -> CircuitExpect {
     CircuitExpect {
         agent_id,
         session_id: Uuid::from_u128(2),
+        generation: Uuid::from_u128(3),
         circuit_code: 1,
         region_id: captured_config().region_id,
     }
@@ -5629,6 +5636,7 @@ fn relogin(agent: u128, session: u128, code: u32) -> CircuitExpect {
     CircuitExpect {
         agent_id: Uuid::from_u128(agent),
         session_id: Uuid::from_u128(session),
+        generation: Uuid::nil(),
         circuit_code: code,
         region_id: captured_config().region_id,
     }
@@ -7711,6 +7719,7 @@ fn fill_expect() -> CircuitExpect {
     CircuitExpect {
         agent_id: ORACLE_FILL_UUID,
         session_id: ORACLE_FILL_UUID,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     }
@@ -7835,6 +7844,7 @@ fn distinct_expect() -> CircuitExpect {
     CircuitExpect {
         agent_id: DISTINCT_AGENT,
         session_id: DISTINCT_SESSION,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     }
@@ -11975,6 +11985,149 @@ async fn estate_owner_message_estate_access_delta_posts_converted_values() {
     );
 }
 
+/// The 260 `estateexperiencedelta` packet posts the three values the case reads
+/// (`LLClientView.cs` 11156–11164, Q720): the invoice rides along, parameter 1
+/// is `Convert.ToInt16` and parameter 2 the `UUID(string)` constructor - the
+/// same two calls the access case at 11148–11152 makes, over the bits the
+/// fixture's `experience` rows record (`bits=5`, `owner-fanout-adds-key`, the
+/// key add beside the do-other-estates modifier). The two cases share one
+/// switch and one gate, so the access packet posted beside this one must post
+/// the access call and not this one, and a packet whose AgentData does not name
+/// this circuit is dropped before either handler (the pin's `NeedValidateIDs`
+/// check). Fewer than three blocks post nothing: the case indexes
+/// `ParamList[1]` and `ParamList[2]` and the pin throws
+/// `IndexOutOfRangeException` into the job queue.
+#[tokio::test]
+async fn estate_owner_message_estate_experience_delta_posts_converted_values() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"estateexperiencedelta".to_vec();
+    message.method_data.invoice = Uuid::from_u128(7);
+    for parameter in ["ignored", "5", "00000000-0000-0000-0000-00000000002d"] {
+        message
+            .param_list
+            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+    }
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The neighbouring case's name posts the access call and not this one, so
+    // the pair cannot be confused for each other on one switch.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    message.method_data.method = b"estateaccessdelta".to_vec();
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let before = {
+        let posted = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert!(
+            posted
+                .iter()
+                .any(|call| matches!(call, SceneCall::EstateAccessDelta(_))),
+            "the access packet posted the access call"
+        );
+        assert!(
+            !posted
+                .iter()
+                .any(|call| matches!(call, SceneCall::EstateExperienceDelta(..))),
+            "the access packet posted nothing on this case's arm"
+        );
+        posted.len()
+    };
+    // Fewer than three blocks post nothing: the pin throws
+    // `IndexOutOfRangeException` and the job queue drops it.
+    message.method_data.method = b"estateexperiencedelta".to_vec();
+    message.param_list.pop();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // The third block goes back and the packet posts the converted values.
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"00000000-0000-0000-0000-00000000002d".to_vec(),
+        });
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), before + 1, "the short list posted nothing");
+    let SceneCall::EstateExperienceDelta(delta, circuit) = &seen[seen.len() - 1] else {
+        panic!("not an EstateExperienceDelta post");
+    };
+    // The circuit's own session and generation ride beside the packet's three
+    // fields, as the pin's request carries its `remote_client` beside them
+    // (`EstateManagementModule.cs` 1271–1277 at Pin10 `7dbaf74dd6`). The packet's
+    // own `AgentData` names the same session — `NeedValidateIDs` refuses a
+    // packet whose two ids are not this circuit's — so what this witnesses is
+    // that the call carries the circuit at all and not a nil, which is the pair
+    // the region's dequeue liveness test, the owed reply's key and its flush's
+    // reply are read against. Both halves are named because they move apart: a
+    // replayed admission keeps the session id and replaces the circuit.
+    assert_eq!(circuit.session, expect.session_id, "this circuit's session");
+    assert_eq!(
+        circuit.generation, expect.generation,
+        "this circuit's generation"
+    );
+    assert_eq!(delta.invoice, Uuid::from_u128(7), "the packet's invoice");
+    assert_eq!(delta.access_type, 5, "`Convert.ToInt16` of parameter 1");
+    assert_eq!(
+        delta.experience,
+        Uuid::parse_str("00000000-0000-0000-0000-00000000002d").unwrap(),
+        "the `UUID(string)` constructor of parameter 2"
+    );
+}
+
 /// The 260 `estatechangeinfo` packet posts the invoice and the two converted
 /// words (Q716). `HandleEstateOwnerMessage`'s case (`LLClientView.cs`
 /// 11264–11271) gates on `CanIssueEstateCommand` — the region's, where the
@@ -12205,6 +12358,7 @@ async fn the_pinned_object_sale_info_datagram_posts_its_blocks() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12266,6 +12420,7 @@ async fn the_pinned_object_grab_datagram_posts_its_first_surface() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12333,6 +12488,7 @@ async fn the_pinned_object_grab_update_datagram_posts_the_grab_position() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12401,6 +12557,7 @@ async fn the_pinned_object_de_grab_datagram_posts_its_first_surface() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12465,6 +12622,7 @@ async fn the_pinned_object_spin_start_datagram_posts_the_object_uuid() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12519,6 +12677,7 @@ async fn the_pinned_object_spin_update_datagram_posts_the_rotation() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12576,6 +12735,7 @@ async fn the_pinned_object_spin_stop_datagram_posts_the_object_uuid() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12627,6 +12787,7 @@ async fn a_spin_packet_from_another_session_posts_nothing() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: Uuid::from_u128(99),
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12681,6 +12842,7 @@ async fn a_grab_packet_from_another_session_posts_nothing() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: Uuid::from_u128(99),
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -12854,6 +13016,7 @@ async fn the_pinned_object_buy_datagram_posts_its_blocks() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -16891,6 +17054,265 @@ async fn an_inventory_move_packet_with_no_blocks_still_posts() {
     assert!(moves[0].items.is_empty(), "with no blocks in it");
 }
 
+/// Q855: the viewer's three removal packets post [`SceneCall::InventoryRemove`]
+/// with the circuit's agent and the ids each packet carried, in packet order and
+/// nil among them. `LLClientView.HandleRemoveInventoryItem`
+/// (`Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` 10547-10559 at
+/// Pin10 `7dbaf74dd6`) reads every `InventoryData.ItemID` into a `List<UUID>` and
+/// raises `OnRemoveInventoryItem` once for the whole list;
+/// `HandleRemoveInventoryFolder` (10561-10573) is the same over
+/// `FolderData.FolderID`; `HandleRemoveInventoryObjects` (10575-10590) carries
+/// both lists in one packet and raises the two events folders first, clearing the
+/// one list between them at 10586. `Scene.SubscribeToClientInventoryEvents`
+/// (`Scene.cs` 3670-3690) binds all three and `Scene.RemoveInventoryItem` /
+/// `Scene.RemoveInventoryFolder` (`Scene.Inventory.cs` 1855-1863, 1871-1875)
+/// delete with `remoteClient.AgentId`. So no id in a packet addresses another
+/// agent's inventory: `AgentData.AgentID` is never read by any of the three arms,
+/// and `NeedValidateIDs` dropped a mismatched packet before this switch ran.
+///
+/// The nil ids are carried and not filtered here. A nil `ItemID` reaches
+/// `DeleteItems` (`XInventoryService.cs` 724-753) and matches no row, and a nil
+/// `FolderID` is the region's rule (`inventory.remove-nil-folder`) and not the
+/// circuit's.
+#[tokio::test]
+async fn the_three_removal_packets_post_the_circuits_agent_and_the_packet_ids() {
+    let expect = identity(Uuid::from_u128(1));
+    let posts: Arc<Mutex<Vec<(Uuid, ferroan_scene::inventory_ops::RemoveItems)>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posts = Arc::clone(&posts);
+        Arc::new(move |agent, call| {
+            let mut posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryRemove(items) = call {
+                posts.push((agent, items));
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    // 270, `RemoveInventoryItem`: the items leg alone, so `folders` is empty and
+    // a nil id is carried among the real ones.
+    let first = Uuid::from_u128(0x855_0040);
+    let second = Uuid::from_u128(0x855_0041);
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryItem::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.inventory_data = vec![
+        ferroan_protocol::msgs::remove_inventory_item::InventoryData { item_id: first },
+        ferroan_protocol::msgs::remove_inventory_item::InventoryData {
+            item_id: Uuid::nil(),
+        },
+        ferroan_protocol::msgs::remove_inventory_item::InventoryData { item_id: second },
+    ];
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 1, &[])).await;
+
+    // 276, `RemoveInventoryFolder`: the folders leg alone.
+    let purged = Uuid::from_u128(0x855_0010);
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryFolder::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.folder_data = vec![
+        ferroan_protocol::msgs::remove_inventory_folder::FolderData { folder_id: purged },
+        ferroan_protocol::msgs::remove_inventory_folder::FolderData {
+            folder_id: Uuid::from_u128(0x855_0011),
+        },
+    ];
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 2, &[])).await;
+
+    // 284, `RemoveInventoryObjects`: both lists in one packet, which is the shape
+    // the worker keeps separate so it can delete folders before items.
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.folder_data = vec![
+        ferroan_protocol::msgs::remove_inventory_objects::FolderData { folder_id: purged },
+        ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+            folder_id: Uuid::nil(),
+        },
+    ];
+    packet.item_data = vec![
+        ferroan_protocol::msgs::remove_inventory_objects::ItemData { item_id: first },
+        ferroan_protocol::msgs::remove_inventory_objects::ItemData { item_id: second },
+    ];
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 3, &[])).await;
+
+    let posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(posts.len(), 3, "one packet posts one removal, each");
+    for (index, (agent, _)) in posts.iter().enumerate() {
+        assert_eq!(
+            *agent, expect.agent_id,
+            "removal {index} is addressed to the circuit's agent"
+        );
+    }
+    assert_eq!(
+        posts[0].1.items,
+        vec![first, Uuid::nil(), second],
+        "270 carries its item ids in packet order, the nil among them"
+    );
+    assert!(posts[0].1.folders.is_empty(), "270 carries no folder");
+    assert_eq!(
+        posts[1].1.folders,
+        vec![purged, Uuid::from_u128(0x855_0011)],
+        "276 carries its folder ids in packet order"
+    );
+    assert!(posts[1].1.items.is_empty(), "276 carries no item");
+    assert_eq!(
+        posts[2].1.folders,
+        vec![purged, Uuid::nil()],
+        "284 carries its folder ids, nil among them"
+    );
+    assert_eq!(
+        posts[2].1.items,
+        vec![first, second],
+        "and its item ids after them"
+    );
+    // The two event bits are the packet's id's and not the lists', so each packet
+    // posts the pair its own handler raises: 10549-10558 the item event alone,
+    // 10562-10572 the folder event alone, and 10584 then 10589 both.
+    assert!(
+        !posts[0].1.folder_event && posts[0].1.item_event,
+        "270 raises the item event alone"
+    );
+    assert!(
+        posts[1].1.folder_event && !posts[1].1.item_event,
+        "276 raises the folder event alone and builds no item list"
+    );
+    assert!(
+        posts[2].1.folder_event && posts[2].1.item_event,
+        "284 raises both, folders first"
+    );
+}
+
+/// The packet's own agent id is not the remover. All three removal packets carry
+/// `AgentData` with both ids, so `NeedValidateIDs` is the gate on each and a
+/// packet naming another agent never reaches the switch at all: the pin's
+/// `LLUDPServer.PacketReceived` (`LLUDPServer.cs` 1327-1331) returns without
+/// calling the handler when `ValidIDs(lclient.m_sessionId, lclient.m_agentId)`
+/// fails, and Ferroan's `valid_packet_ids` is that check. Both ids are probed, on
+/// the one packet that carries two lists, so a mismatch of either drops it.
+#[tokio::test]
+async fn a_removal_packet_naming_another_agent_posts_nothing() {
+    let expect = identity(Uuid::from_u128(1));
+    let posts: Arc<Mutex<Vec<ferroan_scene::inventory_ops::RemoveItems>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posts = Arc::clone(&posts);
+        Arc::new(move |_agent, call| {
+            let mut posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryRemove(items) = call {
+                posts.push(items);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+    packet.agent_data.agent_id = Uuid::from_u128(0xdead);
+    packet.agent_data.session_id = expect.session_id;
+    packet.folder_data = vec![
+        ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+            folder_id: Uuid::from_u128(0x855_0010),
+        },
+    ];
+    packet.item_data = vec![ferroan_protocol::msgs::remove_inventory_objects::ItemData {
+        item_id: Uuid::from_u128(0x855_0040),
+    }];
+    let bytes = wire(&packet, 1, &[]);
+    assert!(
+        !valid_packet_ids(&parse_packet(&bytes).unwrap(), &expect),
+        "a foreign AgentID fails the template's own id check"
+    );
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = Uuid::from_u128(97);
+    packet.folder_data = vec![
+        ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+            folder_id: Uuid::from_u128(0x855_0010),
+        },
+    ];
+    packet.item_data = vec![ferroan_protocol::msgs::remove_inventory_objects::ItemData {
+        item_id: Uuid::from_u128(0x855_0040),
+    }];
+    let bytes = wire(&packet, 2, &[]);
+    assert!(
+        !valid_packet_ids(&parse_packet(&bytes).unwrap(), &expect),
+        "a foreign SessionID fails it too"
+    );
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(posts.is_empty(), "neither mismatch posted a removal");
+}
+
+/// A removal packet with no blocks still posts, with both lists empty, for the
+/// same reason the move's does: the pin's three handlers allocate one list for the
+/// whole packet, fill it inside the `foreach` and raise the event once after it
+/// (10547-10559, 10561-10573, 10575-10590), whatever the packet carried, so the
+/// region sees the packet and answers nothing rather than dropping it where the
+/// viewer cannot tell the difference. Ferroan's worker then spends both requests
+/// anyway, one per event the packet raises and not one per id: the 284 decoder
+/// sets `folder_event` and `item_event` unconditionally (`circuit.rs`
+/// 5018-5056, the two literals at 5052-5053), so an idless packet still buys
+/// `DELETEFOLDERS` and `DELETEITEMS`, each carrying no list term and each
+/// answered `false` by the service, and the job carries on to the items.
+/// `fixtures/give/cases.json`'s `remove-no-ids` case records exactly that pair,
+/// and `a_removal_with_no_ids_spends_the_requests_its_events_raise` in
+/// `crates/ferroan-region/src/inventory_ops_drive.rs` asserts the worker's half.
+///
+/// This one asserts the two bits and not only the two empty lists, because an
+/// idless 284 is the one removal packet whose id count and whose list lengths
+/// disagree, and it is therefore the only packet that can tell the two readings
+/// apart. With the bits read off the lists instead — each literal becoming an
+/// `is_empty` call on the packet's own block list — every other removal test
+/// still passes, for one of the two reasons. The two that do reach the decoder
+/// carry non-empty lists, so both bits stay true under the mutation as well:
+/// the three-packet test above, and
+/// `a_packet_284_over_a_real_circuit_is_spent_by_a_running_inventory_worker`
+/// in `main.rs`. The frame's, `scene_call`'s and the worker's build their own
+/// `RemoveItems` or `RemoveJob` with the bits set in the test and never reach
+/// the decoder at all. So the pair of literals at `circuit.rs` 5052-5053 is the
+/// whole of what stands between the pin spending both requests and Ferroan
+/// spending neither, and this test is what reddens when it moves.
+#[tokio::test]
+async fn a_removal_packet_with_no_blocks_still_posts() {
+    let expect = identity(Uuid::from_u128(1));
+    let posts: Arc<Mutex<Vec<ferroan_scene::inventory_ops::RemoveItems>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posts = Arc::clone(&posts);
+        Arc::new(move |_agent, call| {
+            let mut posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryRemove(items) = call {
+                posts.push(items);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 1, &[])).await;
+
+    let posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(posts.len(), 1, "an empty packet still posts one removal");
+    assert!(posts[0].folders.is_empty() && posts[0].items.is_empty());
+    assert!(
+        posts[0].folder_event && posts[0].item_event,
+        "both of 10584's and 10589's events, with neither list to raise them \
+         from: `remove-no-ids` in `fixtures/give/cases.json` records the pin \
+         spending both over two empty lists"
+    );
+}
+
 /// Packet 271 (`ChangeInventoryItemFlags`, Unencoded) posts nothing, and the
 /// recording is why that is parity rather than a gap.
 /// `Scene.SubscribeToClientInventoryEvents`
@@ -18640,6 +19062,7 @@ async fn the_captured_sit_requests_reach_the_scene_as_sit_calls() {
     let expect = CircuitExpect {
         agent_id: decoded.agent_data.agent_id,
         session_id: decoded.agent_data.session_id,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -18786,6 +19209,7 @@ async fn a_distinct_offset_in_the_captured_sit_request_reaches_the_scene_by_axis
     let expect = CircuitExpect {
         agent_id: decoded.agent_data.agent_id,
         session_id: decoded.agent_data.session_id,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -20949,6 +21373,7 @@ async fn the_pinned_script_answer_yes_datagram_posts_the_circuits_agent() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -22428,6 +22853,7 @@ async fn the_three_script_control_packets_post_the_circuits_agent() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -22673,6 +23099,7 @@ async fn the_pinned_script_control_datagrams_post_the_ids_they_record() {
     let expect = CircuitExpect {
         agent_id: fill,
         session_id: fill,
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -23183,6 +23610,7 @@ async fn the_recorded_generic_message_becomes_the_recorded_notifications() {
     let expect = CircuitExpect {
         agent_id: Uuid::parse_str(fixture["env"]["agent"].as_str().unwrap()).unwrap(),
         session_id: Uuid::parse_str(fixture["env"]["session"].as_str().unwrap()).unwrap(),
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -23288,6 +23716,7 @@ async fn two_overlapping_presence_requests_finish_in_the_order_they_arrived() {
     let expect = CircuitExpect {
         agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000862").unwrap(),
         session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000863").unwrap(),
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -23464,6 +23893,7 @@ async fn a_presence_request_does_not_overtake_a_held_profile_read() {
     let expect = CircuitExpect {
         agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000860").unwrap(),
         session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000861").unwrap(),
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };
@@ -23643,6 +24073,7 @@ async fn a_stalled_serve_loop_drops_the_answer_past_the_channel_and_reports_that
     let expect = CircuitExpect {
         agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000860").unwrap(),
         session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000861").unwrap(),
+        generation: Uuid::nil(),
         circuit_code: 1,
         region_id: captured_config().region_id,
     };

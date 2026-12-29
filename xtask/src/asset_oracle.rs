@@ -255,6 +255,53 @@ pub fn grid_service(writing: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Record or verify the hypergrid linker's operator surface into
+/// `fixtures/grid/linker.json`: the five console registrations and the four
+/// commands `CommandConsole` collapses them to, every `link-region` and
+/// `unlink-region` argument form and refusal with the exception type *and*
+/// message each one throws, the raw `link_region` request bodies the stub
+/// gatekeeper received, and what Nini answers for each XML link file.
+///
+/// The run reaches no grid but its own loopback. The stub gatekeeper listens on
+/// 127.0.0.1 and this grid's own configured gatekeeper is 127.0.0.2, both on the
+/// one allocated port — a different host under `OSHHTPHost.Equals`, which is what
+/// makes `IsLocalGrid` answer false and lets the recorded links happen at all.
+/// So unlike [`grid_service`] this leg needs no database, no container and no
+/// `FERROAN_REGIONS_ADO_MYSQL`, and it takes the same `RobustPrivate` slot
+/// `grid_service` takes: the two are separate invocations that never bind at the
+/// same time, which is how every other oracle leg in this module shares that one
+/// slot.
+///
+/// This leg runs no Rust replay, which is the one thing [`grid_service`] does
+/// that this does not: it builds the pinned oracle and records or compares the
+/// fixture, and the comparison of the port's own answers against it is
+/// `cargo test`'s, not the xtask's.
+pub fn grid_linker(writing: bool) -> ExitCode {
+    let root = crate::repo_root();
+    let (dll, pin) = match build_plugin_oracle(&GRID_CROSS) {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let port = match crate::ports::alloc(crate::ports::Slot::RobustPrivate) {
+        Ok(port) => port,
+        Err(error) => {
+            eprintln!("grid: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let action = if writing { "generate" } else { "verify" };
+    let status = crate::dotnet_ci::command("dotnet")
+        .arg(&dll)
+        .args(["linker", action, &pin, &port.to_string()])
+        .arg(root.join("fixtures").join("grid").join("linker.json"))
+        .status();
+    if !matches!(status, Ok(status) if status.success()) {
+        eprintln!("grid: linker oracle failed: {status:?}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
 /// The same cross-read against the pinned PostgreSQL plugin: Rust writes
 /// `regions` rows and the plugin reads them, then the reverse, in the default
 /// `regions` realm and in a configured one. The C# constructor runs the

@@ -4,18 +4,26 @@ The output of [tools/bot-persistence-oracle](../../tools/bot-persistence-oracle/
 on Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: what Q632 compares
 against — the file the pinned `BotPersistenceManager` creates and where it puts
 it, the schema it creates in that file, the three capacity limits it enforces and
-in which order, the TTL arithmetic it runs, and the eight error codes it answers
-with. The stack is .NET 10 (no patch recorded, see below), Nini 0.9.2.16,
+in which order, the TTL arithmetic it runs, the eight error codes it answers with,
+and — since Q638 — the text 313–316 writes into the `tags` column. The stack is
+.NET 10 (no patch recorded, see below), Nini 0.9.2.16,
 OpenMetaverse 1.2.9 and System.Data.SQLite 2.0.4 over the native SQLite 3.54.1
 engine; the first lines of `store.txt` record the pin, those packages, the two pin
 files compiled in, the doubles and the pinned methods the run drove.
 
 `store.txt` holds one block per scenario, each a list of `key value` lines in the
-format `fixtures/npc` uses. Seventeen scenarios, in this order: `error-codes`,
+format `fixtures/npc` uses. Twenty-four scenarios, in this order: `error-codes`,
 `section-missing`, `enabled-false`, `enabled-key-missing`, `section-lower-miss`,
 `defaults`, `explicit-values`, `dotfile-database`, `remove-persistent`,
-`row-columns`, `file-name-split`, `connect-string`, `schema-columns`,
-`caps-defaults`, `caps-configured`, `ttl` and `appearance-data`.
+`row-columns`, `row-columns-tagged`, `tags-json-escape`, `tags-cell-bound`,
+`file-name-split`, `connect-string`, `schema-columns`, `caps-defaults`,
+`caps-configured`, `ttl`, `appearance-data`, `cleanup-pass`, `save-positions`,
+`list-clear` and `respawn-pass`. Q638 added `row-columns-tagged`,
+`tags-json-escape` and `tags-cell-bound`, the only three whose `tags` column is
+not SQL NULL; the last four were added to the fixture by an earlier item and the
+tool's README documents neither group, which
+[tools/bot-persistence-oracle/README.md](../../tools/bot-persistence-oracle/README.md)
+records as a gap rather than a claim.
 
 **Every value the run draws at runtime is recorded as a relation, never as a
 literal.** The born instants behind `created_at`, `updated_at` and `expires_at`
@@ -135,6 +143,71 @@ writes the same values and asserts each column holds the one the pin held, and
 swapping `.bind(write.creator_script)` with `.bind(write.creator_object)` or
 `.bind(write.position.x)` with `.bind(write.rotation.x)` each turn it red on the
 one column that moved.
+
+`row-columns-tagged`, `tags-json-escape` and `tags-cell-bound` are Q638's, and
+they are the only three scenarios in the file whose `tags` column carries text.
+313–316 reads `m_botManager.GetBotTags(botID)` and serialises the list when it is
+non-empty, so the column is SQL NULL exactly when the bot holds no tags — which is
+what every scenario above recorded, the doubled `BotManager` having no tag map to
+answer from. The three below seed one list each; `column_custom_data` is recorded
+beside `column_tags` in the first of them alone, to hold the other half of
+355–357 — `custom_data` is bound `DBNull.Value` on every insert, tagged or not, so
+a row whose `tags` is text still has a NULL neighbour. The column therefore appears
+three times in the file and not once per tagged scenario: `row-columns` NULL,
+`row-columns-tagged` NULL and the `schema-columns` type dump, and never inside
+`tags-json-escape`, which records `tag_count` and `column_tags` alone, or inside
+`tags-cell-bound`, which records a width and not a text.
+
+`row-columns-tagged`'s three tags are distinct, ordinary and deliberately not in
+alphabetical order, so the recorded text witnesses the order
+`HashSet<string>.ToList()` produced — the order tags were added, a removal moving
+the last entry into the freed slot — and not a sorted one. That is the order
+Ferroan's `tags` cell has to reproduce, and the reason its container is not a
+`BTreeSet`.
+
+`tags-json-escape`'s twelve tags are chosen for what each does to the encoder, and
+they are recorded because Ferroan hand-rolls the serialisation instead of calling a
+JSON library: a Rust encoder's default output differs from `System.Text.Json` on
+net10.0 at the quote, which the pin writes as the six-character unicode escape and
+not as a backslash-quote, at the `<` and `&` inside the third tag, the apostrophe
+and the plus, which it escapes as unicode escapes and a Rust encoder leaves
+literal, and at the grave accent, which is the review's second finding and the one
+the first recording missed: U+0060 sits inside the printable-ASCII range an encoder
+walks literally and the pin escapes it all the same, so a tag reading `crew`,
+U+0060, `east` stores as the escape and not as the accent. The two texts decode to
+one tag and the stored column is the only place they differ, which is why the byte
+is recorded and not only the round trip. The remaining tags cover the backslash, a
+non-ASCII letter, the newline and tab short forms, a control byte and DEL — a
+control byte below 0x20 other than the five short forms is the only case left and
+DEL is not one — and a non-BMP character, which comes back as a surrogate pair and
+which the eleven before it do not settle. `tag_count` is recorded beside
+`column_tags` in both scenarios so that editing one list and not the other fails
+on the count.
+
+`tags-cell-bound` is the review's first finding and the one scenario in the file
+that records a width rather than a text. It seeds 256 distinct printable ASCII
+tags — the first 252 bytes long and the other 255 exactly 253 — persists the bot
+through the pin's own `SetPersistent`, and records what the cell came to in bytes:
+65,536, which is the bound `docs/limits/region.bot-persistent-cell-bytes.md`
+states. It then repeats the run with the first tag one byte longer, which comes to
+65,537. `at_bound_code` and `one_above_code` carry the pin's own return, `BotPersistError.OK`
+for both, because 313–316 reads no cap and the pin stores both rows; they are
+recorded so the Rust test can tell "the pin stored this" from a width that happens
+to agree. The cell's text is not recorded, being 64 KiB of `"bound-…"` tags, and
+the test rebuilds it and compares against its own composition instead. What the
+two numbers witness is the encoder's charge: Ferroan charged six bytes for every
+UTF-16 unit rather than the piece each unit becomes, so over an all-ASCII list it
+stopped refusing as soon as 65,531 bytes were in the buffer — five short of the
+65,536 the pin stores — and left a bot unpersisted that the pin persists.
+
+`the_tags_column_matches_the_persistence_oracle` writes both lists through
+`set_persistent` and asserts each `tags` cell equals the recorded text
+character for character, and `a_tag_list_wider_than_the_cell_bound_refuses_the_write`
+holds the bound Ferroan puts on the column the pin writes uncapped.
+`a_tag_cell_at_the_bound_writes_and_a_byte_above_refuses` reads the two recorded
+widths and drives the write at both: the 65,536-byte cell stored and read back
+whole, the 65,537-byte one refused with `NotFound` and no row left behind, and the
+refusal reported under `region.bot-persistent-cell-bytes`.
 
 `file-name-split` is the 149–150 stem and extension split for the three names
 `dotfile-database` does not cover, each read off the file that run created:
@@ -308,17 +381,26 @@ serialize costs the row its appearance and not the persistence.
 trailing newline, the same convention `fixtures/npc` uses. The fixture records no
 runtime line on purpose: no Nini read, no field assignment, no schema dump, no
 capacity COUNT and no TTL difference consults a runtime table, so a .NET 10 patch
-change alters no byte and `verify` stays green across one. The run is
-reproducible at this revision: two fresh generations both wrote
-`dae56d435c489df82e2dddfc7596ba451bcdaf867ac19bdc3526abf68e6c23fb` into
+change alters no byte and `verify` stays green across one. The run is reproducible
+at this revision: two fresh generations, both from the oracle as this round leaves
+it, wrote
+`505d3e67605a699c72e0575a8d1d1e6caa5705c2073a67ec95f771c6b0ed1343` into
 `store-digest.txt` and reproduced `store.txt` byte for byte, which is also the
-SHA-256 of `store.txt` itself — the file already ends in the newline the convention
-adds. The digests an earlier revision of this paragraph reported are not claims
-about this one and are not carried over: `c8f758a3…` was the same sixteen scenarios
+SHA-256 of `store.txt` itself — the file already ends in the newline the
+convention adds — and `cargo xtask bot-persistence-oracle verify`
+re-measured all twenty-four scenarios against the pin after both and matched. The
+digests an earlier revision of this paragraph reported are not claims about this
+one and are not carried over: `c8f758a3…` was the same sixteen scenarios
 before `file-name-split` gained its nine path keys and the six ini scenarios gained
-`section_text`, and `2a682762…` was the twelve-scenario fixture. The one relation
-that could in principle be timing-sensitive, `heartbeat_advances_updated_at`, is
-byte-identical in both generations above, which is stronger than holding true.
+`section_text`, `2a682762…` was the twelve-scenario fixture, and `dae56d43…`
+was the sixteen after them. This paragraph was not carried through the moves since
+— seventeen scenarios, then twenty-one, then twenty-three at `cde2d062…`, and
+this round's twenty-four — so by the time it was read again it described a
+fixture the file had outgrown three revisions before. That staleness is what this
+revision corrects and nothing about what the run produces changed with it. The one
+relation that could in principle be timing-sensitive,
+`heartbeat_advances_updated_at`, is byte-identical in both generations above, which
+is stronger than holding true.
 
 The database files the run creates are deleted before the next scenario and after
 it, and the build output goes to `.scratch`, so no database file is ever left in

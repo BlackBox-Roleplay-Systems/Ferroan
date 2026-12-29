@@ -69,6 +69,11 @@ pub const INVENTORY_REPLY_ROWS: &str = "inventory.reply-rows";
 pub const INVENTORY_CONTENT_ROWS: &str = "inventory.content-rows";
 pub const INVENTORY_PARENT_WALK: &str = "inventory.parent-walk";
 pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
+/// The nil folder ids a viewer removal packet carried, checked before the
+/// delete (Q855). A rule and not a capacity: no nil id is admissible, so the
+/// configured value is 0 and the observed one is the count that broke it, under
+/// the convention `parcel.divide-walk` records. The pin has no such check.
+pub const INVENTORY_REMOVE_NIL_FOLDER: &str = "inventory.remove-nil-folder";
 /// A given copy's name or description in the bulk-update element's text
 /// (`inventory.give-element-text`).
 pub const INVENTORY_GIVE_ELEMENT_TEXT: &str = "inventory.give-element-text";
@@ -518,10 +523,12 @@ pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
 pub const NPC_CHAT_BYTES: &str = "region.npc-chat-bytes";
 /// Bytes one outfit name may carry at the bot create door (Q631). The pin reads
 /// no cap: `BotManager.cs` 491-504 folds and hashes the name into the outfit
-/// key (326) and the writes P5.47c ports keep it as a map key. 255 is the class
+/// key (326) and the writes `SaveOutfitToDatabase` (1594-1625) and
+/// `SaveBotOutfit` (1628-1650) keep it as a map key. 255 is the class
 /// the pin writes the strings beside it in (`Util.StringToBytes256` truncates
 /// there, `Util.cs` 2880-2883). Charged before the name is folded, hashed or
-/// kept, under the route `bot.create`.
+/// kept, under the route `bot.create` and, from Q638's save door, under
+/// `bot.save-outfit`.
 pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
 /// Outfit entries one owner may hold in the region's bot session (Q515). The
 /// name bound above bounds each entry's text and not their number, and the pin
@@ -531,18 +538,40 @@ pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
 /// entry. 1024 is the class `region.bot-nav-points` keeps and is far past any
 /// avatar's wardrobe. An owner already holding the key is replacing an entry and
 /// is never refused. Charged before the write, under the route `bot.create` by
-/// the store and `bot.save-appearance` by the two `os*SaveAppearance` doors.
+/// the store, `bot.save-appearance` by the two `os*SaveAppearance` doors and
+/// `bot.save-outfit` by the save door Q638 adds.
 pub const BOT_OUTFIT_ENTRIES: &str = "region.bot-outfit-entries";
 /// Bytes one stored outfit entry's copied look may carry at the two
-/// `os*SaveAppearance` doors (Q515). Every entry owns a copy of the owner's
-/// look — `BotManager.cs` 1610 copies the whole `AvatarAppearance` per entry
-/// and 1611-1622 keeps every copy — and the entry bound above counts entries
-/// and not their bytes, while the pin reads no cap on any of it. 1 MiB is the
-/// measurement and the value the NPC create door's `region.npc-appearance-bytes`
-/// keeps, the same the avatar service puts on stored appearance rows
-/// (`avatar.row-bytes`). Charged on the copied look's visual-parameter and
-/// baked-texture bytes before the write, under the route `bot.save-appearance`.
+/// `os*SaveAppearance` doors (Q515) and the save door Q638 adds. Every entry
+/// owns a copy of the source's look — `BotManager.cs` 1610 copies the whole
+/// `AvatarAppearance` per entry, 1638 copies the bot's seat appearance, and
+/// 1611-1622 and 1639-1647 keep every copy — and the entry bound above counts
+/// entries and not their bytes, while the pin reads no cap on any of it.
+/// 1 MiB is the measurement and the value the NPC create door's
+/// `region.npc-appearance-bytes` keeps, the same the avatar service puts on
+/// stored appearance rows (`avatar.row-bytes`). Charged on the copied look's
+/// visual-parameter and baked-texture bytes before the write, under the route
+/// `bot.save-appearance` and, from Q638's save door, `bot.save-outfit`.
 pub const BOT_OUTFIT_APPEARANCE_BYTES: &str = "region.bot-outfit-appearance-bytes";
+/// Bytes one bot tag may carry at the tag doors (Q638). The pin reads no cap:
+/// `BotManager.cs` 1708-1713 stores the tag the door was given in the record's
+/// `HashSet<string>` (67) and nothing bounds its length, so a script that varies
+/// the tag grows the set's text with every distinct one, and the two walks
+/// (`GetBotsWithTag` 1736-1754, `RemoveBotsWithTag` 1756-1776) read every tag
+/// every record holds. 255 is the class `region.bot-outfit-name-bytes` keeps and
+/// the pin writes the strings beside it in (`Util.StringToBytes256` truncates
+/// there, `Util.cs` 2880-2883). Charged before the set keeps the tag, under the
+/// route `bot.tag`.
+pub const BOT_TAG_BYTES: &str = "region.bot-tag-bytes";
+/// Tags one bot may hold in the region's bot session (Q638). The byte bound
+/// above bounds each tag's text and not their number, and the pin reads no count
+/// cap either: every distinct tag `AddTagToBot` (1708-1713) is given grows the
+/// record's set, and a re-add of a tag the set holds answers without growth, as
+/// `HashSet.Add` does. 1024 is the class `region.bot-outfit-entries` keeps and
+/// is far past any avatar's wardrobe; it bounds the set at a number the pin's
+/// own listing (`GetBotTags` 1729-1734) would still carry whole. Charged before
+/// the add grows the set, under the route `bot.tag`; a re-add is never refused.
+pub const BOT_TAGS_PER_BOT: &str = "region.bot-tags-per-bot";
 /// Active persistent bots one parcel may hold (Q632). `[BotPersistence]
 /// MaxPerParcel`, default 10 (`BotPersistenceManager.cs` 137). The pin reads no
 /// unlimited gate: `CheckCapacityLimits` 629-638 compares `count >= cap` over
@@ -1886,6 +1915,89 @@ pub const ESTATE_MAX_ACCESS: &str = "estate.max-access";
 /// code-2 list even with the no-reply bit (1024) set, where the allow and ban
 /// branches gate the same write on it.
 pub const ESTATE_MAX_GROUPS: &str = "estate.max-groups";
+/// The estate Experience lists' cap (Q720): `Constants.EstateAccessLimits.
+/// AllowedExperiences` 8 at the pin, the same figure `KeyExperiences` carries -
+/// `Constants.cs` 105-106 - and the one constant all three of the estate's
+/// Experience lists share, because the pin's `AddBlockedExperience` re-tests
+/// the allowed limit against the blocked count (`EstateSettings.cs` 526-529)
+/// and the worker tests `AllowedExperiences` against the blocked count too
+/// (`EstateManagementModule.cs` 1518, 1534). Ferroan refuses an add at the cap
+/// exactly where the pin does - the id is not stored, the viewer gets the
+/// pin's full-list alert, and no `setexperience` reply queues, 1435-1436
+/// sitting inside the not-full `else` - and reports the hit under this id, the
+/// observed value being the count the list would have reached. One id and not
+/// three: the three lists share the one figure, so a hit on any of them reads
+/// the same row. The hard kind marks the refused add, as `estate.max-access`
+/// marks a refused allow entry; the three remove branches (1440-1458,
+/// 1493-1511, 1549-1567) have no cap and raise nothing. The alert the three add
+/// branches share is deduplicated by the pin's `sentAllowedFull` (1323, tested
+/// 1411, 1464, 1520), declared outside the branch loop and never reset inside
+/// it, so the pin alerts once per worker run however many lists are full; the
+/// frame's idle batch carries that flag across the requests of one burst and
+/// gives it back at the flush, so a burst filling two lists raises one sentence
+/// here as there, which `two_full_lists_across_one_burst_alert_once` pins, and
+/// what is not the pin's is the run's length. The key branch's alert names the
+/// *allowed* list - `Estate Allowed Experiences
+/// list is full` at 1414 - which
+/// docs/tranquillity-bugs/tb459-the-key-list-full-alert-names-the-allowed-list.md
+/// records. The store read's bounds stay
+/// `estate.list-rows`, which is also the reply's transitive bound: the pin's
+/// `SendEstateExperiences` (6580-6582) batches nothing, so a list the store
+/// loaded sends all of it in one packet.
+pub const ESTATE_MAX_EXPERIENCES: &str = "estate.max-experiences";
+/// Estate Experience requests one region has posted to the frame and not yet had
+/// consumed (`estate.experience-inflight`, Q720). The pin's second estate delta
+/// worker admits deltas to an unbounded `BlockingCollection`
+/// (`EstateManagementModule.cs` 1279 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and works it on the thread pool
+/// (1312, 1317 onward), so a request waits behind other viewers' edits for as
+/// long as the backlog takes and nothing bounds the wait. Ferroan's frame has a
+/// queue of its own for the same reason the pin's worker has one — the frame
+/// loop runs on its own thread and not as an async task (D6) — and its request
+/// channel is unbounded, so the circuit posts a delta, the channel accepts it
+/// and the circuit is immediately free to accept another packet from the same
+/// viewer. Sixteen, the figure `estate.fanout-jobs` gives the queue this same
+/// delta's verdict joins: one request is one viewer packet, so sixteen
+/// outstanding means sixteen the frame has not answered, or a frame thread that
+/// is not draining. A full bound refuses the post — nothing reaches the channel,
+/// so no further request is pending — and reports here, route `estate`, the
+/// observed value the count the bound would have reached; the viewer still gets
+/// its `Applied`, because the (260) message has no error reply in the pin and
+/// the connection lives. The kind is hard because the request is dropped, as
+/// `estate.fanout-jobs` is hard for its dropped jobs. The place is given back by
+/// the frame's arm on every path out, the two dequeue-time discards included,
+/// and by the call site when the frame refused the post and queued nothing.
+pub const ESTATE_EXPERIENCE_INFLIGHT: &str = "estate.experience-inflight";
+/// Replies one estate Experience batch owes and its idle flush has not answered
+/// yet (`estate.experience-replies`, Q720). One entry is one `(agent, circuit)`
+/// pair owed the flush's `setexperience`, so a circuit contributes **one** and
+/// not one per request: the pin's `sendExperienceLists` is keyed by the client
+/// object (`EstateManagementModule.cs` 1319 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and every branch overwrites the
+/// entry it finds (1436, 1457, 1489, 1510, 1545, 1566), which is what the
+/// frame's `queue_reply` reproduces, the circuit being the session id beside the
+/// generation the admission minted. A replayed admission that kept the session
+/// id is therefore a second client here, as the new client object at 1271-1277
+/// is there, and one agent holds a second entry only by replacing its circuit
+/// inside one burst. The pin bounds the dictionary with nothing,
+/// and neither did the batch before this id: it is cleared only at the flush,
+/// the flush runs at the first frame tick past its 500 ms deadline, and every
+/// admitted request pushes that deadline out (1328-1329), so a region whose
+/// frame stops answering - or a burst arriving from enough distinct
+/// connections - holds entries for the life of the region. Four thousand
+/// ninety-six, the count `region.experience-permission-cache` keeps for the
+/// region's distinct agents and the figure `estate.list-rows` gives one stored
+/// id list: a region's agents are a hundred by default (`RegionInfo.cs` 698,
+/// `AgentCapacity = config.GetInt("MaxAgents", 100)`), so no region reaches
+/// this and a hit on it reads as a frame that is not answering. The entry past
+/// the bound is refused and reported here, route `estate`, the observed value
+/// the count the list would have reached; the clients already listed are still
+/// answered at the flush, so the refusal costs the newest viewer its reply and
+/// not the run's.
+/// The kind is hard because the reply is refused, as `estate.max-experiences` is
+/// hard for a refused add, and it counts **entries** and not requests: a client
+/// already listed overwrites its own invoice and raises nothing.
+pub const ESTATE_EXPERIENCE_REPLIES: &str = "estate.experience-replies";
 /// Estate fan-out jobs the frame has admitted and the region's estate fan-out
 /// worker has not taken yet (`estate.fanout-jobs`, Q719). A delta carrying bit
 /// 1 or 2 (`doOtherEstates`, `EstateManagementModule.cs` 920) asks the pin's
@@ -2363,6 +2475,14 @@ pub const SCRIPT_URL_ANSWER: &str = "script.url-answer";
 /// Ferroan's own per-event count bound and the text cap on each record's
 /// key, owner, group and name, refused before the copy.
 pub const SCRIPT_OBJECT_POST_DETECT: &str = "script.object-post-detect";
+/// The detect records one sensor sweep's post may carry (Q845): the same cap
+/// and the same text caps as `script.object-post-detect`, refused before the
+/// command queues and reported under this id so the readout names the sweep and
+/// not a touch. The pin bounds the count at the region's own `SensorMaxResults`
+/// (`SensorRepeat.cs` 53 at Pin10, 32 by default, the break out of the
+/// detection loop at 232-233), which is under this cap, so the refusal is the
+/// guard it reads as and not a pin divergence.
+pub const SCRIPT_SENSOR_POST_DETECT: &str = "script.sensor-post-detect";
 /// The entries one held session's posted-object-event log keeps (Q272):
 /// the recording's readback of what its touch and collision events became.
 pub const SCRIPT_POSTED_EVENTS: &str = "script.posted-events";
@@ -2984,6 +3104,57 @@ pub const HYPERGRID_REPLY_BYTES: &str = "hypergrid.reply-bytes";
 /// pin's own 10 s and not a Ferroan choice, but unlike that deadline it bounds
 /// work the pin leaves unbounded, so it carries an id here.
 pub const HYPERGRID_DNS_SECONDS: &str = "hypergrid.dns-seconds";
+
+/// Bytes one hypergrid link file may hold, read from a path or fetched from a
+/// URI (`HypergridLinker.cs` 692–737 at Pin10). The console's `link-region`
+/// takes the argument the operator typed and hands it to
+/// `XmlReader.Create(cmdparams[0])` with no bound at all, so a document of any
+/// size is parsed and every section of it is linked; Ferroan stops the read at
+/// 64 KiB and reports the refusal under this id. A refusal answers what the pin
+/// answers when its own reader throws — the exception lands in
+/// `LoadXmlLinkFile`'s `catch` at 733, which logs `e.ToString()` and writes
+/// nothing to the console — so the bound changes no line an operator sees. The
+/// figure is the gatekeeper reply's own (`hypergrid.reply-bytes`), a link file
+/// holding one `<Section>` per remote region rather than one reply per link.
+/// [D249](../../../docs/DECISIONS.md).
+pub const HYPERGRID_LINKFILE_BYTES: &str = "hypergrid.linkfile-bytes";
+
+/// Seconds one hypergrid link file load may take, fetch and parse together
+/// (`HypergridLinker.cs` 692–737 at Pin10). The pin's reader has no deadline and
+/// its HTTP fetch is `XmlReader.Create`'s own, so a server that accepts the
+/// connection and never answers holds the console's worker for as long as the
+/// operating system's socket takes; Ferroan bounds the whole load at ten seconds
+/// and reports the refusal under this id. Ten seconds is the pin's own figure for
+/// the other half of the same path — `WebUtil.GetNewGlobalHttpClient(10000)` at
+/// `GatekeeperServiceConnector.cs` 98 — so a hung link file cannot outlast the
+/// links it would go on to start. A refusal writes no console line, as a reader
+/// that throws does not.
+pub const HYPERGRID_LINKFILE_SECONDS: &str = "hypergrid.linkfile-seconds";
+
+/// Sections one hypergrid link file may name (`HypergridLinker.cs` 713–731 at
+/// Pin10). The pin links every section it reads, however many a file holds;
+/// Ferroan refuses the file whole above 64 and reports the refusal under this
+/// id, rather than linking a prefix of it, because a half-applied link file
+/// leaves the grid linked to some of an operator's regions with no line on the
+/// console to say which — and the pin's own answer for a file it cannot read is
+/// nothing linked. The figure is `library.files`, the count of library files one
+/// load may read, which bounds the same shape of list from the same kind of
+/// configuration. A refusal writes no console line.
+pub const HYPERGRID_LINKFILE_ENTRIES: &str = "hypergrid.linkfile-entries";
+
+/// Link-file reads one console may have outstanding at once.
+///
+/// The pin has one console worker and so no such slot: a read that stalls holds
+/// that worker and nothing else. Ferroan's console is async, and a read through
+/// `tokio::fs` runs on the runtime's blocking pool, whose `Drop` joins every
+/// worker — so one operator's path on a stalled mount would hold server shutdown
+/// open past `hypergrid.linkfile-seconds`, the bound that is supposed to end the
+/// wait. The read therefore runs on one long-lived worker thread outside the
+/// runtime, and a second read that arrives while that thread is still inside an
+/// open or a read is refused here rather than queued. The server builds one
+/// console, so this is one slot per process in production. A refusal writes no
+/// console line, as a reader that throws does not.
+pub const HYPERGRID_LINKFILE_IO: &str = "hypergrid.linkfile-io";
 
 /// Characters a money-store id may hold, one `varchar(36)` cell
 /// (`money.uuid-chars`, Q38a). Every `balances.user`, every `transactions.UUID`,
