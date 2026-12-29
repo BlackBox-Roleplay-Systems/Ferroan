@@ -720,6 +720,14 @@ mod tests {
     /// the `trivial` script at the x and y coordinates 24 and 224, all at
     /// z = 26.5 as the review has them, each with its own ids and its own line,
     /// under the ids `fixtures/scripted-objects/corners/set.json` carries.
+    ///
+    /// This const transcribes that fixture and does not read it, because
+    /// `tools/bot` carries no JSON dependency and adding one for a test would
+    /// be the wrong trade. In `xtask/src/scripted_objects.rs`,
+    /// `the_committed_sets_load_and_their_scripts_agree_with_them` is the test
+    /// that reads the fixture and holds these same four ids, positions and
+    /// lines against it, so an edit to the set fails there rather than quietly
+    /// leaving this const describing a set the tree no longer commits.
     const CORNERS: [[f32; 3]; 4] = [
         [24.0, 24.0, 26.5],
         [24.0, 224.0, 26.5],

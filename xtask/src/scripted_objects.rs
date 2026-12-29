@@ -49,7 +49,7 @@
 //!   (`SceneObjectPartInventory.cs` 492 at Pin10) and clears it on the root
 //!   while loading, so a stored bit would be a claim the load removes. The two
 //!   bits and their names are Ferroan's own decode table at
-//!   `crates/ferroan-scene/src/xml.rs` 1127-1160, which is the same `PrimFlags`
+//!   `crates/ferroan-scene/src/xml.rs` 1126-1159, which is the same `PrimFlags`
 //!   the pin casts `ObjectFlags` to at `SQLiteSimulationData.cs` 1757.
 //! * The expiry bit is `TemporaryOnRez`, not the next row down, `Temporary`
 //!   (0x40000000). The pin reads `TemporaryOnRez` for
@@ -219,7 +219,7 @@ const ASSET_TYPE_LSL_TEXT: i64 = 10;
 const INVENTORY_TYPE_LSL: i64 = 10;
 /// `PrimFlags.Physics`, the same `PrimFlags` the pin casts `ObjectFlags` to at
 /// `SQLiteSimulationData.cs` 1757 and Ferroan decodes at
-/// `crates/ferroan-scene/src/xml.rs` 1128.
+/// `crates/ferroan-scene/src/xml.rs` 1127.
 const FLAG_PHYSICS: i64 = 0x1;
 /// `PhysShapeType.prim`, `ExtraPhysicsData.cs` 32 at Pin10, and what
 /// `DefaultPhysicsShapeType()` (`SceneObjectPart.cs` 1857-1867, `prim` at 1864)
@@ -228,12 +228,12 @@ const FLAG_PHYSICS: i64 = 0x1;
 /// loader repairs a root's `none` (`SceneObjectPart.cs` 1943-1944).
 const PHYS_SHAPE_PRIM: i64 = 0;
 /// `PrimFlags.TemporaryOnRez`, the same table's 0x20000000 row,
-/// `crates/ferroan-scene/src/xml.rs` 1157. This is the bit the pin reads for a
+/// `crates/ferroan-scene/src/xml.rs` 1156. This is the bit the pin reads for a
 /// temporary object in all three places that matter: `SceneObjectGroup.IsTemporary`
 /// (`SceneObjectGroup.cs` 526), the expiry sweep `Scene.CleanTempObjects`
 /// (`Scene.cs` 6022) and the script's own `PRIM_TEMP_ON_REZ`
 /// (`LSL_Api.cs` 12153). `PrimFlags.Temporary` is the next row down, 0x40000000
-/// (`crates/ferroan-scene/src/xml.rs` 1158), and nothing in the pin's load or
+/// (`crates/ferroan-scene/src/xml.rs` 1157), and nothing in the pin's load or
 /// script path reads it for an object a region loaded from the store:
 /// `SimulationDataService.cs` 75 tests it only when deciding whether a *saved*
 /// object is temporary enough to skip.
@@ -1527,6 +1527,62 @@ mod tests {
                     "{name}: the pair's position is not the object's own"
                 );
             }
+            // The four corners are the review's set and no other, and this is
+            // the test that reads them off the committed fixture. `tools/bot`
+            // holds the same four ids, positions and lines in a `CORNERS` const
+            // because the bot crate carries no JSON dependency to read the
+            // fixture with, so without this the fixture could be edited and
+            // both would stay green while the bot's claim about "the committed
+            // set" was about a set the tree does not carry. The bot's own doc
+            // names this test, which is the other half of the tie.
+            if name == "corners" {
+                let actual: BTreeSet<(String, String, String)> = witnesses
+                    .iter()
+                    .map(|pair| {
+                        (
+                            pair.object.to_string(),
+                            format!(
+                                "{}/{}/{}",
+                                pair.position[0], pair.position[1], pair.position[2],
+                            ),
+                            pair.line.clone(),
+                        )
+                    })
+                    .collect();
+                let wanted: BTreeSet<(String, String, String)> = [
+                    (
+                        "89500003-0000-4000-8000-000000000001",
+                        "24/24/26.5",
+                        "ferroan scripted corner 1 started",
+                    ),
+                    (
+                        "89500003-0000-4000-8000-000000000002",
+                        "24/224/26.5",
+                        "ferroan scripted corner 2 started",
+                    ),
+                    (
+                        "89500003-0000-4000-8000-000000000003",
+                        "224/24/26.5",
+                        "ferroan scripted corner 3 started",
+                    ),
+                    (
+                        "89500003-0000-4000-8000-000000000004",
+                        "224/224/26.5",
+                        "ferroan scripted corner 4 started",
+                    ),
+                ]
+                .into_iter()
+                .map(|(id, position, line)| {
+                    (id.to_string(), position.to_string(), line.to_string())
+                })
+                .collect();
+                assert_eq!(
+                    actual, wanted,
+                    "corners/set.json is not the four-corner set the bot's witness \
+                     tests are written against, so those tests would be holding a \
+                     set this tree does not commit"
+                );
+            }
         }
     }
 
@@ -1915,8 +1971,19 @@ mod tests {
         assert_eq!(row.try_get::<String, _>(7).unwrap(), id);
         // `Physics` is set and `Scripted` is not: the region adds that bit when
         // it starts the script, so a stored one would be a claim the load
-        // removes.
-        assert_eq!(row.try_get::<i64, _>(0).unwrap(), FLAG_PHYSICS);
+        // removes. The literal, not [`FLAG_PHYSICS`]: a constant that moved to
+        // the wrong row would move this assertion with it and prove nothing,
+        // and `prim_row` sets the column from that same constant, so the two
+        // would agree whatever it held. `0x1` is `PrimFlags.Physics`, the bit
+        // the pin casts `ObjectFlags` to at `SQLiteSimulationData.cs` 1757 and
+        // Ferroan decodes at `crates/ferroan-scene/src/xml.rs` 1127, and
+        // `Scripted` is 0x40 (1133), which is why equality with 1 says it too.
+        assert_eq!(
+            row.try_get::<i64, _>(0).unwrap(),
+            0x1,
+            "a scripted object stores PrimFlags.Physics (0x1) and nothing else, \
+             so Scripted (0x40) is not stored"
+        );
         // `RezzerID` is one of the columns `buildPrim` reads behind a NULL test,
         // so it is stored NULL and the pin takes its documented branch rather
         // than a value this harness would have to invent.
@@ -2025,7 +2092,7 @@ mod tests {
         // The literals, not [`FLAG_TEMPORARY_ON_REZ`]: a constant that moved to
         // the wrong row would move this assertion with it and prove nothing.
         // 0x20000000 is `PrimFlags.TemporaryOnRez`
-        // (`crates/ferroan-scene/src/xml.rs` 1157), the bit
+        // (`crates/ferroan-scene/src/xml.rs` 1156), the bit
         // `SceneObjectGroup.IsTemporary` 526, `Scene.CleanTempObjects` 6022 and
         // a script's `PRIM_TEMP_ON_REZ` (`LSL_Api.cs` 12153) all read.
         assert_eq!(
