@@ -850,6 +850,28 @@ pub type DamageLaneFactory =
 /// the four and the loop reads them apart at one `recv`.
 type RestoreBody = (Vec<u8>, Vec<u8>, SavedLifecycle, Option<u64>);
 
+/// Where one lifecycle answer goes (Q846's review FIX).
+///
+/// [`LifecycleAnswer::Channel`] is the blocking door's: the asker submits and
+/// waits on the reply, which is what a test that owns both threads wants.
+/// [`LifecycleAnswer::Sink`] is the queued door's, and it exists for one
+/// reason. The
+/// region frame is the thread that owns scene state and answers every script
+/// scene call on its own loop (D39), and a reset runs the engine's listen
+/// release and permission end through that bridge, waiting for the frame to
+/// acknowledge each (`FrameBridge::deliver_release`). A frame that waited on
+/// this thread for a reset therefore waited behind a reset whose own frame
+/// calls waited behind it, and neither finished. The pin has no such cycle:
+/// `ResetScript` (`PhloxExecutionScheduler.cs` 785-790) enqueues the id, wakes
+/// the scheduler and returns void, and `GetScriptRunning` (924-939) reads
+/// under `m_AllScriptsLock` on the calling thread without a hop at all. A sink
+/// is what lets Ferroan keep the frame available while the command completes:
+/// this thread runs it when the answer is ready, and the asker never waits.
+enum LifecycleAnswer {
+    Channel(Sender<Option<ScriptLifecycle>>),
+    Sink(Box<dyn FnOnce(Option<ScriptLifecycle>) + Send>),
+}
+
 enum Command {
     Eval {
         chunk: Receiver<Vec<u8>>,
@@ -954,18 +976,27 @@ enum Command {
     /// The reply is the pin's `ResetNow` bool — whether the script was there
     /// to reset (`PhloxExecutionScheduler.cs` 844) — and an engine refusal
     /// is the error.
+    /// `None` is the queued door (Q846's review FIX): the pin's `ResetScript`
+    /// (`PhloxExecutionScheduler.cs` 785-790) enqueues the id and wakes the
+    /// scheduler and returns void, so a caller that must stay available to
+    /// answer callbacks does not wait, and a refusal is reported on this
+    /// thread instead of answered to one.
     RegionReset {
         item: Uuid,
-        reply: Sender<Result<bool, ScheduleError>>,
+        reply: Option<Sender<Result<bool, ScheduleError>>>,
     },
     /// What the pin's scheduler answers about the item `item`'s session
     /// (Q799): `GetScriptRunning`, `IsTerminated`, `IsParcelPaused` and
     /// `IsLoaded`, over the session's own state. `None` is the item the
     /// scheduler does not run, which answers the four `false`s
     /// (`PhloxExecutionScheduler.cs` 924-961).
+    ///
+    /// The answer's destination is [`LifecycleAnswer`]: a channel the asker
+    /// waits on, or a sink the asker hands over and never waits for (Q846's
+    /// review FIX).
     RegionLifecycle {
         item: Uuid,
-        reply: Sender<Option<ScriptLifecycle>>,
+        answer: LifecycleAnswer,
     },
     /// Ask for the item `item`'s session to be started or stopped from
     /// outside a drive (Q799): the pin's `ChangeEnabledStatus`
@@ -973,11 +1004,12 @@ enum Command {
     /// and wakes the scheduler rather than applying it, so a read taken
     /// before the next `DoWork` answers the request it has not applied
     /// yet (`GetScriptRunning` 924-939). The reply says whether the
-    /// session was there to ask about.
+    /// session was there to ask about, and `None` is the queued door
+    /// (Q846's review FIX), which reports nothing at all.
     RegionSetEnabled {
         item: Uuid,
         enable: bool,
-        reply: Sender<bool>,
+        reply: Option<Sender<bool>>,
     },
     /// Test-only injection seam (Q630a): write `seconds` as the held
     /// session's engine sleep without the host-glue mark, between drives.
@@ -6852,8 +6884,36 @@ impl ScriptThread {
     /// name-taking calls are Q509a's.
     pub fn region_reset(&self, item: Uuid) -> Result<bool, ScheduleError> {
         let (reply, rx) = mpsc::channel();
-        self.submit(Command::RegionReset { item, reply })?;
+        self.submit(Command::RegionReset {
+            item,
+            reply: Some(reply),
+        })?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Queue the reset of `item` without waiting for it (Q846's review FIX):
+    /// the pin's `ResetScript` (`PhloxExecutionScheduler.cs` 785-790), which
+    /// enqueues the item id on `m_PendingResets`, wakes the scheduler through
+    /// `m_WorkArrived()` and returns void. [`Self::region_reset`] is the same
+    /// command with an answer, and the answer is what a caller that owns both
+    /// threads can afford and the region frame cannot: the reset runs the
+    /// engine's listen release and permission end through the scene bridge,
+    /// and each of those waits for the frame to acknowledge it, so a frame
+    /// waiting here waits behind a call that can only be answered by the frame
+    /// itself. The region's viewer packet takes this door, and the void return
+    /// of `Scene.PacketHandlers.ProcessScriptReset` (`Scene.PacketHandlers.cs`
+    /// 480-491) is what it answers.
+    ///
+    /// The only error is the command queue's: [`ScheduleError::Backlog`] when
+    /// the queue already holds [`COMMAND_QUEUE`] commands and
+    /// [`ScheduleError::Closed`] when the thread has stopped. What the reset
+    /// makes of the item is not returned at all — the pin's enqueue takes an id
+    /// and learns nothing, and an item this thread holds no session for passes
+    /// as its `m_AllScripts` miss does — while an engine refusal is reported on
+    /// this thread's own log, where [`Self::region_reset`] would have answered
+    /// it.
+    pub fn queue_region_reset(&self, item: Uuid) -> Result<(), ScheduleError> {
+        self.submit(Command::RegionReset { item, reply: None })
     }
 
     /// What the pin's scheduler answers about the item `item`'s session
@@ -6871,8 +6931,47 @@ impl ScriptThread {
     /// thread applies a request before it drops the entry).
     pub fn region_lifecycle(&self, item: Uuid) -> Result<Option<ScriptLifecycle>, ScheduleError> {
         let (reply, rx) = mpsc::channel();
-        self.submit(Command::RegionLifecycle { item, reply })?;
+        self.submit(Command::RegionLifecycle {
+            item,
+            answer: LifecycleAnswer::Channel(reply),
+        })?;
         rx.recv().map_err(|_| ScheduleError::Closed)
+    }
+
+    /// Ask for the item `item`'s lifecycle and hand the answer to `sink` when
+    /// this thread is ready, without the asker waiting (Q846's review FIX).
+    ///
+    /// The pin's `GetScriptRunning` (`PhloxExecutionScheduler.cs` 924-939) is a
+    /// lock read on the calling thread: the viewer's packet reaches it from the
+    /// scene's own thread and the scheduler's `m_AllScriptsLock` is the only
+    /// thing between them, so there is no hop and nothing to wait for.
+    /// Ferroan's sessions belong to this thread, so the same read is a command,
+    /// and a command from the frame would put the frame's reply behind a drive
+    /// that may itself be waiting for the frame — the reset's listen release
+    /// and permission end, and every LSL scene call, are frame round trips. The
+    /// sink is how the frame stays available while the read completes: it runs
+    /// on this thread, between two drives, with the answer, and the asker has
+    /// already returned.
+    ///
+    /// The cost of the hop is recorded, not hidden: the answer arrives after
+    /// this thread's command loop takes the command, so a viewer's checkbox
+    /// reads a session as its last applied drive left it and the reply can
+    /// arrive a frame or two after the pin's would. An item this thread holds
+    /// no session for answers `None` to the sink, which is the pin's
+    /// `HasScript` false and the no-reply case the viewer's read already has.
+    ///
+    /// The only error is the command queue's, as [`Self::queue_region_reset`]'s
+    /// is. A sink that panics takes this thread with it, as every command body
+    /// does; the frame's own sink sends one packet and cannot fail.
+    pub fn ask_region_lifecycle(
+        &self,
+        item: Uuid,
+        sink: impl FnOnce(Option<ScriptLifecycle>) + Send + 'static,
+    ) -> Result<(), ScheduleError> {
+        self.submit(Command::RegionLifecycle {
+            item,
+            answer: LifecycleAnswer::Sink(Box::new(sink)),
+        })
     }
 
     /// Ask for the item `item`'s session to be started or stopped (Q799):
@@ -6906,9 +7005,31 @@ impl ScriptThread {
         self.submit(Command::RegionSetEnabled {
             item,
             enable,
-            reply,
+            reply: Some(reply),
         })?;
         rx.recv().map_err(|_| ScheduleError::Closed)
+    }
+
+    /// Queue the start or stop of `item` without waiting for it (Q846's review
+    /// FIX). [`Self::region_set_enabled`] carries the same command with an
+    /// answer; the pin's `ChangeEnabledStatus` (`PhloxExecutionScheduler.cs`
+    /// 774-783) carries none — it takes the `m_EnableDisableQueue` lock, records
+    /// the request with its sequence, writes `m_PendingEnable`, calls
+    /// `m_WorkArrived()` and returns void, so the region frame has nothing to
+    /// wait for and waiting here would put the frame behind a drive that may
+    /// itself be waiting for the frame.
+    ///
+    /// The only error is the command queue's, as [`Self::queue_region_reset`]'s
+    /// is. Whether the session was there is not returned at all: the pin
+    /// enqueues for an id and its `ProcessEnableDisable` drops the entry when no
+    /// interpreter carries it, and the `false` [`Self::region_set_enabled`]
+    /// answers has no queued counterpart.
+    pub fn queue_region_set_enabled(&self, item: Uuid, enable: bool) -> Result<(), ScheduleError> {
+        self.submit(Command::RegionSetEnabled {
+            item,
+            enable,
+            reply: None,
+        })
     }
 
     /// Test-only injection seam (Q630a): write `seconds` as the held
@@ -9684,7 +9805,7 @@ fn script_main(
                 // `!mInExecution` holds without the shim's guard being reached.
                 // The thread's bridge rides along so the reset's two frame
                 // calls reach the frame as they do inside a drive.
-                let _ = reply.send(reset_held(
+                let reset = reset_held(
                     &mut lane,
                     &mut started,
                     &mut region_host,
@@ -9692,14 +9813,41 @@ fn script_main(
                     &runtime,
                     item,
                     runtime.now_ms(),
-                ));
+                );
+                match reply {
+                    Some(reply) => {
+                        let _ = reply.send(reset);
+                    }
+                    // The queued door (Q846's review FIX) has no one to
+                    // answer: what [`ScriptThread::region_reset`] returns is
+                    // a warning here, so the region frame never waits behind
+                    // the reset's own listen release and permission end, both
+                    // of which round-trip through the frame.
+                    None => {
+                        if let Err(error) = reset {
+                            tracing::warn!(
+                                "[PHLOX ENGINE]: ResetScript({item}) refused: {error:?}"
+                            );
+                        }
+                    }
+                }
             }
-            Command::RegionLifecycle { item, reply } => {
+            Command::RegionLifecycle { item, answer } => {
                 // The pin's four reads take the lock the writes take
                 // (`PhloxExecutionScheduler.cs` 926-928); this command loop
                 // is that serialisation point, so the read sees the session
                 // exactly as its last applied request and drive left it.
-                let _ = reply.send(started.get(&item).map(RegionHeld::lifecycle));
+                let lifecycle = started.get(&item).map(RegionHeld::lifecycle);
+                match answer {
+                    LifecycleAnswer::Channel(reply) => {
+                        let _ = reply.send(lifecycle);
+                    }
+                    // The frame's ask (Q846's review FIX): the answer goes to
+                    // the sink this thread holds rather than back to an asker
+                    // it must not keep waiting, and `None` is the pin's
+                    // `HasScript` false.
+                    LifecycleAnswer::Sink(sink) => sink(lifecycle),
+                }
             }
             Command::RegionSetEnabled {
                 item,
@@ -9720,7 +9868,14 @@ fn script_main(
                     }
                     None => false,
                 };
-                let _ = reply.send(asked);
+                // The queued door (Q846's review FIX) answers nothing: the
+                // pin's `ChangeEnabledStatus` returns void, and an item this
+                // thread holds no session for passes the way its dropped
+                // `ProcessEnableDisable` entry passes, so there is nothing for
+                // this arm to report either.
+                if let Some(reply) = reply {
+                    let _ = reply.send(asked);
+                }
             }
             Command::InjectUnmarkedSleep {
                 item,
@@ -17627,6 +17782,17 @@ print(ll.UnescapeURL(\"%FF%41\"))
         Sweep,
     }
 
+    /// One row of the orders table: a name for the failure message, the
+    /// orders, the pin's figure per order, whether a session is held at the
+    /// row's end and how many says the row expects after its last end.
+    struct OrderRow {
+        name: &'static str,
+        orders: &'static [Order],
+        wanted: &'static [(usize, usize)],
+        held: bool,
+        speaks: usize,
+    }
+
     /// The item every row of the table below gives its orders to, and the dummy
     /// item the refusal's fillers name. Each row runs on a thread of its own and
     /// on an id of its own, in the `0x841_08` block no other run in the tree
@@ -17753,10 +17919,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 .iter()
                 .map(|(_, number)| *number as usize)
                 .sum();
-            (
-                runtime.let_go_count(item_id).unwrap_or(0) as usize,
-                owed,
-            )
+            (runtime.let_go_count(item_id).unwrap_or(0) as usize, owed)
         };
 
         for (step, order) in orders.iter().enumerate() {
@@ -17784,9 +17947,9 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     // `7dbaf74dd6`).
                     runtime.let_go(item_id);
                     park_row(&thread, &mut hold);
-                    thread
-                        .end_scripts(&[item_id])
-                        .unwrap_or_else(|error| panic!("{at}: the end's batch was refused: {error:?}"));
+                    thread.end_scripts(&[item_id]).unwrap_or_else(|error| {
+                        panic!("{at}: the end's batch was refused: {error:?}")
+                    });
                     spoken_total += spoken_so_far(&notes);
                     spoken_at_last_end = spoken_total;
                 }
@@ -17841,22 +18004,18 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 }
                 Order::Unload => {
                     release_row(&mut hold, name);
-                    thread
-                        .session_state(item_id)
-                        .unwrap_or_else(|error| {
-                            panic!("{at}: the thread never answered behind the unload: {error:?}")
-                        });
+                    thread.session_state(item_id).unwrap_or_else(|error| {
+                        panic!("{at}: the thread never answered behind the unload: {error:?}")
+                    });
                 }
                 Order::Sweep => {
                     release_row(&mut hold, name);
                     thread
                         .retire_marked()
                         .unwrap_or_else(|error| panic!("{at}: the sweep was refused: {error:?}"));
-                    thread
-                        .session_state(item_id)
-                        .unwrap_or_else(|error| {
-                            panic!("{at}: the thread never answered behind the sweep: {error:?}")
-                        });
+                    thread.session_state(item_id).unwrap_or_else(|error| {
+                        panic!("{at}: the thread never answered behind the sweep: {error:?}")
+                    });
                 }
             }
             // The pin's count read after every order, and the row's own expected
@@ -17884,7 +18043,10 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread
             .session_state(item_id)
             .expect("the thread answers behind the last order");
-        let held = thread.session_state(item_id).expect("the record reads").is_some();
+        let held = thread
+            .session_state(item_id)
+            .expect("the record reads")
+            .is_some();
         let (count, owed) = read(&runtime);
         spoken_total += spoken_so_far(&notes);
         let spoke_after = spoken_total.saturating_sub(spoken_at_last_end);
@@ -17951,111 +18113,107 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// [`Order::RefusedEnd`].
     #[test]
     fn the_count_carries_every_order_the_frame_gives_one_item() {
-        // (name, the orders, the pin's count per order as (entries, owed),
-        // whether a session is held at the row's end, and how many says the row
-        // expects after its last end)
-        let rows: &[(&str, &[Order], &[(usize, usize)], bool, usize)] = &[
-            (
-                "no order at all",
-                &[],
-                &[],
-                false,
-                0,
-            ),
-            (
-                "one end and the unload that answers it",
-                &[Order::Start, Order::End, Order::Unload],
-                &[(0, 0), (1, 0), (0, 0)],
-                false,
-                0,
-            ),
-            (
-                "one end the queue refused and the sweep owed to it",
-                &[Order::Start, Order::RefusedEnd, Order::Sweep],
-                &[(0, 0), (1, 1), (0, 0)],
-                false,
-                0,
-            ),
-            (
-                "two ends owed to one sweep",
-                &[
+        // One row per sequence. `wanted` carries the pin's figure for the
+        // item after every order as `(count, owed)`, written from
+        // `PhloxEngine.cs` 881 and 891-893 and not read out of the
+        // implementation, so the row is the oracle and not a mirror of it.
+        let rows: &[OrderRow] = &[
+            OrderRow {
+                name: "no order at all",
+                orders: &[],
+                wanted: &[],
+                held: false,
+                speaks: 0,
+            },
+            OrderRow {
+                name: "one end and the unload that answers it",
+                orders: &[Order::Start, Order::End, Order::Unload],
+                wanted: &[(0, 0), (1, 0), (0, 0)],
+                held: false,
+                speaks: 0,
+            },
+            OrderRow {
+                name: "one end the queue refused and the sweep owed to it",
+                orders: &[Order::Start, Order::RefusedEnd, Order::Sweep],
+                wanted: &[(0, 0), (1, 1), (0, 0)],
+                held: false,
+                speaks: 0,
+            },
+            OrderRow {
+                name: "two ends owed to one sweep",
+                orders: &[
                     Order::Start,
                     Order::RefusedEnd,
                     Order::RefusedEnd,
                     Order::Sweep,
                 ],
-                &[(0, 0), (1, 1), (2, 2), (0, 0)],
-                false,
-                0,
-            ),
-            (
-                "a queued end beside an owed sweep",
-                &[
-                    Order::Start,
-                    Order::RefusedEnd,
-                    Order::End,
-                    Order::Sweep,
-                ],
-                &[(0, 0), (1, 1), (2, 1), (0, 0)],
-                false,
-                0,
-            ),
-            (
-                "two departures and the one unload between them",
-                &[
+                wanted: &[(0, 0), (1, 1), (2, 2), (0, 0)],
+                held: false,
+                speaks: 0,
+            },
+            OrderRow {
+                name: "a queued end beside an owed sweep",
+                orders: &[Order::Start, Order::RefusedEnd, Order::End, Order::Sweep],
+                wanted: &[(0, 0), (1, 1), (2, 1), (0, 0)],
+                held: false,
+                speaks: 0,
+            },
+            OrderRow {
+                name: "two departures and the one unload between them",
+                orders: &[
                     Order::Start,
                     Order::End,
                     Order::RefusedEnd,
                     Order::Unload,
                     Order::Sweep,
                 ],
-                &[(0, 0), (1, 0), (1, 1), (1, 1), (0, 0)],
-                false,
-                0,
-            ),
-            (
-                "a replacement with no end after it keeps running",
-                &[Order::Start, Order::End, Order::Unload, Order::Start],
-                &[(0, 0), (1, 0), (0, 0), (0, 0)],
-                true,
-                1,
-            ),
-            (
-                "a failing start changes neither the session nor the count",
-                &[Order::Start, Order::FailingStart, Order::End, Order::Unload],
-                &[(0, 0), (0, 0), (1, 0), (0, 0)],
-                false,
-                0,
-            ),
-            (
-                "a failing start behind an owed end",
-                &[
+                wanted: &[(0, 0), (1, 0), (1, 1), (1, 1), (0, 0)],
+                held: false,
+                speaks: 0,
+            },
+            OrderRow {
+                name: "a replacement with no end after it keeps running",
+                orders: &[Order::Start, Order::End, Order::Unload, Order::Start],
+                wanted: &[(0, 0), (1, 0), (0, 0), (0, 0)],
+                held: true,
+                speaks: 1,
+            },
+            OrderRow {
+                name: "a failing start changes neither the session nor the count",
+                orders: &[Order::Start, Order::FailingStart, Order::End, Order::Unload],
+                wanted: &[(0, 0), (0, 0), (1, 0), (0, 0)],
+                held: false,
+                speaks: 0,
+            },
+            OrderRow {
+                name: "a failing start behind an owed end",
+                orders: &[
                     Order::Start,
                     Order::RefusedEnd,
                     Order::FailingStart,
                     Order::Sweep,
                 ],
-                &[(0, 0), (1, 1), (1, 1), (0, 0)],
-                false,
-                0,
-            ),
-            (
-                "two sweeps and the second reading nothing owed",
-                &[Order::Start, Order::RefusedEnd, Order::Sweep, Order::Sweep],
-                &[(0, 0), (1, 1), (0, 0), (0, 0)],
-                false,
-                0,
-            ),
-            (
-                "an end of an item the thread never held",
-                &[Order::End, Order::Sweep],
-                &[(0, 0), (0, 0)],
-                false,
-                0,
-            ),
-            (
-                "a start, an end, a replacement and a second end",
-                &[
+                wanted: &[(0, 0), (1, 1), (1, 1), (0, 0)],
+                held: false,
+                speaks: 0,
+            },
+            OrderRow {
+                name: "two sweeps and the second reading nothing owed",
+                orders: &[Order::Start, Order::RefusedEnd, Order::Sweep, Order::Sweep],
+                wanted: &[(0, 0), (1, 1), (0, 0), (0, 0)],
+                held: false,
+                speaks: 0,
+            },
+            OrderRow {
+                name: "an end of an item the thread never held",
+                orders: &[Order::End, Order::Sweep],
+                wanted: &[(0, 0), (0, 0)],
+                held: false,
+                speaks: 0,
+            },
+            OrderRow {
+                name: "a start, an end, a replacement and a second end",
+                orders: &[
                     Order::Start,
                     Order::End,
                     Order::Unload,
@@ -18063,18 +18221,18 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     Order::End,
                     Order::Unload,
                 ],
-                &[(0, 0), (1, 0), (0, 0), (0, 0), (1, 0), (0, 0)],
-                false,
-                0,
-            ),
+                wanted: &[(0, 0), (1, 0), (0, 0), (0, 0), (1, 0), (0, 0)],
+                held: false,
+                speaks: 0,
+            },
         ];
-        for (index, (name, orders, wanted, held_after, speaks_after)) in rows.iter().enumerate() {
+        for (index, row) in rows.iter().enumerate() {
             run_order_row(
-                name,
-                orders,
-                wanted,
-                *held_after,
-                *speaks_after,
+                row.name,
+                row.orders,
+                row.wanted,
+                row.held,
+                row.speaks,
                 ROW_BASE + index as u128,
             );
         }

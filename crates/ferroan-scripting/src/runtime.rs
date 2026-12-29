@@ -825,9 +825,10 @@ impl SharedRuntime {
         }
         let outstanding = {
             let mut retired = self.lock_retired();
-            let entry = retired
-                .entry(item)
-                .or_insert(LetGo { outstanding: 0, owed: 0 });
+            let entry = retired.entry(item).or_insert(LetGo {
+                outstanding: 0,
+                owed: 0,
+            });
             entry.outstanding = entry.outstanding.saturating_add(1);
             entry.outstanding
         };
@@ -970,7 +971,9 @@ impl SharedRuntime {
     /// back after every one — rather than infer it from an entry's presence,
     /// which cannot tell two departures and one unload from one of each.
     pub fn let_go_count(&self, item: Uuid) -> Option<u32> {
-        self.lock_retired().get(&item).map(|entry| entry.outstanding)
+        self.lock_retired()
+            .get(&item)
+            .map(|entry| entry.outstanding)
     }
 
     /// Every item the region has let go and whose unload has not run yet

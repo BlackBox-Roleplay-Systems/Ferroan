@@ -895,6 +895,23 @@ pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_CROSS_ATTACHMENTS: &str = "region.cross-attachments";
 pub const REGION_CROSS_IN_BYTES: &str = "region.cross-in-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
+/// Inventory operations the frame has admitted and the region has not answered
+/// yet (`region.inventory-op-jobs`, Q854). One job is one viewer
+/// `MoveInventoryItem` packet, and a place is taken when the frame admits it
+/// and freed when the frame applies that job's last delivery — or by the
+/// worker, where the job's read-backs found no row and post no completion —
+/// so the count holds jobs the worker has already taken and moved as well as
+/// the ones still sitting in the frame's channel. A packet carries up to 255
+/// blocks, because the template gives `InventoryData` a one-byte count, and the
+/// worker makes the one `MoveItems` call and every `GetItem` read-back for all
+/// of them, so this bounds packets in flight and not items. C# runs
+/// `Scene.MoveInventoryItem` (`Scene.Inventory.cs` 1685-1700) to completion on
+/// the packet's own handler thread, so the bound is a Ferroan one like
+/// `region.response-jobs` is: the frame thread does no I/O (D39). A full bound
+/// refuses the packet before any service call — nothing moves and the mover
+/// hears nothing. The pin has no queue to fill; a move the inventory service
+/// refuses still answers with its read-backs (`Scene.Inventory.cs` 1691-1692).
+pub const REGION_INVENTORY_OP_JOBS: &str = "region.inventory-op-jobs";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
 /// One job is one `llRezObject` or `llRezAtRoot` call that passed every check
 /// reading no asset and is waiting for the region's worker to read the object
@@ -2238,6 +2255,11 @@ pub const SCRIPT_KEY_VALUE_QUOTA_BYTES: &str = "script.key-value-quota-bytes";
 /// call, so the walk counts its applications and a rule whose applications
 /// would carry it past the cap does not run.
 pub const SCRIPT_PRIM_PARAMS_SET_APPLIES: &str = "script.prim-params-set-applies";
+/// The rule-body misses one prim-params setter walk collects into the answer
+/// it carries (Q504): the pin speaks each miss inside its rule and holds none,
+/// and Ferroan's answer carries every line the pin spoke so the shim speaks
+/// them inside the call, so a miss past the cap is counted and not collected.
+pub const SCRIPT_PRIM_PARAMS_SET_SHOUTS: &str = "script.prim-params-set-shouts";
 /// The rule × prim reads one prim-params getter walk performs (Q501): a rule
 /// the frame's reader does not answer contributes no entry for the answer's
 /// byte charge to trip on, so the walk counts its reads and a rule whose reads
@@ -2307,6 +2329,29 @@ pub const SCRIPT_REGION_PUMP_DRIVES: &str = "script.region-pump-drives";
 /// the lockout it arms as the configured value and the milliseconds of it
 /// still running when the call was refused as the observed one.
 pub const SCRIPT_TELEPORT_THROTTLE_LOCKOUT: &str = "script.teleport-throttle-lockout";
+/// Refused clamped velocities per minute the two local-teleport doors may drop a
+/// clamped velocity for holding a non-finite component, counted once per call
+/// and not once per component, since the guard tests the three components and
+/// refuses the vector once (Q511c). The bound is **zero** and the id is not a
+/// capacity, in the family of [`SCRIPT_TARGETS_NONFINITE_POST`]:
+/// `ScenePresence.LocalTeleport` clamps the caller's velocity at the region edge
+/// (`ScenePresence.cs` 1914-1938 at Pin10 `7dbaf74dd6`) and that clamp does not
+/// filter one — `NaN < 0` and `NaN > 0` are both false, so neither 1917 nor 1923
+/// fires — and 1996 then stores it and 1999 sends it. Ferroan refuses it to
+/// `[0.0; 3]` for the pose and the walking stand-in, because
+/// `walk::fail_border` doubles the velocity (`crates/ferroan-scene/src/walk.rs`
+/// 135-142) and an infinity left in one leaves an infinite position behind, and
+/// a position does reach the wire. That is a divergence from the pin and the row
+/// records it as one. The Jolt carry takes the **raw** clamped value instead and
+/// its own `NonFiniteGuard` refuses and counts it, so the three bodies disagree
+/// about a non-finite row on purpose. `configured` is 0, the bound, and
+/// `observed` is 1, the arrival that crossed it; [`drop_bound`] logs the first in
+/// full and counts the rest of the minute. The two doors are told apart by the
+/// route the call names: `os-local-teleport-agent`, which a script can reach
+/// through the call's own velocity vector, and `teleport-local`, the viewer's
+/// door whose one production caller still hardcodes `[0.0; 3]`
+/// (`crates/ferroan-region/src/scene_call.rs` 172) and so cannot reach it today.
+pub const SCRIPT_TELEPORT_NONFINITE_VELOCITY: &str = "script.teleport-nonfinite-velocity";
 
 /// Entries in the source list one `llListSort` or `llSortListStrided` call sorts.
 pub const SCRIPT_SORT_ITEMS: &str = "script.sort-items";
