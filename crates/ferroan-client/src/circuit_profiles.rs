@@ -718,7 +718,7 @@ mod tests {
     /// no name at all are 4378 bytes, and the (42) carries a variable block, which
     /// is the shape `LLUDPServer.SendPacket` (691-706 at Pin10 `7dbaf74dd6`)
     /// splits whenever splitting is allowed — and `OutPacket(ac,
-    /// ThrottleOutPacketType.Task)` at 4435 takes the two-argument overload, which
+    /// ThrottleOutPacketType.Task)` at 4434 takes the two-argument overload, which
     /// passes `true` (12901) — so the pin packs the reply into several datagrams
     /// instead of dropping it. Before Q884 this side had no splitter and refused
     /// the reply past `udp.datagram`, leaving the circuit up with nothing sent,
