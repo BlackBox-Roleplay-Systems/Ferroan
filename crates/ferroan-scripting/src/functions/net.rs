@@ -711,10 +711,10 @@ pub fn convert_to_single(text: &str) -> Option<f32> {
 /// accept `"\u{202F}5"`, which the pin throws on. The fall-through costs nothing:
 /// the digit arm re-reads the same grammar over the narrower body.
 fn convert_number(text: &str) -> Option<NumberText> {
-    if let Some(number) = parse_number_trimmed(text.trim(), true, true) {
-        if matches!(number, NumberText::Nan | NumberText::Infinity { .. }) {
-            return Some(number);
-        }
+    if let Some(number) = parse_number_trimmed(text.trim(), true, true)
+        && matches!(number, NumberText::Nan | NumberText::Infinity { .. })
+    {
+        return Some(number);
     }
     let body = convert_to_number_body(text)?;
     // `words` is false here on purpose: a word the boundary hands back is the
