@@ -1081,9 +1081,12 @@ mod tests {
     /// order. Q901's split is why each half's block is cut at the job after it
     /// rather than at the end of the region: a block that ran to the end of the
     /// family would still hold the pair with a member sitting in the job beside
-    /// it. The two halves are also asserted contiguous in the family's own
-    /// order, so a merge resolution that interleaved them or carried a command
-    /// back across the cut fails here rather than riding the merge.
+    /// it. The two halves are also asserted adjacent in the family's own order,
+    /// which is what a resolution wedging another region job between them, or
+    /// leaving a half's block running past its own job, would break. Adjacency
+    /// is not order: a command carried across Q901's cut stays green here, and
+    /// no assertion in this test reads the pre-split order that would have to be
+    /// read to catch it.
     #[test]
     fn the_scenarios_split_keeps_every_check_exactly_once() {
         let workflow = include_str!("../../.github/workflows/live.yml");
@@ -1221,11 +1224,12 @@ mod tests {
             .map(str::trim)
             .filter(|line| line.starts_with("cargo xtask "))
             .collect();
-        // Q901's cut is contiguous and unordered: the commands the parcel job
-        // keeps all come before the commands the scene job takes, no other
-        // job's command sits between them, and neither half interleaved the
-        // other. The old job's relative order is what the split promises to
-        // keep, and this is the only assertion that reads it.
+        // The two halves are adjacent in the region's own order: no command of
+        // another region job sits between the parcel job's last and the scene
+        // job's first. Both blocks are contiguous slices of the file, so that
+        // holds unless a resolution wedges a job between them or leaves a block
+        // running past its own; a command moved across the cut is not caught
+        // here, and nothing below reads the pre-split order.
         let last_parcel = region_cmds
             .iter()
             .rposition(|command| parcel_cmds.contains(command))
