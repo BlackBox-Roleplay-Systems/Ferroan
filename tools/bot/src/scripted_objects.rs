@@ -154,6 +154,24 @@ const RETURN_SLACK: f32 = 0.5;
 /// did not start.
 const LAND_TOLERANCE: f32 = 5.0;
 
+/// The gap a walk accepts has to stay inside the range the ask then needs. The
+/// tolerance measures the landing against the object the witness teleported
+/// **to** - `walk` subtracts `target`, which `next_step` yields as the object's
+/// own position - and not against where the avatar stood, so the separation an
+/// accepted walk leaves is the tolerance and not the gate's `SAY_RANGE - SLACK`
+/// plus it. A const rather than a test, for the reason
+/// `crates/ferroan-region/tests/xmlrpc_fixtures.rs` gives for its own cap: a
+/// tolerance raised past the range the gate leaves should fail the build rather
+/// than the run, because the run's failure would then name a script that never
+/// started for an ask that was simply out of range - which is the
+/// misattribution [`SLACK`] is held back to prevent.
+const _: () = assert!(
+    LAND_TOLERANCE <= SAY_RANGE - SLACK,
+    "LAND_TOLERANCE must stay inside SAY_RANGE - SLACK: a landing that far from \
+     the object walked to puts the next ask out of range, and its missing line \
+     would be reported as a script that never started"
+);
+
 /// One line the witness waits for: the object that must say it, the line, and
 /// where the object stands.
 #[derive(Clone, Debug)]
