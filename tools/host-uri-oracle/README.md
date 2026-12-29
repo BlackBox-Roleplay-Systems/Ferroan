@@ -67,12 +67,13 @@ names (10.0.15) and on rustc 1.100.0.
 The twenty-one are **not** the whole of the difference between the pin and
 Rust's `str::to_lowercase`, and that gap is the defect Q861's fix closed.
 `str::to_lowercase` carries Unicode's Greek final-sigma contextual rule on top
-of the tables, so a capital sigma answers U+03C2 there and U+03C3 from the pin
-in every context, while a sweep that compares one code point at a time cannot
-see a rule that reads the characters beside it. `to_lower_invariant`'s own doc
-in `crates/ferroan-config/src/grid_info.rs` names both differences, and the
-nine agreeing sigma rows `the_two_casings_differ_on_these_rows` names are the
-witness to the first.
+of the tables, and a sweep that compares one code point at a time cannot see a
+rule that reads the characters beside it. What the rule does is not written
+down anywhere in this repository and is not one clause; [Q861](../../docs/found/Q861.md) records
+the probes that failed to reduce it to one. So `to_lower_invariant`'s own
+doc in `crates/ferroan-config/src/grid_info.rs` names both differences and
+stops there, and `the_two_casings_differ_on_these_rows` names the nine
+agreeing sigma rows as the witness instead.
 
 The .NET half writes one `<cp> <hex of each UTF-16 unit of the answer>` line per
 code point. It has to decode the answer back to code points, because .NET

@@ -1119,14 +1119,15 @@ mod tests {
     /// entry.
     ///
     /// The other half is the half that is not obvious, and it is the reason this
-    /// test exists. The recording carries nine more rows whose text is a capital
-    /// sigma in one of its contexts, and none of them moves — not
-    /// `sigma-hyphen-alpha`, which is a capital sigma in front of the same hyphen
-    /// the reviewer's label has and behind the scheme's solidus rather than behind
-    /// a letter. A recount that put the sigma rows in the differing set was
-    /// checked against this and the count did not move; what it did find is that
-    /// the rule's reach cannot be carried by one sentence, so the sentence is not
-    /// written anywhere and these rows are the witness instead.
+    /// test exists. The recording carries nine more rows whose text carries a
+    /// sigma, eight of them a capital one in one of its contexts, and none of
+    /// them moves — not `sigma-hyphen-alpha`, which is a capital sigma in
+    /// front of the same hyphen the reviewer's label has and behind the scheme's
+    /// solidus rather than behind a letter. A recount that put the sigma rows in
+    /// the differing set was checked against this and the count did not move;
+    /// what it did find is that the rule's reach cannot be carried by one
+    /// sentence, so the sentence is not written anywhere and these rows are the
+    /// witness instead.
     #[test]
     fn the_two_casings_differ_on_these_rows() {
         let rows = uri_rows();
