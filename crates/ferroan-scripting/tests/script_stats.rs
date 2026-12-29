@@ -142,7 +142,7 @@ fn canonical(cases: &[serde_json::Value], rows: &[serde_json::Value]) -> String 
         let wire = script_stats(&inputs(case));
         let block = script_stat_blocks(&wire);
         let region = with_reporter_slots(short_scene(case).0, row);
-        let packet = script_sim_stats_packet(&region, &wire);
+        let packet = script_sim_stats_packet(&region, &wire).unwrap();
         out.push_str(&format!(
             "{} active={:08x} ms={:08x} eps={:08x} block={} packet={}\n",
             case["name"].as_str().unwrap(),
@@ -202,7 +202,7 @@ fn script_stats_match_dotnet_digest_and_literals() {
             row["last_reported_sim_fps"],
             format!("{:08x}", raw_fps.to_bits())
         );
-        let emitted = script_sim_stats_packet(&region, &wire);
+        let emitted = script_sim_stats_packet(&region, &wire).unwrap();
         assert_eq!(
             hex(&emitted),
             row["packet"].as_str().unwrap(),

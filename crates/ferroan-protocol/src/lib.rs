@@ -53,6 +53,7 @@ use uuid::Uuid;
 
 pub mod packet;
 pub mod reliability;
+pub mod split;
 
 pub use packet::{IncomingPacket, PacketFlags, build_packet, parse_packet};
 
@@ -121,6 +122,24 @@ pub trait Msg: Sized {
     const TRUSTED: bool;
     fn encode_body(&self, w: &mut Writer);
     fn decode_body(r: &mut Reader) -> Result<Self, DecodeError>;
+
+    /// The datagrams the pin writes for this message
+    /// (`LLUDPServer.SendPacket`): one while it stays under the trigger
+    /// (`Length + 20 <= MTU`), otherwise the `Packet.ToBytesMultiple`
+    /// packing ([`crate::split::pack`]). The default answers the single
+    /// datagram — what the pin's trivial overrides send, and the most a
+    /// message without a packet class can get — and refuses a variable
+    /// block list past the 255 count byte instead of cutting it silently.
+    /// `build.rs` overrides this for the messages the pin splits.
+    fn split_datagrams(&self) -> Result<Vec<Vec<u8>>, split::SplitError> {
+        let mut w = Writer::new();
+        Self::ID.encode(&mut w.buf);
+        self.encode_body(&mut w);
+        if let Some((field, count)) = w.cut() {
+            return Err(split::SplitError::ListTooLong { field, count });
+        }
+        Ok(vec![w.buf])
+    }
 
     /// Decode from a body slice (after the message number, zero-decoded).
     fn decode(body: &[u8]) -> Result<Self, DecodeError> {
@@ -417,6 +436,9 @@ pub struct Writer {
     quat_marks: Option<Vec<bool>>,
     /// Set by [`Writer::keep_packed_quats`].
     keep_quats: bool,
+    /// The first variable block list past the 255 count byte, as
+    /// (`field`, `len`); [`Writer::mark_cut`] sets it, first cut wins.
+    cut: Option<(&'static str, usize)>,
 }
 
 impl Writer {
@@ -441,6 +463,22 @@ impl Writer {
         let mut marks = self.quat_marks.take().unwrap_or_default();
         marks.resize(self.buf.len(), false);
         marks
+    }
+
+    /// Record that a generated `encode_body` arm cut a variable block list
+    /// to the 255 count byte. The first cut wins; the splitters read it and
+    /// the default [`Msg::split_datagrams`] refuses on it, so a cut never
+    /// leaves the encoder silently.
+    pub(crate) fn mark_cut(&mut self, field: &'static str, len: usize) {
+        if self.cut.is_none() {
+            self.cut = Some((field, len));
+        }
+    }
+
+    /// The first variable block list [`Writer::mark_cut`] recorded, as
+    /// (`field`, `len`).
+    pub(crate) fn cut(&self) -> Option<(&'static str, usize)> {
+        self.cut
     }
 
     #[inline]

@@ -58,6 +58,56 @@ const APPENDED: &[(&str, &[&str])] = &[("ImprovedInstantMessage", &["EstateBlock
 /// `LLClientView.SendInstantMessage` always writes `EstateID = 0`.
 const WRITTEN_BY_DEFAULT: &[(&str, &str)] = &[("ImprovedInstantMessage", "EstateBlock")];
 
+/// Split-capable messages the pin never auto-splits: its senders hand-build
+/// the buffer (`SendUDPPacket`) or pass `splitting: false`
+/// (`LLClientView.cs` at Pin10 `7dbaf74dd6`), so there is no
+/// `ToBytesMultiple` packing to mirror. Ferroan keeps the single datagram
+/// and hand-chunks where it already does (`descendents.rs`,
+/// `terse_packets`, `world_map.rs`, `kill_packets`). `docs/found/Q884.md`
+/// lists each sender.
+const NO_SPLIT: &[&str] = &[
+    "AvatarAppearance",
+    "AvatarAnimation",
+    "ImprovedTerseObjectUpdate",
+    "InventoryDescendents",
+    "MapBlockReply",
+    "ObjectUpdate",
+    "RegionHandshake",
+];
+
+/// Split-capable messages with no OpenMetaverse packet class at the pin:
+/// `Packet.ToBytesMultiple` is abstract, so the pin cannot send them as
+/// packets at all and there is no splitting to mirror. They keep the
+/// default splitter, which refuses a cut list instead of cutting it
+/// (`docs/found/Q884.md`).
+const NO_CLASS: &[&str] = &[
+    "AvatarTextureUpdate",
+    "SimulatorPresentAtLocation",
+    "SimulatorLoad",
+    "RegionPresenceRequestByRegionID",
+    "RegionPresenceRequestByHandle",
+    "RegionPresenceResponse",
+    "SystemKickUser",
+    "RemoveParcel",
+    "MergeParcel",
+    "LogParcelChanges",
+    "CheckParcelSales",
+    "ParcelSales",
+    "CompleteAuction",
+    "CancelAuction",
+    "CheckParcelAuctions",
+    "ParcelAuctions",
+    "TransferInventory",
+    "SimCrashed",
+    "NameValuePair",
+    "RemoveNameValuePair",
+    "ScriptDataRequest",
+    "ScriptDataReply",
+    "LogTextMessage",
+    "ParcelRename",
+    "SystemMessage",
+];
+
 /// Variable fields the capture scrub replaces, by exact template name.
 const SCRUBBED_TEXT: &[&str] = &[
     "Name",
@@ -268,6 +318,10 @@ struct Message {
     optional: usize,
     /// `omitted_trailing_blocks` of the default message.
     default_omitted: usize,
+    /// The message has variable blocks and none of the other kinds after
+    /// the first, the shape every classed `ToBytesMultiple` at the pin
+    /// packs (Q884).
+    split_capable: bool,
 }
 
 fn main() -> BuildResult<()> {
@@ -356,6 +410,7 @@ fn parse(text: &str) -> BuildResult<Vec<Message>> {
         messages.push(parse_message(&mut tokens)?);
     }
     check_appended(&mut messages)?;
+    check_splits(&mut messages)?;
     Ok(messages)
 }
 
@@ -417,6 +472,7 @@ fn parse_message(tokens: &mut Tokens) -> BuildResult<Message> {
         appended: 0,
         optional: 0,
         default_omitted: 0,
+        split_capable: false,
     })
 }
 
@@ -504,6 +560,48 @@ fn check_appended(messages: &mut [Message]) -> BuildResult<()> {
             .count();
     }
     Ok(())
+}
+
+/// Work out which messages the pin splits, and check the exclusion lists
+/// against the template (Q884).
+///
+/// `LLUDPServer.SendPacket` calls `ToBytesMultiple` when the packet has
+/// variable blocks. Every classed message whose template shape is a Single
+/// or Multiple prefix followed by Variable sections packs that way — all
+/// 146 classed shapes at the pin reduce to one algorithm, differing only in
+/// the Singles they prefix and the sections they carry. A Single or Multiple
+/// after the first Variable cannot be packed that way, and the pin's classes
+/// for the four such messages (AgentSetAppearance, SimStats,
+/// CoarseLocationUpdate, AvatarGroupsReply) are the trivial `ToBytes()`
+/// override, which sends one datagram.
+fn check_splits(messages: &mut [Message]) -> BuildResult<()> {
+    for message in messages.iter_mut() {
+        let kinds: Vec<Count> = message.blocks.iter().map(|b| b.count).collect();
+        message.split_capable = match kinds.iter().position(|k| *k == Count::Variable) {
+            Some(first) => !kinds[first + 1..]
+                .iter()
+                .any(|k| matches!(k, Count::Single | Count::Multiple(_))),
+            None => false,
+        };
+    }
+    for name in NO_SPLIT.iter().chain(NO_CLASS.iter()) {
+        let message = messages
+            .iter()
+            .find(|m| m.name == *name)
+            .ok_or_else(|| format!("splitter exclusion {name} is not in the template"))?;
+        if !message.split_capable {
+            return Err(
+                format!("splitter exclusion {name} has no splittable template shape").into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Whether a message keeps the default splitter: the pin hand-builds its
+/// datagrams, or it has no packet class at the pin.
+fn splitter_excluded(name: &str) -> bool {
+    NO_SPLIT.contains(&name) || NO_CLASS.contains(&name)
 }
 
 // ---------------------------------------------------------------------------
@@ -641,6 +739,9 @@ fn message_code(s: &mut String, m: &Message) -> BuildResult<()> {
     writeln!(s, "    const TRUSTED: bool = {};", m.trusted)?;
     encode_body_code(s, m)?;
     decode_body_code(s, m)?;
+    if m.split_capable && !splitter_excluded(name) {
+        split_method_code(s, m)?;
+    }
     writeln!(s, "}}")?;
 
     // Scrub and the crate-private template facts.
@@ -838,7 +939,7 @@ fn encode_body_code(s: &mut String, m: &Message) -> BuildResult<()> {
                 block.name
             ),
             Count::Variable => format!(
-                "let count = self.{field}.len().min(255); w.u8(count as u8); for b in &self.{field}[..count] {{ b.encode(w); }}"
+                "if self.{field}.len() > 255 {{ w.mark_cut(\"{field}\", self.{field}.len()); }} let count = self.{field}.len().min(255); w.u8(count as u8); for b in &self.{field}[..count] {{ b.encode(w); }}"
             ),
         };
         if index >= first_optional {
@@ -847,6 +948,129 @@ fn encode_body_code(s: &mut String, m: &Message) -> BuildResult<()> {
             writeln!(s, "        {body}")?;
         }
     }
+    writeln!(s, "    }}")?;
+    Ok(())
+}
+
+/// The `split_datagrams` override for one message the pin splits (Q884):
+/// the fast path answers the single datagram while the message stays under
+/// the `SendPacket` trigger, the slow path rebuilds the message the way
+/// `Packet.ToBytesMultiple` does — message number and Single blocks as the
+/// fixed prefix, every Variable section whole, no omission walk-back — and
+/// hands both to [`crate::split`]'s packing.
+fn split_method_code(s: &mut String, m: &Message) -> BuildResult<()> {
+    let module = snake(&m.name);
+    writeln!(s)?;
+    writeln!(
+        s,
+        "    /// The datagrams `LLUDPServer.SendPacket` writes for this message:"
+    )?;
+    writeln!(
+        s,
+        "    /// one while it stays under the trigger, otherwise the"
+    )?;
+    writeln!(s, "    /// `Packet.ToBytesMultiple` packing.")?;
+    writeln!(
+        s,
+        "    fn split_datagrams(&self) -> Result<Vec<Vec<u8>>, crate::split::SplitError> {{"
+    )?;
+    // The section bound is spent first, ahead of the whole-body fast path: a
+    // section the budget cannot carry is refused on its count, with no block of
+    // it encoded and no pass over the rows that would then be thrown away
+    // (Q884).
+    let variable: Vec<&Block> = m
+        .blocks
+        .iter()
+        .filter(|block| block.count == Count::Variable)
+        .collect();
+    for block in &variable {
+        let field = member(&block.name);
+        writeln!(
+            s,
+            "        crate::split::check_section(self.{field}.len())?;"
+        )?;
+    }
+    // A section past the count byte cuts the whole-body encode, and the fast
+    // path cannot be taken with a cut set, so the encode is skipped rather than
+    // written into a buffer that is then dropped. The pin's own packing writes
+    // each block straight into the datagram it fits and never makes that copy
+    // (`List[i].ToBytes(packet, ref length)`, Q884).
+    let under_count: Vec<String> = variable
+        .iter()
+        .map(|block| {
+            format!(
+                "self.{}.len() <= crate::split::COUNT_MAX",
+                member(&block.name)
+            )
+        })
+        .collect();
+    if under_count.is_empty() {
+        writeln!(s, "        {{")?;
+    } else {
+        writeln!(s, "        if {} {{", under_count.join(" && "))?;
+    }
+    writeln!(s, "            let mut w = crate::Writer::new();")?;
+    writeln!(s, "            Self::ID.encode(&mut w.buf);")?;
+    writeln!(s, "            self.encode_body(&mut w);")?;
+    writeln!(s, "            if w.cut().is_none()")?;
+    writeln!(
+        s,
+        "                && w.buf.len() + crate::packet::HEADER_SIZE + crate::split::TRIGGER_MARGIN"
+    )?;
+    writeln!(s, "                    <= crate::packet::MTU")?;
+    writeln!(s, "            {{")?;
+    writeln!(s, "                return Ok(vec![w.buf]);")?;
+    writeln!(s, "            }}")?;
+    writeln!(s, "        }}")?;
+    writeln!(s, "        let mut prefix = Vec::new();")?;
+    writeln!(s, "        Self::ID.encode(&mut prefix);")?;
+    if m.blocks.iter().any(|b| !matches!(b.count, Count::Variable)) {
+        writeln!(s, "        {{")?;
+        writeln!(s, "            let mut w = crate::Writer::new();")?;
+        for block in &m.blocks {
+            let field = member(&block.name);
+            match block.count {
+                Count::Single => {
+                    writeln!(s, "            self.{field}.encode(&mut w);")?;
+                }
+                Count::Multiple(n) => {
+                    writeln!(
+                        s,
+                        "            for i in 0..{n} {{ match self.{field}.get(i) {{ Some(b) => b.encode(&mut w), None => {module}::{}::default().encode(&mut w) }} }}",
+                        block.name
+                    )?;
+                }
+                Count::Variable => {}
+            }
+        }
+        writeln!(s, "            prefix.extend_from_slice(&w.buf);")?;
+        writeln!(s, "        }}")?;
+    }
+    // Each section encodes its blocks as the packing takes them, so the work a
+    // refusal costs is bounded by the budget and not by the section's length
+    // (Q884).
+    for (index, block) in variable.iter().enumerate() {
+        let field = member(&block.name);
+        let ty = format!("{module}::{}", block.name);
+        writeln!(
+            s,
+            "        let section{index} = crate::split::OnDemand::new(&self.{field},"
+        )?;
+        writeln!(
+            s,
+            "            &|block: &{ty}, bw: &mut crate::Writer| block.encode(bw));"
+        )?;
+    }
+    let sections: Vec<String> = variable
+        .iter()
+        .enumerate()
+        .map(|(index, _)| format!("&section{index}"))
+        .collect();
+    writeln!(
+        s,
+        "        crate::split::pack(&prefix, &[{}], crate::split::MAX_DATAGRAMS)",
+        sections.join(", ")
+    )?;
     writeln!(s, "    }}")?;
     Ok(())
 }

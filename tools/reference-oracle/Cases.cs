@@ -34,6 +34,7 @@ internal static class Cases
         AddLlsd(list);
         AddBytes(list);
         PacketCases.Add(list);
+        PacketCases.AddSplits(list);
         var ids = new HashSet<string>(StringComparer.Ordinal);
         foreach (Fixture fixture in list)
         {
