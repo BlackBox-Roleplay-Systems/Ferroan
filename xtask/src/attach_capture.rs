@@ -457,6 +457,52 @@ fn repeatable(name: &str) -> bool {
     parsed == number(ObjectUpdate::ID) || parsed == number(KillObject::ID)
 }
 
+/// The exact-repeat rule, in the one place it is written.
+///
+/// A fingerprint that has been seen before is a repeat and does not keep its
+/// place; the first of its kind does. The comparison asks it of a published
+/// entry, keyed by the canonical text of the entry, within one group of one run.
+/// The ranking asks it of an object block, keyed by the digest of the block's
+/// normalised bytes, within one object's sequence — the same rule over the two
+/// forms of one normalisation, which is what keeps the two from drifting apart.
+///
+/// They agree because a type `12` entry is its object's token, its flags, its
+/// length and its normalised bytes and nothing else: two blocks of one object
+/// with equal normalised bytes publish equal entries, and equal entries carry
+/// equal normalised bytes. The review's second finding was the rule asked in one
+/// place and not the other — the comparison lowered a repeat out of the document
+/// while the sequence the names were sorted by still carried it, so sending one
+/// object's initial block a second time reversed the names of two objects tied
+/// on it.
+///
+/// The fingerprint is generic because the two readers hold different forms of the
+/// same thing, and each is keyed by its own so neither has to hash a form to
+/// compare it: a collision in the ranking's key would drop a block the ranking
+/// should keep, and a collision in the comparison's would drop an entry it should
+/// not, so both keys are the whole form and not a digest of one.
+struct Repeats<F> {
+    seen: BTreeSet<F>,
+}
+
+impl<F> Default for Repeats<F> {
+    fn default() -> Self {
+        Self {
+            seen: BTreeSet::new(),
+        }
+    }
+}
+
+impl<F: Ord> Repeats<F> {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Does this fingerprint keep its place, or is it a repeat of one before it?
+    fn keeps(&mut self, fingerprint: F) -> bool {
+        self.seen.insert(fingerprint)
+    }
+}
+
 /// The document as the comparison reads it: `sent` untouched, and `received`
 /// with an entry of a [`repeatable`] type dropped when an earlier entry of the
 /// same group of the same run is identical to it, and with every group's entries
@@ -480,7 +526,7 @@ fn compared(document: &Value) -> Result<Value, String> {
             .as_array()
             .ok_or_else(|| format!("the received group {name} is not a list"))?;
         let mut kept: Vec<Value> = Vec::with_capacity(entries.len());
-        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut repeats = Repeats::<String>::new();
         for entry in entries {
             if !repeatable(name) {
                 kept.push(entry.clone());
@@ -491,7 +537,7 @@ fn compared(document: &Value) -> Result<Value, String> {
             // form: same flags, same length, same body or same digest.
             let fingerprint = serde_json::to_string(entry)
                 .map_err(|error| format!("a received entry does not print: {error}"))?;
-            if seen.insert(fingerprint) {
+            if repeats.keeps(fingerprint) {
                 kept.push(entry.clone());
             }
         }
@@ -689,7 +735,14 @@ struct Candidate {
     /// sequences are equal too cannot be told apart, so the stable sort leaves
     /// them in the order the window arrived in and arrival order is right for
     /// them.
+    ///
+    /// The sequence carries no exact repeat: [`Repeats`] is the comparison's own
+    /// rule, asked here as it is asked at [`compared`], so a block the document
+    /// lowers out never reached the sort that fixed the names.
     digests: Vec<[u8; 32]>,
+    /// The exact repeats this object's sequence has already taken, keyed by the
+    /// whole normalised bytes of the block and not by their digest.
+    repeats: Repeats<Vec<u8>>,
     /// The local ids the object's blocks name as their parent, in the order the
     /// window carries them and once each.
     parents: Vec<u32>,
@@ -769,32 +822,11 @@ impl Walk {
     /// the sort, because a registration made during the survey would hand a name
     /// to an object the sort has not placed yet.
     fn name(&mut self, udp: &[Record], window: &[usize]) -> Result<(), String> {
+        self.announce(udp, window)?;
         let mut candidates: Vec<Candidate> = Vec::new();
         let mut rank: BTreeMap<u32, usize> = BTreeMap::new();
         let mut pending = 0usize;
-        for at in window {
-            self.tokens.room(pending)?;
-            let record = &udp[*at];
-            let Ok(packet) = parse_packet(&record.bytes) else {
-                continue;
-            };
-            if record.kind == Kind::UdpIn {
-                if SENT.contains(&packet.id) {
-                    self.sent(&packet, record)?;
-                }
-                continue;
-            }
-            if record.kind != Kind::UdpOut || !RECEIVED.contains(&packet.id) {
-                continue;
-            }
-            if packet.id == ObjectUpdate::ID {
-                self.survey_full(&packet, record, &mut candidates, &mut rank, &mut pending)?;
-            } else if packet.id == ObjectUpdateCompressed::ID {
-                self.survey_compressed(&packet, record, &mut candidates, &mut rank, &mut pending)?;
-            } else {
-                self.received(&packet, record)?;
-            }
-        }
+        self.survey(udp, window, &mut candidates, &mut rank, &mut pending)?;
         // The digest of the first block is the sort key, and the whole masked
         // sequence breaks the tie between two objects whose first blocks are the
         // same. The sort is stable, so two objects the sequence cannot tell apart
@@ -825,6 +857,75 @@ impl Walk {
         Ok(())
     }
 
+    /// The window's first sweep: every id the `sent` list and the received types
+    /// that name no object announce, registered in arrival order and nothing
+    /// else.
+    ///
+    /// It runs over the whole window before a single block is digested, and that
+    /// is the whole of the change. A digest is a function of the ids the maps
+    /// hold, and a map still filling hands a block a uuid a later packet has yet
+    /// to name as the raw bytes it was drawn with — so an object's rank moved with
+    /// a uuid no two runs share, and two runs of one scenario compared red on the
+    /// same object states in the same arrival order. The review's first finding.
+    /// An `AttachItemID` under an item the `396` ahead of it names was the case
+    /// that showed it; every id any decoded field announces is now in the map
+    /// before the first digest reads it.
+    ///
+    /// An object block is left out: its own local id and its own uuid are handed
+    /// out after the sort, and a registration made here would name an object the
+    /// sort has not placed yet.
+    fn announce(&mut self, udp: &[Record], window: &[usize]) -> Result<(), String> {
+        for at in window {
+            self.tokens.room(0)?;
+            let record = &udp[*at];
+            let Ok(packet) = parse_packet(&record.bytes) else {
+                continue;
+            };
+            if record.kind == Kind::UdpIn {
+                if SENT.contains(&packet.id) {
+                    self.sent(&packet, record)?;
+                }
+                continue;
+            }
+            if record.kind != Kind::UdpOut || !RECEIVED.contains(&packet.id) {
+                continue;
+            }
+            if packet.id == ObjectUpdate::ID || packet.id == ObjectUpdateCompressed::ID {
+                continue;
+            }
+            self.received(&packet, record)?;
+        }
+        Ok(())
+    }
+
+    /// The window's second sweep: the digest of every object block, with the map
+    /// [`Walk::announce`] left complete.
+    fn survey(
+        &mut self,
+        udp: &[Record],
+        window: &[usize],
+        candidates: &mut Vec<Candidate>,
+        rank: &mut BTreeMap<u32, usize>,
+        pending: &mut usize,
+    ) -> Result<(), String> {
+        for at in window {
+            self.tokens.room(*pending)?;
+            let record = &udp[*at];
+            let Ok(packet) = parse_packet(&record.bytes) else {
+                continue;
+            };
+            if record.kind != Kind::UdpOut || !RECEIVED.contains(&packet.id) {
+                continue;
+            }
+            if packet.id == ObjectUpdate::ID {
+                self.survey_full(&packet, record, candidates, rank, pending)?;
+            } else if packet.id == ObjectUpdateCompressed::ID {
+                self.survey_compressed(&packet, record, candidates, rank, pending)?;
+            }
+        }
+        Ok(())
+    }
+
     /// One `ObjectUpdate` datagram, surveyed for the naming pass: the digest of
     /// every block of every object the window has not named yet, and the ids
     /// those blocks name. Nothing is registered here.
@@ -846,12 +947,8 @@ impl Walk {
             .object_data
             .retain(|block| !self.tokens.is_avatar(block.id));
         for block in &update.object_data {
-            let digest = digest32(&masked_block(
-                block,
-                &update.region_data,
-                &self.tokens,
-                self.owner,
-            ));
+            let normalised = masked_block(block, &update.region_data, &self.tokens, self.owner);
+            let digest = digest32(&normalised);
             let at = match rank.get(&block.id) {
                 Some(at) => *at,
                 None => {
@@ -860,6 +957,7 @@ impl Walk {
                         local: block.id,
                         uuid: block.full_id,
                         digests: Vec::new(),
+                        repeats: Repeats::new(),
                         parents: Vec::new(),
                         sounds: Vec::new(),
                         owners: Vec::new(),
@@ -871,7 +969,12 @@ impl Walk {
                     at
                 }
             };
-            candidates[at].digests.push(digest);
+            // The comparison's own rule, asked of the block instead of of the
+            // entry it publishes: a repeat the document lowers out does not reach
+            // the sequence the names are sorted by.
+            if candidates[at].repeats.keeps(normalised) {
+                candidates[at].digests.push(digest);
+            }
             self.survey_named(
                 candidates,
                 at,
@@ -917,6 +1020,7 @@ impl Walk {
                         local,
                         uuid,
                         digests: Vec::new(),
+                        repeats: Repeats::new(),
                         parents: Vec::new(),
                         sounds: Vec::new(),
                         owners: Vec::new(),
@@ -926,6 +1030,11 @@ impl Walk {
                     at
                 }
             };
+            // The comparison's exact-repeat rule is not asked here. It covers
+            // `12` and `16` and nothing else, so a `13` keeps every block it
+            // carries in the document and would keep every block it carries here:
+            // asking the rule of a type it does not cover would be a rule of this
+            // pass's own, which is the drift the ranking exists to stop.
             candidates[at].digests.push(digest);
             // A compressed block carries no sound and no owner field the
             // comparator decodes: the pin packs them into the data the walk reads
@@ -1451,6 +1560,10 @@ fn masked_block(
         token_or_nil(block.owner_id, tokens)
     };
     block.sound = token_or_nil(block.sound, tokens);
+    // Before [`scan`], while the id is still the id and not the token it may
+    // publish under: an item uuid the window has not named leaves as
+    // [`UNNAMED_UUID`] rather than as the bytes it was drawn with.
+    mask_unnamed_uuids(&mut block.name_value, tokens);
     for blob in [
         &mut block.object_data,
         &mut block.texture_entry,
@@ -1531,6 +1644,121 @@ fn find(blob: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
         return None;
     }
     (from..=blob.len() - needle.len()).find(|&at| &blob[at..at + needle.len()] == needle)
+}
+
+/// The one value the ranking gives a uuid the window has not named.
+///
+/// Nil, the value [`token_or_nil`] already gives an owner or a sound the maps do
+/// not hold. A token handed out here would be a token the sort has not placed
+/// yet, which is the defect the masking exists to keep out of the digest, and any
+/// function of the raw uuid would carry bytes drawn per run: the review's first
+/// finding, where an `AttachItemID` under an item a later request names left its
+/// raw uuid in the digest, moved the object's rank with a uuid no two runs share,
+/// and compared two runs of one scenario red on the same object states in the
+/// same arrival order.
+///
+/// It is the same width as the uuid it replaces, so a replacement cannot shift a
+/// length, and it is the same value every unnamed id takes: two ids the window
+/// has named nothing with are one id as far as the ranking is concerned, which is
+/// what "one stable masked value" asks for and what a per-uuid mask could not be.
+const UNNAMED_UUID: &str = "00000000-0000-0000-0000-000000000000";
+
+/// Replace every uuid inside a name value that no id in the window has named with
+/// [`UNNAMED_UUID`], and leave every one that has been named for [`scan`].
+///
+/// [`scan`] walks the ids the maps hold and cannot find one it does not hold, so
+/// an item uuid a later packet names would reach the digest raw. A name value is
+/// the one blob the region writes a uuid into and it writes it as text —
+/// `AttachItemID STRING RW SV <uuid>` at `crates/ferroan-scene/src/prim_update.rs`
+/// 288, the pin writing the same key — and text is the one form a uuid can be
+/// recognised in without an id to look for. A binary blob carries no delimiter to
+/// read and a compressed block carries no name value at all
+/// (`crates/ferroan-scene/src/compressed_update.rs` 41), so neither is searched
+/// here: a uuid in one is named by the field that carries it, or it does not
+/// reach the digest.
+fn mask_unnamed_uuids(blob: &mut Vec<u8>, tokens: &Tokens) {
+    let mut at = 0;
+    while let Some(end) = uuid_run(blob, at) {
+        let start = end - UNNAMED_UUID.len();
+        // Past the run, so a run the mask has just written is not found again.
+        at = end;
+        let Some(id) = hex_uuid(&blob[start..end]) else {
+            continue;
+        };
+        if tokens.uuids.contains_key(&id) {
+            // An id the window has named keeps the token it publishes under.
+            continue;
+        }
+        blob.splice(start..end, UNNAMED_UUID.as_bytes().iter().copied());
+    }
+}
+
+/// The end of the first uuid-shaped run at or after `from`, one that neither a
+/// hex digit nor a hyphen precedes or follows.
+///
+/// The bounding is what keeps a longer run of hex digits — an asset key, a
+/// checksum, two ids written together — from being read as an id by way of the
+/// thirty-six bytes inside it.
+fn uuid_run(blob: &[u8], from: usize) -> Option<usize> {
+    let mut at = from;
+    while at + UNNAMED_UUID.len() <= blob.len() {
+        let bounded = (at == 0 || !hex_or_hyphen(blob[at - 1]))
+            && (at + UNNAMED_UUID.len() == blob.len() || !hex_or_hyphen(blob[at + UNNAMED_UUID.len()]));
+        if bounded && hyphenated_uuid_at(blob, at) {
+            return Some(at + UNNAMED_UUID.len());
+        }
+        at += 1;
+    }
+    None
+}
+
+fn hex_or_hyphen(byte: u8) -> bool {
+    byte.is_ascii_hexdigit() || byte == b'-'
+}
+
+/// Is a uuid's hyphenated form spelled here — thirty-two hex digits in five
+/// hyphen-separated runs of 8, 4, 4, 4 and 12?
+fn hyphenated_uuid_at(blob: &[u8], at: usize) -> bool {
+    let Some(run) = blob.get(at..at + UNNAMED_UUID.len()) else {
+        return false;
+    };
+    run.iter().enumerate().all(|(at, byte)| match at {
+        8 | 13 | 18 | 23 => *byte == b'-',
+        _ => byte.is_ascii_hexdigit(),
+    })
+}
+
+/// The uuid a run of thirty-six bytes spells.
+///
+/// The `uuid` dependency carries no parser, so the thirty-two hex digits are read
+/// here rather than by `Uuid::parse_str`. A run [`hyphenated_uuid_at`] has
+/// accepted always spells one; the `None` is for a caller that has not.
+fn hex_uuid(run: &[u8]) -> Option<Uuid> {
+    let mut digits = [0u8; 32];
+    let mut at = 0;
+    for (place, byte) in run.iter().enumerate() {
+        if matches!(place, 8 | 13 | 18 | 23) {
+            if *byte != b'-' {
+                return None;
+            }
+            continue;
+        }
+        digits[at] = match byte {
+            b'0'..=b'9' => byte - b'0',
+            b'a'..=b'f' => byte - b'a' + 10,
+            b'A'..=b'F' => byte - b'A' + 10,
+            _ => return None,
+        };
+        at += 1;
+    }
+    if at != digits.len() {
+        return None;
+    }
+    let mut bytes = [0u8; 16];
+    for (place, digit) in digits.iter().enumerate() {
+        bytes[place / 2] |= if place % 2 == 0 { *digit << 4 } else { *digit };
+    }
+    Uuid::from_slice(&bytes).ok()
 }
 
 /// The window's datagrams, as indices into the capture: the module's inbound
@@ -3484,6 +3712,58 @@ mod tests {
             "reversing which object arrives first is not a difference once the sequence breaks \
              the tie; a comparator that sorted by the first digest alone would read the stable \
              sort's arrival order and part here"
+        );
+    }
+
+    /// An item the window has named stays visible in the ranking input, so a real
+    /// reassignment between two items is a difference.
+    ///
+    /// The review's first finding closes by announcing every id the window names
+    /// before any block is digested, so an `AttachItemID` under an item a later
+    /// request names now reaches the mask as an id the maps hold and leaves as the
+    /// token it publishes under. The two blocks below carry two named items and
+    /// mask differently, which is the other half of the fix: an unnamed item is
+    /// invisible and a named one is not.
+    #[test]
+    fn an_item_the_window_has_named_stays_visible_in_the_ranking_input() {
+        let ids = ids(1);
+        let region = object_update::RegionData {
+            region_handle: ids.handle,
+            time_dilation: ids.dilation,
+        };
+        let mut tokens = Tokens::default();
+        tokens.uuid(ids.item);
+        tokens.uuid(ids.second_item);
+        let one = prim_named(&ids, ids.later[0].local, ids.later[0].uuid, 0x50, ids.item);
+        let two = prim_named(&ids, ids.later[1].local, ids.later[1].uuid, 0x50, ids.second_item);
+        assert_ne!(
+            masked_block(&one, &region, &tokens, owner()),
+            masked_block(&two, &region, &tokens, owner()),
+            "two named items are two ids, and a reassignment between them must stay visible"
+        );
+    }
+
+    /// An item the window has not named is one stable value, and not the bytes it
+    /// was drawn with.
+    ///
+    /// The same two blocks with the maps empty: neither item is an id any packet
+    /// has announced, so both leave as [`UNNAMED_UUID`] and the two mask alike.
+    /// That is the ruling's one stable masked value, and it is what the review's
+    /// first construction needed — a digest carrying the raw uuid carried bytes no
+    /// two runs share and moved the object's rank with them.
+    #[test]
+    fn an_item_the_window_has_not_named_is_one_stable_value() {
+        let ids = ids(1);
+        let region = object_update::RegionData {
+            region_handle: ids.handle,
+            time_dilation: ids.dilation,
+        };
+        let one = prim_named(&ids, ids.later[0].local, ids.later[0].uuid, 0x50, ids.item);
+        let two = prim_named(&ids, ids.later[1].local, ids.later[1].uuid, 0x50, ids.second_item);
+        assert_eq!(
+            masked_block(&one, &region, &Tokens::default(), owner()),
+            masked_block(&two, &region, &Tokens::default(), owner()),
+            "an item no packet has named carries no bytes of its own into the digest"
         );
     }
 
