@@ -4805,7 +4805,7 @@ mod tests {
     /// of each end. Here both ends are real and the middle is the production one.
     ///
     /// The modal is the second thing this witnesses. Every alert assertion in this
-    /// file so far reads `modal == false`, which is `entity_feed.rs` 635's `!modal`
+    /// file so far reads `modal == false`, which is `entity_feed.rs` 643's `!modal`
     /// branch prepending the slash; 834-838's modal is the one alert of the four
     /// that takes the other branch, so its text carries no slash and its
     /// `alert_data.modal` is the first `true` read here.
@@ -4877,7 +4877,7 @@ mod tests {
         assert_eq!(
             field_str(&alerts[0].alert_data.message),
             "Please change classifieds on your home grid",
-            "835's text, and no leading slash: `entity_feed.rs` 635 prepends one \
+            "836's text, and no leading slash: `entity_feed.rs` 643 prepends one \
              only under `!modal`"
         );
 
