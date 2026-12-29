@@ -2122,8 +2122,9 @@ pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
 /// row per end and not one slot of the command queue (Q841's sixth review) —
 /// which the worker reads and clears at the top of every pass of its own and
 /// before it takes a command, and whose ends the thread recovers from the
-/// shared runtime's record of admitted items and not from a second copy. It is therefore a **soft** readout and not a bound: no
-/// end is lost for crossing the figure, `observe` reports the recorded length
+/// shared runtime's record of admitted items and not from a second copy. It is
+/// therefore a **soft** readout and not a bound: no end is lost for crossing
+/// the figure, `observe` reports the recorded length
 /// against it as a high water under `action="high-water"`, and what stops the
 /// list growing without end is the store's own contents,
 /// since an end is recorded only for a row that has left. A hit is not proof
