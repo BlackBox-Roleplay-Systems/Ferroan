@@ -1096,7 +1096,7 @@ fn approx_zero(vector: [f32; 3], epsilon: f32) -> bool {
 /// stepSeconds)`, which [`crate::vehicle_math::div_scalar`] already spells.
 ///
 /// The `stepSeconds` handed in is the time the drained velocity change spans,
-/// which in this crate is the frame and not the solver slice inside it:
+/// which in this crate is the step and not the solver slice inside it:
 /// [`RegionScene::drain_accelerations`] carries the pin's two paths and why.
 fn step_acceleration(
     old_vel: [f32; 3],
@@ -1109,7 +1109,15 @@ fn step_acceleration(
     } else {
         new_vel
     };
-    if went_to_sleep || !(step_seconds > 0.0) {
+    // The pin reads this guard `!(stepSeconds > 0f)`, and it is not the same as
+    // `stepSeconds <= 0.0`: a NaN step time takes the zeroing branch under the
+    // first and falls through to a NaN acceleration under the second. Spelled
+    // the way `jolt_config.rs`'s `below` spells the same reading, which clippy's
+    // `neg_cmp_op_on_partial_ord` asks for. The production call site cannot
+    // deliver a NaN — `thread.rs` gates `advance` on a finite positive `dt` — so
+    // this is the contract and not a case anything reaches.
+    let no_span = step_seconds.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater);
+    if went_to_sleep || no_span {
         return [0.0; 3];
     }
     let answer =
@@ -3744,15 +3752,23 @@ impl RegionScene {
     /// one call, so the velocity read here has moved by the whole `delta_time`,
     /// and dividing by a slice overstates the answer by `collision_steps`:
     /// twice gravity in a region at the shipped 45 Hz step rate, which runs two
-    /// (`jolt_config.rs` 209 through [`collision_steps_at`]). The pin's
-    /// two paths agree on the rule even though they differ in how often they
+    /// (`jolt_config.rs` 209 through [`collision_steps_at`]). The pin hands the
+    /// two to the solver as separate arguments —
+    /// `_system.Update(deltaTime, collisionSteps, pool.System)`
+    /// (`JoltPhysicsBackend.cs` 5180-5181, Pin10) — and that is the whole of the
+    /// rule: the time and its divisor are two figures, not one.
+    ///
+    /// The pin's two paths agree on it even though they differ in how often they
     /// drain. `StepOnce` hands `backend.Step` and `ReportStep` the same
-    /// `timeStep` (`JoltScene.cs` 3023-3034, Pin10), and `SimulateSubsteps`
-    /// takes `n` steps of `dt` and then drains once, handing `ReportStep` the
-    /// whole `timeStep` it accumulated (3250-3300, Pin10) — in both, the
-    /// velocity the drain subtracts spans exactly the time it divides by.
-    /// Ferroan drains once per `update` rather than once per heartbeat, so the
-    /// figure that spans it is `delta_time`.
+    /// `timeStep` (`JoltScene.cs` 3030 and 3034, Pin10, inside 3023-3034), so
+    /// there the divisor is exactly what its velocity spans. `SimulateSubsteps`
+    /// takes `n` steps of `dt` (3258-3259 and the loop at 3281-3291) and then
+    /// drains once, handing `ReportStep` the whole `timeStep` at 3300 while
+    /// naming `DrainCoversSeconds = n * dt` one line above at 3299: on that path
+    /// the divisor is the heartbeat and the steps cover slightly less, the
+    /// accumulator's remainder carrying into the next. Ferroan drains once per
+    /// `update` rather than once per heartbeat, so it has no remainder to allow
+    /// for and the figure that spans it is `delta_time`.
     ///
     /// The pin reads its bodies off the step result's buffer, one entry per body
     /// Jolt reported, and maps each to its prim through `bs.UserData`. This
