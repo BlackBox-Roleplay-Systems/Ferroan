@@ -54,9 +54,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{
-    Delivery, DeliveryError, Gate, GroupChat, Identity, MAX_FANOUT, MAX_PRESENCE_CACHE,
-    MAX_SESSION_MEMBERS, MAX_SESSIONS, MESSAGING_MODULE, NoSeams, Outcome, PRESENCE_CACHE_SECONDS,
-    Presence, agent_list_updates, start_reply,
+    Delivery, DeliveryError, EstateAsk, FrameEstate, Gate, GroupChat, Identity, MAX_FANOUT,
+    MAX_PRESENCE_CACHE, MAX_SESSION_MEMBERS, MAX_SESSIONS, MESSAGING_MODULE, NoSeams, Outcome,
+    PRESENCE_CACHE_SECONDS, Presence, agent_list_updates, start_reply, unix_seconds,
 };
 
 use crate::grid::PresenceRow;
@@ -198,10 +198,12 @@ fn sent(by: Uuid, to: Uuid, group: Uuid, bucket: Vec<u8>) -> GroupChatPacket {
     }
 }
 
-/// A module over the seeded connector with both Q754 seams silent. The tests
-/// that predate the fan-out drive 13, 15 and 18 or call
+/// A module over the seeded connector with all three Q754 seams silent. The
+/// tests that predate the fan-out drive 13, 15 and 18 or call
 /// [`GroupChat::from_group_session`] directly, and none of them reaches 312 or
-/// 584; [`recorded`] is what the fan-out's own tests build.
+/// 584; [`seamed`] is what the fan-out's own tests build. The estate is
+/// [`NoSeams`]'s, which answers the stock default and is the value these tests
+/// carried before the estate became a per-line read.
 fn quiet(gate: Gate, region: &Seeded, caps: &CapsRegistry) -> GroupChat {
     GroupChat::new(
         gate,
@@ -209,10 +211,8 @@ fn quiet(gate: Gate, region: &Seeded, caps: &CapsRegistry) -> GroupChat {
         caps.clone(),
         Arc::new(NoSeams),
         Arc::new(NoSeams),
-        Identity {
-            region_id: REGION,
-            parent_estate_id: 1,
-        },
+        Arc::new(NoSeams),
+        Identity { region_id: REGION },
     )
 }
 
@@ -477,7 +477,11 @@ impl Delivery for RecordingDelivery {
     }
 }
 
-/// A module with both seams recorded, and the book it writes into.
+/// A module with the two recorded seams and the stock-default estate, and the
+/// book it writes into. The estate is [`NoSeams`]'s because the tests that read
+/// it care who is reached and not which estate they were told about;
+/// `a_live_estate_reload_between_two_lines_moves_the_second_one` builds the real
+/// one over a real frame.
 fn seamed(gate: Gate, region: &Seeded, caps: &CapsRegistry) -> (GroupChat, Arc<Seams>) {
     let book = Arc::new(Seams::default());
     let chat = GroupChat::new(
@@ -486,10 +490,8 @@ fn seamed(gate: Gate, region: &Seeded, caps: &CapsRegistry) -> (GroupChat, Arc<S
         caps.clone(),
         Arc::new(RecordingPresence(Arc::clone(&book))),
         Arc::new(RecordingDelivery(Arc::clone(&book))),
-        Identity {
-            region_id: REGION,
-            parent_estate_id: 1,
-        },
+        Arc::new(NoSeams),
+        Identity { region_id: REGION },
     );
     (chat, book)
 }
@@ -1710,7 +1712,8 @@ async fn the_driven_start_stores_the_bytes_the_pin_enqueued() {
 /// The recipient has to be in the invited list for this to be 584 and not 582's
 /// `AddAgentToSession`: 579 asks it, and the pin's own comment at 581-582 says
 /// that path "actually sends the message too" — through 616-640's
-/// `ChatterboxInvitation` element, which Ferroan does not build (the module doc).
+/// `ChatterboxInvitation` element, which is queued to the recipient's event
+/// queue and is not a delivery 584 makes, so this book records nothing for it.
 /// So both parties open the session first, as viewers do, and the line then goes
 /// to the sender at 344 and to the member at 418.
 #[tokio::test]
@@ -2323,9 +2326,10 @@ async fn a_presence_ask_that_answers_nothing_still_reaches_the_sender() {
 /// The thirteen fields 584 hands over, each to the line of
 /// `LLClientView.SendInstantMessage` (1167-1256) or of `SendMessageToGroup`
 /// (289-427) that writes it. The two the scene constructor stamps
-/// (`GridInstantMessage.cs` 95-99) come from the module's `Identity` and the
-/// third from the clock (101-102), because the circuit holds the viewer's packet
-/// and not the region's `RegionInfo`.
+/// (`GridInstantMessage.cs` 97 and 98) come from the module's `Identity` for the
+/// region id and from the estate the frame answers per line for the parent, and
+/// the third from the clock (101-102), because the circuit holds the viewer's
+/// packet and not the region's `RegionInfo`.
 #[tokio::test]
 async fn the_delivered_message_carries_the_thirteen_fields() {
     let region = seeded_with(CHAT_ROLE).await;
@@ -2364,7 +2368,7 @@ async fn the_delivered_message_carries_the_thirteen_fields() {
     assert_eq!(message.dialog, DIALOG_SESSION_SEND, "9134");
     // `GridInstantMessage.cs` 95-102, through the module's identity and clock.
     assert_eq!(message.region_id, REGION, "98");
-    assert_eq!(message.parent_estate_id, 1, "96");
+    assert_eq!(message.parent_estate_id, 1, "97");
     assert!(
         message.timestamp >= before.saturating_sub(2)
             && message.timestamp <= before.saturating_add(2),
@@ -2970,7 +2974,7 @@ async fn the_recorded_fanout_line_carries_the_bytes_the_pin_carried() {
         assert_ne!(message.region_id, Uuid::nil(), "328-332 left it empty");
         assert_eq!(
             message.parent_estate_id, 1,
-            "96 through the module's identity; the rig's 1 is its scene's and \
+            "97 through the module's identity; the rig's 1 is its scene's and \
              the agreement is the rig's constant, not a witness"
         );
         assert!(
@@ -3073,6 +3077,294 @@ async fn one_line_is_stamped_once_and_every_recipient_is_told_the_same_instant()
     region.finish().await;
 }
 
+/// The estate parent is read **per line**, off the live frame, and not once per
+/// region start.
+///
+/// `GridInstantMessage.cs` 97 stamps `ParentEstateID` off
+/// `scene.RegionInfo.EstateSettings.ParentEstateID` in the constructor, and
+/// `LLClientView.cs` 9135 builds one message per line before
+/// `OnInstantMessage` dispatches, so the pin reads the estate's parent as often
+/// as a line arrives and an estate whose parent changes is followed on the next
+/// line. The frame is asked once here, the way `circuit_dispatch.rs` asked it
+/// before this row, and the estate is reloaded between the two lines: the first
+/// carries what the frame said when the module was built, and the second must
+/// carry what the frame answers now.
+///
+/// The reload goes through `set_region_info_model`, the door the estate's own
+/// write takes, so this is one live region and not a second module.
+#[tokio::test]
+async fn a_live_estate_reload_between_two_lines_moves_the_second_one() {
+    const FIRST: u32 = 41;
+    const SECOND: u32 = 77;
+
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member(), owner()]);
+    let frame = Arc::new(
+        ferroan_scene::TerrainFrame::with_objects(None, Arc::new(vec![]), None)
+            .expect("the frame opens"),
+    );
+    let estate = |parent: u32| ferroan_scene::RegionInfoModel {
+        estate: ferroan_scene::EstateInfo {
+            parent_estate_id: parent,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    frame
+        .set_region_info_model(estate(FIRST))
+        .expect("the estate is set")
+        .wait()
+        .await
+        .expect("the frame took the estate");
+
+    // The premise: the frame answers the estate the test set, before any line.
+    // Neither constant is the stock default 1, so a module that read the estate
+    // anywhere but here cannot reach either.
+    let answered = frame
+        .region_info_state()
+        .expect("the estate is asked")
+        .wait()
+        .await
+        .expect("the frame answers it")
+        .0
+        .estate
+        .parent_estate_id;
+    assert_eq!(answered, FIRST, "the frame did not take the estate");
+
+    let book = Arc::new(Seams::default());
+    let chat = GroupChat::new(
+        gate(""),
+        region.client(),
+        caps.clone(),
+        Arc::new(RecordingPresence(Arc::clone(&book))),
+        Arc::new(RecordingDelivery(Arc::clone(&book))),
+        Arc::new(FrameEstate::new(Arc::clone(&frame))),
+        Identity { region_id: REGION },
+    );
+    book.seat_online(&[member(), owner()]);
+    for who in [member(), owner()] {
+        assert_eq!(
+            chat.on_instant_message(who, &start(who, east())).await,
+            Outcome::Started,
+            "{who} did not open the session"
+        );
+    }
+
+    let line = || sent(member(), member(), east(), Vec::new());
+    assert_eq!(
+        chat.on_instant_message(member(), &line()).await,
+        Outcome::Line,
+        "the first line did not run to its end"
+    );
+
+    frame
+        .set_region_info_model(estate(SECOND))
+        .expect("the estate is reloaded")
+        .wait()
+        .await
+        .expect("the frame took the reload");
+
+    assert_eq!(
+        chat.on_instant_message(member(), &line()).await,
+        Outcome::Line,
+        "the second line did not run to its end"
+    );
+
+    let parents: Vec<u32> = book.messages().iter().map(|m| m.parent_estate_id).collect();
+    assert_eq!(parents.len(), 4, "the two lines reached {parents:?}");
+    assert_eq!(
+        parents[0], FIRST,
+        "the first line did not carry the estate the frame answers"
+    );
+    assert_eq!(
+        parents[2], SECOND,
+        "the second line still carries {} and not the estate the frame answers \
+         now, so the parent is read once per region start and not once per line",
+        parents[2]
+    );
+    assert_eq!(
+        parents[3], parents[2],
+        "one line told its two recipients two estates: {parents:?}"
+    );
+    region.finish().await;
+}
+
+/// A frame that does not answer the estate, which is the one thing
+/// `region_info_state` refuses and the one reason the pin has no case for: it
+/// reads the scene it is standing in.
+struct SilentEstate;
+
+impl EstateAsk for SilentEstate {
+    fn parent_estate(&self) -> Pin<Box<dyn Future<Output = Option<u32>> + Send + '_>> {
+        Box::pin(async { None })
+    }
+}
+
+/// The estate parent the round trip answers, and the two cells that say whether
+/// the clock was read before it or after it: `entered` is the second the ask
+/// began in and `took` how long the answer was made to wait.
+///
+/// The cells are `Arc`s because the module holds this ask behind a trait object
+/// and `Arc::clone` will not infer the unsize from an expected type, so the test
+/// and the module have to be handed the same two cells by [`SlowEstate::seamed`].
+#[derive(Default)]
+struct SlowEstate {
+    entered: Arc<Mutex<Option<u32>>>,
+    took: Arc<Mutex<Option<Duration>>>,
+}
+
+impl SlowEstate {
+    fn entered(&self) -> Option<u32> {
+        *self
+            .entered
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    fn took(&self) -> Option<Duration> {
+        *self
+            .took
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// This estate behind a trait object, sharing the two cells above.
+    fn seamed(&self) -> Arc<dyn EstateAsk> {
+        Arc::new(SlowEstate {
+            entered: Arc::clone(&self.entered),
+            took: Arc::clone(&self.took),
+        })
+    }
+}
+
+/// More than a second, so that an ask beginning at `entered` is answered in a
+/// second at least one later: a clock read after the round trip cannot land in
+/// the second the round trip began in.
+const ESTATE_TAKES: Duration = Duration::from_millis(1500);
+
+/// The estate the round trip answers.
+const ESTATE_ANSWER: u32 = 63;
+
+impl EstateAsk for SlowEstate {
+    fn parent_estate(&self) -> Pin<Box<dyn Future<Output = Option<u32>> + Send + '_>> {
+        // The future borrows `self` for the `'_` the signature already carries,
+        // so nothing is cloned into it, and both guards below are dropped before
+        // the sleep, which is what keeps the future `Send`.
+        Box::pin(async move {
+            let began = Instant::now();
+            *self
+                .entered
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = Some(unix_seconds());
+            tokio::time::sleep(ESTATE_TAKES).await;
+            *self
+                .took
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = Some(began.elapsed());
+            Some(ESTATE_ANSWER)
+        })
+    }
+}
+
+/// The clock is taken on receipt and the estate is asked after it, so the round
+/// trip on the frame's own channel does not move the instant a line carries.
+///
+/// `LLClientView.cs` 9135 builds the message before `OnInstantMessage` dispatches
+/// at 9148, and 9146's `addTimestamp` stamps it there, so the pin's instant is
+/// the line's arrival and nothing between the arrival and the delivery can move
+/// it. The ask here waits more than a second, which is what makes the two orders
+/// disagree: read after it, the stamp lands in a second at least one past the one
+/// the ask began in.
+#[tokio::test]
+async fn the_estate_round_trip_does_not_move_the_line_s_instant() {
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member(), owner()]);
+    let book = Arc::new(Seams::default());
+    let slow = SlowEstate::default();
+    let estate = slow.seamed();
+    let chat = GroupChat::new(
+        gate(""),
+        region.client(),
+        caps.clone(),
+        Arc::new(RecordingPresence(Arc::clone(&book))),
+        Arc::new(RecordingDelivery(Arc::clone(&book))),
+        Arc::clone(&estate),
+        Identity { region_id: REGION },
+    );
+    book.seat_online(&[member(), owner()]);
+    for who in [member(), owner()] {
+        assert_eq!(
+            chat.on_instant_message(who, &start(who, east())).await,
+            Outcome::Started
+        );
+    }
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Line
+    );
+
+    let took = slow.took().expect("the estate was asked");
+    assert!(
+        took > Duration::from_secs(1),
+        "the round trip took {took:?}, so this test would not tell the two \
+         orders apart"
+    );
+    let entered = slow.entered().expect("the estate recorded its ask");
+    let stamps: Vec<u32> = book.messages().iter().map(|m| m.timestamp).collect();
+    assert_eq!(stamps.len(), 2, "the line reached {stamps:?}");
+    for stamp in &stamps {
+        assert!(
+            *stamp <= entered,
+            "the line is stamped {stamp} and the estate ask began in second \
+             {entered} and took {took:?}, so the clock was read after the round \
+             trip and not on receipt"
+        );
+    }
+    region.finish().await;
+}
+
+/// The line is dropped, and the drop is the whole of it: nothing is delivered and
+/// nothing is queued. A session the same module opened still opens, because
+/// 659-682 stamps no estate and takes no stamp, so this measures the line path
+/// and not the module.
+#[tokio::test]
+async fn a_frame_that_does_not_answer_the_estate_drops_the_line() {
+    let region = seeded_with(CHAT_ROLE).await;
+    let caps = seated(&[member(), owner()]);
+    let book = Arc::new(Seams::default());
+    let chat = GroupChat::new(
+        gate(""),
+        region.client(),
+        caps.clone(),
+        Arc::new(RecordingPresence(Arc::clone(&book))),
+        Arc::new(RecordingDelivery(Arc::clone(&book))),
+        Arc::new(SilentEstate),
+        Identity { region_id: REGION },
+    );
+    book.seat_online(&[member(), owner()]);
+    for who in [member(), owner()] {
+        assert_eq!(
+            chat.on_instant_message(who, &start(who, east())).await,
+            Outcome::Started,
+            "{who} did not open the session, and the estate read is not the \
+             module's gate"
+        );
+    }
+    assert_eq!(
+        chat.on_instant_message(member(), &sent(member(), member(), east(), Vec::new()))
+            .await,
+        Outcome::Stopping,
+        "a line whose estate the frame refused was not dropped"
+    );
+    let delivered = book.delivered();
+    assert!(
+        delivered.is_empty(),
+        "a dropped line still delivered to {delivered:?}"
+    );
+    region.finish().await;
+}
+
 /// `ExpiringCache.Add` is **first-write-wins**: `OpenMetaverse.Types/ExpiringCache.cs`
 /// 113 answers false and leaves the stored value when the key is live, and 313's
 /// `Add(groupID, onlineAgents, m_usersOnlineCacheExpirySeconds)` is that call.
@@ -3142,7 +3434,8 @@ async fn the_first_presence_answer_stands_when_two_overlap() {
 /// the reason `a_member_whose_roles_lack_join_chat_is_skipped` gives: 579-582
 /// sends a line to a member who has not opened the session through
 /// `AddAgentToSession` and not through 584, because there the line's only carrier
-/// is the `ChatterboxInvitation` element (619-635) and Ferroan does not build it.
+/// is the `ChatterboxInvitation` element (619-635), which is queued to the
+/// recipient's event queue and is not a delivery 584 makes.
 /// That is the review's first FIX and not this one. Leaving the visitor
 /// uninvited here measures it instead — the fan-out was watched reaching 388 with
 /// the narrowed avatar and then stopping at 579 — so the invite is what keeps this

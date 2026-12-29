@@ -374,6 +374,12 @@ pub enum Outcome {
     /// 668's tests, 692-697's chat gate, 705-710's "not a group session" or
     /// 713-718's `MayChat` refused. The pin answers nothing at all.
     Refused,
+    /// The frame did not answer the estate parent, which
+    /// [`TerrainFrame::region_info_state`] refuses for one reason only: the
+    /// region is stopping. The line is dropped and logged, and nothing is queued
+    /// and nothing is delivered. The pin has no such case, because it reads the
+    /// scene it is standing in.
+    Stopping,
     /// A dialog neither entry point has an arm for (593-595), or one
     /// `OnInstantMessage` does not read — `SessionAdd` (13) and `SessionDrop`
     /// (18), which the module's own viewer path leaves to the fan-out.
@@ -392,14 +398,16 @@ struct Sessions {
     dropped: HashMap<Uuid, Vec<Uuid>>,
 }
 
-/// The two values the pin's `GridInstantMessage` scene constructor stamps off
-/// the scene (`GridInstantMessage.cs` 95-99 at Pin10) and that neither the
-/// circuit nor this module's own code carries, because the circuit holds the
-/// viewer's packet and not the region's `RegionInfo`. The constructor's third
-/// stamp is not one of the two: the `timestamp` (101-102, through the handler's
-/// `addTimestamp` at `LLClientView.cs` 9146) is read off the clock once per
-/// line and carried by `Stamp`, because 9135 builds one message per line and
-/// both of the loop's delivery sites hand out that one object.
+/// The one value the pin's `GridInstantMessage` scene constructor stamps off the
+/// scene (`GridInstantMessage.cs` 98 at Pin10) and that neither the circuit nor
+/// this module's own code carries, because the circuit holds the viewer's packet
+/// and not the region's `RegionInfo`. The constructor's other two stamps are
+/// held nowhere: `ParentEstateID` (97) is read off the frame once per line by
+/// [`EstateAsk`], because the pin reads it per message and not per region, and
+/// the `timestamp` (101-102, through the handler's `addTimestamp` at
+/// `LLClientView.cs` 9146) is read off the clock once per line and carried by
+/// [`Stamp`], because 9135 builds one message per line and both of the loop's
+/// delivery sites hand out that one object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Identity {
     /// `RegionID` (98). 331 re-stamps it from
@@ -407,10 +415,6 @@ pub struct Identity {
     /// the `regionUUID` key at 508 and written back to that same key at 820, so
     /// the two agree in a normal region.
     pub region_id: Uuid,
-    /// `ParentEstateID` (96), the estate's parent, which a stock region carries
-    /// as 1 (`crates/ferroan-scene/src/region_info.rs` 448 and its default at
-    /// 527).
-    pub parent_estate_id: u32,
 }
 
 /// The two values a line carries that are stamped when the message is built and
@@ -425,12 +429,14 @@ pub struct Identity {
 /// [`GroupChatPacket`] is the viewer's wire shape and carries neither value
 /// (`crates/ferroan-client/src/group_chat.rs` 71-86 says why), so the stamp is a
 /// separate value threaded from the line's receipt into each delivery rather than
-/// read at each one; [`GroupChat::send_line`] takes it once, ahead of the two
-/// connector asks at 298 and 312, and [`GroupChat::send_message_to_group`] hands
+/// read at each one; `GroupChat::send_line` takes it once, ahead of the two
+/// connector asks at 298 and 312, and `GroupChat::send_message_to_group` hands
 /// it to both of the loop's delivery sites.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
-    /// The estate parent [`Identity`] holds.
+    /// The estate parent the frame answered for this line, read once per line by
+    /// [`EstateAsk`] and not once per region start, because 97 stamps it per
+    /// message.
     pub parent_estate_id: u32,
     /// The clock at the line's receipt, in the wire's seconds.
     pub timestamp: u32,
@@ -441,8 +447,10 @@ pub struct Stamp {
 /// `scene.PresenceService` at 189-190 (`Scene.cs` 722-727). The pin's only
 /// registrant of `IPresenceService` is `BasePresenceServiceConnector`, whose
 /// `GetAgents` (121-128) short-circuits an empty parameter list to an empty
-/// answer; [`presence_bridge`](crate::presence_bridge) records the difference
-/// between that connector and the `PresenceServicesConnector` one.
+/// answer; `presence_bridge` records the difference between that connector and
+/// the `PresenceServicesConnector` one. It is named and not linked because it is
+/// the region binary's own module (`src/presence_bridge.rs`, declared at
+/// `src/main.rs` 106) and this library cannot reach it.
 pub trait Presence: Send + Sync {
     /// `GetAgents(string[] userIDs)` (`IPresenceService.cs` 104), answered with
     /// the rows 317 reads `UserID` off and 398 reads `RegionID` off. `None` is
@@ -543,14 +551,61 @@ impl Delivery for FrameDelivery {
     }
 }
 
-/// Both Q754 seams with nothing behind them: an ask answers no rows without
-/// going out, and a delivery is dropped.
+/// The estate parent one line carries, asked of the region's frame.
+///
+/// `GridInstantMessage.cs` 97 stamps `ParentEstateID` off
+/// `scene.RegionInfo.EstateSettings.ParentEstateID` in the constructor, and
+/// `LLClientView.cs` 9135 builds one message per line before
+/// `OnInstantMessage` dispatches at 9148, so the pin reads the estate's parent as
+/// often as a line arrives: an estate whose parent changes is followed on the
+/// next line, and a line already in flight carries the parent that stood when it
+/// was built. [`TerrainFrame::region_info_state`] is the frame's own answer, read
+/// on its thread because that is where the model lives (`frame.rs` 7733-7757),
+/// and it is the read the estate handler's transport already makes.
+pub trait EstateAsk: Send + Sync {
+    /// The region's estate parent, or `None` when the frame does not answer.
+    ///
+    /// There is one reason and the pin has no case for it, because the pin reads
+    /// the scene it is standing in: the frame's request channel is closed, which
+    /// `frame.rs` 11962-11964 refuses for one reason only — the region is
+    /// stopping. The caller drops the line and logs it.
+    fn parent_estate(&self) -> Pin<Box<dyn Future<Output = Option<u32>> + Send + '_>>;
+}
+
+/// [`EstateAsk`] over the region's frame.
+pub struct FrameEstate {
+    frame: Arc<TerrainFrame>,
+}
+
+impl FrameEstate {
+    /// The same frame [`FrameDelivery`] posts to, and held the same way: as an
+    /// `Arc` and not a `Weak`, because the frame holds no handle back on the
+    /// module.
+    pub fn new(frame: Arc<TerrainFrame>) -> Self {
+        Self { frame }
+    }
+}
+
+impl EstateAsk for FrameEstate {
+    fn parent_estate(&self) -> Pin<Box<dyn Future<Output = Option<u32>> + Send + '_>> {
+        Box::pin(async move {
+            // Both refusals are the one case: a channel that cannot be written
+            // to and a frame that stopped before it answered are the same region
+            // stopping, and the caller's log names it.
+            let (model, _) = self.frame.region_info_state().ok()?.wait().await.ok()?;
+            Some(model.estate.parent_estate_id)
+        })
+    }
+}
+
+/// All three Q754 seams with nothing behind them: an ask answers no rows without
+/// going out, a delivery is dropped, and the estate answers the stock default.
 ///
 /// Nothing in the region builds a module with this — `circuit_dispatch.rs` wires
-/// [`RegionPresence`] and [`FrameDelivery`] — and it exists for the one caller
-/// that builds a module to test a bound the fan-out never reaches, the region's
-/// own posts cap in `crates/ferroan-region/src/main.rs`, and for the tests in
-/// [`tests`] that predate the fan-out and drive dialogs 13, 15 and 18 or
+/// [`RegionPresence`], [`FrameDelivery`] and [`FrameEstate`] — and it exists for
+/// the one caller that builds a module to test a bound the fan-out never reaches,
+/// the region's own posts cap in `crates/ferroan-region/src/main.rs`, and for the
+/// tests in `tests` that predate the fan-out and drive dialogs 13, 15 and 18 or
 /// [`GroupChat::from_group_session`] directly. A module wired this way still
 /// delivers to its sender: 341-344 does not read the presence answer, so 316-319
 /// filtering every member out leaves the self delivery at 344 exactly where the
@@ -579,6 +634,17 @@ impl Delivery for NoSeams {
             _to
         );
         Ok(())
+    }
+}
+
+impl EstateAsk for NoSeams {
+    fn parent_estate(&self) -> Pin<Box<dyn Future<Output = Option<u32>> + Send + '_>> {
+        // Nothing behind it, so nothing to ask and no frame to stop: the estate a
+        // stock region carries (`crates/ferroan-scene/src/region_info.rs` 448 and
+        // its default at 527), which is the value a frame answers before any
+        // estate write lands. `None` here would drop every line, and a module
+        // wired this way is wired to test a bound the fan-out never reaches.
+        Box::pin(async { Some(ferroan_scene::region_info::EstateInfo::default().parent_estate_id) })
     }
 }
 
@@ -743,11 +809,13 @@ pub struct GroupChat {
     groups: GroupsClient,
     caps: CapsRegistry,
     sessions: Arc<Mutex<Sessions>>,
-    /// Q754's two seams: who is online (312) and how a line reaches an agent
-    /// who is (584).
+    /// Q754's three seams: who is online (312), how a line reaches an agent who
+    /// is (584), and the estate parent 97 stamps per message.
     presence: Arc<dyn Presence>,
     delivery: Arc<dyn Delivery>,
-    /// The two values the pin's scene constructor stamps (95-99).
+    estate: Arc<dyn EstateAsk>,
+    /// The one value the pin's scene constructor stamps (98) that the module
+    /// holds for the region's life.
     identity: Identity,
     online: Arc<Mutex<OnlineCache>>,
 }
@@ -755,14 +823,16 @@ pub struct GroupChat {
 impl GroupChat {
     /// Built once at dispatch, from the handles the region's other group work
     /// reads: the config gate, the groups connector, the caps registry whose
-    /// event queues carry the two elements, and Q754's two seams — the presence
-    /// connector and the frame — with the region's own id and estate parent.
+    /// event queues carry the three elements, and Q754's three seams — the
+    /// presence connector, the frame's delivery and the frame's estate — with
+    /// the region's own id.
     pub fn new(
         gate: Gate,
         groups: GroupsClient,
         caps: CapsRegistry,
         presence: Arc<dyn Presence>,
         delivery: Arc<dyn Delivery>,
+        estate: Arc<dyn EstateAsk>,
         identity: Identity,
     ) -> Self {
         Self {
@@ -772,6 +842,7 @@ impl GroupChat {
             sessions: Arc::new(Mutex::new(Sessions::default())),
             presence,
             delivery,
+            estate,
             identity,
             online: Arc::new(Mutex::new(OnlineCache::default())),
         }
@@ -797,17 +868,36 @@ impl GroupChat {
         self.gate.debug()
     }
 
-    /// The stamp one line carries: the estate parent [`Self::identity`] holds
-    /// and the clock read **here**, once, rather than once per delivery. The
-    /// pin reads both off the scene when it builds the message at
-    /// `LLClientView.cs` 9135, so a fan-out of any width tells every viewer the
-    /// line was written at one instant; reading the clock inside
-    /// [`Self::deliver`] instead told each recipient a different one, and read it
-    /// after the connector calls at 298 and 312 had already run.
-    fn stamp(&self) -> Stamp {
-        Stamp {
-            parent_estate_id: self.identity.parent_estate_id,
-            timestamp: unix_seconds(),
+    /// The stamp one line carries: the clock, read **first**, and the estate
+    /// parent the frame answers, read after it. The pin reads both off the scene
+    /// when it builds the message at `LLClientView.cs` 9135, so a fan-out of any
+    /// width tells every viewer the line was written at one instant and carries
+    /// the estate that stood when the line arrived; reading the clock inside
+    /// `GroupChat::deliver` instead told each recipient a different one, and read
+    /// it after the connector calls at 298 and 312 had already run.
+    ///
+    /// The clock is taken before the estate ask and not after it, because the ask
+    /// is a round trip on the frame's own channel while 9135 builds the message
+    /// before `OnInstantMessage` dispatches at 9148: a line's instant is its
+    /// receipt, and the round trip must not move it.
+    ///
+    /// `None` is the frame not answering, which is a region that is stopping, and
+    /// the caller drops the line and says so.
+    async fn stamp(&self, agent: Uuid, group: Uuid) -> Option<Stamp> {
+        let timestamp = unix_seconds();
+        match self.estate.parent_estate().await {
+            Some(parent_estate_id) => Some(Stamp {
+                parent_estate_id,
+                timestamp,
+            }),
+            None => {
+                tracing::warn!(
+                    "ferroan-region: the group chat line from {agent} in {group} was dropped: \
+                     the frame did not answer the estate parent, which it refuses only when the \
+                     region is stopping"
+                );
+                None
+            }
         }
     }
 
@@ -839,12 +929,20 @@ impl GroupChat {
     /// (454-548), which is P5.23h's; all three carry dialog 17, so neither of
     /// this method's cases for 13 and 18 can run from a viewer's packet.
     pub async fn from_group_session(&self, packet: &GroupChatPacket) -> Outcome {
+        // The gate first, because the stamp below is a round trip on the frame's
+        // own channel and a module that is off must not spend one.
+        if !self.active() {
+            return Outcome::Off;
+        }
         // One message arrives here, so one stamp: the grid path at 541 and
         // every caller outside the file. The fan-out takes its stamp once for
         // the whole line and reaches [`Self::process_line`] instead, so that
         // its two delivery sites cannot disagree about when the line was
         // written.
-        self.process_line(packet, &self.stamp()).await
+        let Some(stamp) = self.stamp(packet.from_agent, packet.session).await else {
+            return Outcome::Stopping;
+        };
+        self.process_line(packet, &stamp).await
     }
 
     /// [`Self::from_group_session`] over a stamp its caller took, which is what
@@ -996,8 +1094,12 @@ impl GroupChat {
         // `OnInstantMessage` dispatches at 685. This is the earliest point
         // Ferroan knows the packet is a line, so the stamp is taken here — ahead
         // of 705-710's record ask and 713-718's `may_chat` ask rather than after
-        // them — and one stamp serves the whole fan-out at 344 and 418.
-        let stamp = self.stamp();
+        // them — and one stamp serves the whole fan-out at 344 and 418. The
+        // estate parent 97 stamps is read in the same breath, once for this line
+        // and not once for the region.
+        let Some(stamp) = self.stamp(agent, group).await else {
+            return Outcome::Stopping;
+        };
         // 691-697: a module that moderates group chat may refuse the line.
         // Ferroan registers no `IGroupChatGate`, so the ask at 691 has no
         // answer and nothing is refused here; the pin's own comment records
