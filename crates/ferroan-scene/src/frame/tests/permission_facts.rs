@@ -1116,6 +1116,119 @@ fn a_failed_refresh_stops_the_expired_copy_answering() {
     );
 }
 
+/// A failure for a copy a push has replaced marks nothing (Q876, the fourth
+/// review round's first finding).
+///
+/// `Scene::note_group_powers_failed` carries a generation test and nothing else:
+/// no viewer guard, because an entry exists only for an agent with an open
+/// viewer and the departure has already dropped it, and no age test, because the
+/// age was a proxy for the fact the generation states exactly. Two of the three
+/// combinations are witnessed beside this one — a failure landing on the copy it
+/// was asked for refuses the group rights in it, above, and an *answer* for a
+/// copy a push replaced is dropped in `a_late_refresh_does_not_undo_a_newer_revocation`
+/// below — and the third is the one this case is for, because nothing else
+/// reaches it: the push is the newer answer, the service did answer for the grant
+/// it carried, and marking the copy it wrote would refuse rights nobody took
+/// back.
+///
+/// The mark is not observable on a fresh copy, because `group_powers_copy` reads
+/// `failed` only inside its past-the-age arm and that is the arm a read asks
+/// from. So the case ages the replacement before it reads, and that aging is what
+/// turns a deleted generation test from a silent no-op into a refusal: without
+/// it this case would pass on the code beneath it and witness nothing.
+///
+/// The last half is the other direction and keeps the case from passing on a
+/// frame that dropped every failure — the same `None`, carrying the generation
+/// the copy now standing was asked for, refuses.
+#[test]
+fn a_failure_for_a_copy_a_push_replaced_marks_nothing() {
+    let _limits = crate::parcels::limits_lock();
+    let mut scene = stale_rezzing_viewer();
+    assert!(scene.can_rez_at(AGENT, SEAT));
+    // The revalidation in flight, and the generation of the copy it asked for.
+    let jobs = queued_jobs(&mut scene);
+    assert_eq!(
+        jobs.iter().map(|job| job.agent).collect::<Vec<_>>(),
+        vec![AGENT],
+        "no revalidation is in flight, so there is no failure to land out of date"
+    );
+    let superseded = jobs[0].generation;
+
+    // The push that replaces the copy inside the flight: the (386) read's own
+    // answer, which nothing in the frame asked for and which grants.
+    assert!(answer(
+        Request::GroupPowersUpdated {
+            agent: AGENT,
+            powers: granting(),
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert!(
+        scene.can_rez_at(AGENT, SEAT),
+        "the push did not replace the copy with the grant it carried, so this \
+         case has nothing for a stale failure to spare"
+    );
+
+    // The worker's older failure, delivered after the push. Its generation is the
+    // number of the copy the push replaced.
+    assert!(answer(
+        Request::GroupPowersRevalidated {
+            agent: AGENT,
+            generation: superseded,
+            powers: None,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+
+    // The replacement past its age, so the mark this case is about is the one a
+    // read consults.
+    let aged = super::super::scene_permission_facts::GROUP_POWERS_MAX_AGE + Duration::from_secs(1);
+    assert!(scene.age_group_powers(AGENT, aged));
+    assert!(
+        scene.can_rez_at(AGENT, SEAT),
+        "a failure for the copy the push replaced marked the copy the push \
+         wrote, so a grant the service answered for is refused"
+    );
+    let jobs = queued_jobs(&mut scene);
+    assert_eq!(jobs.len(), 1, "the aged copy did not ask the region again");
+    assert!(
+        jobs[0].generation > superseded,
+        "the copy the push wrote did not issue a generation above the one the \
+         superseded job carried, so the failure could not be told apart"
+    );
+
+    // The other direction: the same failure, carrying the generation the copy
+    // now standing was asked for, refuses.
+    assert!(answer(
+        Request::GroupPowersRevalidated {
+            agent: AGENT,
+            generation: jobs[0].generation,
+            powers: None,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert!(
+        !scene.can_rez_at(AGENT, SEAT),
+        "the failure for the copy now standing did not refuse it, so this case \
+         would pass on a frame that dropped every failure"
+    );
+}
+
 /// A late refresh must not undo a newer revocation (Q876, the third review
 /// round's second finding).
 ///
@@ -1301,6 +1414,118 @@ fn an_answer_that_lands_after_the_departure_is_dropped() {
          who is gone"
     );
     assert!(!scene.can_rez_at(AGENT, SEAT));
+}
+
+/// A fetch in flight across a relog cannot land on the copy the viewer comes back
+/// with (Q876, the fourth review round's second finding).
+///
+/// Three doc comments claim the relog half of the tie — that the generation
+/// counter is scene-wide and never reset, so the copy a re-attach stamps is above
+/// every generation already issued and a fetch in flight when the viewer left
+/// cannot land on it — and nothing witnessed it. The case above replays its
+/// answer after the departure and never brings the viewer back, which needs only
+/// that the copy be gone; the late-refresh case compares two generations inside
+/// one attachment. A per-attach counter, or one reset on departure, would have
+/// passed both, because neither needs the counter to outlive the viewer.
+///
+/// The returned viewer's login map holds nothing, so the copy the re-attach stamps
+/// answers no group right and the gate refuses on its own; the stale answer
+/// carries a grant, and landing it would admit. That is the witness — the
+/// generation the flight names is below the one the re-attach issued — and the
+/// last half is the other direction, so the tie cannot pass by refusing
+/// everything.
+#[test]
+fn a_fetch_in_flight_across_a_relog_cannot_land_on_the_returned_viewer() {
+    let _limits = crate::parcels::limits_lock();
+    let mut scene = stale_rezzing_viewer();
+    assert!(scene.can_rez_at(AGENT, SEAT));
+    let jobs = queued_jobs(&mut scene);
+    assert_eq!(
+        jobs.iter().map(|job| job.agent).collect::<Vec<_>>(),
+        vec![AGENT],
+        "no revalidation is in flight, so the relog has nothing to carry across it"
+    );
+    let across = jobs[0].generation;
+
+    // The viewer leaves inside the flight.
+    let (reply, _stored) = pending();
+    assert!(answer(
+        Request::Remove {
+            agent: AGENT,
+            owner: None,
+            reply,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert!(!scene.group_powers.contains_key(&AGENT));
+
+    // The viewer comes back, and this time the login map holds nothing.
+    member(&mut scene, AGENT, HashMap::new(), &[]);
+    assert!(
+        !scene.can_rez_at(AGENT, SEAT),
+        "the returned viewer admitted from its own copy, so the case has no \
+         refusal for the stale answer to undo"
+    );
+
+    // The generation the returned copy asks for is above every one already
+    // issued. The counter is scene-wide and a departure does not reset it, which
+    // is the whole of the tie.
+    let aged = super::super::scene_permission_facts::GROUP_POWERS_MAX_AGE + Duration::from_secs(1);
+    assert!(scene.age_group_powers(AGENT, aged));
+    assert!(!scene.can_rez_at(AGENT, SEAT));
+    let jobs = queued_jobs(&mut scene);
+    assert_eq!(jobs.len(), 1, "the returned viewer's copy did not ask");
+    assert!(
+        jobs[0].generation > across,
+        "the re-attach did not stamp a generation above the one the flight \
+         carries, so a counter reset on departure would pass this case"
+    );
+
+    // The fetch that was in flight when the viewer left lands now, carrying the
+    // generation of the copy that is gone.
+    assert!(answer(
+        Request::GroupPowersRevalidated {
+            agent: AGENT,
+            generation: across,
+            powers: Some(rezzing().into_iter().collect()),
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert!(
+        !scene.can_rez_at(AGENT, SEAT),
+        "a fetch in flight across the relog landed on the copy the viewer came \
+         back with, so a grant authorises group-only rez again after the viewer \
+         left and came back"
+    );
+
+    // The other direction: the answer the returned copy asked for lands.
+    assert!(answer(
+        Request::GroupPowersRevalidated {
+            agent: AGENT,
+            generation: jobs[0].generation,
+            powers: Some(rezzing().into_iter().collect()),
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    assert!(
+        scene.can_rez_at(AGENT, SEAT),
+        "the tie refuses every answer and not only the one across the relog"
+    );
 }
 
 /// A full queue raises its own bound, drops the job and asks again when room
