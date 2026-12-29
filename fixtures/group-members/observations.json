@@ -1,0 +1,3023 @@
+{
+  "tool": "tools/group-members-oracle",
+  "sources": [
+    "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs",
+    "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs",
+    "Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs",
+    "Source/OpenSim.Region.Framework/Interfaces/IGroupsModule.cs",
+    "Source/OpenSim.Framework/GroupData.cs",
+    "Source/OpenSim.Framework/Util.cs",
+    "Addons/OpenSim.Addons.Groups/GroupsModule.cs",
+    "Tests/OpenSim.Tests.Common/Mock/TestLLUDPServer.cs"
+  ],
+  "agent": "00000000-0000-4000-8000-000000000762",
+  "session": "00000000-0000-4000-8000-000000000763",
+  "group": "00000000-0000-4000-8000-000000000765",
+  "active_group": "00000000-0000-4000-8000-000000000766",
+  "packet_cases": [
+    {
+      "case": "no-module",
+      "module": false,
+      "in": "400000000000FFFF016E00000000000040008000000000000762000000000000400080000000000007630000000000004000800000000000076500000000000040008000000000000768",
+      "members": [],
+      "calls": [],
+      "sent": []
+    },
+    {
+      "case": "no-members",
+      "module": true,
+      "in": "400000000000FFFF016E00000000000040008000000000000762000000000000400080000000000007630000000000004000800000000000076500000000000040008000000000000768",
+      "members": [],
+      "calls": [
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ],
+      "sent": []
+    },
+    {
+      "case": "one-member",
+      "module": true,
+      "in": "400000000000FFFF016E00000000000040008000000000000762000000000000400080000000000007630000000000004000800000000000076500000000000040008000000000000768",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 1536,
+          "online_status": "12/31/2026",
+          "agent_powers": "1099511627775",
+          "title": "Founder",
+          "is_owner": true
+        }
+      ],
+      "calls": [
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ],
+      "sent": [
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 113,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F0006400001800005076200064000018000050765000640000180000507680100030100064000018000057700020600020B31322F33312F323032360001FFFFFFFFFF000308466F756E646572000101"
+        }
+      ]
+    },
+    {
+      "case": "exactly-25",
+      "module": true,
+      "in": "400000000000FFFF016E00000000000040008000000000000762000000000000400080000000000007630000000000004000800000000000076500000000000040008000000000000768",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": "unknown",
+          "agent_powers": "16",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 7,
+          "online_status": "101/201/20201",
+          "agent_powers": "17",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007702",
+          "contribution": 14,
+          "online_status": "102/202/20202",
+          "agent_powers": "18",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007703",
+          "contribution": 21,
+          "online_status": "unknown",
+          "agent_powers": "19",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007704",
+          "contribution": 28,
+          "online_status": "104/204/20204",
+          "agent_powers": "20",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007705",
+          "contribution": 35,
+          "online_status": "105/205/20205",
+          "agent_powers": "21",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007706",
+          "contribution": 42,
+          "online_status": "unknown",
+          "agent_powers": "22",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007707",
+          "contribution": 49,
+          "online_status": "107/207/20207",
+          "agent_powers": "23",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007708",
+          "contribution": 56,
+          "online_status": "108/208/20208",
+          "agent_powers": "24",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007709",
+          "contribution": 63,
+          "online_status": "unknown",
+          "agent_powers": "25",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770a",
+          "contribution": 70,
+          "online_status": "110/210/20210",
+          "agent_powers": "26",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770b",
+          "contribution": 77,
+          "online_status": "111/211/20211",
+          "agent_powers": "27",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770c",
+          "contribution": 84,
+          "online_status": "unknown",
+          "agent_powers": "28",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770d",
+          "contribution": 91,
+          "online_status": "113/213/20213",
+          "agent_powers": "29",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770e",
+          "contribution": 98,
+          "online_status": "114/214/20214",
+          "agent_powers": "30",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770f",
+          "contribution": 105,
+          "online_status": "unknown",
+          "agent_powers": "31",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007710",
+          "contribution": 112,
+          "online_status": "116/216/20216",
+          "agent_powers": "32",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007711",
+          "contribution": 119,
+          "online_status": "117/217/20217",
+          "agent_powers": "33",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007712",
+          "contribution": 126,
+          "online_status": "unknown",
+          "agent_powers": "34",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007713",
+          "contribution": 133,
+          "online_status": "119/219/20219",
+          "agent_powers": "35",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007714",
+          "contribution": 140,
+          "online_status": "120/220/20220",
+          "agent_powers": "36",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007715",
+          "contribution": 147,
+          "online_status": "unknown",
+          "agent_powers": "37",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007716",
+          "contribution": 154,
+          "online_status": "122/222/20222",
+          "agent_powers": "38",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007717",
+          "contribution": 161,
+          "online_status": "123/223/20223",
+          "agent_powers": "39",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007718",
+          "contribution": 168,
+          "online_status": "unknown",
+          "agent_powers": "40",
+          "title": "Member",
+          "is_owner": true
+        }
+      ],
+      "calls": [
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ],
+      "sent": [
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 1225,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F00064000018000050762000640000180000507650006400001800005076819000319000640000180000577000508756E6B6E6F776E0001100007074D656D626572000840000180000577010700030E3130312F3230312F3230323031000111000F40000180000577020E00030E3130322F3230322F32303230320001120007074D656D6265720008400001800005770315000308756E6B6E6F776E000113000F40000180000577041C00030E3130342F3230342F32303230340001140007074D656D626572000840000180000577052300030E3130352F3230352F3230323035000115000F40000180000577062A000308756E6B6E6F776E0001160007074D656D626572000840000180000577073100030E3130372F3230372F3230323037000117000F40000180000577083800030E3130382F3230382F32303230380001180007074D656D626572000840000180000577093F000308756E6B6E6F776E000119000F400001800005770A4600030E3131302F3231302F323032313000011A0007074D656D6265720008400001800005770B4D00030E3131312F3231312F323032313100011B000F400001800005770C54000308756E6B6E6F776E00011C0007074D656D6265720008400001800005770D5B00030E3131332F3231332F323032313300011D000F400001800005770E6200030E3131342F3231342F323032313400011E0007074D656D6265720008400001800005770F69000308756E6B6E6F776E00011F000F40000180000577107000030E3131362F3231362F32303231360001200007074D656D626572000840000180000577117700030E3131372F3231372F3230323137000121000F40000180000577127E000308756E6B6E6F776E0001220007074D656D626572000840000180000577138500030E3131392F3231392F3230323139000123000F40000180000577148C00030E3132302F3232302F32303232300001240007074D656D6265720008400001800005771593000308756E6B6E6F776E000125000F40000180000577169A00030E3132322F3232322F32303232320001260007074D656D62657200084000018000057717A100030E3132332F3232332F3230323233000127000F4000018000057718A8000308756E6B6E6F776E0001280007074D656D626572000101"
+        }
+      ]
+    },
+    {
+      "case": "twenty-six",
+      "module": true,
+      "in": "400000000000FFFF016E00000000000040008000000000000762000000000000400080000000000007630000000000004000800000000000076500000000000040008000000000000768",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": "unknown",
+          "agent_powers": "16",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 7,
+          "online_status": "101/201/20201",
+          "agent_powers": "17",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007702",
+          "contribution": 14,
+          "online_status": "102/202/20202",
+          "agent_powers": "18",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007703",
+          "contribution": 21,
+          "online_status": "unknown",
+          "agent_powers": "19",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007704",
+          "contribution": 28,
+          "online_status": "104/204/20204",
+          "agent_powers": "20",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007705",
+          "contribution": 35,
+          "online_status": "105/205/20205",
+          "agent_powers": "21",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007706",
+          "contribution": 42,
+          "online_status": "unknown",
+          "agent_powers": "22",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007707",
+          "contribution": 49,
+          "online_status": "107/207/20207",
+          "agent_powers": "23",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007708",
+          "contribution": 56,
+          "online_status": "108/208/20208",
+          "agent_powers": "24",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007709",
+          "contribution": 63,
+          "online_status": "unknown",
+          "agent_powers": "25",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770a",
+          "contribution": 70,
+          "online_status": "110/210/20210",
+          "agent_powers": "26",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770b",
+          "contribution": 77,
+          "online_status": "111/211/20211",
+          "agent_powers": "27",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770c",
+          "contribution": 84,
+          "online_status": "unknown",
+          "agent_powers": "28",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770d",
+          "contribution": 91,
+          "online_status": "113/213/20213",
+          "agent_powers": "29",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770e",
+          "contribution": 98,
+          "online_status": "114/214/20214",
+          "agent_powers": "30",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770f",
+          "contribution": 105,
+          "online_status": "unknown",
+          "agent_powers": "31",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007710",
+          "contribution": 112,
+          "online_status": "116/216/20216",
+          "agent_powers": "32",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007711",
+          "contribution": 119,
+          "online_status": "117/217/20217",
+          "agent_powers": "33",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007712",
+          "contribution": 126,
+          "online_status": "unknown",
+          "agent_powers": "34",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007713",
+          "contribution": 133,
+          "online_status": "119/219/20219",
+          "agent_powers": "35",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007714",
+          "contribution": 140,
+          "online_status": "120/220/20220",
+          "agent_powers": "36",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007715",
+          "contribution": 147,
+          "online_status": "unknown",
+          "agent_powers": "37",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007716",
+          "contribution": 154,
+          "online_status": "122/222/20222",
+          "agent_powers": "38",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007717",
+          "contribution": 161,
+          "online_status": "123/223/20223",
+          "agent_powers": "39",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007718",
+          "contribution": 168,
+          "online_status": "unknown",
+          "agent_powers": "40",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007719",
+          "contribution": 175,
+          "online_status": "125/225/20225",
+          "agent_powers": "41",
+          "title": null,
+          "is_owner": true
+        }
+      ],
+      "calls": [
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ],
+      "sent": [
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 1225,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F0006400001800005076200064000018000050765000640000180000507681A000319000640000180000577000508756E6B6E6F776E0001100007074D656D626572000840000180000577010700030E3130312F3230312F3230323031000111000F40000180000577020E00030E3130322F3230322F32303230320001120007074D656D6265720008400001800005770315000308756E6B6E6F776E000113000F40000180000577041C00030E3130342F3230342F32303230340001140007074D656D626572000840000180000577052300030E3130352F3230352F3230323035000115000F40000180000577062A000308756E6B6E6F776E0001160007074D656D626572000840000180000577073100030E3130372F3230372F3230323037000117000F40000180000577083800030E3130382F3230382F32303230380001180007074D656D626572000840000180000577093F000308756E6B6E6F776E000119000F400001800005770A4600030E3131302F3231302F323032313000011A0007074D656D6265720008400001800005770B4D00030E3131312F3231312F323032313100011B000F400001800005770C54000308756E6B6E6F776E00011C0007074D656D6265720008400001800005770D5B00030E3131332F3231332F323032313300011D000F400001800005770E6200030E3131342F3231342F323032313400011E0007074D656D6265720008400001800005770F69000308756E6B6E6F776E00011F000F40000180000577107000030E3131362F3231362F32303231360001200007074D656D626572000840000180000577117700030E3131372F3231372F3230323137000121000F40000180000577127E000308756E6B6E6F776E0001220007074D656D626572000840000180000577138500030E3131392F3231392F3230323139000123000F40000180000577148C00030E3132302F3232302F32303232300001240007074D656D6265720008400001800005771593000308756E6B6E6F776E000125000F40000180000577169A00030E3132322F3232322F32303232320001260007074D656D62657200084000018000057717A100030E3132332F3232332F3230323233000127000F4000018000057718A8000308756E6B6E6F776E0001280007074D656D6265720002"
+        },
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 108,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F0006400001800005076200064000018000050765000640000180000507681A00030100064000018000057719AF00030E3132352F3232352F3230323235000129000801"
+        }
+      ]
+    },
+    {
+      "case": "fifty-one",
+      "module": true,
+      "in": "400000000000FFFF016E00000000000040008000000000000762000000000000400080000000000007630000000000004000800000000000076500000000000040008000000000000768",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": "unknown",
+          "agent_powers": "16",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 7,
+          "online_status": "101/201/20201",
+          "agent_powers": "17",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007702",
+          "contribution": 14,
+          "online_status": "102/202/20202",
+          "agent_powers": "18",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007703",
+          "contribution": 21,
+          "online_status": "unknown",
+          "agent_powers": "19",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007704",
+          "contribution": 28,
+          "online_status": "104/204/20204",
+          "agent_powers": "20",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007705",
+          "contribution": 35,
+          "online_status": "105/205/20205",
+          "agent_powers": "21",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007706",
+          "contribution": 42,
+          "online_status": "unknown",
+          "agent_powers": "22",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007707",
+          "contribution": 49,
+          "online_status": "107/207/20207",
+          "agent_powers": "23",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007708",
+          "contribution": 56,
+          "online_status": "108/208/20208",
+          "agent_powers": "24",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007709",
+          "contribution": 63,
+          "online_status": "unknown",
+          "agent_powers": "25",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770a",
+          "contribution": 70,
+          "online_status": "110/210/20210",
+          "agent_powers": "26",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770b",
+          "contribution": 77,
+          "online_status": "111/211/20211",
+          "agent_powers": "27",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770c",
+          "contribution": 84,
+          "online_status": "unknown",
+          "agent_powers": "28",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770d",
+          "contribution": 91,
+          "online_status": "113/213/20213",
+          "agent_powers": "29",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770e",
+          "contribution": 98,
+          "online_status": "114/214/20214",
+          "agent_powers": "30",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770f",
+          "contribution": 105,
+          "online_status": "unknown",
+          "agent_powers": "31",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007710",
+          "contribution": 112,
+          "online_status": "116/216/20216",
+          "agent_powers": "32",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007711",
+          "contribution": 119,
+          "online_status": "117/217/20217",
+          "agent_powers": "33",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007712",
+          "contribution": 126,
+          "online_status": "unknown",
+          "agent_powers": "34",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007713",
+          "contribution": 133,
+          "online_status": "119/219/20219",
+          "agent_powers": "35",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007714",
+          "contribution": 140,
+          "online_status": "120/220/20220",
+          "agent_powers": "36",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007715",
+          "contribution": 147,
+          "online_status": "unknown",
+          "agent_powers": "37",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007716",
+          "contribution": 154,
+          "online_status": "122/222/20222",
+          "agent_powers": "38",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007717",
+          "contribution": 161,
+          "online_status": "123/223/20223",
+          "agent_powers": "39",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007718",
+          "contribution": 168,
+          "online_status": "unknown",
+          "agent_powers": "40",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007719",
+          "contribution": 175,
+          "online_status": "125/225/20225",
+          "agent_powers": "41",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000771a",
+          "contribution": 182,
+          "online_status": "126/226/20226",
+          "agent_powers": "42",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000771b",
+          "contribution": 189,
+          "online_status": "unknown",
+          "agent_powers": "43",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000771c",
+          "contribution": 196,
+          "online_status": "128/228/20228",
+          "agent_powers": "44",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000771d",
+          "contribution": 203,
+          "online_status": "129/229/20229",
+          "agent_powers": "45",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000771e",
+          "contribution": 210,
+          "online_status": "unknown",
+          "agent_powers": "46",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000771f",
+          "contribution": 217,
+          "online_status": "131/231/20231",
+          "agent_powers": "47",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007720",
+          "contribution": 224,
+          "online_status": "132/232/20232",
+          "agent_powers": "48",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007721",
+          "contribution": 231,
+          "online_status": "unknown",
+          "agent_powers": "49",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007722",
+          "contribution": 238,
+          "online_status": "134/234/20234",
+          "agent_powers": "50",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007723",
+          "contribution": 245,
+          "online_status": "135/235/20235",
+          "agent_powers": "51",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007724",
+          "contribution": 252,
+          "online_status": "unknown",
+          "agent_powers": "52",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007725",
+          "contribution": 259,
+          "online_status": "137/237/20237",
+          "agent_powers": "53",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007726",
+          "contribution": 266,
+          "online_status": "138/238/20238",
+          "agent_powers": "54",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007727",
+          "contribution": 273,
+          "online_status": "unknown",
+          "agent_powers": "55",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007728",
+          "contribution": 280,
+          "online_status": "140/240/20240",
+          "agent_powers": "56",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007729",
+          "contribution": 287,
+          "online_status": "141/241/20241",
+          "agent_powers": "57",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000772a",
+          "contribution": 294,
+          "online_status": "unknown",
+          "agent_powers": "58",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000772b",
+          "contribution": 301,
+          "online_status": "143/243/20243",
+          "agent_powers": "59",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000772c",
+          "contribution": 308,
+          "online_status": "144/244/20244",
+          "agent_powers": "60",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000772d",
+          "contribution": 315,
+          "online_status": "unknown",
+          "agent_powers": "61",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000772e",
+          "contribution": 322,
+          "online_status": "146/246/20246",
+          "agent_powers": "62",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000772f",
+          "contribution": 329,
+          "online_status": "147/247/20247",
+          "agent_powers": "63",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007730",
+          "contribution": 336,
+          "online_status": "unknown",
+          "agent_powers": "64",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007731",
+          "contribution": 343,
+          "online_status": "149/249/20249",
+          "agent_powers": "65",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007732",
+          "contribution": 350,
+          "online_status": "150/250/20250",
+          "agent_powers": "66",
+          "title": "Member",
+          "is_owner": true
+        }
+      ],
+      "calls": [
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ],
+      "sent": [
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 1225,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F00064000018000050762000640000180000507650006400001800005076833000319000640000180000577000508756E6B6E6F776E0001100007074D656D626572000840000180000577010700030E3130312F3230312F3230323031000111000F40000180000577020E00030E3130322F3230322F32303230320001120007074D656D6265720008400001800005770315000308756E6B6E6F776E000113000F40000180000577041C00030E3130342F3230342F32303230340001140007074D656D626572000840000180000577052300030E3130352F3230352F3230323035000115000F40000180000577062A000308756E6B6E6F776E0001160007074D656D626572000840000180000577073100030E3130372F3230372F3230323037000117000F40000180000577083800030E3130382F3230382F32303230380001180007074D656D626572000840000180000577093F000308756E6B6E6F776E000119000F400001800005770A4600030E3131302F3231302F323032313000011A0007074D656D6265720008400001800005770B4D00030E3131312F3231312F323032313100011B000F400001800005770C54000308756E6B6E6F776E00011C0007074D656D6265720008400001800005770D5B00030E3131332F3231332F323032313300011D000F400001800005770E6200030E3131342F3231342F323032313400011E0007074D656D6265720008400001800005770F69000308756E6B6E6F776E00011F000F40000180000577107000030E3131362F3231362F32303231360001200007074D656D626572000840000180000577117700030E3131372F3231372F3230323137000121000F40000180000577127E000308756E6B6E6F776E0001220007074D656D626572000840000180000577138500030E3131392F3231392F3230323139000123000F40000180000577148C00030E3132302F3232302F32303232300001240007074D656D6265720008400001800005771593000308756E6B6E6F776E000125000F40000180000577169A00030E3132322F3232322F32303232320001260007074D656D62657200084000018000057717A100030E3132332F3232332F3230323233000127000F4000018000057718A8000308756E6B6E6F776E0001280007074D656D6265720002"
+        },
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 1224,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F0006400001800005076200064000018000050765000640000180000507683300031900064000018000057719AF00030E3132352F3232352F3230323235000129000F400001800005771AB600030E3132362F3232362F323032323600012A0007074D656D6265720008400001800005771BBD000308756E6B6E6F776E00012B000F400001800005771CC400030E3132382F3232382F323032323800012C0007074D656D6265720008400001800005771DCB00030E3132392F3232392F323032323900012D000F400001800005771ED2000308756E6B6E6F776E00012E0007074D656D6265720008400001800005771FD900030E3133312F3233312F323032333100012F000F4000018000057720E000030E3133322F3233322F32303233320001300007074D656D62657200084000018000057721E7000308756E6B6E6F776E000131000F4000018000057722EE00030E3133342F3233342F32303233340001320007074D656D62657200084000018000057723F500030E3133352F3233352F3230323335000133000F4000018000057724FC000308756E6B6E6F776E0001340007074D656D62657200084000018000057725030100020E3133372F3233372F3230323337000135000F40000180000577260A0100020E3133382F3233382F32303233380001360007074D656D626572000840000180000577271101000208756E6B6E6F776E000137000F4000018000057728180100020E3134302F3234302F32303234300001380007074D656D626572000840000180000577291F0100020E3134312F3234312F3230323431000139000F400001800005772A2601000208756E6B6E6F776E00013A0007074D656D6265720008400001800005772B2D0100020E3134332F3234332F323032343300013B000F400001800005772C340100020E3134342F3234342F323032343400013C0007074D656D6265720008400001800005772D3B01000208756E6B6E6F776E00013D000F400001800005772E420100020E3134362F3234362F323032343600013E0007074D656D6265720008400001800005772F490100020E3134372F3234372F323032343700013F000F40000180000577305001000208756E6B6E6F776E0001400007074D656D62657200084000018000057731570100020E3134392F3234392F32303234390001410009"
+        },
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 115,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F00064000018000050762000640000180000507650006400001800005076833000301000640000180000577325E0100020E3135302F3235302F32303235300001420007074D656D626572000101"
+        }
+      ]
+    },
+    {
+      "case": "null-title-and-status",
+      "module": true,
+      "in": "400000000000FFFF016E00000000000040008000000000000762000000000000400080000000000007630000000000004000800000000000076500000000000040008000000000000768",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": null,
+          "is_owner": false
+        }
+      ],
+      "calls": [
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ],
+      "sent": [
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 94,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F000640000180000507620006400001800005076500064000018000050768010003010006400001800005770010"
+        }
+      ]
+    },
+    {
+      "case": "empty-title-and-status",
+      "module": true,
+      "in": "400000000000FFFF016E00000000000040008000000000000762000000000000400080000000000007630000000000004000800000000000076500000000000040008000000000000768",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": "",
+          "agent_powers": "0",
+          "title": "",
+          "is_owner": false
+        }
+      ],
+      "calls": [
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ],
+      "sent": [
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 94,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F000640000180000507620006400001800005076500064000018000050768010003010006400001800005770010"
+        }
+      ]
+    },
+    {
+      "case": "nul-title",
+      "module": true,
+      "in": "400000000000FFFF016E00000000000040008000000000000762000000000000400080000000000007630000000000004000800000000000076500000000000040008000000000000768",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": "\u0000",
+          "agent_powers": "0",
+          "title": "\u0000",
+          "is_owner": false
+        }
+      ],
+      "calls": [
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ],
+      "sent": [
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 94,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F000640000180000507620006400001800005076500064000018000050768010003010006400001800005770010"
+        }
+      ]
+    },
+    {
+      "case": "long-title",
+      "module": true,
+      "in": "400000000000FFFF016E00000000000040008000000000000762000000000000400080000000000007630000000000004000800000000000076500000000000040008000000000000768",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+          "agent_powers": "0",
+          "title": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "is_owner": false
+        }
+      ],
+      "calls": [
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ],
+      "sent": [
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 604,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F000640000180000507620006400001800005076500064000018000050768010003010006400001800005770005FF79797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979797979790009FF78787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878780002"
+        }
+      ]
+    },
+    {
+      "case": "owner-and-wide-powers",
+      "module": true,
+      "in": "400000000000FFFF016E00000000000040008000000000000762000000000000400080000000000007630000000000004000800000000000076500000000000040008000000000000768",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "18446744073709551615",
+          "title": null,
+          "is_owner": true
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "1099511627818",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007702",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": null,
+          "is_owner": true
+        }
+      ],
+      "calls": [
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ],
+      "sent": [
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 156,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F000640000180000507620006400001800005076500064000018000050768030003030006400001800005770006FFFFFFFFFFFFFFFF0001010006400001800005770100052A000401000A4000018000057702000E01"
+        }
+      ]
+    },
+    {
+      "case": "date-and-unknown-status",
+      "module": true,
+      "in": "400000000000FFFF016E00000000000040008000000000000762000000000000400080000000000007630000000000004000800000000000076500000000000040008000000000000768",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": "unknown",
+          "agent_powers": "0",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 0,
+          "online_status": "12/31/2026",
+          "agent_powers": "0",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007702",
+          "contribution": 0,
+          "online_status": "01/02/2003 11:04:05",
+          "agent_powers": "0",
+          "title": null,
+          "is_owner": false
+        }
+      ],
+      "calls": [
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ],
+      "sent": [
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 195,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F00064000018000050762000640000180000507650006400001800005076803000303000640000180000577000508756E6B6E6F776E0011400001800005770100040B31322F33312F323032360011400001800005770200041430312F30322F323030332031313A30343A3035000B"
+        }
+      ]
+    },
+    {
+      "case": "zero-group-request",
+      "module": true,
+      "in": "400000000000FFFF016E00000000000040008000000000000762000000000000400080000000000007630000000000000000000000000000000000000000000040008000000000000768",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 1536,
+          "online_status": "12/31/2026",
+          "agent_powers": "1099511627775",
+          "title": "Founder",
+          "is_owner": true
+        }
+      ],
+      "calls": [
+        "GroupMembersRequest:00000000-0000-0000-0000-000000000000"
+      ],
+      "sent": [
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 113,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F00064000018000050762001640000180000507680100030100064000018000057700020600020B31322F33312F323032360001FFFFFFFFFF000308466F756E646572000101"
+        }
+      ]
+    },
+    {
+      "case": "echoed-request-id",
+      "module": true,
+      "in": "400000000000FFFF016E00000000000040008000000000000762000000000000400080000000000007630000000000004000800000000000076500000000000040008000000000000767",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 1536,
+          "online_status": "12/31/2026",
+          "agent_powers": "1099511627775",
+          "title": "Founder",
+          "is_owner": true
+        }
+      ],
+      "calls": [
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ],
+      "sent": [
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 113,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F0006400001800005076200064000018000050765000640000180000507670100030100064000018000057700020600020B31322F33312F323032360001FFFFFFFFFF000308466F756E646572000101"
+        }
+      ]
+    },
+    {
+      "case": "powers-across-the-seam",
+      "module": true,
+      "in": "400000000000FFFF016E00000000000040008000000000000762000000000000400080000000000007630000000000004000800000000000076500000000000040008000000000000768",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": "unknown",
+          "agent_powers": "4096",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 7,
+          "online_status": "101/201/20201",
+          "agent_powers": "4097",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007702",
+          "contribution": 14,
+          "online_status": "102/202/20202",
+          "agent_powers": "4098",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007703",
+          "contribution": 21,
+          "online_status": "unknown",
+          "agent_powers": "4099",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007704",
+          "contribution": 28,
+          "online_status": "104/204/20204",
+          "agent_powers": "4100",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007705",
+          "contribution": 35,
+          "online_status": "105/205/20205",
+          "agent_powers": "4101",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007706",
+          "contribution": 42,
+          "online_status": "unknown",
+          "agent_powers": "4102",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007707",
+          "contribution": 49,
+          "online_status": "107/207/20207",
+          "agent_powers": "4103",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007708",
+          "contribution": 56,
+          "online_status": "108/208/20208",
+          "agent_powers": "4104",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007709",
+          "contribution": 63,
+          "online_status": "unknown",
+          "agent_powers": "4105",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770a",
+          "contribution": 70,
+          "online_status": "110/210/20210",
+          "agent_powers": "4106",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770b",
+          "contribution": 77,
+          "online_status": "111/211/20211",
+          "agent_powers": "4107",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770c",
+          "contribution": 84,
+          "online_status": "unknown",
+          "agent_powers": "4108",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770d",
+          "contribution": 91,
+          "online_status": "113/213/20213",
+          "agent_powers": "4109",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770e",
+          "contribution": 98,
+          "online_status": "114/214/20214",
+          "agent_powers": "4110",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770f",
+          "contribution": 105,
+          "online_status": "unknown",
+          "agent_powers": "4111",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007710",
+          "contribution": 112,
+          "online_status": "116/216/20216",
+          "agent_powers": "4112",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007711",
+          "contribution": 119,
+          "online_status": "117/217/20217",
+          "agent_powers": "4113",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007712",
+          "contribution": 126,
+          "online_status": "unknown",
+          "agent_powers": "4114",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007713",
+          "contribution": 133,
+          "online_status": "119/219/20219",
+          "agent_powers": "4115",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007714",
+          "contribution": 140,
+          "online_status": "120/220/20220",
+          "agent_powers": "4116",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007715",
+          "contribution": 147,
+          "online_status": "unknown",
+          "agent_powers": "4117",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007716",
+          "contribution": 154,
+          "online_status": "122/222/20222",
+          "agent_powers": "4118",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007717",
+          "contribution": 161,
+          "online_status": "123/223/20223",
+          "agent_powers": "4119",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007718",
+          "contribution": 168,
+          "online_status": "unknown",
+          "agent_powers": "4120",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007719",
+          "contribution": 175,
+          "online_status": "125/225/20225",
+          "agent_powers": "4121",
+          "title": null,
+          "is_owner": true
+        }
+      ],
+      "calls": [
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ],
+      "sent": [
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 1225,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F0006400001800005076200064000018000050765000640000180000507681A000319000640000180000577000508756E6B6E6F776E0002100006074D656D626572000840000180000577010700030E3130312F3230312F323032303100010110000E40000180000577020E00030E3130322F3230322F3230323032000102100006074D656D6265720008400001800005770315000308756E6B6E6F776E00010310000E40000180000577041C00030E3130342F3230342F3230323034000104100006074D656D626572000840000180000577052300030E3130352F3230352F323032303500010510000E40000180000577062A000308756E6B6E6F776E000106100006074D656D626572000840000180000577073100030E3130372F3230372F323032303700010710000E40000180000577083800030E3130382F3230382F3230323038000108100006074D656D626572000840000180000577093F000308756E6B6E6F776E00010910000E400001800005770A4600030E3131302F3231302F323032313000010A100006074D656D6265720008400001800005770B4D00030E3131312F3231312F323032313100010B10000E400001800005770C54000308756E6B6E6F776E00010C100006074D656D6265720008400001800005770D5B00030E3131332F3231332F323032313300010D10000E400001800005770E6200030E3131342F3231342F323032313400010E100006074D656D6265720008400001800005770F69000308756E6B6E6F776E00010F10000E40000180000577107000030E3131362F3231362F3230323136000110100006074D656D626572000840000180000577117700030E3131372F3231372F323032313700011110000E40000180000577127E000308756E6B6E6F776E000112100006074D656D626572000840000180000577138500030E3131392F3231392F323032313900011310000E40000180000577148C00030E3132302F3232302F3230323230000114100006074D656D6265720008400001800005771593000308756E6B6E6F776E00011510000E40000180000577169A00030E3132322F3232322F3230323232000116100006074D656D62657200084000018000057717A100030E3132332F3232332F323032323300011710000E4000018000057718A8000308756E6B6E6F776E000118100006074D656D6265720002"
+        },
+        {
+          "type": 65903,
+          "name": "GroupMembersReply",
+          "category": 4,
+          "length": 108,
+          "mtu": 1400,
+          "bytes": "C00000000000FFFF016F0006400001800005076200064000018000050765000640000180000507681A00030100064000018000057719AF00030E3132352F3232352F323032323500011910000701"
+        }
+      ]
+    }
+  ],
+  "cap_cases": [
+    {
+      "case": "get-is-404",
+      "method": "GET",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [],
+      "roles": [],
+      "members_null": false,
+      "roles_null": false,
+      "status": 404,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "-",
+      "raw_text": "-",
+      "calls": []
+    },
+    {
+      "case": "put-is-404",
+      "method": "PUT",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [],
+      "roles": [],
+      "members_null": false,
+      "roles_null": false,
+      "status": 404,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "-",
+      "raw_text": "-",
+      "calls": []
+    },
+    {
+      "case": "delete-is-404",
+      "method": "DELETE",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "-",
+      "members": [],
+      "roles": [],
+      "members_null": false,
+      "roles_null": false,
+      "status": 404,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "-",
+      "raw_text": "-",
+      "calls": []
+    },
+    {
+      "case": "bad-llsd-is-400",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "74686973206973206E6F74206C6C736420617420616C6C",
+      "members": [],
+      "roles": [],
+      "members_null": false,
+      "roles_null": false,
+      "status": 400,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "-",
+      "raw_text": "-",
+      "calls": []
+    },
+    {
+      "case": "empty-body-is-400",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "",
+      "members": [],
+      "roles": [],
+      "members_null": false,
+      "roles_null": false,
+      "status": 400,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "-",
+      "raw_text": "-",
+      "calls": []
+    },
+    {
+      "case": "no-module",
+      "method": "POST",
+      "module": false,
+      "presence": null,
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [],
+      "roles": [],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D303030302D303030302D3030303030303030303030303C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E303C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": []
+    },
+    {
+      "case": "no-presence",
+      "method": "POST",
+      "module": true,
+      "presence": null,
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [],
+      "roles": [],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D303030302D303030302D3030303030303030303030303C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E303C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": []
+    },
+    {
+      "case": "child-agent",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": true,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [],
+      "roles": [],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D303030302D303030302D3030303030303030303030303C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E303C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": []
+    },
+    {
+      "case": "deleted-presence",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": true,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [],
+      "roles": [],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D303030302D303030302D3030303030303030303030303C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E303C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": []
+    },
+    {
+      "case": "in-transit",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": true,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [],
+      "roles": [],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D303030302D303030302D3030303030303030303030303C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E303C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": []
+    },
+    {
+      "case": "local-transit-is-answered",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": true,
+        "in_local_transit": true,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 1536,
+          "online_status": "12/31/2026",
+          "agent_powers": "1099511627775",
+          "title": "Founder",
+          "is_owner": true
+        }
+      ],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Everyone",
+          "title": "Member",
+          "description": "Everyone description",
+          "powers": "1",
+          "members": 1
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E313C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C6B65793E64656661756C745F706F776572733C2F6B65793E3C737472696E673E313C2F737472696E673E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C737472696E673E4D656D6265723C2F737472696E673E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730303C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E31322F33312F323032363C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E464646464646464646463C2F737472696E673E3C6B65793E6F776E65723C2F6B65793E3C737472696E673E747275653C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E313533363C2F696E74656765723E3C2F6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Edefault_powers\u003C/key\u003E\u003Cstring\u003E1\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003EMember\u003C/string\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007700\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E12/31/2026\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003EFFFFFFFFFF\u003C/string\u003E\u003Ckey\u003Eowner\u003C/key\u003E\u003Cstring\u003Etrue\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E1536\u003C/integer\u003E\u003C/map\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
+      "case": "group-id-missing",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "members": [],
+      "roles": [],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D303030302D303030302D3030303030303030303030303C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E303C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": []
+    },
+    {
+      "case": "group-id-not-a-uuid",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C737472696E673E6E6F742D612D757569643C2F737472696E673E3C2F6D61703E3C2F6C6C73643E",
+      "members": [],
+      "roles": [],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D303030302D303030302D3030303030303030303030303C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E303C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": []
+    },
+    {
+      "case": "group-id-zero-and-no-active",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D303030302D303030302D3030303030303030303030303C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 1536,
+          "online_status": "12/31/2026",
+          "agent_powers": "1099511627775",
+          "title": "Founder",
+          "is_owner": true
+        }
+      ],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Everyone",
+          "title": "Member",
+          "description": "Everyone description",
+          "powers": "1",
+          "members": 1
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D303030302D303030302D3030303030303030303030303C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E303C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-0000-0000-000000000000\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": []
+    },
+    {
+      "case": "group-id-zero-and-active",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-4000-8000-000000000766"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D303030302D303030302D3030303030303030303030303C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 1536,
+          "online_status": "12/31/2026",
+          "agent_powers": "1099511627775",
+          "title": "Founder",
+          "is_owner": true
+        }
+      ],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Everyone",
+          "title": "Member",
+          "description": "Everyone description",
+          "powers": "1",
+          "members": 1
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736363C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E313C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C6B65793E64656661756C745F706F776572733C2F6B65793E3C737472696E673E313C2F737472696E673E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C737472696E673E4D656D6265723C2F737472696E673E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730303C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E31322F33312F323032363C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E464646464646464646463C2F737472696E673E3C6B65793E6F776E65723C2F6B65793E3C737472696E673E747275653C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E313533363C2F696E74656765723E3C2F6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000766\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Edefault_powers\u003C/key\u003E\u003Cstring\u003E1\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003EMember\u003C/string\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007700\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E12/31/2026\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003EFFFFFFFFFF\u003C/string\u003E\u003Ckey\u003Eowner\u003C/key\u003E\u003Cstring\u003Etrue\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E1536\u003C/integer\u003E\u003C/map\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000766",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000766"
+      ]
+    },
+    {
+      "case": "roles-null",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 1536,
+          "online_status": "12/31/2026",
+          "agent_powers": "1099511627775",
+          "title": "Founder",
+          "is_owner": true
+        }
+      ],
+      "roles": [],
+      "members_null": false,
+      "roles_null": true,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E303C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
+      "case": "roles-empty",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 1536,
+          "online_status": "12/31/2026",
+          "agent_powers": "1099511627775",
+          "title": "Founder",
+          "is_owner": true
+        }
+      ],
+      "roles": [],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E303C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
+      "case": "members-null",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Everyone",
+          "title": "Member",
+          "description": "Everyone description",
+          "powers": "1",
+          "members": 1
+        }
+      ],
+      "members_null": true,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E303C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
+      "case": "members-empty",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Everyone",
+          "title": "Member",
+          "description": "Everyone description",
+          "powers": "1",
+          "members": 1
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E303C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E0\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
+      "case": "titles-in-members-desc-order",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "Founder",
+          "is_owner": true
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "Officer",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007702",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "Member",
+          "is_owner": false
+        }
+      ],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Everyone",
+          "title": "Member",
+          "description": "Everyone description",
+          "powers": "1",
+          "members": 3
+        },
+        {
+          "role_id": "00000000-0000-4000-8000-000000007801",
+          "name": "Officer",
+          "title": "Officer",
+          "description": "Officer description",
+          "powers": "2",
+          "members": 1
+        },
+        {
+          "role_id": "00000000-0000-4000-8000-000000007802",
+          "name": "Founder",
+          "title": "Founder",
+          "description": "Founder description",
+          "powers": "4",
+          "members": 2
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E333C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C6B65793E64656661756C745F706F776572733C2F6B65793E3C737472696E673E313C2F737472696E673E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C737472696E673E4D656D6265723C2F737472696E673E3C737472696E673E466F756E6465723C2F737472696E673E3C737472696E673E4F6666696365723C2F737472696E673E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730303C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C6B65793E7469746C653C2F6B65793E3C696E74656765723E313C2F696E74656765723E3C6B65793E6F776E65723C2F6B65793E3C737472696E673E747275653C2F737472696E673E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730313C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C6B65793E7469746C653C2F6B65793E3C696E74656765723E323C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730323C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C2F6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Edefault_powers\u003C/key\u003E\u003Cstring\u003E1\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003EMember\u003C/string\u003E\u003Cstring\u003EFounder\u003C/string\u003E\u003Cstring\u003EOfficer\u003C/string\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007700\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003Ckey\u003Etitle\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003Eowner\u003C/key\u003E\u003Cstring\u003Etrue\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007701\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003Ckey\u003Etitle\u003C/key\u003E\u003Cinteger\u003E2\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007702\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
+      "case": "titles-tie",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "Z",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "A",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007702",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "M",
+          "is_owner": false
+        }
+      ],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Zeta",
+          "title": "Z",
+          "description": "Zeta description",
+          "powers": "1",
+          "members": 2
+        },
+        {
+          "role_id": "00000000-0000-4000-8000-000000007801",
+          "name": "Alpha",
+          "title": "A",
+          "description": "Alpha description",
+          "powers": "2",
+          "members": 2
+        },
+        {
+          "role_id": "00000000-0000-4000-8000-000000007802",
+          "name": "Middle",
+          "title": "M",
+          "description": "Middle description",
+          "powers": "4",
+          "members": 2
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E333C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C6B65793E64656661756C745F706F776572733C2F6B65793E3C737472696E673E313C2F737472696E673E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C737472696E673E5A3C2F737472696E673E3C737472696E673E413C2F737472696E673E3C737472696E673E4D3C2F737472696E673E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730303C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730313C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C6B65793E7469746C653C2F6B65793E3C696E74656765723E313C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730323C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C6B65793E7469746C653C2F6B65793E3C696E74656765723E323C2F696E74656765723E3C2F6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Edefault_powers\u003C/key\u003E\u003Cstring\u003E1\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003EZ\u003C/string\u003E\u003Cstring\u003EA\u003C/string\u003E\u003Cstring\u003EM\u003C/string\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007700\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007701\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003Ckey\u003Etitle\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007702\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003Ckey\u003Etitle\u003C/key\u003E\u003Cinteger\u003E2\u003C/integer\u003E\u003C/map\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
+      "case": "null-and-empty-title-fold",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007702",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "Other",
+          "is_owner": false
+        }
+      ],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Everyone",
+          "title": null,
+          "description": "Everyone description",
+          "powers": "1",
+          "members": 5
+        },
+        {
+          "role_id": "00000000-0000-4000-8000-000000007801",
+          "name": "Other",
+          "title": "",
+          "description": "Other description",
+          "powers": "2",
+          "members": 1
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E333C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C6B65793E64656661756C745F706F776572733C2F6B65793E3C737472696E673E313C2F737472696E673E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C737472696E673E3C2F737472696E673E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730303C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730313C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730323C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C2F6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Edefault_powers\u003C/key\u003E\u003Cstring\u003E1\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003E\u003C/string\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007700\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007701\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007702\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
+      "case": "title-index-zero-is-omitted",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "Founder",
+          "is_owner": false
+        }
+      ],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Everyone",
+          "title": "Member",
+          "description": "Everyone description",
+          "powers": "1",
+          "members": 9
+        },
+        {
+          "role_id": "00000000-0000-4000-8000-000000007801",
+          "name": "Founder",
+          "title": "Founder",
+          "description": "Founder description",
+          "powers": "2",
+          "members": 1
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E323C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C6B65793E64656661756C745F706F776572733C2F6B65793E3C737472696E673E313C2F737472696E673E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C737472696E673E4D656D6265723C2F737472696E673E3C737472696E673E466F756E6465723C2F737472696E673E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730303C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730313C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C6B65793E7469746C653C2F6B65793E3C696E74656765723E313C2F696E74656765723E3C2F6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E2\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Edefault_powers\u003C/key\u003E\u003Cstring\u003E1\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003EMember\u003C/string\u003E\u003Cstring\u003EFounder\u003C/string\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007700\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007701\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003Ckey\u003Etitle\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003C/map\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
+      "case": "powers-deduplicated",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "1",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "1",
+          "title": "Initiate",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007702",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "42",
+          "title": "Officer",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007703",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "42",
+          "title": "Founder",
+          "is_owner": false
+        }
+      ],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Everyone",
+          "title": "Member",
+          "description": "Everyone description",
+          "powers": "1",
+          "members": 1
+        },
+        {
+          "role_id": "00000000-0000-4000-8000-000000007801",
+          "name": "Initiate",
+          "title": "Initiate",
+          "description": "Initiate description",
+          "powers": "1",
+          "members": 2
+        },
+        {
+          "role_id": "00000000-0000-4000-8000-000000007802",
+          "name": "Officer",
+          "title": "Officer",
+          "description": "Officer description",
+          "powers": "42",
+          "members": 3
+        },
+        {
+          "role_id": "00000000-0000-4000-8000-000000007803",
+          "name": "Founder",
+          "title": "Founder",
+          "description": "Founder description",
+          "powers": "42",
+          "members": 4
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E343C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C6B65793E64656661756C745F706F776572733C2F6B65793E3C737472696E673E32413C2F737472696E673E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C737472696E673E466F756E6465723C2F737472696E673E3C737472696E673E4F6666696365723C2F737472696E673E3C737472696E673E496E6974696174653C2F737472696E673E3C737472696E673E4D656D6265723C2F737472696E673E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730303C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E313C2F737472696E673E3C6B65793E7469746C653C2F6B65793E3C696E74656765723E333C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730313C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E313C2F737472696E673E3C6B65793E7469746C653C2F6B65793E3C696E74656765723E323C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730323C2F6B65793E3C6D61703E3C6B65793E7469746C653C2F6B65793E3C696E74656765723E313C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730333C2F6B65793E3C6D61703E3C2F6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E4\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Edefault_powers\u003C/key\u003E\u003Cstring\u003E2A\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003EFounder\u003C/string\u003E\u003Cstring\u003EOfficer\u003C/string\u003E\u003Cstring\u003EInitiate\u003C/string\u003E\u003Cstring\u003EMember\u003C/string\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007700\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E1\u003C/string\u003E\u003Ckey\u003Etitle\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007701\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E1\u003C/string\u003E\u003Ckey\u003Etitle\u003C/key\u003E\u003Cinteger\u003E2\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007702\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Etitle\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007703\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
+      "case": "default-powers-tie",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "170",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "85",
+          "title": null,
+          "is_owner": false
+        }
+      ],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Everyone",
+          "title": "Member",
+          "description": "Everyone description",
+          "powers": "170",
+          "members": 1
+        },
+        {
+          "role_id": "00000000-0000-4000-8000-000000007801",
+          "name": "Officer",
+          "title": "Officer",
+          "description": "Officer description",
+          "powers": "85",
+          "members": 1
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E323C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C6B65793E64656661756C745F706F776572733C2F6B65793E3C737472696E673E41413C2F737472696E673E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C737472696E673E4D656D6265723C2F737472696E673E3C737472696E673E4F6666696365723C2F737472696E673E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730303C2F6B65793E3C6D61703E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730313C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E35353C2F737472696E673E3C2F6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E2\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Edefault_powers\u003C/key\u003E\u003Cstring\u003EAA\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003EMember\u003C/string\u003E\u003Cstring\u003EOfficer\u003C/string\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007700\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007701\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E55\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
+      "case": "powers-hex-form",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "1",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007702",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "31",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007703",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "18446744073709551615",
+          "title": null,
+          "is_owner": false
+        }
+      ],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Everyone",
+          "title": "Member",
+          "description": "Everyone description",
+          "powers": "0",
+          "members": 1
+        },
+        {
+          "role_id": "00000000-0000-4000-8000-000000007801",
+          "name": "One",
+          "title": "One",
+          "description": "One description",
+          "powers": "1",
+          "members": 2
+        },
+        {
+          "role_id": "00000000-0000-4000-8000-000000007802",
+          "name": "Wide",
+          "title": "Wide",
+          "description": "Wide description",
+          "powers": "31",
+          "members": 3
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E343C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C6B65793E64656661756C745F706F776572733C2F6B65793E3C737472696E673E31463C2F737472696E673E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C737472696E673E576964653C2F737472696E673E3C737472696E673E4F6E653C2F737472696E673E3C737472696E673E4D656D6265723C2F737472696E673E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730303C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730313C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E313C2F737472696E673E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730323C2F6B65793E3C6D61703E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730333C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E464646464646464646464646464646463C2F737472696E673E3C2F6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E4\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Edefault_powers\u003C/key\u003E\u003Cstring\u003E1F\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003EWide\u003C/string\u003E\u003Cstring\u003EOne\u003C/string\u003E\u003Cstring\u003EMember\u003C/string\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007700\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007701\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E1\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007702\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007703\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003EFFFFFFFFFFFFFFFF\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
+      "case": "conditional-keys",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": "",
+          "agent_powers": "0",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007702",
+          "contribution": 500,
+          "online_status": "unknown",
+          "agent_powers": "0",
+          "title": "Founder",
+          "is_owner": true
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007703",
+          "contribution": -25,
+          "online_status": "12/31/2026",
+          "agent_powers": "0",
+          "title": "Founder",
+          "is_owner": true
+        }
+      ],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Everyone",
+          "title": "Member",
+          "description": "Everyone description",
+          "powers": "1",
+          "members": 1
+        },
+        {
+          "role_id": "00000000-0000-4000-8000-000000007801",
+          "name": "Founder",
+          "title": "Founder",
+          "description": "Founder description",
+          "powers": "2",
+          "members": 2
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E343C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C6B65793E64656661756C745F706F776572733C2F6B65793E3C737472696E673E323C2F737472696E673E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C737472696E673E466F756E6465723C2F737472696E673E3C737472696E673E4D656D6265723C2F737472696E673E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730303C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C6B65793E7469746C653C2F6B65793E3C696E74656765723E313C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730313C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C6B65793E7469746C653C2F6B65793E3C696E74656765723E313C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730323C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E756E6B6E6F776E3C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C6B65793E6F776E65723C2F6B65793E3C737472696E673E747275653C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3530303C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730333C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E31322F33312F323032363C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C6B65793E6F776E65723C2F6B65793E3C737472696E673E747275653C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E2D32353C2F696E74656765723E3C2F6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E4\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Edefault_powers\u003C/key\u003E\u003Cstring\u003E2\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003EFounder\u003C/string\u003E\u003Cstring\u003EMember\u003C/string\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007700\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003Ckey\u003Etitle\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007701\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003Ckey\u003Etitle\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007702\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003Eunknown\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003Ckey\u003Eowner\u003C/key\u003E\u003Cstring\u003Etrue\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E500\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007703\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E12/31/2026\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003Ckey\u003Eowner\u003C/key\u003E\u003Cstring\u003Etrue\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E-25\u003C/integer\u003E\u003C/map\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
+      "case": "empty-member-map",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": "",
+          "agent_powers": "0",
+          "title": "Member",
+          "is_owner": false
+        }
+      ],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Everyone",
+          "title": "Member",
+          "description": "Everyone description",
+          "powers": "0",
+          "members": 1
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E313C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C6B65793E64656661756C745F706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C737472696E673E4D656D6265723C2F737472696E673E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730303C2F6B65793E3C6D61703E3C2F6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E1\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Edefault_powers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003EMember\u003C/string\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007700\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
+      "case": "member-count-is-the-list",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007700",
+          "contribution": 0,
+          "online_status": "unknown",
+          "agent_powers": "16",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007701",
+          "contribution": 7,
+          "online_status": "101/201/20201",
+          "agent_powers": "17",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007702",
+          "contribution": 14,
+          "online_status": "102/202/20202",
+          "agent_powers": "18",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007703",
+          "contribution": 21,
+          "online_status": "unknown",
+          "agent_powers": "19",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007704",
+          "contribution": 28,
+          "online_status": "104/204/20204",
+          "agent_powers": "20",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007705",
+          "contribution": 35,
+          "online_status": "105/205/20205",
+          "agent_powers": "21",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007706",
+          "contribution": 42,
+          "online_status": "unknown",
+          "agent_powers": "22",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007707",
+          "contribution": 49,
+          "online_status": "107/207/20207",
+          "agent_powers": "23",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007708",
+          "contribution": 56,
+          "online_status": "108/208/20208",
+          "agent_powers": "24",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007709",
+          "contribution": 63,
+          "online_status": "unknown",
+          "agent_powers": "25",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770a",
+          "contribution": 70,
+          "online_status": "110/210/20210",
+          "agent_powers": "26",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770b",
+          "contribution": 77,
+          "online_status": "111/211/20211",
+          "agent_powers": "27",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770c",
+          "contribution": 84,
+          "online_status": "unknown",
+          "agent_powers": "28",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770d",
+          "contribution": 91,
+          "online_status": "113/213/20213",
+          "agent_powers": "29",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770e",
+          "contribution": 98,
+          "online_status": "114/214/20214",
+          "agent_powers": "30",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000770f",
+          "contribution": 105,
+          "online_status": "unknown",
+          "agent_powers": "31",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007710",
+          "contribution": 112,
+          "online_status": "116/216/20216",
+          "agent_powers": "32",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007711",
+          "contribution": 119,
+          "online_status": "117/217/20217",
+          "agent_powers": "33",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007712",
+          "contribution": 126,
+          "online_status": "unknown",
+          "agent_powers": "34",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007713",
+          "contribution": 133,
+          "online_status": "119/219/20219",
+          "agent_powers": "35",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007714",
+          "contribution": 140,
+          "online_status": "120/220/20220",
+          "agent_powers": "36",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007715",
+          "contribution": 147,
+          "online_status": "unknown",
+          "agent_powers": "37",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007716",
+          "contribution": 154,
+          "online_status": "122/222/20222",
+          "agent_powers": "38",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007717",
+          "contribution": 161,
+          "online_status": "123/223/20223",
+          "agent_powers": "39",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007718",
+          "contribution": 168,
+          "online_status": "unknown",
+          "agent_powers": "40",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007719",
+          "contribution": 175,
+          "online_status": "125/225/20225",
+          "agent_powers": "41",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000771a",
+          "contribution": 182,
+          "online_status": "126/226/20226",
+          "agent_powers": "42",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000771b",
+          "contribution": 189,
+          "online_status": "unknown",
+          "agent_powers": "43",
+          "title": null,
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000771c",
+          "contribution": 196,
+          "online_status": "128/228/20228",
+          "agent_powers": "44",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-00000000771d",
+          "contribution": 203,
+          "online_status": "129/229/20229",
+          "agent_powers": "45",
+          "title": null,
+          "is_owner": true
+        }
+      ],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Everyone",
+          "title": "Member",
+          "description": "Everyone description",
+          "powers": "1",
+          "members": 1
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E33303C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C6B65793E64656661756C745F706F776572733C2F6B65793E3C737472696E673E313C2F737472696E673E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C737472696E673E4D656D6265723C2F737472696E673E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730303C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E756E6B6E6F776E3C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31303C2F737472696E673E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730313C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3130312F3230312F32303230313C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31313C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E373C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730323C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3130322F3230322F32303230323C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31323C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E31343C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730333C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E756E6B6E6F776E3C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31333C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E32313C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730343C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3130342F3230342F32303230343C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31343C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E32383C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730353C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3130352F3230352F32303230353C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31353C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E33353C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730363C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E756E6B6E6F776E3C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31363C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E34323C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730373C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3130372F3230372F32303230373C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31373C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E34393C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730383C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3130382F3230382F32303230383C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31383C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E35363C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730393C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E756E6B6E6F776E3C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31393C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E36333C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730613C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3131302F3231302F32303231303C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31413C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E37303C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730623C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3131312F3231312F32303231313C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31423C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E37373C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730633C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E756E6B6E6F776E3C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31433C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E38343C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730643C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3131332F3231332F32303231333C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31443C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E39313C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730653C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3131342F3231342F32303231343C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31453C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E39383C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730663C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E756E6B6E6F776E3C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E31463C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3130353C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373731303C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3131362F3231362F32303231363C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E32303C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3131323C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373731313C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3131372F3231372F32303231373C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E32313C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3131393C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373731323C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E756E6B6E6F776E3C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E32323C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3132363C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373731333C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3131392F3231392F32303231393C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E32333C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3133333C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373731343C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3132302F3232302F32303232303C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E32343C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3134303C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373731353C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E756E6B6E6F776E3C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E32353C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3134373C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373731363C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3132322F3232322F32303232323C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E32363C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3135343C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373731373C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3132332F3232332F32303232333C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E32373C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3136313C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373731383C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E756E6B6E6F776E3C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E32383C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3136383C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373731393C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3132352F3232352F32303232353C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E32393C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3137353C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373731613C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3132362F3232362F32303232363C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E32413C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3138323C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373731623C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E756E6B6E6F776E3C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E32423C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3138393C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373731633C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3132382F3232382F32303232383C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E32433C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3139363C2F696E74656765723E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373731643C2F6B65793E3C6D61703E3C6B65793E6C6173745F6C6F67696E3C2F6B65793E3C737472696E673E3132392F3232392F32303232393C2F737472696E673E3C6B65793E706F776572733C2F6B65793E3C737472696E673E32443C2F737472696E673E3C6B65793E6F776E65723C2F6B65793E3C737472696E673E747275653C2F737472696E673E3C6B65793E646F6E617465645F7371756172655F6D65746572733C2F6B65793E3C696E74656765723E3230333C2F696E74656765723E3C2F6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E30\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Edefault_powers\u003C/key\u003E\u003Cstring\u003E1\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003EMember\u003C/string\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007700\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003Eunknown\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E10\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007701\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E101/201/20201\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E11\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E7\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007702\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E102/202/20202\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E12\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E14\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007703\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003Eunknown\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E13\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E21\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007704\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E104/204/20204\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E14\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E28\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007705\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E105/205/20205\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E15\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E35\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007706\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003Eunknown\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E16\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E42\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007707\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E107/207/20207\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E17\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E49\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007708\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E108/208/20208\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E18\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E56\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007709\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003Eunknown\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E19\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E63\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-00000000770a\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E110/210/20210\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E1A\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E70\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-00000000770b\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E111/211/20211\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E1B\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E77\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-00000000770c\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003Eunknown\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E1C\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E84\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-00000000770d\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E113/213/20213\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E1D\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E91\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-00000000770e\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E114/214/20214\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E1E\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E98\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-00000000770f\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003Eunknown\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E1F\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E105\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007710\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E116/216/20216\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E20\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E112\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007711\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E117/217/20217\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E21\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E119\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007712\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003Eunknown\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E22\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E126\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007713\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E119/219/20219\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E23\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E133\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007714\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E120/220/20220\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E24\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E140\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007715\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003Eunknown\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E25\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E147\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007716\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E122/222/20222\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E26\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E154\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007717\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E123/223/20223\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E27\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E161\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007718\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003Eunknown\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E28\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E168\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007719\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E125/225/20225\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E29\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E175\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-00000000771a\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E126/226/20226\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E2A\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E182\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-00000000771b\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003Eunknown\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E2B\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E189\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-00000000771c\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E128/228/20228\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E2C\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E196\u003C/integer\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-00000000771d\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Elast_login\u003C/key\u003E\u003Cstring\u003E129/229/20229\u003C/string\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E2D\u003C/string\u003E\u003Ckey\u003Eowner\u003C/key\u003E\u003Cstring\u003Etrue\u003C/string\u003E\u003Ckey\u003Edonated_square_meters\u003C/key\u003E\u003Cinteger\u003E203\u003C/integer\u003E\u003C/map\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    },
+    {
+      "case": "member-key-order",
+      "method": "POST",
+      "module": true,
+      "presence": {
+        "child": false,
+        "deleted": false,
+        "in_transit": false,
+        "in_local_transit": false,
+        "active_group": "00000000-0000-0000-0000-000000000000"
+      },
+      "body": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C2F6D61703E3C2F6C6C73643E",
+      "members": [
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007709",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007702",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "Member",
+          "is_owner": false
+        },
+        {
+          "agent_id": "00000000-0000-4000-8000-000000007707",
+          "contribution": 0,
+          "online_status": null,
+          "agent_powers": "0",
+          "title": "Member",
+          "is_owner": false
+        }
+      ],
+      "roles": [
+        {
+          "role_id": "00000000-0000-4000-8000-000000007800",
+          "name": "Everyone",
+          "title": "Member",
+          "description": "Everyone description",
+          "powers": "1",
+          "members": 3
+        }
+      ],
+      "members_null": false,
+      "roles_null": false,
+      "status": 200,
+      "status_set": true,
+      "content_type_set": false,
+      "content_type": null,
+      "default_content_type": "text/html;charset=UTF-8",
+      "raw_buffer": "3C6C6C73643E3C6D61703E3C6B65793E67726F75705F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736353C2F757569643E3C6B65793E6167656E745F69643C2F6B65793E3C757569643E30303030303030302D303030302D343030302D383030302D3030303030303030303736323C2F757569643E3C6B65793E6D656D6265725F636F756E743C2F6B65793E3C696E74656765723E333C2F696E74656765723E3C6B65793E64656661756C74733C2F6B65793E3C6D61703E3C6B65793E64656661756C745F706F776572733C2F6B65793E3C737472696E673E313C2F737472696E673E3C2F6D61703E3C6B65793E7469746C65733C2F6B65793E3C61727261793E3C737472696E673E4D656D6265723C2F737472696E673E3C2F61727261793E3C6B65793E6D656D626572733C2F6B65793E3C6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730393C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730323C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C2F6D61703E3C6B65793E30303030303030302D303030302D343030302D383030302D3030303030303030373730373C2F6B65793E3C6D61703E3C6B65793E706F776572733C2F6B65793E3C737472696E673E303C2F737472696E673E3C2F6D61703E3C2F6D61703E3C2F6D61703E3C2F6C6C73643E",
+      "raw_text": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Egroup_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000765\u003C/uuid\u003E\u003Ckey\u003Eagent_id\u003C/key\u003E\u003Cuuid\u003E00000000-0000-4000-8000-000000000762\u003C/uuid\u003E\u003Ckey\u003Emember_count\u003C/key\u003E\u003Cinteger\u003E3\u003C/integer\u003E\u003Ckey\u003Edefaults\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Edefault_powers\u003C/key\u003E\u003Cstring\u003E1\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003Etitles\u003C/key\u003E\u003Carray\u003E\u003Cstring\u003EMember\u003C/string\u003E\u003C/array\u003E\u003Ckey\u003Emembers\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007709\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007702\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/map\u003E\u003Ckey\u003E00000000-0000-4000-8000-000000007707\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Epowers\u003C/key\u003E\u003Cstring\u003E0\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E",
+      "calls": [
+        "GroupRoleDataRequest:00000000-0000-4000-8000-000000000765",
+        "GroupMembersRequest:00000000-0000-4000-8000-000000000765"
+      ]
+    }
+  ],
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+}

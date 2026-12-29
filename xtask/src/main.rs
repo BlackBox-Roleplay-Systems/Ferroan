@@ -708,6 +708,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask groups cross postgres
        cargo xtask groups service-generate|service-verify
        cargo xtask groups membership-generate|membership-verify
+       cargo xtask group-members members-generate|members-verify
        cargo xtask money cross              (the Q38a money store cross-read; --write regenerates the fixtures)
        cargo xtask money cross --write
        cargo xtask regionstore generate
@@ -1603,6 +1604,19 @@ fn main() -> ExitCode {
         ["groups", "service-verify"] => asset_oracle::groups_service(false),
         ["groups", "membership-generate"] => asset_oracle::groups_membership(true),
         ["groups", "membership-verify"] => asset_oracle::groups_membership(false),
+        // Q762 (P5.24b): the (366)/(367) exchange and the GroupMemberData cap,
+        // recorded from the pin's own LLClientView handler and its own
+        // BunchOfCaps method. One tool and one document, because both halves read
+        // the same two row types (GroupData.cs 99-119) and one build serves both.
+        ["group-members", "members-generate"] => {
+            access_oracle::run_into("group-members", "GroupMembersOracle", "group-members", true)
+        }
+        ["group-members", "members-verify"] => access_oracle::run_into(
+            "group-members",
+            "GroupMembersOracle",
+            "group-members",
+            false,
+        ),
         ["money", "cross"] => money::cross(false),
         ["money", "cross", "--write"] => money::cross(true),
         ["regionstore", "prim-seed"] => regionstore::prim_seed(),
