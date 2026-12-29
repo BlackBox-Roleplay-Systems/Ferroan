@@ -92,7 +92,11 @@ const PERM_CONTROL_CAMERA: i32 = 2048;
 /// `ALL_PERMISSIONS` (`LSLSystemAPI.cs` 3454 at Pin10): the sentinel
 /// `EndPermissions` reads as every bit, and the one value of `revoke`
 /// [`Scene::end_permissions`] takes besides [`PERM_TAKE_CONTROLS`].
-const ALL_PERMISSIONS: i32 = -1;
+/// `pub(super)` for Q721's revocation walk, which ends a grant the way the
+/// pin's `ExperienceGrantEndedByCore` does (`LSLSystemAPI.cs` 1224-1229) and
+/// so names the same sentinel from the sibling module
+/// `scene_experience_revoke`.
+pub(super) const ALL_PERMISSIONS: i32 = -1;
 /// `GetImplicitPermissions`' attachment-wearer mask (3244-3247 at Pin10):
 /// `TAKE_CONTROLS | TRIGGER_ANIMATION | ATTACH | TRACK_CAMERA |
 /// CONTROL_CAMERA | OVERRIDE_ANIMATIONS`.
@@ -484,9 +488,12 @@ impl Scene {
     }
 
     /// `EndPermissions` (3472-3502 at Pin10) with `releaseControls` and
-    /// `forgetControls` both true, which is the only shape every caller in
-    /// `llRequestPermissions` and `handleScriptAnswer` uses. The grant end is
-    /// the pin's: `revoke == ALL_PERMISSIONS` zeroes the mask and the granter
+    /// `forgetControls` both true, which is the shape every caller in
+    /// `llRequestPermissions` and `handleScriptAnswer` uses and the shape
+    /// `ExperienceGrantEndedByCore` uses too (`LSLSystemAPI.cs` 1224-1229), so
+    /// Q721's revocation walk reaches it from the sibling module
+    /// `scene_experience_revoke` and it is `pub(super)` for that. The grant end
+    /// is the pin's: `revoke == ALL_PERMISSIONS` zeroes the mask and the granter
     /// with it, and any other revoke clears those bits and keeps the granter
     /// while the mask is non-zero (3498-3502).
     ///
@@ -509,7 +516,7 @@ impl Scene {
     /// pin's `GrantChanged()` at 3484 — the item saved again for the record it
     /// lost — has none either, a runtime-only record leaving nothing persisted
     /// to lose.
-    fn end_permissions(&mut self, local_id: u32, item: Uuid, revoke: i32) {
+    pub(super) fn end_permissions(&mut self, local_id: u32, item: Uuid, revoke: i32) {
         let grant = self.objects.part_item_grant(local_id, item);
         // 3486 and 3499 read `item?.PermsGranter ?? UUID.Zero` and
         // `item.PermsMask`: a gone row reads as the zero grant, the holder scan

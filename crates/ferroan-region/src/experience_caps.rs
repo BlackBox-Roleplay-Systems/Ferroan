@@ -521,11 +521,61 @@ impl MetadataScene for FrameMetadataScene {
     }
 }
 
+/// The block cause's hop to the frame (Q721): the
+/// `UpdateScriptExperiencePerms` call `SetExperiencePermissions` makes at 382
+/// when the avatar blocked an Experience from the experience profile
+/// (`ExperienceModule.cs` 656–699 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`).
+///
+/// No future and no answer. 382 runs before `return updated` (386), so the
+/// CAPS reply the PUT owes the viewer does not wait for the walk, and the frame
+/// never waits for the experience service either — the post rides the frame's own
+/// request channel behind every request posted before it, which is the order two
+/// causes keep when they come together. [`ferroan_scene::TerrainFrame::experience_revoke`]
+/// is the door and it answers as soon as the post is on the channel; `Err` is a
+/// stopped frame or a queue that closed with it, and the caller logs the refusal
+/// and answers the PUT as the pin does.
+pub trait RevokeScene: Send + Sync + 'static {
+    /// Post `agent`'s block of `experience` to the frame's revocation walk.
+    fn experience_revoke(
+        &self,
+        agent: Uuid,
+        experience: Uuid,
+    ) -> Result<(), ferroan_scene::TerrainError>;
+}
+
+/// The [`RevokeScene`] a running region binds: the frame's own door behind the
+/// trait, wired at the region's startup where [`FrameMetadataScene`] is wired.
+/// An unbound caps chain posts nothing and says so at debug, which is the shape
+/// this row started from and the shape a test that drives the PUT without a frame
+/// runs.
+pub struct FrameRevokeScene {
+    frame: Arc<TerrainFrame>,
+}
+
+impl FrameRevokeScene {
+    /// The block cause over one region's frame.
+    pub fn new(frame: Arc<TerrainFrame>) -> Self {
+        Self { frame }
+    }
+}
+
+impl RevokeScene for FrameRevokeScene {
+    fn experience_revoke(
+        &self,
+        agent: Uuid,
+        experience: Uuid,
+    ) -> Result<(), ferroan_scene::TerrainError> {
+        self.frame.experience_revoke(agent, experience)
+    }
+}
+
 /// The read capabilities for one region. The connector and the groups client
 /// are the two sources the read handlers read; both are the config's, cloned
-/// in. The two handles the write handlers need and the read handlers do not —
-/// the acquire gate and the scene read — are bound after the region's startup,
-/// as [`ObjectMedia::bind_scene`](crate::object_media::ObjectMedia::bind_scene)
+/// in. The three handles the write handlers need and the read handlers do not —
+/// the acquire gate, the scene read and the block cause's hop to the frame (Q721)
+/// — are bound after the region's startup, as
+/// [`ObjectMedia::bind_scene`](crate::object_media::ObjectMedia::bind_scene)
 /// binds the media capability's.
 #[derive(Clone)]
 pub struct ExperienceCaps {
@@ -533,6 +583,9 @@ pub struct ExperienceCaps {
     groups: GroupsClient,
     acquire: OnceLock<AcquireContext>,
     metadata: OnceLock<Arc<dyn MetadataScene>>,
+    /// The block cause's hop to the frame (Q721), bound after the region's
+    /// startup beside the other two handles.
+    revoke: OnceLock<Arc<dyn RevokeScene>>,
 }
 
 impl ExperienceCaps {
@@ -542,6 +595,7 @@ impl ExperienceCaps {
             groups,
             acquire: OnceLock::new(),
             metadata: OnceLock::new(),
+            revoke: OnceLock::new(),
         }
     }
 
@@ -557,6 +611,59 @@ impl ExperienceCaps {
     /// binds its own scene.
     pub fn bind_metadata_scene(&self, scene: Arc<dyn MetadataScene>) {
         let _ = self.metadata.set(scene);
+    }
+
+    /// The permission cache behind this chain (Q721), as the frame's revocation
+    /// walk reads it through [`ferroan_scene::ExperienceAllowed`].
+    ///
+    /// A clone and not a second cache: `ExperienceClient` holds its
+    /// `PermissionCache` behind an `Arc` (experience.rs 213) and its own doc at
+    /// 208–209 records that a clone is a view of the same cache, so the region
+    /// can hand one to the frame and keep serving the other. The region installs
+    /// it on the frame at its startup, beside the two handles bound here.
+    pub fn permission_cache(&self) -> ExperienceClient {
+        self.experience.clone()
+    }
+
+    /// Bind the block cause's hop to the frame (Q721): the
+    /// `UpdateScriptExperiencePerms` call `SetExperiencePermissions` makes at
+    /// 382 when the avatar blocked an Experience. The region binds
+    /// [`FrameRevokeScene`] at its startup beside the scene read; an unbound
+    /// chain posts nothing and [`ExperienceCaps::post_block_revoke`] says so.
+    pub fn bind_revoke_scene(&self, scene: Arc<dyn RevokeScene>) {
+        let _ = self.revoke.set(scene);
+    }
+
+    /// Q721's `!allow` branch: `ExperienceModule.cs` 377–384 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, reached only after
+    /// [`Self::set_experience_permissions`] answered `updated` true, which is the
+    /// pin's `if(updated)` at 370 and its cache write at 372–375 — the walk reads
+    /// the cache at 664, so the `false` row has to be in it before the post goes
+    /// and [`ExperienceClient::set_permissions`] puts it there before it answers.
+    ///
+    /// No answer is owed and none is waited for. 382 runs before `return updated`
+    /// (386), the post rides the frame's request channel, and the PUT answers the
+    /// viewer with the state document either way. A refused or unbound post is
+    /// logged at debug rather than turned into an error: the pin's own
+    /// `TryGetScenePresence` (380) answers false for an avatar that has gone and
+    /// the walk then does nothing, so a block the frame cannot carry leaves the
+    /// cache — the state the viewer asked to store — standing, which is what the
+    /// pin leaves too.
+    fn post_block_revoke(&self, agent: Uuid, experience: Uuid) {
+        match self.revoke.get() {
+            Some(scene) => {
+                if let Err(error) = scene.experience_revoke(agent, experience) {
+                    tracing::debug!(
+                        "ferroan-region: {agent}'s block of {experience} was not posted to the \
+                         frame: {error}"
+                    );
+                }
+            }
+            None => tracing::debug!(
+                "ferroan-region: the revoke scene is not bound, so {agent}'s block of \
+                 {experience} stored and revoked no script grant"
+            ),
+        }
     }
 
     /// `CanAcquireExperience` 342–351 over the bound context.
@@ -680,8 +787,10 @@ impl ExperienceCaps {
     /// `SetExperiencePermissions` 367–387, the service-and-cache half: the
     /// write goes to the service first and the cache takes the new value only
     /// when the service answered `updated`, creating the agent's entry when it
-    /// has none. The `!allow` script branch at 377–384 is P5.52a (Q721). The
-    /// cap that calls this is the `ExperiencePreferences` PUT, Q669's.
+    /// has none. The `!allow` script branch at 377–384 is P5.52a (Q721) and is
+    /// not in this method: [`ExperienceCaps::post_block_revoke`] runs it, from
+    /// the PUT that calls this, on the `updated` this answers. The cap that calls
+    /// this is the `ExperiencePreferences` PUT, Q669's.
     pub async fn set_experience_permissions(
         &self,
         agent: Uuid,
@@ -783,12 +892,20 @@ impl ExperienceCaps {
         // `"allow"` and `" Allow "` are not it, and a wrong-typed value reads
         // as the empty text rather than throwing (the coercions above).
         let allowed = osd_as_string(permission) == "Allow";
-        match self
+        let updated = match self
             .set_experience_permissions(exchange.agent_id, experience_id, allowed)
             .await
         {
-            Ok(_) => {}
+            Ok(updated) => updated,
             Err(error) => return service_error(&error),
+        };
+        // 377-384, Q721's: a block the service stored ends the grants the avatar
+        // gave to that Experience. The pin reaches it inside `if(updated)` (370)
+        // and after its cache write (372-375), so a `false` the service did not
+        // store revokes nothing and the walk reads the row this method just
+        // wrote. No answer is owed for it: 382 runs before `return updated` (386).
+        if !allowed && updated {
+            self.post_block_revoke(exchange.agent_id, experience_id);
         }
         let state = if allowed {
             ExperiencePermission::Allowed

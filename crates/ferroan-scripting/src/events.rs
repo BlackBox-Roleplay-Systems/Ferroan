@@ -438,6 +438,30 @@ pub struct ControlPost {
     pub changed: i32,
 }
 
+/// The two arguments an `experience_permissions_denied` post carries (Q721,
+/// P5.52a): the granter the frame names and the reason it gives. The pin's
+/// `EndExperienceGrant` builds them as `new Object[] { agent.ToString(),
+/// reason }` (`ExperienceModule.cs` 712-715 at Pin10 `7dbaf74dd6`) and the
+/// handler declares the same two in the same order
+/// (`event experience_permissions_denied( key agent_id, integer reason )`,
+/// builtins.txt 1650 at SLua a02d459a, the pin's own signature table the same,
+/// `SupportedEventList.cs` 342-347's `{VarType.Key, VarType.Integer}`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExperienceDeniedPost {
+    /// The granter's key: the 16 bytes the engine interns as a key — the
+    /// hyphenated text's bytes in order, the way `parse_uuid_str` assembles
+    /// them (`llsl.cpp` 810-905); a frame-side producer takes
+    /// `Uuid::as_bytes()`, the same order, and the pin's `agent.ToString()`
+    /// parses back to those bytes.
+    pub agent: [u8; 16],
+    /// The reason: 4 `XP_ERROR_NOT_PERMITTED` where the avatar blocked the
+    /// Experience and 17 `XP_ERROR_NOT_PERMITTED_LAND` where it entered a
+    /// parcel that does not allow it (`ExperienceModule.cs` 704 at Pin10).
+    /// The pin hard-codes the two integers there rather than naming them from
+    /// `Shared.Api.Runtime`, and the frame writes one of the two.
+    pub reason: i32,
+}
+
 /// The nine object events a touch or a collision post carries (Q272, P4.20).
 /// Phlox raises them from three doors: the region's grab path posts
 /// `touch_start`, `touch` (a grab update, which the scheduler may fold) and
@@ -1368,6 +1392,20 @@ pub enum SessionPost {
     /// `FindEventHandler` question at admission, ahead of the depth cap, where
     /// `PhloxExecutionScheduler.cs` 1811-1813 asks it inside `PostEvent`.
     Sensor(SensorPost),
+    /// An `experience_permissions_denied` event, with the granter's key and the
+    /// reason its handler reads (Q721, P5.52a): the frame posts one to every
+    /// script of every prim the walking avatar owns whose item carried a grant
+    /// that may no longer stand, as the pin's `EndExperienceGrant` posts it
+    /// through every script module it holds
+    /// (`foreach (var e in m_ScriptModules) e.PostScriptEvent(item.ItemID,
+    /// "experience_permissions_denied", new Object[] { agent.ToString(),
+    /// reason })`, `ExperienceModule.cs` 710-716 at Pin10 `7dbaf74dd6`). The
+    /// post goes to the one item whose grant ended and not to the prim's lane:
+    /// the pin's `PostScriptEvent` takes an item id and the walk carries that
+    /// item's. A script whose state has no `experience_permissions_denied`
+    /// handler drops the event at delivery, as the pin's `FindEventHandler`
+    /// does, and the pin posts it whatever the script declares.
+    ExperiencePermissionsDenied(ExperienceDeniedPost),
 }
 
 impl SessionPost {
@@ -1375,7 +1413,8 @@ impl SessionPost {
     /// overflow kind, a listen event, a `remote_data` event, an object event,
     /// the asker's own `dataserver` copy, a `changed` event, a `control` event,
     /// a `link_message`, an `email`, an `object_rez`, an `attach`, a
-    /// `linkset_data`, a target event and a sensor event ordinary ones — the pin keeps past
+    /// `linkset_data`, a target event, a sensor event and an
+    /// `experience_permissions_denied` ordinary ones — the pin keeps past
     /// the depth limit only
     /// `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER`
     /// (`OverflowsQueueLimit`, `PhloxExecutionScheduler.cs` 1995-1997, whose
@@ -1401,7 +1440,8 @@ impl SessionPost {
             | Self::Damage(_)
             | Self::RunTimePermissions(_)
             | Self::Target(_)
-            | Self::Sensor(_) => Posted::Ordinary,
+            | Self::Sensor(_)
+            | Self::ExperiencePermissionsDenied(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -1454,6 +1494,8 @@ enum PostPayload {
     Target(TargetPost),
     /// A sensor event's count and detect records (Q845).
     Sensor(SensorPost),
+    /// An `experience_permissions_denied` event's granter and reason (Q721).
+    ExperiencePermissionsDenied(ExperienceDeniedPost),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -1496,6 +1538,9 @@ pub enum PostRef<'a> {
     Target(&'a TargetPost),
     /// A sensor event, with its count and its detect records (Q845).
     Sensor(&'a SensorPost),
+    /// An `experience_permissions_denied` event, with the granter's key and the
+    /// reason (Q721).
+    ExperiencePermissionsDenied(&'a ExperienceDeniedPost),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -1575,6 +1620,9 @@ impl PostedQueue {
             }
             Some(Some(PostPayload::Target(target))) => Some(PostRef::Target(target)),
             Some(Some(PostPayload::Sensor(sensor))) => Some(PostRef::Sensor(sensor)),
+            Some(Some(PostPayload::ExperiencePermissionsDenied(post))) => {
+                Some(PostRef::ExperiencePermissionsDenied(post))
+            }
             None => None,
         }
     }
@@ -1620,6 +1668,9 @@ impl PostedQueue {
             SessionPost::RunTimePermissions(mask) => Some(PostPayload::RunTimePermissions(mask)),
             SessionPost::Target(target) => Some(PostPayload::Target(target)),
             SessionPost::Sensor(sensor) => Some(PostPayload::Sensor(sensor)),
+            SessionPost::ExperiencePermissionsDenied(post) => {
+                Some(PostPayload::ExperiencePermissionsDenied(post))
+            }
         };
         self.payloads.push_back(payload);
         true
@@ -1650,6 +1701,9 @@ impl PostedQueue {
             }
             Some(PostPayload::Target(target)) => Some(SessionPost::Target(target)),
             Some(PostPayload::Sensor(sensor)) => Some(SessionPost::Sensor(sensor)),
+            Some(PostPayload::ExperiencePermissionsDenied(post)) => {
+                Some(SessionPost::ExperiencePermissionsDenied(post))
+            }
         }
     }
 
@@ -1739,7 +1793,10 @@ impl PostedQueue {
     /// own enum members `AT_ROT_TARGET` and `AT_TARGET` at 24 and 25 of
     /// `SupportedEventList.cs`, `NOT_AT_ROT_TARGET` and `NOT_AT_TARGET` at 45
     /// and 46), `SENSOR` and `NO_SENSOR` for a sensor event (Q845, the pin's
-    /// own enum members at 51 and 44 of `SupportedEventList.cs`), as the
+    /// own enum members at 51 and 44 of `SupportedEventList.cs`) and
+    /// `EXPERIENCE_PERMISSIONS_DENIED` for an `experience_permissions_denied`
+    /// event (Q721, the pin's own enum member at 62 of
+    /// `SupportedEventList.cs`), as the
     /// harness's `QueueText` spells the event types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
@@ -1761,6 +1818,7 @@ impl PostedQueue {
             Some(PostPayload::RunTimePermissions(_)) => "RUN_TIME_PERMISSIONS",
             Some(PostPayload::Target(target)) => target.event.name(),
             Some(PostPayload::Sensor(sensor)) => sensor.event.name(),
+            Some(PostPayload::ExperiencePermissionsDenied(_)) => "EXPERIENCE_PERMISSIONS_DENIED",
         })
     }
 }

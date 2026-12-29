@@ -386,6 +386,36 @@ extern "C" {
  * event and carry no index, this kind's head does carry the index because two
  * event numbers share it. */
 #define FERROAN_HEAD_SENSOR 18
+/* The experience-permissions-denied kind (Q721, P5.52a): the granter's key and
+ * the denial reason, posted by the frame to every script of every prim the
+ * walking avatar owns once an Experience grant may no longer stand, as the
+ * pin's `EndExperienceGrant` posts it through every script module
+ * (`foreach (var e in m_ScriptModules) e.PostScriptEvent(item.ItemID,
+ * "experience_permissions_denied", new Object[] { agent.ToString(), reason })`,
+ * `ExperienceModule.cs` 710-716 at Pin10 `7dbaf74dd6`). The head carries the
+ * agent's 16 key bytes in head_xpd_agent and the reason in head_xpd_reason and
+ * nothing else: the event's detect array is the one the pin's `PostScriptEvent`
+ * builds with none, and the handler's two parameters are the key and the
+ * integer (`event experience_permissions_denied( key agent_id, integer reason
+ * )`, builtins.txt 1650 at SLua a02d459a, the same two the pin's own signature
+ * table declares, `SupportedEventList.cs` 342-347's
+ * `ParamTypes = {VarType.Key, VarType.Integer}`). The two reasons are the
+ * pin's own two integers, 4 `XP_ERROR_NOT_PERMITTED` when the avatar blocked
+ * the Experience and 17 `XP_ERROR_NOT_PERMITTED_LAND` when the avatar entered
+ * a parcel that does not allow it (`ExperienceModule.cs` 704 at Pin10). Code
+ * 19 — the chase that left main's Q845 sensor kind 18 on the merge this round
+ * lands on, main's published code winning as always, the timer, listen and
+ * remote-data kinds having taken 1 through 3, Q272's object-event 4, Q375's
+ * dataserver 5, Q273a's email 6, Q243's link-message 7, Q507's changed 8,
+ * Q475's control 9, Q372's http_response 10, Q450c's object_rez 11, Q440's
+ * linkset_data 12, Q474's damage 13, Q809's run_time_permissions 14, Q466's
+ * target 15, Q478's attach 16, Q844a's http_request 17 and Q845's sensor 18
+ * before it. The engine's own event number for `experience_permissions_denied`
+ * is 38 (`LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1, the 38th
+ * `X(...)` row); unlike the object-event, sensor and target kinds, whose
+ * indices the head carries for several events, this kind names one event and
+ * the head carries no index. */
+#define FERROAN_HEAD_EXPERIENCE_DENIED 19
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -566,6 +596,19 @@ extern "C" {
  * attach and Q844a's http_request. */
 #define FERROAN_RAN_SENSOR 33
 #define FERROAN_RAN_NO_SENSOR 34
+/* The experience-permissions-denied event (Q721) takes the code after the two
+ * sensor ones, for the same reason: main's is the published one each time — the
+ * merge this round lands on carries origin/main's Q845 at 33 and 34 for
+ * `SENSOR` and `NO_SENSOR` — so the chase leaves it 35, spelled as the pin's
+ * `SupportedEventList.cs` enum member `EXPERIENCE_PERMISSIONS_DENIED` (39 at
+ * Pin10 `7dbaf74dd6`, whose value is the event's table index and not this code;
+ * the member is one the pin recognises, sitting above the five it does not at
+ * 63-68). The rows behind it published 4 through 34 first: main's Q272 object
+ * event, Q375 dataserver, Q273a email, Q243 link message, Q507 changed, Q475
+ * control, Q372 http response, Q450c object_rez, Q440 linkset_data, Q474's two
+ * damage events, Q809's run_time_permissions, Q466's four target events, Q478's
+ * attach, Q844a's http_request and Q845's two sensor events. */
+#define FERROAN_RAN_EXPERIENCE_DENIED 35
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -911,7 +954,8 @@ FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size
  * (Q432d), _EMAIL (Q273a), _LINK_MESSAGE (Q243), _HTTP_RESPONSE (Q372),
  * _OBJECT_REZ (Q450c), _LINKSET_DATA (Q440), _DAMAGE (Q474),
  * _RUN_TIME_PERMISSIONS (Q809), _TARGET_EVENT (Q466), _ATTACH (Q478),
- * _HTTP_REQUEST (Q844a) or _SENSOR (Q845); a listen head carries its four
+ * _HTTP_REQUEST (Q844a), _SENSOR (Q845) or _EXPERIENCE_DENIED (Q721); a listen
+ * head carries its four
  * arguments (head_channel, the name bytes, the 16-byte key, the message
  * bytes), each pointer valid for the call and its length at most
  * FERROAN_EXECUTOR_POST_NAME_BYTES /
@@ -988,6 +1032,14 @@ FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size
  * vectors and two rotation quaternions the four kinds read. The shim copies
  * the struct and validates the index before anything runs, and refuses the
  * call when the index is not one of the four.
+ * An experience-permissions-denied head (Q721) carries the granter's key in
+ * head_xpd_agent, the 16 bytes valid for the call, and the reason in
+ * head_xpd_reason — 4 where the avatar blocked the Experience and 17 where it
+ * entered a parcel that does not allow it (ExperienceModule.cs 704 at Pin10) —
+ * and nothing else: a head of that kind whose agent is null is refused, as the
+ * attach head's key is, and every other kind passes null and the call ignores
+ * it. The reason has no bound of its own; the two integers are the pin's and
+ * the frame writes one of them.
  * *head_outcome reports what the drive
  * did with the head (the codes above). The other outputs have the shape of
  * ferroan_executor_region_open's, including the minimum event delay
@@ -1048,6 +1100,8 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      const uint8_t *head_oz_key,
                                      const uint8_t *head_attach_key,
                                      int32_t head_rtp_mask,
+                                     const uint8_t *head_xpd_agent,
+                                     int32_t head_xpd_reason,
                                      const FerroanTargetHead *head_target,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,

@@ -810,6 +810,22 @@ pub(super) struct Scene {
     /// timeout. A batch with no deadline is the idle worker and a flush does
     /// nothing.
     pub(super) experience_batch: super::scene_estate_experiences::ExperienceBatch,
+    /// The region's experience permission cache, as the revocation walk reads it
+    /// (Q721). The pin's `ExperienceModule` owns
+    /// `m_ExperiencePermissions` (25 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and reads the agent's `true`
+    /// rows inside every `UpdateScriptExperiencePerms` call (664); Ferroan's
+    /// counterpart lives one crate up, so the walk reaches it through
+    /// [`ExperienceAllowed`](crate::ExperienceAllowed) and not through a copy —
+    /// [`crate::experience_revoke`]'s doc records why a mirror would drift.
+    ///
+    /// `None` is the pre-Q721 shape and the pin's own
+    /// `m_ExperiencePermissions.ContainsKey(avatar.UUID) == false` branch at
+    /// 664: an empty allowed set, so 666's intersection fails for every id and
+    /// the next parcel entry revokes every grant the avatar gave. A frame with no
+    /// region installed runs that way, and the region installs the cache through
+    /// [`TerrainFrame::set_experience_allowed`].
+    pub(super) experience_allowed: Option<Arc<dyn crate::ExperienceAllowed>>,
     /// The frame's own request channel (Q666), so the off-region hand-off can
     /// give the door a completion that posts back onto this frame from whatever
     /// thread the pin's callback runs on (`MessageTransferModule.cs` 183,

@@ -1469,6 +1469,40 @@ async fn stage_workers(
         experience.bind_metadata_scene(Arc::new(
             ferroan_region::experience_caps::FrameMetadataScene::new(Arc::clone(frame)),
         ));
+        // Q721's two frame seams, bound here for the same reason as the scene
+        // read above and before the first login. The block cause's hop carries
+        // the `UpdateScriptExperiencePerms` call `SetExperiencePermissions`
+        // makes at 382 (`ExperienceModule.cs` at Pin10
+        // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) when the avatar blocks an
+        // Experience, and the cache is the `m_ExperiencePermissions` counterpart
+        // the revocation walk reads at 664 — the region's dependency runs the
+        // other way from the scene's, so the walk reaches it through
+        // `ferroan_scene::ExperienceAllowed` and not through a copy. A region
+        // without a frame keeps neither, as the media capability keeps none: the
+        // PUT then stores and revokes nothing and the walk, if it ever runs,
+        // reads the pin's 664 false branch and revokes every grant the avatar
+        // gave. Neither install can fail while the frame is still serving, and a
+        // refused one warns and leaves the region running, as the estate
+        // Experience door's install at `circuit_dispatch.rs` 278–289 does.
+        experience.bind_revoke_scene(Arc::new(
+            ferroan_region::experience_caps::FrameRevokeScene::new(Arc::clone(frame)),
+        ));
+        let cache: Arc<dyn ferroan_scene::ExperienceAllowed> =
+            Arc::new(experience.permission_cache());
+        match frame.set_experience_allowed(Some(cache)) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the experience permission cache was not installed, so the revocation walk reads no cache and revokes every Experience grant on the next parcel entry: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the experience permission cache was not installed, so the revocation walk reads no cache and revokes every Experience grant on the next parcel entry: {error}"
+                );
+            }
+        }
         simulation.keep_objects(frame.stored_groups());
         simulation.keep_scene(Arc::clone(frame));
         let (minimum, maximum) = config.region_view.limits();

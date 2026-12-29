@@ -151,8 +151,8 @@ use crate::executor::{
     RAN_TOUCH_START, REGION_START_SLICES, RanEvent, RegionDrive, RegionSession, RegionStart,
     admit_memory_grow, admit_source_len, admit_state_len, memory_fault, memory_grow, memory_host,
     memory_pair, run_script, run_script_says, run_snapshot_script, session_handler_active,
-    session_handles_sensor, session_handles_target, session_handles_touch,
-    session_subscription_mask,
+    session_handles_experience_denied, session_handles_sensor, session_handles_target,
+    session_handles_touch, session_subscription_mask,
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceCase, ConformanceRun, admit_conformance_name, run_conformance};
@@ -1319,6 +1319,25 @@ enum Command {
     PostSensor {
         item: Uuid,
         post: SensorPost,
+    },
+    /// Post one `experience_permissions_denied` event to the held
+    /// region-start session `item` (Q721's channel): the granter the frame
+    /// names and the reason it gives. The pin posts one event to one item, not
+    /// to every script of the prim — `EndExperienceGrant` walks
+    /// `foreach (var e in m_ScriptModules) e.PostScriptEvent(item.ItemID,
+    /// "experience_permissions_denied", ...)` (`ExperienceModule.cs`
+    /// 710-716 at Pin10 `7dbaf74dd6`) and each module hands it to
+    /// `m_ExeScheduler.PostEvent(itemID, evt)` — so the frame sends this
+    /// command once per item whose grant ended, for that item. The never-wait
+    /// shape of `PostChanged`: the walk runs on the frame thread and the frame
+    /// loop never waits for the script thread, which the pin's own
+    /// `PostScriptEvent` does not either. An item the thread does not hold is
+    /// dropped, as the pin's `PostScriptEvent` answers false and its lane
+    /// ignores the answer.
+    PostExperiencePermissionsDenied {
+        item: Uuid,
+        agent: [u8; 16],
+        reason: i32,
     },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
@@ -3126,6 +3145,21 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
                 SensorEvent::Sensor => RanEvent::Sensor,
                 SensorEvent::NoSensor => RanEvent::NoSensor,
             },
+            // The experience-permissions-denied kind is Q721's and arrived
+            // after this match was written. The pin posts it to every script
+            // module holding the item whose grant ended —
+            // `foreach (var e in m_ScriptModules)
+            // e.PostScriptEvent(item.ItemID, "experience_permissions_denied",
+            // ...)` (`ExperienceModule.cs` 710-716 at Pin10
+            // `7dbaf74dd6`), into the scheduler's `PostEvent` through
+            // `PhloxEngine.PostScriptEvent` (`PhloxEngine.cs` 1773-1797) —
+            // and `Reset` signals each queued `PostedEvent` and clears it
+            // whatever its kind (`RuntimeState.cs` 410-423), so a post still
+            // queued at a reset leaves with the clear and reports
+            // `FERROAN_RAN_EXPERIENCE_PERMISSIONS_DENIED` (35).
+            SessionPost::ExperiencePermissionsDenied(_) => {
+                RanEvent::ExperiencePermissionsDenied
+            }
         };
         dropped.push((event, false));
     }
@@ -7863,6 +7897,44 @@ impl ScriptThread {
         self.submit(Command::PostSensor { item, post })
     }
 
+    /// Post one `experience_permissions_denied` event to the held
+    /// region-start session `item` (Q721's channel): the granter the frame
+    /// names and the reason it gives, the two the pin's post builds as
+    /// `new Object[] { agent.ToString(), reason }` (`ExperienceModule.cs`
+    /// 712-715 at Pin10 `7dbaf74dd6`).
+    ///
+    /// The never-wait shape of [`Self::post_run_time_permissions`], for the
+    /// reason it states and the widest instance of it: the caller is a walk
+    /// over every scene object the acting avatar is in, which posts one event
+    /// per item whose grant ended, so a wait for admission would hold the
+    /// frame loop for the length of the walk. A full queue is
+    /// [`ScheduleError::Backlog`] the caller reports through the diagnostics
+    /// helper and drops, exactly as the pin drops a post its scheduler's queue
+    /// refused (`PhloxExecutionScheduler.cs` 1981's queue-full log). An item
+    /// the thread does not hold is dropped on the command loop, as the pin's
+    /// `PostScriptEvent` answers false and its caller ignores the answer.
+    ///
+    /// A script whose state has no `experience_permissions_denied` handler is
+    /// not queued at all, which is the pin's own order and not a shortcut
+    /// around it: `FindEventHandler` null at `PhloxExecutionScheduler.cs`
+    /// 1811-1813 discards the event before the depth cap at 1828 reads the
+    /// queue. [`executor::session_handles_experience_denied`] asks it here, on
+    /// the session's own mask, for the reason [`Self::post_sensor`]'s note
+    /// states.
+    ///
+    /// Neither argument has a length or a range to cap: the granter is the
+    /// fixed 16 bytes a `Uuid` is, and the reason is one of the pin's own two
+    /// integers (4 or 17, `ExperienceModule.cs` 704) the frame writes. There is
+    /// nothing here for a limit id to report.
+    pub fn post_experience_permissions_denied(
+        &self,
+        item: Uuid,
+        agent: [u8; 16],
+        reason: i32,
+    ) -> Result<(), ScheduleError> {
+        self.submit(Command::PostExperiencePermissionsDenied { item, agent, reason })
+    }
+
     /// Save every held script's thread, the region stop's save half.
     ///
     /// The command runs on the script thread's command loop, and that loop
@@ -10925,6 +10997,41 @@ fn script_main(
                     && session_handles_sensor(&held.session, post.event)
                 {
                     let queued = held.posted.push(SessionPost::Sensor(post));
+                    if queued && !held.state.lane_parked {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
+            Command::PostExperiencePermissionsDenied { item, agent, reason } => {
+                // The same drop-not-held shape and the same runnable mark as
+                // the run-time-permissions post, with the difference the pin's
+                // own post makes: `EndExperienceGrant` reaches the scheduler
+                // through `PostScriptEvent(item.ItemID, ...)` and not through
+                // `DrainPrimLane`, so it names the one item whose grant ended
+                // and no other script of the prim hears the denial
+                // (`ExperienceModule.cs` 710-716 into `PhloxEngine.cs`
+                // 1773-1797 at Pin10 `7dbaf74dd6`).
+                //
+                // The two admission rules run here and not at the drive, in the
+                // pin's order, exactly as [`Command::PostSensor`]'s arm states
+                // them: 1803 drops an outside event for a script that is not
+                // `Enabled`, and 1811-1813 drops one the current state has no
+                // handler for, ahead of the depth cap at 1828. The second rule
+                // matters more here than anywhere else in the crate: the caller
+                // is a walk over every scene object in the region, and a script
+                // that never asked for an Experience declares no
+                // `experience_permissions_denied` handler, so without it every
+                // denial the walk posted would spend one of the queue's 64
+                // slots to be dropped at the delivery point — and the walk
+                // posts one per item, not one per region.
+                if let Some(held) = started.get_mut(&item)
+                    && held.general_enable
+                    && !held.paused
+                    && session_handles_experience_denied(&held.session)
+                {
+                    let queued = held.posted.push(SessionPost::ExperiencePermissionsDenied(
+                        crate::events::ExperienceDeniedPost { agent, reason },
+                    ));
                     if queued && !held.state.lane_parked {
                         let _ = region_host.enqueue(held.held_id);
                     }
