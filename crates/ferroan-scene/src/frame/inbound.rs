@@ -30,19 +30,50 @@ pub(super) enum Inbound {
         child: bool,
     },
     /// `EventManager.OnStartScript` for one prim (Q571b): the frame runs
-    /// `AttachmentsModule.OnScriptStarted` (290–295). The pin's handler takes
-    /// the item id beside the local id and never reads it, and the trigger
-    /// sites — `SetScriptRunning`, `llSetScriptState` and
-    /// `StopScriptInstance`'s companion starts — are later rows; the local id
-    /// is the whole of the event here.
+    /// [`Scene::script_started`], the broadcast's two subscribers — the
+    /// engine's general enable and `AttachmentsModule.OnScriptStarted`
+    /// (290–295). The pin's attachments handler takes the item id beside the
+    /// local id and never reads it; Q846 supplies the item id from the
+    /// viewer's `SetScriptRunning`, which is one of the trigger sites Q571b
+    /// left to a later row, and the engine half reads it.
     ScriptStarted {
         local_id: u32,
+        item_id: Uuid,
     },
     /// `EventManager.OnStopScript` for one prim (Q571b): the frame runs
+    /// [`Scene::script_stopped`], whose attachments half is
     /// `AttachmentsModule.OnScriptStopped` (297–309), behind the wearer's
-    /// active-client check.
+    /// active-client check. As [`Self::ScriptStarted`], the item id rides from
+    /// Q846's `SetScriptRunning` and the engine half reads it.
     ScriptStopped {
         local_id: u32,
+        item_id: Uuid,
+    },
+    /// `GetScriptRunning` (243), the viewer's Running checkbox asking (Q846).
+    /// The circuit's authenticated agent is the actor and not the packet's,
+    /// which carries no `AgentData` at all. The body is
+    /// [`Scene::get_script_running`] in `scene_script_control`.
+    GetScriptRunning {
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
+    },
+    /// `SetScriptRunning` (245), the viewer's Running checkbox written (Q846).
+    /// The packet's own `AgentData` is carried and not read, as at the pin;
+    /// the body is [`Scene::set_script_running`] in `scene_script_control`.
+    SetScriptRunning {
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
+        running: bool,
+    },
+    /// `ScriptReset` (246), the script editor's reset (Q846). As
+    /// [`Self::SetScriptRunning`], the packet's `AgentData` is carried and not
+    /// read; the body is [`Scene::reset_script`] in `scene_script_control`.
+    ScriptReset {
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
     },
     /// A permission question the granter's viewer answered (Q809, P4.12a): the
     /// `ScriptAnswerYes` (132) the circuit decoded, carrying the task and item
@@ -69,6 +100,18 @@ pub(super) enum Inbound {
     AlwaysRun {
         agent: Uuid,
         always_run: bool,
+    },
+    /// The region's own crossing state for one avatar, raised when the hop
+    /// starts and cleared when it settles (Q511c). Neither event is a viewer's
+    /// packet: the pin raises `IsInTransit` inside
+    /// `EntityTransferModule.TeleportAgentWithinRegion` and clears it at every
+    /// exit of that transfer, and `osLocalTeleportAgent` reads the flag at
+    /// `LSLSystemAPI.cs` 13127 in the window between the two. A viewer that
+    /// stops moving leaves that window open, so the word cannot ride the
+    /// movement update alone.
+    InTransit {
+        agent: Uuid,
+        transit: bool,
     },
     /// `AgentSetAppearance`: the visual parameters, baked texture entry and size
     /// the viewer asks for. Applied to the look, then the deferred broadcast and
@@ -1088,6 +1131,31 @@ pub(super) struct Avatar {
     /// one whose avatar has sat or gone to another region. Both divergences are
     /// recorded in docs/found/Q658a.md. Q658a.
     pub(super) frozen_until: Option<Instant>,
+    /// `ScenePresence.IsInTransit` (`ScenePresence.cs` 1120 at Pin10
+    /// `7dbaf74dd6`), the entity-transfer module's mark on a presence for the
+    /// length of a transfer: raised at `EntityTransferModule.cs` 1007 beside the
+    /// `SendTeleportStart` 1015 sends, and cleared on every exit of that transfer
+    /// (1103, 1115, 1125, 1186, 1203, 1212, 1225, 1262, 1271, 1306, 1347, 1360,
+    /// 1371, 1443, 1452 and 1494). Two of its readers decide what a script is
+    /// told: `osLocalTeleportAgent` returns on it before the permission check and
+    /// before the move (`LSLSystemAPI.cs` 13127), and `HandleAgentUpdate` returns
+    /// with no scene call for a presence carrying it (`LLClientView.cs`
+    /// 8833-8844), which is the drop `Body::apply` already makes from the same
+    /// word on the update.
+    ///
+    /// The pin holds the flag on the presence and writes it from the transfer
+    /// module; Ferroan's circuit holds it and delivers **both** of its
+    /// transitions here — raised when the hop starts, cleared when it settles
+    /// whichever way the hop ends — as [`Inbound::InTransit`] and not as a
+    /// viewer's packet (Q511c). A forwarded `AgentUpdate` carries the same word
+    /// as well, read off the circuit when it posts and not when the packet
+    /// arrived, and the circuit posts a transition behind any update it is still
+    /// holding, so the two agree and the region's own transition is the later of
+    /// them; neither direction waits on a packet the viewer may never send. The
+    /// update's copy is written on **every** update and not only when true,
+    /// which is what keeps a transfer that ends without a settle from
+    /// outliving itself. Q511c.
+    pub(super) in_transit: bool,
     pub(super) interest: Interest,
     /// Circuit generation that seated this presence. A later generation's
     /// remove leaves it in place.
@@ -1162,37 +1230,29 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 viewer.initial.made_child();
             }
         }
-        Inbound::ScriptStarted { local_id } => {
-            // `AttachmentsModule.OnScriptStarted` (290–295): the group the
-            // prim belongs to, marked when it is worn. The handler carries no
-            // enabled check — `AddRegion` subscribes it only while registered
-            // (87–89), and the gate (116–118) and `RemoveRegion` (101–103)
-            // unsubscribe —
-            // so the module's registered state is this check. The mark is the
-            // `HasGroupChanged` P2.13d's `UpdateKnownItem` (1030) gates on.
-            if scene.attachments.registered() && scene.objects.is_attachment(local_id) {
-                scene.objects.mark_changed(local_id);
-            }
-        }
-        Inbound::ScriptStopped { local_id } => {
-            // `AttachmentsModule.OnScriptStopped` (297–309): the same mark,
-            // behind the wearer's presence and its client's active flag
-            // (305–307). The pin reads the group's `AttachedAvatar` field;
-            // Ferroan resolves the wearer from the presence-side list, the
-            // group-side registry carrying none (Q571a). The FIXME the pin
-            // carries above the lookup (301–303) notes the stop's cause — a
-            // manual stop or the detach path's own — is tangled at the pin
-            // too, and the mark does not read the cause.
-            if scene.attachments.registered()
-                && let Some(root) = scene.objects.root_local(local_id)
-                && scene.objects.is_attachment(root)
-                && scene
-                    .wearer_of(root)
-                    .is_some_and(|wearer| scene.wearer_active(wearer))
-            {
-                scene.objects.mark_changed(root);
-            }
-        }
+        // Both posts are `EventManager.TriggerStartScript` (1852–1871) and
+        // `TriggerStopScript` (1873–1892), the two triggers Q846's viewer
+        // packet raises from inside the frame; this is the region's own route
+        // to the same two bodies, and the item id is what the engine half
+        // reads.
+        Inbound::ScriptStarted { local_id, item_id } => scene.script_started(local_id, item_id),
+        Inbound::ScriptStopped { local_id, item_id } => scene.script_stopped(local_id, item_id),
+        Inbound::GetScriptRunning {
+            agent,
+            object_id,
+            item_id,
+        } => scene.get_script_running(agent, object_id, item_id),
+        Inbound::SetScriptRunning {
+            agent,
+            object_id,
+            item_id,
+            running,
+        } => scene.set_script_running(agent, object_id, item_id, running),
+        Inbound::ScriptReset {
+            agent,
+            object_id,
+            item_id,
+        } => scene.reset_script(agent, object_id, item_id),
         Inbound::ScriptAnswer {
             agent,
             task_id,
@@ -1259,10 +1319,22 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             } else {
                 None
             };
-            let applied = scene
-                .presences
-                .get_mut(&agent)
-                .map(|avatar| avatar.body.apply(&update, ignored, &mut avatar.pose));
+            let applied = scene.presences.get_mut(&agent).map(|avatar| {
+                // The transfer's word, stored before the significance gate below
+                // decides anything about the packet. The pin reads `IsInTransit`
+                // off the presence at both of its readers and not off the
+                // update, so a dropped update still says where the avatar stands
+                // in its transfer, and `osLocalTeleportAgent`'s leg at 13127
+                // reads the same flag the next time the frame sees this agent.
+                // Written on every update, true or not. The region's own
+                // transition arrives beside it as `Inbound::InTransit`, posted
+                // behind any update the circuit is still holding and carrying
+                // the same word read at post time, so the two agree, the
+                // region's own is the later of them, and the flag does not wait
+                // on an update the viewer may never send (Q511c).
+                avatar.in_transit = update.in_transit;
+                avatar.body.apply(&update, ignored, &mut avatar.pose)
+            });
             // `HandleAgentUpdate` (2831-2843): the STAND_UP control runs the
             // pin's full `StandUp`, which releases the object seat and its
             // claim and broadcasts the corrected block (3420-3426). The body's
@@ -1304,6 +1376,11 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::AlwaysRun { agent, always_run } => {
             if let Some(avatar) = presences.get_mut(&agent) {
                 avatar.body.set_always_run(always_run);
+            }
+        }
+        Inbound::InTransit { agent, transit } => {
+            if let Some(avatar) = presences.get_mut(&agent) {
+                avatar.in_transit = transit;
             }
         }
         Inbound::Appearance { agent, input } => scene.set_appearance(agent, input, Instant::now()),
@@ -1743,6 +1820,10 @@ impl Avatar {
             forced_from: None,
             // 1184 leaves a fresh presence movable, and no freeze has run.
             frozen_until: None,
+            // 1112's `m_inTransit` carries no initialiser, so a fresh presence
+            // starts at `false` as the pin's does, and the first update this
+            // presence receives is what writes it.
+            in_transit: false,
             interest,
             owner: Uuid::nil(),
             seat: None,

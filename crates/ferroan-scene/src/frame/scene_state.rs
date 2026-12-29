@@ -118,6 +118,25 @@ pub(super) struct Scene {
     /// points it at the recipient's own event queue, as it does
     /// [`Self::parcel_out`]. A missing sink logs and drops the element.
     pub(super) give_out: Option<GiveSender>,
+    /// The sink a `ScriptRunningReply` element is queued through (Q846). The
+    /// region points it at the recipient's own event queue, as it does
+    /// [`Self::give_out`], and its presence is the pin's test: `SendScriptRunningReply`
+    /// (`LLClientView.cs` 3697–3717 at Pin10) sends the event whenever
+    /// `Scene.RequestModuleInterface<IEventQueue>()` answers a module and the UDP
+    /// packet only when it answers null, so `None` here is that null and the read
+    /// falls back to the packet. Unlike [`Self::give_out`] a missing sink is not
+    /// a mis-wired region and logs nothing.
+    pub(super) script_out: Option<ScriptSender>,
+    /// The question `LLClientView.WantsScriptEngines` asks of the region's caps
+    /// module (Q846): `SendScriptRunningReply` (`LLClientView.cs` 3697-3717 at
+    /// Pin10) builds the seven-field element only for a viewer whose caps carry
+    /// `Caps.CapsFlags.ScriptEngineChoice`, set by listing `SetScriptEngine` in
+    /// its seed request (`BunchOfCaps.cs` 322-323, 410), and the five-field one
+    /// otherwise. The region installs the probe over `CapsRegistry::seed_flags`
+    /// through `TerrainFrame::set_script_engines_wanted`, beside
+    /// [`Self::script_out`], and `None` is the pin's `CapsModule` null: no
+    /// viewer is told a script's engines.
+    pub(super) script_engines_wanted: Option<ScriptEnginesWanted>,
     /// The sink a server-initiated teleport is queued through (Q482c). The
     /// region points it at the agent's circuit seat, as it does
     /// [`Self::parcel_out`]. A missing sink, or a seat that is absent or full,
@@ -387,6 +406,19 @@ pub(super) struct Scene {
     /// is the handler. The gate is immutable, so the two holders are one
     /// object.
     pub(super) ossl: Arc<OsslGate>,
+    /// The region's source of URL bridges (Q844a), installed by
+    /// [`TerrainFrame::set_url_source`] before the script walk starts an item,
+    /// the window Q445's service source uses for the same reason. The frame
+    /// boxes one bridge per session here, at the start, over the three ids the
+    /// pin's `RequestURL` reads off the script's host (`UrlModule.cs` 243-248),
+    /// and hands it to the script thread as that start's URL slot. `None` is a
+    /// region that installed no source, which is what startup leaves it at when
+    /// `UrlModule::new` refuses the configured host, shard or total against its
+    /// bounds. A module the `[Network]` gate left off still installs, and
+    /// answers the pin's denial with the module's own error text through its
+    /// bridge; every start of a `None` region passes no bridge, which is the
+    /// pin's missing-URL-module case.
+    pub(super) url_source: Option<Arc<dyn ferroan_scripting::UrlHostSource>>,
     /// The region's grid identity (Q544): the four values
     /// `osGetGridName`, `osGetGridNick`, `osGetGridHomeURI` and
     /// `osGetGridGatekeeperURI` read. The pin's counterpart is
@@ -952,6 +984,13 @@ pub(super) struct Scene {
     /// period in frames, read from `[Startup] UpdateTerrainEveryNFrames` at
     /// open, default 1000.
     pub(super) update_terrain_every_n_frames: u64,
+    /// `Scene.m_update_temp_cleaning` (`Scene.cs` 391, 1159 at Pin10): the
+    /// temporary-object sweep's period in frames, read from
+    /// `[Startup] UpdateTempCleaningEveryNSeconds` at open, default 180. The
+    /// key's name says seconds and its value counts frames; a configured value
+    /// outside 1..=`MAX_UPDATE_TEMP_CLEANING_FRAMES` stops the open and reports
+    /// `region.temp-cleaning-frames` (Q849).
+    pub(super) update_temp_cleaning_every_n_frames: u64,
     /// Heightmaps bound for the region's store worker: one per due tick
     /// that found the save flag set, and one baked copy per bake (Q739).
     pub(super) terrain_tx: tokio::sync::mpsc::Sender<TerrainSaveJob>,
