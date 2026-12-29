@@ -213,9 +213,17 @@ pub(crate) struct RunSpec {
     /// Grid runs only, and it does not choose the dispatch: a `.seed(...)`
     /// would send `collision-live` to the `parcel_overlays` arm, so the set
     /// gets its own field and combines with a scenario's own selection
-    /// instead. [`enforce_flags`] refuses four combinations: off grid mode,
-    /// the two runners with no bot session to wait in, and the one scenario
-    /// whose comparison counts logins.
+    /// instead. [`enforce_flags`] refuses the flag off grid mode, on the two
+    /// runners that produce no bot session to wait in, and on the handoff
+    /// runner's two scenarios; the handed-off region store is refused in
+    /// `start_region_with` rather than here, because that store belongs to the
+    /// run that produced it. The list names each refusal rather than counting
+    /// them, since a count is what staled here: the one scenario whose
+    /// comparison counts logins used to be refused and is not any more, its
+    /// witness now logging in as the chat account alone and ahead of every leg's
+    /// scenario, which the comment inside the `scripted` branch below records
+    /// together with the run that showed the conflict was the witness's and not
+    /// the scenario's.
     pub scripted: Option<String>,
 }
 
