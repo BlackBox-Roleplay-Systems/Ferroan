@@ -80,12 +80,13 @@ pub fn register_grid_console_commands(
 /// ruling of 29 December 2026 withdrew this file's earlier sentence that they were
 /// "the server's console only" — `RemoteConsole.cs` 317 resolves every registered
 /// command for a session that logged in with `ConsoleUser` and `ConsolePass`
-/// (399–405), and `HypergridLinker.cs` 118–129 registers these four like any
+/// (399–409), and `HypergridLinker.cs` 118–129 registers these four like any
 /// other, so the authenticated remote session is the pin's own surface and not a
 /// departure. What still holds is the other half: no HTTP route of this server's
-/// and no remote-admin route reaches a console command, and a session that has not
-/// logged in cannot dispatch one — `tests/console_hypergrid_registration.rs`
-/// witnesses both.
+/// and no remote-admin route reaches a console command. `tests/console_hypergrid_registration.rs`
+/// witnesses the registration and `tests/console_hypergrid_login.rs` the login: a
+/// session that has not logged in is refused before the console worker, writes no
+/// scrollback line, and cannot dispatch one of these four.
 pub fn register_hypergrid_console_commands(
     guard: &ferroan_log::Guard,
     service: Arc<GridService<dyn RegionStore, SystemClock>>,

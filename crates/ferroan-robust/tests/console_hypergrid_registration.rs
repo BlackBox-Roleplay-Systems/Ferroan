@@ -15,14 +15,17 @@
 //! `HypergridLinker.cs` 67–72 returns before the registrations when the key is
 //! off or the `[GridService]` section is missing.
 //!
-//! What this does **not** carry is the text of each answer. Every command's
-//! lines are compared against the pin's console in
+//! What this does **not** carry is the text of each answer, or the login the
+//! remote console puts in front of them. Every command's lines are compared
+//! against the pin's console in
 //! `crates/ferroan-services/src/grid/hypergrid_console/tests.rs` and replayed
-//! from `fixtures/grid/linker.json` in `tests/grid_linker_console.rs`; driving
-//! them here would mean standing up a console listener and an authenticated
-//! session for a string the crate's own tests already pin. What is proved here
-//! is the arm the binary's wiring cannot be reached from otherwise: deleting the
-//! loop, or gating these four behind the suppression key, reddens it.
+//! from `fixtures/grid/linker.json` in `tests/grid_linker_console.rs`, and
+//! `tests/console_hypergrid_login.rs` drives the router for the session side: a
+//! session that has not logged in with `ConsoleUser` and `ConsolePass`
+//! (`RemoteConsole.cs` 399–409) cannot dispatch one of these four. What is
+//! proved here is the arm the binary's wiring cannot be reached from otherwise:
+//! deleting the loop, or gating these four behind the suppression key, reddens
+//! it.
 
 use ferroan_config::Config;
 use ferroan_services::grid::{GridHttp, HYPERGRID_COMMANDS};
