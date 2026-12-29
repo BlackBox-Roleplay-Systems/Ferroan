@@ -755,8 +755,63 @@ mod tests {
         packet
     }
 
+    /// What the fake region tells its parent about one packet it received.
+    #[derive(Debug)]
+    enum RegionNotice {
+        /// The packet arrived and passed every check the region makes on it.
+        /// This is the only report that proves the exchange, so a parent
+        /// waiting for it cannot be satisfied by a packet the region refused.
+        Checked(String),
+        /// A check on the packet failed, and the message says which one. The
+        /// region goes on running after a failure, so a parent that read a
+        /// later report as proof would be wrong: it must fail on this.
+        Failed(String),
+    }
+
+    /// What the fake region proved about the exchange, and every check it
+    /// failed. A test that joins the region reads both, so a failure cannot
+    /// be lost by aborting the task that recorded it.
+    #[derive(Default)]
+    struct RegionReport {
+        /// The name of every packet the region received, in order.
+        seen: Vec<String>,
+        /// Every failed check, each naming what was expected and what arrived.
+        failures: Vec<String>,
+    }
+
+    /// One check on a packet the region received.
+    ///
+    /// A failure is recorded rather than raised. A panic in the region's task
+    /// is dropped with the task, and a parent that never reads the failure
+    /// would see its own test pass on a wire the region had refused.
+    fn check_eq<T: PartialEq + std::fmt::Debug>(
+        failures: &mut Vec<String>,
+        what: &str,
+        expected: T,
+        got: T,
+    ) {
+        if expected != got {
+            failures.push(format!("{what}: expected {expected:?}, got {got:?}"));
+        }
+    }
+
+    /// Decode one received packet, recording a failure instead of panicking.
+    fn decode_checked<T: Msg>(
+        failures: &mut Vec<String>,
+        packet: &IncomingPacket,
+        what: &str,
+    ) -> Option<T> {
+        match packet.decode::<T>() {
+            Ok(message) => Some(message),
+            Err(error) => {
+                failures.push(format!("{what} did not decode: {error}"));
+                None
+            }
+        }
+    }
+
     /// Drive the circuit until the fake region has reported that it received
-    /// the handshake reply and the movement.
+    /// and checked the handshake reply and the movement.
     ///
     /// Each turn makes the two calls `run_until_ready` makes: pump the
     /// circuit, then send the movement once its circuit code is acked.
@@ -766,9 +821,15 @@ mod tests {
     /// exchange on a slow runner, and the timeout then names another stage.
     /// Waiting on the region's own report finishes the exchange first, so the
     /// budget a test passes afterwards buys the arrival alone.
+    ///
+    /// A report says the packet arrived *and passed every check* the region
+    /// makes on it. A packet that fails one sends [`RegionNotice::Failed`]
+    /// instead, and this fails the test on it at once: the region keeps
+    /// running, so going on to wait would be waiting for a report that can no
+    /// longer mean what it says.
     async fn drive_until_the_region_has_seen(
         session: &mut Session,
-        received: &mut mpsc::UnboundedReceiver<String>,
+        received: &mut mpsc::UnboundedReceiver<RegionNotice>,
     ) {
         let mut handshake_reply = false;
         let mut movement = false;
@@ -777,9 +838,12 @@ mod tests {
                 session.send_movement_if_acked().await.unwrap();
                 tokio::select! {
                     notice = received.recv() => match notice {
-                        Some(name) => {
+                        Some(RegionNotice::Checked(name)) => {
                             handshake_reply |= name == REGION_HANDSHAKE_REPLY;
                             movement |= name == COMPLETE_AGENT_MOVEMENT;
+                        }
+                        Some(RegionNotice::Failed(message)) => {
+                            panic!("the region refused a packet it received: {message}");
                         }
                         // The region ended without reporting both.
                         None => break,
@@ -796,16 +860,49 @@ mod tests {
         );
     }
 
-    /// `notice` carries the name of every packet the region receives, so a
-    /// test can wait on what the region has seen instead of on a slice of the
-    /// clock. `None` leaves a test that reads the returned list.
+    /// Fail on any check a fake region refused.
+    ///
+    /// A region records a refusal instead of raising it, because a panic in
+    /// its task is dropped with the task. Reading the record is what makes the
+    /// refusal reach the test, and a test that aborts the task without reading
+    /// it would pass on a wire the region had rejected.
+    fn no_refused_packet(report: &RegionReport) {
+        assert!(
+            report.failures.is_empty(),
+            "the region refused a packet: {:?}",
+            report.failures
+        );
+    }
+
+    /// Take the fake region's whole verdict, and fail on any check it refused.
+    ///
+    /// The drive above ends on the two reports a test needs and the region
+    /// goes on receiving after that, so a check that fails on a later packet
+    /// would otherwise be dropped with an aborted task. Ending the region on
+    /// its own report and joining it reads the verdict the region recorded.
+    async fn region_verdict(session: &mut Session, region: tokio::task::JoinHandle<RegionReport>) {
+        session.logout(Duration::from_secs(8)).await.unwrap();
+        let report = region.await.unwrap();
+        no_refused_packet(&report);
+    }
+
+    /// A fake region for one circuit.
+    ///
+    /// Every packet it receives is checked, and `notice` carries the packet's
+    /// name only once those checks have passed, so a test can wait on what the
+    /// region has *accepted* instead of on a slice of the clock or on the name
+    /// of a packet it then refused. A failed check goes to `notice` as
+    /// [`RegionNotice::Failed`] and into the returned report; it is not
+    /// raised, because a panic here is dropped with this task and its parent
+    /// would read a passing test as a test that proved something. `None`
+    /// leaves a test that joins this task and reads the returned report.
     async fn fake_region(
         sock: UdpSocket,
         send_arrival: bool,
         flags: u32,
-        notice: Option<mpsc::UnboundedSender<String>>,
-    ) -> Vec<String> {
-        let mut seen = Vec::new();
+        notice: Option<mpsc::UnboundedSender<RegionNotice>>,
+    ) -> RegionReport {
+        let mut report = RegionReport::default();
         let mut buf = [0u8; 4096];
         let mut seq = 1u32;
         let mut handshake_sent = false;
@@ -820,10 +917,8 @@ mod tests {
                 continue;
             };
             let name = message_info(packet.id).map(|info| info.name).unwrap_or("");
-            seen.push(name.to_owned());
-            if let Some(notice) = &notice {
-                let _ = notice.send(name.to_owned());
-            }
+            report.seen.push(name.to_owned());
+            let mut failures = Vec::new();
             if packet.reliable() {
                 let mut ack = PacketAck::default();
                 ack.packets.push(msgs::packet_ack::Packets {
@@ -832,10 +927,28 @@ mod tests {
                 send_msg(&sock, from, &mut seq, &ack, false).await;
             }
             if name == "UseCircuitCode" && !handshake_sent {
-                let code = packet.decode::<UseCircuitCode>().unwrap();
-                assert_eq!(code.circuit_code.code, 42);
-                assert_eq!(code.circuit_code.id, Uuid::from_u128(1));
-                assert_eq!(code.circuit_code.session_id, Uuid::from_u128(2));
+                if let Some(code) =
+                    decode_checked::<UseCircuitCode>(&mut failures, &packet, "UseCircuitCode")
+                {
+                    check_eq(
+                        &mut failures,
+                        "UseCircuitCode.Code",
+                        42,
+                        code.circuit_code.code,
+                    );
+                    check_eq(
+                        &mut failures,
+                        "UseCircuitCode.AgentID",
+                        Uuid::from_u128(1),
+                        code.circuit_code.id,
+                    );
+                    check_eq(
+                        &mut failures,
+                        "UseCircuitCode.SessionID",
+                        Uuid::from_u128(2),
+                        code.circuit_code.session_id,
+                    );
+                }
                 let mut ping = StartPingCheck::default();
                 ping.ping_id.ping_id = 3;
                 send_msg(&sock, from, &mut seq, &ping, false).await;
@@ -845,30 +958,103 @@ mod tests {
                 handshake_sent = true;
             }
             if name == REGION_HANDSHAKE_REPLY {
-                let reply = packet.decode::<RegionHandshakeReply>().unwrap();
-                assert_eq!(reply.region_info.flags, flags);
-                assert_eq!(reply.agent_data.agent_id, Uuid::from_u128(1));
+                if let Some(reply) = decode_checked::<RegionHandshakeReply>(
+                    &mut failures,
+                    &packet,
+                    REGION_HANDSHAKE_REPLY,
+                ) {
+                    check_eq(
+                        &mut failures,
+                        "RegionHandshakeReply.Flags",
+                        flags,
+                        reply.region_info.flags,
+                    );
+                    check_eq(
+                        &mut failures,
+                        "RegionHandshakeReply.AgentID",
+                        Uuid::from_u128(1),
+                        reply.agent_data.agent_id,
+                    );
+                }
             }
             if name == "CompletePingCheck" {
-                let pong = packet.decode::<CompletePingCheck>().unwrap();
-                assert_eq!(pong.ping_id.ping_id, 3);
+                if let Some(pong) =
+                    decode_checked::<CompletePingCheck>(&mut failures, &packet, "CompletePingCheck")
+                {
+                    check_eq(
+                        &mut failures,
+                        "CompletePingCheck.PingID",
+                        3,
+                        pong.ping_id.ping_id,
+                    );
+                }
             }
             if name == "AgentThrottle" {
-                let throttle = packet.decode::<AgentThrottle>().unwrap();
-                assert_eq!(throttle.throttle.throttles.len(), 28);
-                assert_eq!(throttle.agent_data.circuit_code, 42);
+                if let Some(throttle) =
+                    decode_checked::<AgentThrottle>(&mut failures, &packet, "AgentThrottle")
+                {
+                    check_eq(
+                        &mut failures,
+                        "AgentThrottle.throttles",
+                        28,
+                        throttle.throttle.throttles.len(),
+                    );
+                    check_eq(
+                        &mut failures,
+                        "AgentThrottle.CircuitCode",
+                        42,
+                        throttle.agent_data.circuit_code,
+                    );
+                }
             }
             if name == "AgentHeightWidth" {
-                let window = packet.decode::<AgentHeightWidth>().unwrap();
-                assert_eq!(window.height_width_block.height, WINDOW_HEIGHT);
-                assert_eq!(window.height_width_block.width, WINDOW_WIDTH);
+                if let Some(window) =
+                    decode_checked::<AgentHeightWidth>(&mut failures, &packet, "AgentHeightWidth")
+                {
+                    check_eq(
+                        &mut failures,
+                        "AgentHeightWidth.Height",
+                        WINDOW_HEIGHT,
+                        window.height_width_block.height,
+                    );
+                    check_eq(
+                        &mut failures,
+                        "AgentHeightWidth.Width",
+                        WINDOW_WIDTH,
+                        window.height_width_block.width,
+                    );
+                }
             }
             if name == COMPLETE_AGENT_MOVEMENT {
-                let movement = packet.decode::<CompleteAgentMovement>().unwrap();
-                assert_eq!(movement.agent_data.circuit_code, 42);
+                if let Some(movement) = decode_checked::<CompleteAgentMovement>(
+                    &mut failures,
+                    &packet,
+                    COMPLETE_AGENT_MOVEMENT,
+                ) {
+                    check_eq(
+                        &mut failures,
+                        "CompleteAgentMovement.CircuitCode",
+                        42,
+                        movement.agent_data.circuit_code,
+                    );
+                }
                 if send_arrival {
                     send_msg(&sock, from, &mut seq, &arrival(), true).await;
                 }
+            }
+            if !failures.is_empty() {
+                for failure in &failures {
+                    if let Some(notice) = &notice {
+                        let _ = notice.send(RegionNotice::Failed(failure.clone()));
+                    }
+                    report.failures.push(failure.clone());
+                }
+                // No `Checked` report for a packet the region refused, so no
+                // test can be satisfied by it.
+                continue;
+            }
+            if let Some(notice) = &notice {
+                let _ = notice.send(RegionNotice::Checked(name.to_owned()));
             }
             if name == "LogoutRequest" {
                 let mut reply = LogoutReply::default();
@@ -878,7 +1064,7 @@ mod tests {
                 break;
             }
         }
-        seen
+        report
     }
 
     /// A seed server for one request, and the receiver that resolves once the
@@ -888,6 +1074,11 @@ mod tests {
     /// request would leave `hit` false with no reason. A test that waits on
     /// the receiver gets a failure that says the request never arrived, and
     /// does not depend on a budget being long enough to have covered it.
+    ///
+    /// What the receiver reports is that the request was read, not that the
+    /// reply reached the client: the flag and the signal both come before the
+    /// two writes below. A test that needs the second half uses
+    /// [`seed_succeeded`], which waits on the client's own parsed reply.
     async fn serve_seed(hit: std::sync::Arc<AtomicBool>) -> (String, mpsc::UnboundedReceiver<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -912,17 +1103,52 @@ mod tests {
         (format!("http://127.0.0.1:{port}/seed"), reported)
     }
 
-    /// Wait for the seed server to report its request.
+    /// What [`serve_seed`] grants: the two names and URLs it also writes into
+    /// the body it sends. A test that must show the client consumed a
+    /// successful reply compares against this, so a server that granted
+    /// something else, or nothing, cannot pass as one that granted a seed.
+    fn seed_reply() -> HashMap<String, String> {
+        HashMap::from([
+            (
+                "GetTexture".to_owned(),
+                "http://127.0.0.1/texture".to_owned(),
+            ),
+            (
+                "EventQueueGet".to_owned(),
+                "http://127.0.0.1/events".to_owned(),
+            ),
+        ])
+    }
+
+    /// Fetch the seed to completion, and hand the session what came back.
     ///
-    /// The request is a precondition of the wait under test, not part of what
-    /// that wait's budget buys, so a test that needs it waits here rather than
-    /// reading the flag after a budget has run out.
-    async fn seed_was_served(reported: &mut mpsc::UnboundedReceiver<()>) {
-        let waited = tokio::time::timeout(REPORT_WAIT, reported.recv()).await;
-        assert!(
-            matches!(waited, Ok(Some(()))),
-            "the seed request never reached the server"
+    /// The seed request is a precondition of the wait a test is about, not part
+    /// of what that wait's budget buys, so it runs here and the budget buys the
+    /// arrival alone. The reply the client parsed is the witness that it
+    /// succeeded: the server sets its flag and signals its receiver *before* it
+    /// writes the reply, so neither of those can say the answer reached the
+    /// client, and a server that answered with an empty map would satisfy both
+    /// of them just as well.
+    async fn seed_succeeded(
+        session: &mut Session,
+        http: &reqwest::Client,
+        seed: &str,
+    ) -> HashMap<String, String> {
+        let extra = session.extra_seed.clone();
+        let waited =
+            tokio::time::timeout(REPORT_WAIT, caps::request_seed_names(http, seed, &extra)).await;
+        let fetched = match waited {
+            Ok(Ok(caps)) => caps,
+            Ok(Err(error)) => panic!("the seed request failed: {error}"),
+            Err(_) => panic!("the seed request never completed"),
+        };
+        assert_eq!(
+            fetched,
+            seed_reply(),
+            "the seed reply the client consumed is not the one the server wrote"
         );
+        session.caps = fetched.clone();
+        fetched
     }
 
     #[tokio::test]
@@ -1016,21 +1242,24 @@ mod tests {
         let hit = std::sync::Arc::new(AtomicBool::new(false));
         let (seed, _reported) = serve_seed(hit.clone()).await;
         let http = crate::login::http_client().unwrap();
-        // The exchange is over before the budget below starts. What is left in
-        // it is the arrival that never comes, and the seed request the wait
-        // makes for itself, and none of the exchange.
+        // The exchange and the seed request are both over before the budget
+        // below starts, so what is left in it is the arrival that never comes
+        // and none of either. The seed is fetched here rather than left to the
+        // wait: a reply slower than the budget would end the wait inside the
+        // seed request, and the stage it named would not be this test's.
         drive_until_the_region_has_seen(&mut session, &mut received).await;
+        seed_succeeded(&mut session, &http, &seed).await;
         let result = session
-            .run_until_ready(&http, &seed, Duration::from_millis(200))
+            .run_until_ready(&http, "", Duration::from_millis(200))
             .await;
         assert!(
             matches!(result, Err(SessionError::Timeout("AgentMovementComplete"))),
             "the wait for the arrival ended in {result:?}"
         );
-        assert!(hit.load(Ordering::SeqCst));
+        assert!(hit.load(Ordering::SeqCst), "the seed request completed");
         assert!(session.handshake_sent && session.movement_sent);
         assert_eq!(session.arrived_generation, None);
-        region.abort();
+        region_verdict(&mut session, region).await;
     }
 
     #[tokio::test]
@@ -1045,12 +1274,15 @@ mod tests {
         let hit = std::sync::Arc::new(AtomicBool::new(false));
         let (seed, _reported) = serve_seed(hit.clone()).await;
         let http = crate::login::http_client().unwrap();
-        // As above: the region's report ends the exchange, and what the budget
-        // below covers is the arrival that never comes and the seed request the
-        // wait makes for itself.
+        // As above: the region's report ends the exchange and the seed request
+        // is served before the budget below starts, so what that budget covers
+        // is the arrival that never comes. The region checks the flags it is
+        // sent and reports a refusal, so a reply carrying the empty-cache bit
+        // fails this test on the wire and not only on the session's own field.
         drive_until_the_region_has_seen(&mut session, &mut received).await;
+        seed_succeeded(&mut session, &http, &seed).await;
         let result = session
-            .run_until_ready(&http, &seed, Duration::from_millis(200))
+            .run_until_ready(&http, "", Duration::from_millis(200))
             .await;
         assert!(
             matches!(result, Err(SessionError::Timeout("AgentMovementComplete"))),
@@ -1062,7 +1294,7 @@ mod tests {
         assert!(!row.cache_empty);
         assert_eq!(handshake_flags(row.cache_empty), PROBE_HANDSHAKE_FLAGS);
         assert_eq!(handshake_flags(true), HANDSHAKE_FLAGS);
-        region.abort();
+        region_verdict(&mut session, region).await;
     }
 
     #[tokio::test]
@@ -1135,6 +1367,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(session.arrived_generation, Some(0));
+        // The region sends the new handshake and the stale arrival together,
+        // and a pump that stops on the handshake can leave the arrival in the
+        // socket buffer: the arrival sent below would then answer the wait
+        // instead of the stale one, and a session that accepted the stale one
+        // would pass. Count the datagrams the session has taken from the region
+        // before it can send any, and wait for both to have been read. The wait
+        // ends on the region's own sends and not on a slice of the clock, so a
+        // peer that delays its handshake only takes longer.
+        let taken = session.received();
         let region = tokio::spawn(async move {
             let mut buf = [0; 4096];
             let mut movements = 0;
@@ -1166,14 +1407,17 @@ mod tests {
                 .is_err()
         );
         // The return visit's wait is bounded and its error does not depend on
-        // the bound being long enough, but the handshake the region answered
-        // with can reach the session after it has run out. Wait for the state
-        // the assertions below read, so that they do not ride on that budget.
+        // the bound being long enough, but the handshake and the stale arrival
+        // can reach the session after it has run out. Wait for both to have
+        // been read, so that the assertions below read a state the region has
+        // finished sending and not one it is still sending.
         let deadline = Instant::now() + REPORT_WAIT;
-        while session.region_id() != Some(Uuid::from_u128(10)) {
+        while session.received() < taken + 2 {
             assert!(
                 Instant::now() < deadline,
-                "the session never took the region's handshake"
+                "the session never read the region's handshake and the stale \
+                 arrival it sent, and had taken {} of the two",
+                session.received() - taken
             );
             session.pump_once(Duration::from_millis(50)).await.unwrap();
         }
@@ -1239,7 +1483,9 @@ mod tests {
         );
         assert!(hit.load(Ordering::SeqCst));
         session.logout(Duration::from_secs(8)).await.unwrap();
-        let seen = region.await.unwrap();
+        let report = region.await.unwrap();
+        no_refused_packet(&report);
+        let seen = report.seen;
         for name in [
             "UseCircuitCode",
             "CompletePingCheck",
@@ -1271,17 +1517,25 @@ mod tests {
         build_packet(&arrival(), 42, false, false, &[], &mut stale);
         session.inbox.push_back(parse_packet(&stale).unwrap());
         let hit = std::sync::Arc::new(AtomicBool::new(false));
-        let (seed, mut reported) = serve_seed(hit.clone()).await;
+        let (seed, _reported) = serve_seed(hit.clone()).await;
         let http = crate::login::http_client().unwrap();
+        // The seed succeeds before the return visit is timed, and what the
+        // client parsed out of the reply is the witness that it did: the server
+        // signals when it has read the request and before it writes the reply,
+        // so neither its flag nor its report can say the client consumed a
+        // successful answer. Served here, the seed is also none of what the
+        // 300 ms below buys, which is the fresh region evidence.
+        let fetched = seed_succeeded(&mut session, &http, &seed).await;
         let result = session
-            .resume_as_root(&http, &seed, Duration::from_millis(300))
+            .resume_as_root(&http, "", Duration::from_millis(300))
             .await;
         assert!(matches!(result, Err(SessionError::Timeout("handshake"))));
-        // The seed request is a precondition of that stage, not part of what
-        // the 300 ms buys, so the test waits for the server's own report of
-        // it instead of reading the flag once the budget has run out.
-        seed_was_served(&mut reported).await;
         assert!(hit.load(Ordering::SeqCst), "the seed request completed");
+        // The seed had succeeded before the visit and still holds after it.
+        // What the return visit demanded was fresh region evidence, and the
+        // caps, the identity and the sequence the previous visit left behind
+        // are not that evidence.
+        assert_eq!(session.caps(), &fetched);
         assert_eq!(session.region_id(), None);
         assert!(session.poll_inbox().is_none());
     }
@@ -1398,7 +1652,9 @@ mod tests {
         assert_eq!(session.region_id(), Some(Uuid::from_u128(9)));
         assert!(!session.accept_crossing_arrival);
         session.logout(Duration::from_secs(8)).await.unwrap();
-        let seen = region.await.unwrap();
+        let report = region.await.unwrap();
+        no_refused_packet(&report);
+        let seen = report.seen;
         assert!(
             seen.iter()
                 .filter(|got| got.as_str() == "CompleteAgentMovement")
