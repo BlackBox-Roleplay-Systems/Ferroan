@@ -2156,9 +2156,10 @@ enum ProfileRequest {
     PickInfo(ScenePickInfo),
     /// Q861: `LLClientView.SendAgentAlertMessage` (3232-3244), which the module
     /// raises on the service's `false` return (`UserProfileModule.cs` 1466, 846,
-    /// 1364 and 1504). The text is the pin's own and the region holds none of
-    /// the client stack's rules — the "/" a non-modal message gets, the
-    /// receiving viewer's agent id, the 255-byte field — so those stay here.
+    /// 1364 and 1504) and, for the note write alone, from the root-NPC guard at
+    /// 1448. The text is the pin's own and the region holds none of the client
+    /// stack's rules — the "/" a non-modal message gets, the receiving viewer's
+    /// agent id, the 255-byte field — so those stay here.
     Alert { message: String, modal: bool },
 }
 

@@ -35,10 +35,12 @@
 //   Source/OpenSim.Framework/Constants.cs (84-85)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The four handlers keep the module's branches, their order and their answers,
-// every exit included, and the one alert each raises on a `false` return is the
-// module's own text. What is Ferroan's own — the connector's shape, the cache's
-// bound and the fact that three of the four answer no packet at all — is
-// recorded in `crates/ferroan-region/entries/profile-writes-q861.md`.
+// every exit included, and every alert they raise is the module's own text: the
+// four a `false` return raises (1466-1467, 846-847, 1364-1365 and 1504), and in
+// the notes handler alone the root-NPC guard's at 1448, which no `false` return
+// raises. What is Ferroan's own — the connector's shape, the cache's bound and
+// the fact that three of the four answer no packet at all — is recorded in
+// `crates/ferroan-region/entries/profile-writes-q861.md`.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -68,8 +70,8 @@
 //! `PickDelete`, always answers a (178) (1379-1382), an empty one when the
 //! viewer had no cached list. An alert is the only thing any of the four sends
 //! beyond that (178), and it has two sources rather than one: the service's
-//! `false` return at 1466-1467, 846-847, 1364-1365 and 1503-1504, and the
-//! root-NPC guard at 1445-1450, whose alert at 1448 is not on a `false` return.
+//! `false` return at 1466-1467, 846-847, 1364-1365 and 1504, and the root-NPC
+//! guard at 1445-1450, whose alert at 1448 is not on a `false` return.
 //!
 //! Two guards the pin runs reach the four writes through [`Services`], and one of
 //! their outcomes does not. 1445-1450's `FindPresence(targetID)?.IsNPC` raises
@@ -232,7 +234,8 @@ impl Services {
 }
 
 /// `UserProfileModule.NotesUpdate` (1440-1470): one note write, answered with
-/// nothing on success and one non-modal alert on the service's `false` (1464-1468).
+/// nothing on success and non-modal alerts from two sources — the root-NPC guard
+/// at 1445-1450 and the service's `false` at 1464-1468.
 ///
 /// The subject is the circuit's agent and not the packet's: 1454 writes
 /// `UserId = remoteClient.AgentId`, and the packet's `AgentData.AgentID` never
