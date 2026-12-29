@@ -16,10 +16,27 @@
 // with its two pinned keys, so a run reproduces and the loader's bytecode cache
 // cannot hand one script the other's compilation; the two inventory names the
 // calls take, which the run reads back off the prim's inventory rather than
-// assumes; then every said line with its channel and its bytes as hex. Nine
-// answers ride channel 0 and the three misses ride DEBUG_CHANNEL (2147483647,
-// SlConst.cs 77), each shout standing where the call that raised it stood, so
-// the recording carries the order as well as the text.
+// assumes; then every said line with its channel and its bytes as hex. Ten
+// answers ride channel 0, the target's own two ride channel 1, and the three
+// misses ride DEBUG_CHANNEL (2147483647, SlConst.cs 77), each shout standing
+// where the call that raised it stood, so the recording carries the order as
+// well as the text.
+//
+// What the target's two lines carry, and why the callee is not silent. The
+// review's fourth finding was that this recording passed with the successful
+// reset dispatch cut out of `scene_script_state.rs`: both resets it recorded
+// were one the gate declines (the target was stopped) and one of a name no
+// inventory holds, so neither reached the engine and neither could fail. The
+// callee now counts a global it says on channel 1, and the caller's last stage
+// resets it while it is running. A reset clears the global, so the entry counts
+// from 1 again and the second line reads `up 1`; cut the dispatch and that line
+// is gone, and break the gate at 2852 so the mid-entry reset of the stopped
+// target went through too and a third appears. The target's preservation across
+// the stopped reset and the start it follows is the absence of that third line:
+// a start resumes a stopped script and does not re-enter it, which the pin's
+// own `StoppedScriptResetTests.cs` 193-215 holds with a posted touch and a
+// harness read of the global, and which the count here holds with the entry's
+// own figure.
 //
 // What the recording carries and the frame's rig cannot. `ss_pending_stop` is
 // the pending window: `llSetScriptState` reaches `ChangeEnabledStatus`, which
@@ -104,13 +121,19 @@ internal static partial class Program
     private static readonly UUID ScriptStateByNameCallerAsset = new("00000000-0000-0000-0000-0000000050a3");
     private static readonly UUID ScriptStateByNameCallerItem = new("00000000-0000-0000-0000-0000000050a4");
 
+    // The two channels the run reads. The caller answers on 0 and the target
+    // speaks on 1, so the target's lines are a second ordered sequence and not
+    // noise interleaved into the first one's order.
+    private const int ScriptStateByNameAnswerChannel = 0;
+    private const int ScriptStateByNameTargetChannel = 1;
+
     // The two inventory names the calls take, in the order the run rez's them.
     // The callee goes in first so the caller's first drive reads a script the
     // engine already holds a session for.
     private const string ScriptStateByNameCalleeName = "script1";
     private const string ScriptStateByNameCallerName = "script2";
 
-    // The nine answers on channel 0, in the order the script says them, as the
+    // The ten answers on channel 0, in the order the script says them, as the
     // label each line opens with. The run refuses to record any other shape.
     private static readonly string[] ScriptStateByNameLabels =
     {
@@ -123,24 +146,51 @@ internal static partial class Program
         "ss_applied_start",
         "ss_miss_read",
         "ss_miss_done",
+        "ss_reset_running",
     };
 
-    // The callee (Q509a). It says nothing at all: every line the recording
-    // carries is the caller's, so a stop, a gated reset and a start of it add
-    // no say of their own and the caller's figures are the only witness. An
-    // empty `state_entry` is enough for the engine to load it, start it and
-    // reach `Waiting`, which is what the run waits for before it rez's the
-    // caller — a script whose first line read the callee's figure before the
-    // engine held a session for it would answer from the item's own Running
-    // flag (2938) and not from the engine.
+    // The target's own lines, in order, on channel 1 (Q509a's review FIX 4).
+    // Two and not one: the second is the running reset at the end of the
+    // caller's entry restarting the target, and its figure is back at 1 because
+    // a reset clears the global the entry counts. Three would mean the gate at
+    // 2852 had let the mid-entry reset of the stopped target through as well.
+    private static readonly string[] ScriptStateByNameTargetLines =
+    {
+        "up 1",
+        "up 1",
+    };
+
+    // The callee (Q509a). A target with observable state, and the reason this
+    // recording can tell a restart from a re-entry: `n` is a global the engine
+    // clears on a reset and not on a stop or a start, so the figure the entry
+    // counts is 1 after a reset and 2 after anything that only re-entered. It
+    // says on channel 1 and not on channel 0, so the caller's ten answers stay
+    // the only lines on the channel the run's order is read from, and the
+    // target's own lines are a second sequence the run compares beside them.
+    //
+    // The two witnesses it carries (the review's FIX 4). The reset at the end of
+    // the caller's entry restarts a running script, so the entry runs a second
+    // time and says `up 1` again — the figure back at 1 is the cleared global,
+    // and a re-entry that left `n` alone would say `up 2`. And the reset in the
+    // middle of the caller's entry is of a script its own handler had just
+    // stopped: the gate at 2852 declines it, the following start resumes the
+    // script where it was, and no third `up` line appears between the two. Cut
+    // the successful reset dispatch and the second line is gone; break the gate
+    // and a third appears in its place.
     private const string ScriptStateByNameCallee = """
-        // Q509a (P4.G12.12b). The script the caller names. It says nothing, so
-        // the recording carries the caller's figures alone and whether the
-        // engine restarted it on a start is not a line here.
+        // Q509a (P4.G12.12b). The script the caller names. `n` is a global, so
+        // a reset clears it and the entry counts from 1 again, while a stop and
+        // a start leave it: the figure below is what tells a restart from a
+        // re-entry. It speaks on channel 1, away from the caller's answers.
+
+        integer n;
+
         default
         {
             state_entry()
             {
+                n = n + 1;
+                llSay(1, "up " + (string)n);
             }
         }
         """;
@@ -199,6 +249,16 @@ internal static partial class Program
                 llResetOtherScript(MISSING);
                 llSetScriptState(MISSING, TRUE);
                 llSay(0, "ss_miss_done");
+
+                // The reset that is not gated. The target is running here, so
+                // 2852 lets it through and the engine restarts it: the caller's
+                // own figure is 1 after the sleep, and the target's entry has
+                // run a second time on channel 1 with its global back at 1.
+                // The gate above declined the same call on the same script once
+                // it was stopped, so the pair is the gate and not the call.
+                llResetOtherScript(CALLEE);
+                llSleep(0.5);
+                llSay(0, "ss_reset_running " + (string)llGetScriptState(CALLEE));
             }
         }
         """;
@@ -234,7 +294,10 @@ internal static partial class Program
             ScriptStateByNameCaller, ScriptStateByNameCallerAsset, ScriptStateByNameCallerItem);
         Require(
             h.PumpUntil(
-                () => h.SaidOn.Count >= ScriptStateByNameLabels.Length && h.RunStateOf(caller) == "Waiting",
+                () =>
+                    h.SaidOn.Count(s => s.Channel == ScriptStateByNameAnswerChannel)
+                        >= ScriptStateByNameLabels.Length
+                    && h.RunStateOf(caller) == "Waiting",
                 Cap),
             "the caller did not say every answer: " + h.Diagnose(caller));
         // A fixed window after it, so a line that comes later is recorded too.
@@ -258,9 +321,15 @@ internal static partial class Program
             h.RunStateOf(caller) == "Waiting",
             "the caller ended at " + h.RunStateOf(caller) + ", not Waiting: " + h.Diagnose(caller));
 
-        var answers = h.SaidOn.Where(s => s.Channel == 0).ToArray();
+        var answers = h.SaidOn.Where(s => s.Channel == ScriptStateByNameAnswerChannel).ToArray();
+        var target = h.SaidOn.Where(s => s.Channel == ScriptStateByNameTargetChannel).ToArray();
         var misses = h.SaidOn.Where(s => s.Channel == DebugChannel).ToArray();
-        var other = h.SaidOn.Where(s => s.Channel != 0 && s.Channel != DebugChannel).ToArray();
+        var other = h.SaidOn.Where(
+                s =>
+                    s.Channel != ScriptStateByNameAnswerChannel
+                    && s.Channel != ScriptStateByNameTargetChannel
+                    && s.Channel != DebugChannel)
+            .ToArray();
         Require(other.Length == 0, "a line rode channel " + (other.Length > 0 ? other[0].Channel.ToString() : "?"));
         Require(
             answers.Length == ScriptStateByNameLabels.Length,
@@ -270,6 +339,18 @@ internal static partial class Program
             Require(
                 answers[i].Message.Split(' ')[0] == ScriptStateByNameLabels[i],
                 $"answer {i} opens with {answers[i].Message.Split(' ')[0]}, not {ScriptStateByNameLabels[i]}");
+        }
+        // The target's own lines, whole and in order. The whole is the witness:
+        // one line means the running reset never reached the engine and two mean
+        // the gate let the mid-entry reset of the stopped target through as well.
+        Require(
+            target.Length == ScriptStateByNameTargetLines.Length,
+            $"the target said {target.Length} lines on channel 1, not {ScriptStateByNameTargetLines.Length}");
+        for (var i = 0; i < ScriptStateByNameTargetLines.Length; i++)
+        {
+            Require(
+                target[i].Message == ScriptStateByNameTargetLines[i],
+                $"target line {i} is \"{target[i].Message}\", not \"{ScriptStateByNameTargetLines[i]}\"");
         }
         // Three misses and not two: the read shouts and answers, and the other
         // two calls shout and answer nothing, so a fourth shout would mean one

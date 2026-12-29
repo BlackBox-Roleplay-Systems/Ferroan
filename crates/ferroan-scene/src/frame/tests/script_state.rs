@@ -121,7 +121,7 @@ const COUNTER: &str = concat!(
 /// `restart-running yes`). The line after it never runs, which is the pin's
 /// `killed-line-after no`, and the script is held with its reason standing
 /// rather than dropped — Q799's `TerminateWithError` port
-/// (`crates/ferroan-scripting/src/thread.rs` 4422-4470).
+/// (`crates/ferroan-scripting/src/thread.rs` 4512-4586, `close_faulted`'s kill arm).
 const CRASHER: &str = concat!(
     "default\n",
     "{\n",
@@ -694,10 +694,15 @@ fn a_name_that_is_not_a_script_misses_on_its_type_and_not_on_its_name() {
 /// witnesses is the read and the publication, and not that gate on its own — a
 /// build with the gate cut still passes here, five runs out of five, because the
 /// stop and the reset ride one FIFO command channel (`ScriptThread::submit`,
-/// `crates/ferroan-scripting/src/thread.rs` 5790-5801) in that order and
+/// `crates/ferroan-scripting/src/thread.rs` 5890-5901) in that order and
 /// `ResetNow`'s own `wasStopped` arm (3307-3308, 3345) then leaves the stopped
-/// script stopped. The pin carries that second arm too and it is the one that
-/// holds. The pin's own tests for the window are `StoppedScriptResetTests.cs`
+/// script stopped. The pin carries that second arm too, and the two decline for
+/// different reasons: this rig settles between the calls, so the thread has
+/// applied the stop by the time the reset reaches it, while the recording drives
+/// both inside one handler and so exercises the frame's own gate — cutting that
+/// gate reddens `script_state_replay.rs`, whose target then says a third `up 1`
+/// the pin does not. The pin's own tests for the window are
+/// `StoppedScriptResetTests.cs`
 /// 291-323, 325-345 and 347-368, and the module doc names why the recording and
 /// not this case is the deterministic witness of it.
 #[test]

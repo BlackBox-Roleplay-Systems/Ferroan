@@ -9,7 +9,7 @@
 //! (D39: the frame owns the scene state, and the script thread blocks for the
 //! answer while this frame thread answers its own request loop).
 //!
-//! One part, two scripts, twelve lines. The three calls the row ports —
+//! One part, two scripts, fifteen lines. The three calls the row ports —
 //! `llResetOtherScript`, `llGetScriptState` and `llSetScriptState`
 //! (`LSLSystemAPI.cs` 2837-2853, 2922-2939 and 2941-2960 at Pin10
 //! `7dbaf74dd6`) — take a **name** and not the engine's item id, and the name is
@@ -26,7 +26,7 @@
 //!
 //! The clock is frozen before the start and stepped by hand, as
 //! `bot_create_remove_identity_replay.rs` steps it, and that is what makes the
-//! two sleeps' figures deterministic. `llSleep(0.5)` is 500 ms: the caller parks
+//! three sleeps' figures deterministic. `llSleep(0.5)` is 500 ms: the caller parks
 //! on the scheduler's sleep heap, the start answers with the entry handler
 //! unfinished and `sleep` at 0.5, and `step_to` is the only thing that serves the
 //! wake. Nothing else on this machine moves a figure here — no wall clock, no
@@ -34,21 +34,46 @@
 //! reach a line fails on the line and not on a timeout, and the applied figures
 //! after each sleep are the same on every host.
 //!
-//! The twelve lines, in the order the script says them: that a second script
-//! which is running answers 1; that the caller's own name answers 1 through the
-//! same scan; that the stop answers 0 inside the drive that asked for it, the
-//! pin's `m_PendingEnable` window (`PhloxExecutionScheduler.cs` 134-138, read
-//! ahead of the owner's flag by `GetScriptRunning` 924-939); that a reset of the
-//! script just stopped is gated and the figure stays 0 (`LSLSystemAPI.cs` 2852,
-//! the SL wiki's caveat the pin carries in its own comment above the body); that
-//! the figure after the engine took the request up is still 0; that the start
-//! answers 1 inside its own drive and 1 after the sleep; and then the three
-//! misses, each shouting on DEBUG_CHANNEL where its call stood — the read
-//! answering 0 beside its shout, the other two shouting and answering nothing.
+//! The fifteen lines, in the order the script says them: the target's own first
+//! entry; that a second script which is running answers 1; that the caller's own
+//! name answers 1 through the same scan; that the stop answers 0 inside the drive
+//! that asked for it, the pin's `m_PendingEnable` window
+//! (`PhloxExecutionScheduler.cs` 134-138, read ahead of the owner's flag by
+//! `GetScriptRunning` 924-939); that a reset of the script just stopped is gated
+//! and the figure stays 0 (`LSLSystemAPI.cs` 2852, the SL wiki's caveat the pin
+//! carries in its own comment above the body); that the figure after the engine
+//! took the request up is still 0; that the start answers 1 inside its own drive
+//! and 1 after the sleep; then the three misses, each shouting on DEBUG_CHANNEL
+//! where its call stood — the read answering 0 beside its shout, the other two
+//! shouting and answering nothing; then the target's second entry; and the
+//! caller's figure after the running reset.
+//!
+//! The target's two lines are the review's fourth finding, and they are the
+//! recording's only witness that a reset that is *not* declined reaches the
+//! engine. Both resets the earlier recording carried were ones the gate declines
+//! — the target was stopped, and the second named a script no inventory holds —
+//! so neither reached the engine and neither could fail: cutting the successful
+//! reset dispatch out of `scene_script_state.rs` still passed the replay, and the
+//! rig's counter case exercises the same dispatch through a call it builds rather
+//! than through a recording. The callee now counts a global it says on channel 1,
+//! away from the caller's answers, and a reset clears that global while a stop
+//! and a start leave it: the entry counts from 1 again, so the pair of `up 1`
+//! lines is a restart and not a re-entry, and a re-entry would say `up 2`.
+//!
+//! What the pair then witnesses is two things, and the second is the one the
+//! earlier recording could not carry at all. The second `up 1` is the running
+//! reset at 2852's far side — the target running there, the gate letting the call
+//! through, the engine restarting it and its entry running again — and cutting the
+//! successful reset dispatch out of `scene_script_state.rs` removes it. The
+//! emptiness between `ss_pending_start` and `ss_applied_start` is the stopped
+//! reset at 2852's near side: the gate declines it, and the start that follows
+//! resumes a stopped script rather than re-entering it, which is
+//! `StoppedScriptResetTests.cs` 193-215 at the pin with a posted touch and a
+//! harness read of the global, and which is held here by the entry's own figure.
 //!
 //! Which line a wrong implementation fails was measured by applying each of the
 //! seven mutations the row's battery carries and re-running both modules here,
-//! not assumed. Two of the seven fail here.
+//! not assumed. Three of the seven fail here.
 //!
 //! `ss_pending_stop 0` is the pin's `m_PendingEnable` window
 //! (`PhloxExecutionScheduler.cs` 134-138, read ahead of the owner's flag by
@@ -67,7 +92,7 @@
 //! the stop and the read that follows it. Ferroan writes the stored
 //! `ScriptRunning` flag in the same handler too (`LSLSystemAPI.cs` 2959 over
 //! `SetItemRunningFlag`, `PhloxEngine.cs` 999-1008, ported at `stored_scene.rs`
-//! 8534-8572), and the two routes agree on every figure this run reaches — which
+//! 8621-8659), and the two routes agree on every figure this run reaches — which
 //! is why the publication has to be the one that answers.
 //!
 //! The three misses' shouts are the second. A miss text that names one call for
@@ -85,13 +110,20 @@
 //! and the rig's crash case fails it — that gate needs a script killed by
 //! `llModPow(1, 1, 0)`, the call the pin's own capture ends one with.
 //!
-//! One the two agree on: cut the reset's stopped gate (`LSLSystemAPI.cs` 2852)
-//! and all eight tests pass. `ResetNow`'s own `wasStopped` arm
-//! (`crates/ferroan-scripting/src/thread.rs` 3307-3308 and 3345) is the one that
-//! holds, and it holds here for the reason it holds there — a stop and any reset
-//! that follows ride one FIFO command channel, so the reset reaches the thread
-//! with the script still stopped and is declined. The gate stays as the pin's;
-//! [docs/found/Q509a.md] records it.
+//! The reset's stopped gate (`LSLSystemAPI.cs` 2852) is the third, and it was
+//! the one mutation the earlier recording could not see: cut it then and every
+//! test passed — eight of them, the count before the review's second finding
+//! gave the rig its other two — because the thread's `ResetNow` `wasStopped` arm
+//! (`crates/ferroan-scripting/src/thread.rs` 3307-3308 and 3345) declines the
+//! re-queue and the target said nothing either way. It does not pass now. Cut
+//! the gate and Ferroan says sixteen lines where the pin says fifteen, the extra
+//! one between `ss_pending_start 1` and `ss_applied_start 1`: the frame's refusal
+//! was the only thing stopping the reset's engine half from running, and once it
+//! runs the fresh `state_entry` is queued while the script stands stopped and the
+//! start that follows puts it back on the lists and runs it. The gate is
+//! therefore installed on a witness now and not on the C# alone, and
+//! [docs/found/Q509a.md] carries the measurement that said otherwise beside the
+//! one that replaces it.
 //!
 //! Two stances the recording carries are not carried here. The chat throttle is
 //! off in the ini, as the oracle's config turns it off, so a miss's `ChatSleep`
@@ -140,24 +172,47 @@ const STATE_BY_NAME_PART: u128 = 0x509a;
 const STATE_BY_NAME_OWNER: u128 = 0x509b;
 const STATE_BY_NAME_OWNER_TEXT: &str = "00000000-0000-0000-0000-00000000509b";
 
-/// The shape the recording carries: the channel and, for the nine answers, the
-/// label each line opens with, in the order the script says them. The three
-/// `None`s are the misses, whose text the shout check below holds instead of a
-/// label. `DEBUG_CHANNEL` is `i32::MAX` (`SlConst.cs` 77), which is the channel
-/// the recording's three miss lines name.
-const STATE_BY_NAME_SHAPE: [(i32, Option<&str>); 12] = [
-    (0, Some("ss_run")),
-    (0, Some("ss_self")),
-    (0, Some("ss_pending_stop")),
-    (0, Some("ss_gate")),
-    (0, Some("ss_applied_stop")),
-    (0, Some("ss_pending_start")),
-    (0, Some("ss_applied_start")),
-    (DEBUG_CHANNEL, None),
-    (0, Some("ss_miss_read")),
-    (DEBUG_CHANNEL, None),
-    (DEBUG_CHANNEL, None),
-    (0, Some("ss_miss_done")),
+/// What each of the recording's lines is. The caller answers on channel 0 and the
+/// target speaks on channel 1, away from those answers
+/// (`Sets/ScriptStateByName.cs` `ScriptStateByNameAnswerChannel` and
+/// `ScriptStateByNameTargetChannel`), so the channel says which of the two scripts
+/// said a line and the design carries it rather than leaving it to the byte
+/// comparison below.
+enum StateByNameLine {
+    /// One of the caller's answers, by the label it opens with.
+    Answer(&'static str),
+    /// One of the three misses' shouts, whose text the shout check below holds
+    /// instead of a label.
+    Miss,
+    /// One of the target's two entry lines, by the text it carries whole. The
+    /// figure in it is the subject: a reset clears the callee's global and a stop
+    /// and a start leave it, so `up 1` twice is a restart and `up 2` would be a
+    /// re-entry.
+    Target(&'static str),
+}
+
+const STATE_BY_NAME_ANSWER_CHANNEL: i32 = 0;
+const STATE_BY_NAME_TARGET_CHANNEL: i32 = 1;
+
+/// The shape the recording carries, in the order the two scripts say them.
+/// `DEBUG_CHANNEL` is `i32::MAX` (`SlConst.cs` 77), which is the channel the
+/// recording's three miss lines name.
+const STATE_BY_NAME_SHAPE: [StateByNameLine; 15] = [
+    StateByNameLine::Target("up 1"),
+    StateByNameLine::Answer("ss_run"),
+    StateByNameLine::Answer("ss_self"),
+    StateByNameLine::Answer("ss_pending_stop"),
+    StateByNameLine::Answer("ss_gate"),
+    StateByNameLine::Answer("ss_applied_stop"),
+    StateByNameLine::Answer("ss_pending_start"),
+    StateByNameLine::Answer("ss_applied_start"),
+    StateByNameLine::Miss,
+    StateByNameLine::Answer("ss_miss_read"),
+    StateByNameLine::Miss,
+    StateByNameLine::Miss,
+    StateByNameLine::Answer("ss_miss_done"),
+    StateByNameLine::Target("up 1"),
+    StateByNameLine::Answer("ss_reset_running"),
 ];
 
 /// The three misses' shouts, in the order the script raises them, each the pin's
@@ -188,7 +243,7 @@ struct StateByNameRecording {
 /// recording, the pin, the engine, each script's hash against the file the
 /// recording names, the four keys distinct because the loader's bytecode cache
 /// keys on the asset id, the two names present and different because they are
-/// the subject, and the twelve lines in the design's order.
+/// the subject, and the fifteen lines in the design's order.
 fn state_by_name_recording() -> StateByNameRecording {
     let text = include_str!("../../../../../fixtures/script-oracle/script-state-by-name.txt");
     let digest = include_str!("../../../../../fixtures/script-oracle/script-state-by-name.sha256");
@@ -294,7 +349,7 @@ fn state_by_name_recording() -> StateByNameRecording {
         "the recording's two names are {callee_name:?} and {caller_name:?}"
     );
 
-    // The shape: twelve lines, the channels and the labels in the design's
+    // The shape: every line, its channel and its label or text in the design's
     // order, and the three misses' texts in the order the script raises them.
     assert_eq!(
         says.len(),
@@ -304,21 +359,40 @@ fn state_by_name_recording() -> StateByNameRecording {
         STATE_BY_NAME_SHAPE.len()
     );
     let mut shouted: Vec<String> = Vec::new();
-    for (index, ((channel, bytes), (want_channel, label))) in
-        says.iter().zip(STATE_BY_NAME_SHAPE).enumerate()
-    {
-        assert_eq!(
-            *channel, want_channel,
-            "line {index} is on channel {channel}, the design carries {want_channel}"
-        );
+    for (index, ((channel, bytes), want)) in says.iter().zip(STATE_BY_NAME_SHAPE).enumerate() {
         let text = String::from_utf8_lossy(bytes);
-        match label {
-            Some(label) => assert_eq!(
-                text.split(' ').next(),
-                Some(label),
-                "line {index} does not open with the design's label: {text:?}"
-            ),
-            None => shouted.push(text.into_owned()),
+        match want {
+            StateByNameLine::Answer(label) => {
+                assert_eq!(
+                    *channel, STATE_BY_NAME_ANSWER_CHANNEL,
+                    "line {index} is on channel {channel}, the design carries it \
+                     among the caller's answers"
+                );
+                assert_eq!(
+                    text.split(' ').next(),
+                    Some(label),
+                    "line {index} does not open with the design's label: {text:?}"
+                );
+            }
+            StateByNameLine::Miss => {
+                assert_eq!(
+                    *channel, DEBUG_CHANNEL,
+                    "line {index} is a miss on channel {channel}, not DEBUG_CHANNEL"
+                );
+                shouted.push(text.into_owned());
+            }
+            StateByNameLine::Target(line) => {
+                assert_eq!(
+                    *channel, STATE_BY_NAME_TARGET_CHANNEL,
+                    "line {index} is on channel {channel}, the design carries it as \
+                     the target's own"
+                );
+                assert_eq!(
+                    text.as_ref(),
+                    line,
+                    "line {index} is the target's {text:?}, the design carries {line:?}"
+                );
+            }
         }
     }
     assert_eq!(
@@ -612,11 +686,30 @@ fn state_by_name_run(frame: &TerrainFrame, recording: &StateByNameRecording) -> 
                 "the callee's start did not finish, so the oracle's wait for it \
                  has no counterpart here"
             );
-            assert!(
-                says.is_empty(),
-                "the callee said {} lines and it says none, so every line the \
-                 recording carries is the caller's",
+            // The target's own first entry, the recording's first line: the
+            // callee counts its global and says the count on the target's channel,
+            // away from the caller's answers. One line and that figure are what
+            // make the later `up 1` a restart rather than a re-entry, so a start
+            // that said nothing here, or said a different count, would leave the
+            // pair below unreadable.
+            assert_eq!(
+                says.len(),
+                1,
+                "the callee's start said {} lines and it says one",
                 says.len()
+            );
+            assert_eq!(
+                says[0].channel,
+                STATE_BY_NAME_TARGET_CHANNEL,
+                "the callee's entry said on channel {}, not the target's {}",
+                says[0].channel,
+                STATE_BY_NAME_TARGET_CHANNEL
+            );
+            assert_eq!(
+                says[0].message.as_slice(),
+                b"up 1".as_slice(),
+                "the callee's entry said {:?}, not the recording's first line",
+                String::from_utf8_lossy(&says[0].message)
             );
         }
         other => panic!("the callee did not start: {other:?}"),
@@ -649,8 +742,8 @@ fn state_by_name_run(frame: &TerrainFrame, recording: &StateByNameRecording) -> 
             // `llSleep` answers (`targets_replay.rs` 691-695): both flags are
             // false, the handler having neither completed nor reached its end,
             // and `sleep` is the park the script's own `llSleep(0.5)` left — the
-            // callee's empty entry answers the opposite pair, which is the first
-            // assert above. The four says are the drive's own, so a zero here
+            // callee's entry, which finishes, answers the opposite pair, which is
+            // the first two asserts above. The four says are the drive's own, so a zero here
             // would mean the start's work bound cut the drive before the first
             // `llSay` and not that the script parked.
             assert!(
@@ -682,7 +775,7 @@ fn state_by_name_run(frame: &TerrainFrame, recording: &StateByNameRecording) -> 
 
 // ── The comparison ───────────────────────────────────────────────────────────
 
-/// The twelve lines the pin recorded, hex for hex, against what Ferroan says
+/// The fifteen lines the pin recorded, hex for hex, against what Ferroan says
 /// through the same source on the same part.
 #[test]
 fn the_name_taking_calls_recording_matches_the_pin() {
@@ -690,14 +783,22 @@ fn the_name_taking_calls_recording_matches_the_pin() {
     let frame = state_by_name_frame(&recording);
     let mut run = state_by_name_run(&frame, &recording);
 
-    // The start's four lines, then the two the first sleep's wake buys, then the
-    // six the second's buys. The clock is the only thing that moves a wake:
-    // `T0 + 500` is where the start parked the caller, and the resumed drive
-    // parks it again 500 ms past the clock it woke on.
-    run.wait_says(4);
+    // The target's first entry and the start's four lines, then the two the first
+    // sleep's wake buys, then the six the second's, then the target's second entry
+    // and the one the third's wake buys. The clock is the only thing that moves a
+    // wake: `T0 + 500` is where the start parked the caller, and each resumed drive
+    // parks it again 500 ms past the clock it woke on. The target's second entry
+    // buys no wake — the reset the caller queued just before its third park rides
+    // the queue, and the thread takes it while the clock stands still — so it is
+    // waited for at the clock the second wake left, and the caller's own answer
+    // after it waits for the third.
+    run.wait_says(5);
     run.step_to(STATE_BY_NAME_T0 + 1_000);
-    run.wait_says(6);
+    run.wait_says(7);
     run.step_to(STATE_BY_NAME_T0 + 2_000);
+    run.wait_says(13);
+    run.wait_says(14);
+    run.step_to(STATE_BY_NAME_T0 + 3_000);
     run.wait_says(recording.says.len());
     run.drain();
 

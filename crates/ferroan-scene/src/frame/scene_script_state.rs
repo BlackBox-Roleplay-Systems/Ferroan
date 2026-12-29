@@ -209,14 +209,21 @@ impl Scene {
     ///
     /// This gate is the pin's first line and `ResetNow`'s own `wasStopped` arm
     /// (860-868, ported at `crates/ferroan-scripting/src/thread.rs` 3307-3308
-    /// and 3345) is its second, and in Ferroan the second is the one that holds:
-    /// a stop and any reset that follows ride one FIFO command channel
-    /// (`ScriptThread::submit`, 5790-5801), so the thread has applied the stop
-    /// by the time the reset reaches it. Cutting the first line changes no
-    /// answer — eight tests pass with it cut, the rig's seven cases and the
-    /// oracle recording's replay, the latter measured over the same five runs —
-    /// so no test holds it. It stays because the pin carries it and because it
-    /// spares the queue a command the thread would decline.
+    /// and 3345) is its second, and in Ferroan the two decline for different
+    /// reasons: a stop and any reset that follows ride one FIFO command channel
+    /// (`ScriptThread::submit`, 5890-5901), so a drive that settles between the
+    /// two calls has the thread apply the stop before the reset reaches it, and
+    /// the arm then puts the flag back off. Cutting the first line does not pass
+    /// where both calls ride one drive, which is the oracle recording's shape.
+    /// `script_state_replay.rs` then says sixteen lines where the pin says
+    /// fifteen, the extra a third `up 1` between `ss_pending_start 1` and
+    /// `ss_applied_start 1`: the reset's engine half runs whatever the frame
+    /// decides and leaves the fresh `state_entry` queued while the script stands
+    /// stopped (`apply_reset`'s `joined = held.general_enable && !held.paused`
+    /// is false, so it re-queues nothing) for the start that follows to run
+    /// through `start_after_stop`. The rig's nine cases still pass with it cut,
+    /// because they settle between the calls, and the gate is installed on the
+    /// recording's witness and not on the C# alone.
     ///
     /// The reset itself rides [`ScriptThread::queue_region_reset`], the queued
     /// door Q846's reset packet rides, and not the answering
