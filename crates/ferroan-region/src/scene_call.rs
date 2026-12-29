@@ -594,6 +594,18 @@ pub(super) fn scene_call_with_address(
         SceneCall::ObjectDeGrab { local_id, surface } => {
             queued(frame.object_de_grab(agent, local_id, grab_surface_of(surface)))
         }
+        // Q859's three spin packets (P5.106): the circuit decodes the grabbed
+        // part's uuid and, for the update, the packet's own rotation. The frame
+        // holds the turn and the drag, so each is one post and no answer, as
+        // the pin's three handlers return void.
+        SceneCall::ObjectSpinStart { object_id } => {
+            queued(frame.object_spin_start(agent, object_id))
+        }
+        SceneCall::ObjectSpinUpdate {
+            object_id,
+            rotation,
+        } => queued(frame.object_spin_update(agent, object_id, rotation)),
+        SceneCall::ObjectSpinStop { object_id } => queued(frame.object_spin_stop(agent, object_id)),
         SceneCall::ObjectDuplicate {
             group_id,
             offset,
@@ -641,6 +653,22 @@ pub(super) fn scene_call_with_address(
         | SceneCall::GroupNames(_)
         | SceneCall::GroupProfile(_)
         | SceneCall::GroupTitles(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q866's five group finance and vote requests take no routing: the
+        // circuit posts them and the answer is this arm. The pin's five
+        // handlers (`LLClientView.cs` 11815-11844) invoke events that no
+        // module subscribes at Pin10 `7dbaf74dd6` in any configuration — the
+        // declarations are `IClientAPI.cs` 1007-1015 and `LLClientView.cs`
+        // 269-277, and nothing in the tree joins one — and the five `Send*`
+        // methods that would answer them are dead (1496 and 1552 commented
+        // out "not in use and broken"; 1613, 1636 and 1669 with no caller),
+        // so the pin's answer to the (353), (355), (357), (359) and (361) is
+        // silence, with or without a money server. The money server that
+        // would subscribe is Q38b to Q38h.
+        SceneCall::GroupAccountSummary(_)
+        | SceneCall::GroupAccountDetails { .. }
+        | SceneCall::GroupAccountTransactions { .. }
+        | SceneCall::GroupActiveProposals { .. }
+        | SceneCall::GroupVoteHistory { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // `GroupsModule.SendScenePresenceUpdate` (1507-1527) is the one group
         // call the frame does own: it stores the title on the presence and
         // broadcasts when it changed and the presence is not a child. The
@@ -820,6 +848,18 @@ pub(super) fn scene_call_with_address(
             packet,
             data,
         } => queued(frame.xfer_upload_packet(agent, xfer_id, packet, data)),
+        // Q856's task-inventory file: the viewer asked for one prim's contents.
+        // The pin's handler (`LLClientView.cs` 10592-10596) runs no gate and the
+        // region's own check — `CanEditObjectInventory`
+        // (`PermissionsModule.cs` 1390-1403), which sets the two figures the
+        // file's asset ids and its privileged mask are built from — runs on the
+        // frame, so this arm carries the agent the packet arrived on and the
+        // local id and posts both. The answer is the `ReplyTaskInventory` and the
+        // registered file, which come back on the viewer's feed; this arm
+        // carries no reply, as Q735's three do.
+        SceneCall::RequestTaskInventory { local_id } => {
+            queued(frame.request_task_inventory(agent, local_id))
+        }
     }
 }
 
@@ -2048,5 +2088,49 @@ mod tests {
             recorded_local_flags,
             "the local carries the same flag word, `ViaLure` and nothing folded into it"
         );
+    }
+
+    /// The five group finance and vote calls answer [`super::SceneReply::Missing`]
+    /// and nothing else, whatever the frame holds: the pin's five handlers
+    /// (`LLClientView.cs` 11815-11844) invoke events that no module subscribes
+    /// at Pin10 `7dbaf74dd6` in any configuration — the declarations are
+    /// `IClientAPI.cs` 1007-1015 and `LLClientView.cs` 269-277, and nothing in
+    /// the tree joins one — and the five `Send*` methods that would answer them
+    /// are dead (1496 and 1552 commented out "not in use and broken"; 1613,
+    /// 1636 and 1669 with no caller). The money server that would subscribe is
+    /// Q38b to Q38h; until then this arm is the region's whole answer, and the
+    /// circuit posts nothing for a `Missing`, which is the silence the money
+    /// oracle records over the pin's own `LLClientView`.
+    #[test]
+    fn the_five_group_finance_and_vote_calls_answer_missing() {
+        let frame = ferroan_scene::TerrainFrame::start_without_map().expect("the frame starts");
+        let agent = uuid::Uuid::from_u128(0x99);
+        let group = uuid::Uuid::from_u128(0x66);
+        let request = uuid::Uuid::from_u128(0x77);
+        let calls = [
+            super::SceneCall::GroupAccountSummary(group),
+            super::SceneCall::GroupAccountDetails {
+                group,
+                request_id: request,
+            },
+            super::SceneCall::GroupAccountTransactions {
+                group,
+                request_id: request,
+            },
+            super::SceneCall::GroupActiveProposals {
+                group,
+                transaction_id: request,
+            },
+            super::SceneCall::GroupVoteHistory {
+                group,
+                transaction_id: request,
+            },
+        ];
+        for call in calls {
+            assert!(matches!(
+                super::scene_call(&frame, agent, call),
+                super::SceneAnswer::Ready(Ok(super::SceneReply::Missing))
+            ));
+        }
     }
 }

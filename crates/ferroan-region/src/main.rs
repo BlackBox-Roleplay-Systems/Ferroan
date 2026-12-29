@@ -2635,6 +2635,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::XferAbort(packet) => {
                     out.push(ferroan_client::AvatarPacket::XferAbort(packet));
                 }
+                // The task-inventory reply (Q856, P5.103): the frame built it
+                // whole from the part's own inventory and the cache it keeps,
+                // and it carries no `AgentData`, so as the three above there is
+                // no session for the circuit to stamp and the conversion hands
+                // it over as it does `InitiateDownload`.
+                ferroan_scene::AvatarPacket::ReplyTaskInventory(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ReplyTaskInventory(packet));
+                }
                 ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
                     out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
                 }
@@ -10702,17 +10710,17 @@ mod tests {
         );
         assert!(
             squashed.contains("environment_module,services,email_egress,))"),
-            "the stage hands the strong holder back as the fifth element of its \
-             tuple and the mail worker's end as the sixth; dropping either there \
+            "the stage hands the strong holder back as the fourth element of its \
+             tuple and the mail worker's end as the fifth; dropping either there \
              leaves nothing for the driver to hold"
         );
         let driver_squashed: String = driver.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
             driver_squashed
-                .contains("environment_module,_services,_email_egress,)=stage_environment("),
-            "the driver binds the fifth element as the named `_services`, which \
+                .contains("environment_module,_services,_email_egress)=stage_environment("),
+            "the driver binds the fourth element as the named `_services`, which \
              holds the `Arc` the installed doors upgrade weakly for the run, and \
-             the sixth as the named `_email_egress`, whose drop ends the mail \
+             the fifth as the named `_email_egress`, whose drop ends the mail \
              worker; `_` in either place drops it at the `let` and the doors \
              answer the pin's missing-store returns from then on (D240), while \
              the mail worker outlives the region"
@@ -19215,6 +19223,205 @@ mod tests {
         assert!(
             adapter.take_avatar_packets(usize::MAX).is_empty(),
             "the aborted transfer sends nothing"
+        );
+    }
+
+    /// Q856's door in the running region. The post the circuit makes reaches the
+    /// frame as `SceneCall::RequestTaskInventory`, the frame answers with the
+    /// `ReplyTaskInventory` `SendTaskInventory` (`LLClientView.cs` 2964-2988)
+    /// writes by hand, and the `SceneFeed` turns it into the wire message — so a
+    /// dropped arm in either match fails here rather than at a viewer. The file
+    /// that answer named is then downloadable through the same region:
+    /// `Util.FieldToString` (`Util.cs` 1680-1707) drops a field's last byte, so
+    /// the viewer's `RequestXfer` names the string without 1672's terminator, and
+    /// the region's own download engine serves the recording's text back.
+    ///
+    /// The prim is the recording's notecard prim, admitted through `with_objects`
+    /// and found by its uuid rather than by a guessed local id. The gate is the
+    /// stored scene's own, which starts on bypass — the reading the pin's
+    /// no-permissions-module façade answers — so the file carries the asset id
+    /// exactly as `task_inventory_notecard` does. The byte-for-byte comparison of
+    /// every recorded text against the builder is the scene suite's; this one
+    /// walks the region's own legs and holds the served bytes to the recording.
+    #[tokio::test]
+    async fn the_task_inventory_door_answers_in_the_region_and_serves_the_file() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/xfer/observations.json");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let case = fixture["inventory_cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"].as_str() == Some("task_inventory_notecard"))
+            .expect("the recording carries the notecard case");
+        let step = &case["steps"][0];
+        let reply = &step["reply"][0];
+        let part_uuid = Uuid::parse_str(case["prim"]["uuid"].as_str().unwrap()).unwrap();
+        let text = step["state"]["files"][0]["text"].as_str().unwrap();
+
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = part_uuid;
+        root.name = "notecard box".to_owned();
+        root.inventory_serial = Some(case["prim"]["inventory_serial"].as_u64().unwrap() as u32);
+        root.items = case["prim"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                let id = |field: &str| Uuid::parse_str(item[field].as_str().unwrap()).unwrap();
+                let word = |field: &str| item[field].as_u64().unwrap() as u32;
+                let code = |field: &str| item[field].as_i64().unwrap() as i32;
+                let mut out = ferroan_scene::blank_item(0);
+                out.item_id = id("item_id");
+                out.asset_id = id("asset_id");
+                out.name = item["name"].as_str().unwrap().to_owned();
+                out.description = item["description"].as_str().unwrap().to_owned();
+                out.asset_type = code("type");
+                out.inv_type = code("inv_type");
+                out.flags = word("flags");
+                out.base_permissions = word("base_permissions");
+                out.current_permissions = word("current_permissions");
+                out.group_permissions = word("group_permissions");
+                out.everyone_permissions = word("everyone_permissions");
+                out.next_permissions = word("next_permissions");
+                out.creator_id = item["creator_id"].as_str().unwrap().to_owned();
+                out.last_owner_id = id("last_owner_id");
+                out.group_id = id("group_id");
+                out.owner_id = id("owner_id");
+                out.creation_date = word("creation_date");
+                out
+            })
+            .collect();
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+        )
+        .unwrap();
+
+        let agent = Uuid::from_u128(0x856);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(true.into()),
+                    circuit_open: Arc::new(true.into()),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Test".into(),
+                        last_name: "User".into(),
+                        title: String::new(),
+                        texture: Vec::new(),
+                        visual_params: Vec::new(),
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 0,
+                    rights: Default::default(),
+                    god: ferroan_scene::GodController::default(),
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let local_id = frame
+            .local_id_of_uuid(part_uuid)
+            .expect("the recorded part is admitted");
+        let adapter = SceneFeed {
+            feed,
+            viewer: agent,
+            region_handle: 7,
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache: false,
+            events: None,
+        };
+
+        let answer = scene_call(&frame, agent, SceneCall::RequestTaskInventory { local_id })
+            .reply()
+            .await
+            .unwrap();
+        assert!(matches!(answer, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+        let packets = adapter.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "one answer rides the feed");
+        let ferroan_client::AvatarPacket::ReplyTaskInventory(reply_packet) = &packets[0] else {
+            panic!("a task-inventory reply");
+        };
+        assert_eq!(
+            reply_packet.inventory_data.task_id, part_uuid,
+            "the part the viewer named"
+        );
+        assert_eq!(
+            reply_packet.inventory_data.serial,
+            reply["serial"].as_i64().unwrap() as i16,
+            "the serial the call answers with"
+        );
+        let filename = &reply_packet.inventory_data.filename;
+        assert_eq!(
+            filename.len(),
+            reply["name_len"].as_u64().unwrap() as usize,
+            "2981 puts the name field's byte count in the packet"
+        );
+        assert_eq!(
+            filename.last(),
+            Some(&0),
+            "1672's `Utils.StringToBytes` appended the terminator"
+        );
+        // The name the viewer sends back with its `RequestXfer`: the field read
+        // the way `HandleRequestXfer` (10351) reads it.
+        let requested = ferroan_protocol::field_str(filename);
+        assert_eq!(
+            requested.len() + 1,
+            filename.len(),
+            "one byte short of the field, as 1707 drops"
+        );
+
+        let download = scene_call(
+            &frame,
+            agent,
+            SceneCall::XferRequest {
+                xfer_id: 1,
+                file_name: requested,
+                task_throttle: 18_500,
+                ping_ms: 20,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        assert!(matches!(download, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+        let packets = adapter.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the file's first chunk");
+        let ferroan_client::AvatarPacket::Xfer(chunk) = &packets[0] else {
+            panic!("an xfer chunk");
+        };
+        assert_eq!(chunk.xfer_id.id, 1);
+        assert_eq!(
+            chunk.xfer_id.packet,
+            ferroan_scene::xfer::LAST_PACKET_BIT,
+            "the recording's {} bytes are under the engine's thousand-byte payload, \
+             so the one packet is also the last and carries the bit XferModule.cs \
+             413-422 or's on",
+            text.len()
+        );
+        let mut want = u32::try_from(text.len())
+            .expect("the recording's text is under four gigabytes")
+            .to_le_bytes()
+            .to_vec();
+        want.extend_from_slice(text.as_bytes());
+        assert_eq!(
+            chunk.data_packet.data, want,
+            "the total length and then the recording's whole text, which is under \
+             the thousand-byte chunk the engine cuts at"
         );
     }
 
