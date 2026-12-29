@@ -69,9 +69,41 @@ pub const INVENTORY_REPLY_ROWS: &str = "inventory.reply-rows";
 pub const INVENTORY_CONTENT_ROWS: &str = "inventory.content-rows";
 pub const INVENTORY_PARENT_WALK: &str = "inventory.parent-walk";
 pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
+/// The nil folder ids a viewer removal packet carried, checked before the
+/// delete (Q855). A rule and not a capacity: no nil id is admissible, so the
+/// configured value is 0 and the observed one is the count that broke it, under
+/// the convention `parcel.divide-walk` records. The pin has no such check.
+pub const INVENTORY_REMOVE_NIL_FOLDER: &str = "inventory.remove-nil-folder";
 /// A given copy's name or description in the bulk-update element's text
 /// (`inventory.give-element-text`).
 pub const INVENTORY_GIVE_ELEMENT_TEXT: &str = "inventory.give-element-text";
+/// Bytes one prim's contents file may hold (`task-inventory.file-bytes`, Q856).
+/// `RequestInventoryFile` assembles the whole text before it registers any of it
+/// (`SceneObjectPartInventory.cs` 1582-1673 at Pin10) and caps nothing: the item
+/// count is bounded only by `object.task-items` at 10,000 rows, and the two
+/// variable-length fields the builder appends — each item's name and description,
+/// 1658-1659 — are read out of the region database with no cut at all
+/// (`createItemsTable` 1453-1454 declares both `typeof(String)` with no length,
+/// and `buildItem` 1969-1999 takes them raw). Ferroan charges the text against
+/// this bound while it is being built and refuses the file past it, so the
+/// assembly cannot grow with whatever the stored text holds. The figure is the
+/// download engine's own per-file bound (`xfer.file-bytes`), so a contents file
+/// this builder admits is always one the engine would accept, and at
+/// `object.task-items`' 10,000 items it leaves about a kilobyte of stored name and
+/// description text per item. Charged on the refusal, under the route
+/// `task-inventory`.
+pub const TASK_INVENTORY_FILE_BYTES: &str = "task-inventory.file-bytes";
+/// Bytes every prim's contents file may hold together
+/// (`task-inventory.files-bytes`, Q856). The cache the pin does not need to bound
+/// keeps one file per part that has ever been asked
+/// (`SceneObjectPartInventory.cs` 44-49 and 62), and Ferroan's map outlives the
+/// parts on the paths that remove a group without retiring the entry, so the
+/// retained total grows with departures rather than with the parts the region
+/// holds. Ferroan charges the total against this bound before a built file is
+/// registered or cached. The figure is the download engine's own total
+/// (`xfer.files-bytes`), so the cache never holds more bytes than the engine it
+/// feeds. Charged on the refusal, under the route `task-inventory`.
+pub const TASK_INVENTORY_FILES_BYTES: &str = "task-inventory.files-bytes";
 pub const MAPIMAGE_POST_BODY: &str = "mapimage.post-body";
 pub const MAPIMAGE_DATA_BYTES: &str = "mapimage.data-bytes";
 pub const MAPIMAGE_IMAGE_SIZE: &str = "mapimage.image-size";
@@ -1589,6 +1621,17 @@ pub const LIVE_HG_DUMP_BYTES: &str = "live.hg-dump-bytes";
 pub const LIVE_SDK_BYTES: &str = "live.sdk-bytes";
 pub const LIVE_MEMORY_STATUS_BYTES: &str = "live.memory-status-bytes";
 pub const LIVE_MEMORY_POINTS: &str = "live.memory-points";
+/// The bytes one pose-samples recording may hold while Q834's two-server motion
+/// comparator reads it: the file `cargo xtask live run physics-course` writes per
+/// side, read whole and then parsed row by row. Hard, and charged before the
+/// read allocates more than one byte past the bound, so an oversized file costs
+/// that byte and a refusal rather than an allocation of the whole file. The
+/// sample count is bounded with it rather than given a limit of its own, because
+/// every row the parser accepts costs at least the width of four decimal numbers
+/// plus a 32-character plane column and a file inside the bound therefore cannot
+/// build a list of consequence; a count that disagrees with the rows the file
+/// carries is refused by name instead.
+pub const LIVE_COURSE_SAMPLES_BYTES: &str = "live.course-samples-bytes";
 pub const GATE_MANIFEST: &str = "gate.manifest";
 pub const GATE_EVIDENCE: &str = "gate.evidence";
 pub const GATE_FIXTURE: &str = "gate.fixture";

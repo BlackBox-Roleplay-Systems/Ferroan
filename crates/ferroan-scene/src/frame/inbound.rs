@@ -822,6 +822,21 @@ pub(super) enum Inbound {
         packet: u32,
         data: Vec<u8>,
     },
+    /// The viewer's `RequestTaskInventory` (289, Q856): the contents of one
+    /// prim. `HandleRequestTaskInventory` (`LLClientView.cs` 10592-10596)
+    /// invokes `OnRequestTaskInventory` with the client and the packet's
+    /// `InventoryData.LocalID`, `Scene.cs` 3686 wires that to
+    /// `Scene.RequestTaskInventory` (`Scene.Inventory.cs` 1882-1890), and that
+    /// resolves the local id and calls `RequestInventoryFile`
+    /// (`SceneObjectPartInventory.cs` 1521-1680). One post, and the answer is
+    /// the `ReplyTaskInventory` plus the file's registration with the download
+    /// machine; the chunks the viewer's own `RequestXfer` then earns ride the
+    /// feed as [`AvatarPacket::Xfer`]. `agent` is the client the packet arrived
+    /// on and the only one answered, as the pin's event carries one client.
+    RequestTaskInventory {
+        agent: Uuid,
+        local_id: u32,
+    },
     /// The region's decode worker's answer to a
     /// [`crate::TerrainDecodeJob`] (Q738): `TerrainModule.LoadFromStream`'s load
     /// half, run off the frame thread, as the decoded channel or as the loader's
@@ -1187,7 +1202,6 @@ pub(super) struct Avatar {
     /// 4291, sits inside the block comment at 4290–4298 — so no arrival waits on
     /// it and this part only declares the field.
     pub(super) got_attachments_data: bool,
-    #[cfg_attr(not(test), allow(dead_code))]
     /// The owner viewer's own circuit address, the one
     /// `IsFromOwnersViewerInRegion` reads at `LSLSystemAPI.cs` 15387 as
     /// `agent.ControllingClient?.RemoteEndPoint?.Address` — the UDP peer the
@@ -1198,9 +1212,12 @@ pub(super) struct Avatar {
     /// and goes with it at logout. The pin's `llSetContentType` HTML case
     /// re-stores `text/html` only when this equals the request's trimmed
     /// `x-remote-ip` (15389–15390), and reads no forwarded-for header, so the
-    /// address is the circuit's peer and nothing else. Q374's predicate is the
-    /// first reader, so this part only writes the field and the gate keeps a
-    /// non-test build quiet (docs/found/Q374a.md).
+    /// address is the circuit's peer and nothing else. Q844b's
+    /// `url_from_owners_viewer` is the first reader of it for a decision
+    /// (`crates/ferroan-scene/src/frame/scene_url_response.rs`), and it reads
+    /// the address in the form it is held: neither side un-maps an IPv4-mapped
+    /// address before comparing, which `docs/found/Q374a.md` records against
+    /// the pin's own `IPAddress.ToString()` on both sides of the test.
     pub(super) viewer_address: Option<std::net::SocketAddr>,
 }
 
@@ -1760,6 +1777,10 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             packet,
             data,
         } => scene.apply_xfer_upload_packet(agent, xfer_id, packet, &data, map.is_some()),
+        // Q856's task-inventory file: the viewer asked for one prim's contents.
+        Inbound::RequestTaskInventory { agent, local_id } => {
+            scene.apply_request_task_inventory(agent, local_id)
+        }
         Inbound::TerrainDecoded {
             agent,
             name,

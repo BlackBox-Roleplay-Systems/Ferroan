@@ -125,15 +125,15 @@ use ferroan_protocol::msgs::{
     ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
     ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, PickDelete,
-    RegionHandshakeReply, RequestGodlikePowers, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer,
-    RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv, ScriptAnswerYes,
-    ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun, SetScriptRunning,
-    SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
-    TeleportLureRequest, UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UpdateUserInfo,
-    UseCircuitCode, agent_group_data_update, force_object_select, group_profile_reply,
-    group_titles_reply, logout_reply, offline_notification, online_notification, packet_ack,
-    start_ping_check, uuid_group_name_reply,
+    RegionHandshakeReply, RemoveInventoryFolder, RemoveInventoryItem, RemoveInventoryObjects,
+    RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
+    RequestRegionInfo, RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
+    RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
+    SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
+    TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
+    UUIDGroupNameRequest, UUIDNameRequest, UpdateUserInfo, UseCircuitCode, agent_group_data_update,
+    force_object_select, group_profile_reply, group_titles_reply, logout_reply,
+    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -684,6 +684,17 @@ pub enum SceneCall {
     /// (`Scene.Inventory.cs` 1685-1700) gives to `MoveItems` and to every
     /// `GetItem` read-back — and no block carries an agent id of its own.
     InventoryMove(ferroan_scene::inventory_ops::MoveItems),
+    /// One of the three removal packets (Q855): `RemoveInventoryItem` (270),
+    /// `RemoveInventoryFolder` (276) or `RemoveInventoryObjects` (284) — the
+    /// folder and item ids the viewer asked to delete, each list in packet
+    /// order and nil among it. One post, no answer: none of the pin's three
+    /// handlers sends the viewer anything, and `Scene.RemoveInventoryItem`
+    /// (`Scene.Inventory.cs` 1855-1863) and `Scene.RemoveInventoryFolder`
+    /// (1871-1875) make one `DeleteItems` or `DeleteFolders` call each. The
+    /// remover is the `agent` the circuit posts with — the circuit's own
+    /// authenticated agent, which is what both scene methods pass as the
+    /// principal, and no id in the post names an agent.
+    InventoryRemove(ferroan_scene::inventory_ops::RemoveItems),
     /// `ImprovedInstantMessage` whose dialog is one of a group chat session's
     /// four — `SessionAdd` (13), `SessionGroupStart` (15), `SessionSend` (17)
     /// or `SessionDrop` (18) (Q753). One post, no answer: what a session costs
@@ -1376,6 +1387,18 @@ pub enum SceneCall {
     /// `AbortXfer` (Q735): the viewer ended an Xfer transfer.
     /// `HandleAbortXfer` (10366-10370) reads the id. One post, no answer.
     XferAbort { xfer_id: u64 },
+    /// `RequestTaskInventory` (289, Q856, P5.103): the contents of one prim.
+    /// `HandleRequestTaskInventory` (`LLClientView.cs` 10592-10596) casts the
+    /// packet and invokes `OnRequestTaskInventory` with the client and
+    /// `InventoryData.LocalID`, and reads nothing else of it. One post, and the
+    /// answer is not a reply to this post: the region registers the prim's
+    /// inventory file with the download machine and sends the viewer a
+    /// `ReplyTaskInventory` naming it, which comes back on the feed as
+    /// `AvatarPacket::ReplyTaskInventory`. The packet carries `AgentData`, so
+    /// `valid_packet_ids` checked both ids above and the handler runs no gate of
+    /// its own — the region's inventory-edit check sets the two figures the
+    /// file's asset ids and its privileged mask are built from.
+    RequestTaskInventory { local_id: u32 },
     /// `SendXferPacket` (Q738, P5.18g): one datagram of a terrain upload the
     /// viewer is sending. `HandleSendXferPacket` (`LLClientView.cs`
     /// 10354-10358) reads the id, the packet number with its last-packet bit
@@ -1905,7 +1928,8 @@ pub enum SceneReply {
     /// argument, a blank service URI and a position that does not parse all
     /// answer [`SceneReply::Missing`] and send nothing; only a call that
     /// answered `false` differs from the three list methods, and it raises an
-    /// alert rather than a reply (1061), which Q860's answer could not carry.
+    /// alert rather than a reply (1061), which Q860's answer could not carry —
+    /// [docs/found/Q860.md](../../../docs/found/Q860.md) records it.
     PickInfo(ScenePickInfo),
     /// `LLClientView.SendAgentAlertMessage` (3232-3244): one alert packet, the
     /// text the region raised and whether it is modal. Q861's four profile
@@ -3499,6 +3523,27 @@ impl State {
                     payload.coding = Coding::Zero;
                     payload
                 }
+                // `SendTaskInventory` (Q856, P5.103): the prim's task inventory.
+                // C# does not build a packet class for it. It copies a
+                // hand-written ten-byte header whose first byte is
+                // `Helpers.MSG_RELIABLE` and whose last four are
+                // `0xff 0xff 1 34` — 290, the message this template carries —
+                // then the task id at 10, the serial at 26, the name's length at
+                // 28 and the name at 29, and sends 29 plus that length
+                // (`LLClientView.cs` 2964-2988). The header's own comment records
+                // the coding: "//| Helpers.MSG_ZEROCODED, not doing spec
+                // zeroencode on this". The generated `ReplyTaskInventory` encodes
+                // to those same bytes with plain coding and the reliable flag
+                // `encode_payload`'s default gives, so only the coding is
+                // overridden here, against the template's `Zerocoded`. The pin
+                // writes it on the `Task` category (2987), which this circuit
+                // models, so the task outbox carries it as it carries the rest.
+                // The packet carries no `AgentData`, so there is no session to
+                // stamp.
+                AvatarPacket::ReplyTaskInventory(packet) => Payload {
+                    coding: Coding::Plain,
+                    ..encode_payload(packet.as_ref())?
+                },
             };
             // The pin writes the dwell reply on the land category
             // (`OutPacket(pd, ThrottleOutPacketType.Land)`,
@@ -5391,6 +5436,111 @@ impl State {
                     }),
                 );
             }
+        } else if packet.id == RemoveInventoryItem::ID {
+            // `HandleRemoveInventoryItem` (LLClientView.cs 10547-10559) reads
+            // every `InventoryData.ItemID` into a `List<UUID>` and raises
+            // `OnRemoveInventoryItem` once for the whole list; `Scene`
+            // subscribes it (`Scene.cs` 3670-3690) and
+            // `Scene.RemoveInventoryItem` (`Scene.Inventory.cs` 1855-1863)
+            // makes the one `DeleteItems` call with `remoteClient.AgentId` as
+            // its principal (Q855). `NeedValidateIDs` already compared the
+            // packet's two `AgentData` ids with this circuit's, so the agent
+            // below is `expect.agent_id` and no block carries an agent id of
+            // its own.
+            //
+            // Nothing tests an id: a nil `ItemID` reaches `DeleteItems` and
+            // matches no row there, so the post carries it as it came.
+            // `InventoryData` is a variable block list whose count is one byte
+            // (`Reader::block_count`), so a packet holds at most 255 of them
+            // and this count needs no bound of its own.
+            //
+            // `folder_event` is `false` and not merely empty: 10549-10558 raise
+            // the item event alone and never touch `OnRemoveInventoryFolder`, so
+            // the worker makes no folder request for this packet whatever the
+            // lists hold.
+            if let Ok(request) = packet.decode::<RemoveInventoryItem>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryRemove(ferroan_scene::inventory_ops::RemoveItems {
+                        folders: Vec::new(),
+                        items: request
+                            .inventory_data
+                            .iter()
+                            .map(|block| block.item_id)
+                            .collect(),
+                        folder_event: false,
+                        item_event: true,
+                    }),
+                );
+            }
+        } else if packet.id == RemoveInventoryFolder::ID {
+            // `HandleRemoveInventoryFolder` (10561-10573) is the same shape over
+            // `FolderData.FolderID` and `OnRemoveInventoryFolder`, and
+            // `Scene.RemoveInventoryFolder` (`Scene.Inventory.cs` 1871-1875)
+            // makes the one `DeleteFolders` call. The pin's own comment there
+            // records what the packet is for: a right-click on a folder already
+            // in trash, choosing purge.
+            if let Ok(request) = packet.decode::<RemoveInventoryFolder>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryRemove(ferroan_scene::inventory_ops::RemoveItems {
+                        folders: request
+                            .folder_data
+                            .iter()
+                            .map(|block| block.folder_id)
+                            .collect(),
+                        items: Vec::new(),
+                        // 10562-10572 raise the folder event alone, and raise it
+                        // with the list the `foreach` built — empty when the
+                        // packet carried no `FolderData` block — so the worker
+                        // spends the folder request on this bit and not on the
+                        // list's length. The item leg is not raised at all: this
+                        // handler builds no item list and never touches
+                        // `OnRemoveInventoryItem`.
+                        folder_event: true,
+                        item_event: false,
+                    }),
+                );
+            }
+        } else if packet.id == RemoveInventoryObjects::ID {
+            // `HandleRemoveInventoryObjects` (10575-10590) is the one packet
+            // that raises both events, folders first and then items, reusing one
+            // list between the two (10586 clears it). The pin runs the two scene
+            // calls in that order on the packet's own handler thread, so the
+            // post keeps the two lists separate and in their packet order and
+            // the worker deletes folders before items.
+            if let Ok(request) = packet.decode::<RemoveInventoryObjects>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryRemove(ferroan_scene::inventory_ops::RemoveItems {
+                        folders: request
+                            .folder_data
+                            .iter()
+                            .map(|block| block.folder_id)
+                            .collect(),
+                        items: request
+                            .item_data
+                            .iter()
+                            .map(|block| block.item_id)
+                            .collect(),
+                        // Both events, so both legs run whatever their lists hold.
+                        // 10581-10583 build the folder list before either event is
+                        // raised, 10584 raises `OnRemoveInventoryFolder` with that
+                        // list — the empty one included, since no line between
+                        // 10577 and 10589 tests a list — then 10586 clears it,
+                        // 10587-10588 build the item list and 10589 raises
+                        // `OnRemoveInventoryItem` with it. The pin's connector
+                        // catches nothing (`XInventoryServicesConnector.cs`
+                        // 385-404), so a failed `DeleteFolders` throws out of
+                        // 10584 and 10589 never runs: a worker that read the two
+                        // lists instead of these bits deleted items behind a folder
+                        // delete the pin attempted first and that may have failed
+                        // (Q855's independent review).
+                        folder_event: true,
+                        item_event: true,
+                    }),
+                );
+            }
         } else if packet.id == ObjectName::ID {
             // HandleObjectName does not check AgentData. NeedValidateIDs already did.
             if let Ok(request) = packet.decode::<ObjectName>() {
@@ -6569,6 +6719,28 @@ impl State {
                     expect.agent_id,
                     SceneCall::XferAbort {
                         xfer_id: abort.xfer_id.id,
+                    },
+                );
+            }
+        } else if packet.id == RequestTaskInventory::ID {
+            // `HandleRequestTaskInventory` (`LLClientView.cs` 10592-10596) casts
+            // the packet to reach `AgentData` and then invokes
+            // `OnRequestTaskInventory` with the client and
+            // `requesttask.InventoryData.LocalID`: the block is read for its one
+            // field and nothing else reaches the region. The decode here is that
+            // cast — a body that does not decode posts nothing, as a packet the
+            // pin could not deserialize never reaches its handler. The ids were
+            // already checked: the template gives this message both of them and
+            // the pin registers it with id validation (8610), so
+            // `valid_packet_ids` above dropped a mismatched packet. The handler
+            // runs no permission of its own; the region's inventory-edit check
+            // sets the two figures the file's asset ids and its privileged mask
+            // are built from, and it runs on the frame.
+            if let Ok(request) = packet.decode::<RequestTaskInventory>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RequestTaskInventory {
+                        local_id: request.inventory_data.local_id,
                     },
                 );
             }
@@ -10986,6 +11158,7 @@ mod tests {
                 | SceneCall::InventoryOffer(_)
                 | SceneCall::InventoryResponse(_)
                 | SceneCall::InventoryMove(_)
+                | SceneCall::InventoryRemove(_)
                 | SceneCall::AlwaysRun(_)
                 | SceneCall::InTransit(_)
                 | SceneCall::AgentAnimation(_)
@@ -11078,6 +11251,10 @@ mod tests {
                 | SceneCall::XferConfirm { .. }
                 | SceneCall::XferAbort { .. }
                 | SceneCall::XferUploadPacket { .. }
+                // Q856's task-inventory request is a post with no answer too: the
+                // reply is a `ReplyTaskInventory` packet the region sends to the
+                // viewer that asked.
+                | SceneCall::RequestTaskInventory { .. }
                 // Q809's permission answer is a post with no answer, like the
                 // five above it.
                 | SceneCall::ScriptAnswer { .. }
