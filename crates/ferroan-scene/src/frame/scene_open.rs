@@ -343,6 +343,8 @@ impl TerrainFrame {
         let (landmark_tx, landmark_rx) =
             tokio::sync::mpsc::channel(crate::inventory_edits::LANDMARK_JOBS);
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
+        let (rez_new_script_tx, rez_new_script_rx) =
+            tokio::sync::mpsc::channel(REZ_NEW_SCRIPT_JOBS);
         let (script_rez_tx, script_rez_rx) = script_rez_channel();
         let (settings_save_tx, settings_save_rx) = crate::environment_door::settings_save_channel();
         let (environment_store_tx, environment_store_rx) =
@@ -711,6 +713,8 @@ impl TerrainFrame {
             terrain_decode_rx: Mutex::new(Some(terrain_decode_rx)),
             inventory_rez_tx,
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
+            rez_new_script_tx,
+            rez_new_script_rx: Mutex::new(Some(rez_new_script_rx)),
             script_rez_rx: Mutex::new(Some(script_rez_rx)),
             settings_save_rx: Mutex::new(Some(settings_save_rx)),
             environment_store_rx: Mutex::new(Some(environment_store_rx)),

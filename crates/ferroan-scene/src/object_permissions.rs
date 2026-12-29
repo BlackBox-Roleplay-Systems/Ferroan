@@ -304,6 +304,55 @@ impl ActionPermissions<'_> {
         mask & (PERM_MODIFY | PERM_COPY) == PERM_MODIFY | PERM_COPY
     }
 
+    /// `CanCreateObjectInventory` (`PermissionsModule.cs` 2445–2470 at Pin10
+    /// `7dbaf74dd6`), the gate the viewer's "New Script" act runs
+    /// (`Scene.Inventory.cs` 2680, over the scene's handler fan-out at
+    /// `Scene.Permissions.cs` 1086–1098): a presence has to exist, the object
+    /// has to resolve, and `GetObjectPermissions(agentID, sog, true)` has to
+    /// carry Modify.
+    ///
+    /// Three of the pin's four arms are here and the fourth is not, for a
+    /// reason this file already gives once. The bypass arm and the
+    /// handler-less region's true answer are [`PermissionMode`]'s two, as
+    /// [`Self::can_reset_script`] explains for the reset. `GetScenePresence`
+    /// answering null (2450–2453) is the `Missing` presence, and it comes
+    /// **before** the object: a caller with no presence is refused whatever
+    /// it named, which is the one arm every `by_id` action inside [`Self::allows`]
+    /// skips and why this gate is a method and not an `ObjectAction` variant.
+    /// `GetGroupByPrim` answering null (2455–2457) is the caller's `None`
+    /// target. The mask (2459–2461) is the user-id overload at 933 with
+    /// `denyOnLocked` **true**, so a locked root strips Modify here as it does
+    /// for [`Self::can_edit_script`] and not for [`Self::can_control_media`],
+    /// whose pin passes false.
+    ///
+    /// The arm not ported is `(int)InventoryType.LSL == invType` opening
+    /// `m_allowedScriptCreators == UserSet.Administrators` (2463–2467). The
+    /// field starts at `UserSet.All` (96) and only the `allowed_script_creators`
+    /// ini key (175–176) moves it, and Ferroan reads that key nowhere in the
+    /// workspace, so the clause is unreachable and half-applying it would
+    /// refuse where the pin admits — the reading [docs/found/Q846.md] gives for
+    /// this very key, which stays unapplied. The method therefore takes no item
+    /// type: the pin's `invType` decides nothing this gate can decide, and an
+    /// argument it ignored would promise a decision it does not make. A row
+    /// that reads the key adds the field, the clause and the argument together.
+    /// The clause's own defect — it lacks the `&& !IsAdministrator(userID)` its
+    /// sibling `CanCreateUserInventory` carries at 2483–2485, so an operator
+    /// who sets the key refuses administrators too — is in
+    /// [docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md].
+    ///
+    /// [docs/found/Q846.md]: ../../../docs/found/Q846.md
+    pub fn can_create_object_inventory(&self, target: &ActionTarget) -> bool {
+        match self.mode {
+            PermissionMode::NoModule => return true,
+            PermissionMode::Bypass => return self.bypass_value,
+            PermissionMode::Enforce => {}
+        }
+        if self.presence == PresenceState::Missing {
+            return false;
+        }
+        self.object_mask(target, true, self.administrator, true) & PERM_MODIFY != 0
+    }
+
     /// `GetObjectItemPermissions(userID, ti)` (`PermissionsModule.cs`
     /// 1042–1068 at Pin10): the item's own mask for its owner and for a
     /// friend, every bit for an administrator, and for a group member the

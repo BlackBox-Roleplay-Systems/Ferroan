@@ -178,7 +178,7 @@ pub struct RezInventoryAnswer {
 /// What one start's load posts, the pin's `PhloxLoadRequest` trio reduced to
 /// its three facts (Q450b): `StartParam`, `PostOnRez` and the arrival change
 /// `ArrivalChange` reads off `StateSource` (`PhloxExecutionScheduler.cs`
-/// 619-638 at Pin10 `7dbaf74dd6`). The two doors this repository has:
+/// 619-638 at Pin10 `7dbaf74dd6`). The three doors this repository has:
 ///
 /// - the fresh region start (`Scene.Inventory.cs` 75,
 ///   `CreateScriptInstances(0, false, DefaultScriptEngine, 0)`): the
@@ -190,7 +190,13 @@ pub struct RezInventoryAnswer {
 ///   pin posts no changed even when the state has the handler), the `on_rez`
 ///   post with the start parameter — which door passes 0, and the instance
 ///   keeps it for `llGetStartParameter` (Q508's read) whatever door fills
-///   it.
+///   it;
+/// - the viewer's new script (`Scene.Inventory.cs` 2732,
+///   `CreateScriptInstance(taskItem, 0, false, DefaultScriptEngine, 1)`),
+///   Q897: the same `NewRez` state source and therefore no arrival change,
+///   and `PostOnRez` **false**, so no `on_rez` either — the one fact that
+///   tells it apart from the rez above, and the reason it needs a door of
+///   its own. [`NEW_SCRIPT_ARRIVAL`].
 ///
 /// The string parameter is not one of the facts: the agent-inventory rez
 /// nulls `RezStringParameter` before the call that starts the scripts
@@ -236,6 +242,21 @@ pub(crate) const fn rez_arrival(start_parameter: i32) -> StartArrival {
         start_parameter,
     }
 }
+
+/// The viewer's new script's arrival shape (Q897, P5.103a): no arrival change
+/// and no `on_rez`, because `RezNewScript` calls
+/// `CreateScriptInstance(taskItem, 0, false, DefaultScriptEngine, 1)`
+/// (`Scene.Inventory.cs` 2732) and `PostOnRez` is false there. The state source
+/// is `StateSource.NewRez` (1), the same as the agent-inventory rez's, and
+/// `ArrivalChange`'s default for it is 0 (`PhloxExecutionScheduler.cs`
+/// 619-638), so neither door posts a changed; what separates them is the post,
+/// and a script put in an object's Contents does not hear an `on_rez` the way
+/// one rezzed from an inventory folder does.
+pub(crate) const NEW_SCRIPT_ARRIVAL: StartArrival = StartArrival {
+    change: 0,
+    post_on_rez: false,
+    start_parameter: 0,
+};
 
 /// What the frame answered for one item at the fresh region start.
 #[derive(Debug, PartialEq)]

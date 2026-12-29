@@ -1,0 +1,756 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q897's (P5.103a) new-script replay: the four `rez_script_cases`
+//! `fixtures/xfer/observations.json` recorded from the pin's own
+//! `Scene.RezScript` (`Scene.Inventory.cs` 2575-2585) into `RezNewScript`
+//! (2667-2742), over `PermissionsModule.CanCreateObjectInventory`
+//! (2445-2470), `SceneObjectPartInventory.AddInventoryItem` (1072-1108) and
+//! `LLClientView.HandleRezScript` (10652-10686), at the revision Pin10 names.
+//!
+//! The four cases drive [`Scene::apply_rez_new_script`] through the frame's own
+//! `Request::RezNewScript` arm — the post the region's new-script worker makes
+//! before it fetches the script's text — and compare the seed it answers, the
+//! row the stored scene holds and the part's serial and scripted flag against
+//! what the pin left behind. Two of the four store an item and two refuse, and
+//! the refusals are of two different kinds: one reaches the gate and is
+//! stopped by it, and one names a folder the world does not have and never
+//! reaches the gate, which the recording carries as `gate.calls` 0 against the
+//! storing cases' 1.
+//!
+//! Three figures the recording holds are inputs and are read as inputs.
+//! `prim_before.inventory_serial` is the serial before the act and `state.serial`
+//! the same field after, and the two are compared so a write that stepped the
+//! serial twice, or none, would show. The gate's readings are recorded beside
+//! them because the pin's oracle could not seat a permissions module: it
+//! subscribed a mirror of 2445-2470 to `Scene.Permissions.OnCreateObjectInventory`
+//! so the case records what the gate was asked and what it answered. Ferroan's
+//! own gate is a real check — `can_create_object_inventory`, over
+//! `ActionPermissions::can_create_object_inventory` — so the cases below reach
+//! the same two verdicts through it rather than through the recorded pair: the
+//! stored scene's bypass starts on, so every case turns it off first, and the
+//! refusing case owns its part to another agent whose masks the recording gives.
+//! The recorded `gate.perms` of 8192 is `PermissionMask.Transfer` alone
+//! (`Util.cs` 78-80, `Transfer = 1 << 13`), which carries no Modify, and
+//! Ferroan's everyone arm reads the part's zero `everyone_mask` to the same
+//! refusal.
+//!
+//! Two figures the recording cannot carry, and what each leaves open. The item's
+//! id is `UUID.Random()` at 2707, unseeded, so the oracle substitutes the nil
+//! uuid and reports `item_id_random`; the replay checks the shape instead of the
+//! value, a version 4 uuid that is the stored row's own id, the way Q856's file
+//! checks the download name it cannot name. And `prim_before` for
+//! `rez_script_name_taken` carries the serial 1 and no row, so the item the prim
+//! already held is read back from the state's first entry — an after figure used
+//! as a before input, which is harmless here because the figure the case turns
+//! on is that entry's *name* and the new entry's suffixed one, neither of which
+//! depends on the id the oracle substituted.
+//!
+//! The wire is not here. The 207 bytes OpenMetaverse's `RezScriptPacket`
+//! serialised, the agent-and-session test `HandleRezScript` runs at 10659-10660
+//! and the fork's own read of `InventoryBlock.ItemID` are the circuit's, and
+//! `crates/ferroan-client/src/circuit_tests.rs` compares the decode against the
+//! recording. The run is not here either: `CreateScriptInstance`
+//! (`SceneObjectPartInventory.cs` 454-564) needs the default asset in the asset
+//! service and an engine in the scene, and the pin's test region has neither, so
+//! the recording says so — `default_script_asset` false, `script_engines` 0,
+//! `running_script_count` 0 — and the run in which a script put in with
+//! `RezScript` speaks is proved on the region's side, where both exist.
+//!
+//! Two cases at the foot of the file are not fixture expectations and each says
+//! so at its own head, because the recording's four all carry a nil item id and
+//! a present presence: the fork's other arm and the gate's missing-presence
+//! refusal are reached by changing the one figure the recording holds fixed.
+
+use super::*;
+
+use crate::rez_script::{DEFAULT_SCRIPT_ASSET, RezScriptJob};
+
+/// The revision the recording was made at, and the only one
+/// [REFERENCES.md](../../../../../REFERENCES.md) names for this row.
+const PIN10: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// `PrimFlags.Scripted` (`SceneObjectPart.cs` 47-65's flags word): the bit
+/// `CreateScriptInstance` sets at `SceneObjectPartInventory.cs` 492 and
+/// `StoredScene::add_script_item` sets for an `InvType` of LSL, which is the
+/// pin's own test at 1088-1092 for the part's script map.
+const PRIM_SCRIPTED: u32 = 0x40;
+
+/// A cull setting with the viewer cache off, as Q856's replay uses: the cases
+/// below read the scene's own state and not a terse update.
+fn interest() -> crate::culling::CullSettings {
+    crate::culling::settings(false, false, 5000.0, 32.0)
+}
+
+// The fixture types. Only the fields these runs read are declared; the rig's
+// `tool`, `sources`, `agent`, `session`, `pattern`, `cases`, `inventory_cases`,
+// each case's `why` and `step.wire` describe the oracle's own world, its
+// reasoning beside the numbers and the inbound datagram, and `serde_json` skips
+// what a struct does not declare. `gate` is declared with the one field all four
+// cases carry and the four the two deciding cases carry beside it, so the case
+// that stops before the gate reads as the absence it is.
+
+#[derive(serde::Deserialize)]
+struct Fixture {
+    revision: String,
+    rez_script_cases: Vec<Case>,
+}
+
+#[derive(serde::Deserialize)]
+struct Case {
+    name: String,
+    prim_before: Prim,
+    state: State,
+    gate: Gate,
+    steps: Vec<Step>,
+}
+
+#[derive(serde::Deserialize)]
+struct Prim {
+    uuid: String,
+    name: String,
+    owner_id: String,
+    base_mask: u32,
+    owner_mask: u32,
+    group_mask: u32,
+    everyone_mask: u32,
+    next_owner_mask: u32,
+    group_id: String,
+    scripted_flag: bool,
+    inventory_serial: u32,
+}
+
+#[derive(serde::Deserialize)]
+struct State {
+    serial: u32,
+    item_count: usize,
+    scripted_flag: bool,
+    item_ids_distinct: bool,
+    items: Vec<Item>,
+}
+
+#[derive(serde::Deserialize)]
+struct Item {
+    item_id: String,
+    asset_id: String,
+    name: String,
+    description: String,
+    /// The `type` line's source, `TaskInventoryItem.Type` — the asset type, not
+    /// the inventory type, and the two are separate columns here.
+    #[serde(rename = "type")]
+    asset_type: i32,
+    inv_type: i32,
+    flags: u32,
+    base_permissions: u32,
+    current_permissions: u32,
+    group_permissions: u32,
+    everyone_permissions: u32,
+    next_permissions: u32,
+    creator_id: String,
+    last_owner_id: String,
+    group_id: String,
+    owner_id: String,
+    creation_date: u32,
+    item_id_random: bool,
+    parent_id: String,
+    parent_part_id: String,
+}
+
+#[derive(serde::Deserialize)]
+struct Gate {
+    calls: u32,
+    answer: Option<bool>,
+    stop: Option<String>,
+    arm: Option<String>,
+    perms: Option<u32>,
+    /// 2455-2457: the prim's group is nil, so the group arm is not taken and the
+    /// mask read is the everyone one.
+    not_group_owned: Option<bool>,
+    /// The friend grant. Ferroan wires none, as `no_friend_grant` in the gate's
+    /// own call site makes, so this is false on every case.
+    friend: Option<bool>,
+}
+
+#[derive(serde::Deserialize)]
+struct Step {
+    folder: String,
+    name: String,
+    owner: String,
+    creator: String,
+    item_id: String,
+    group_id: String,
+    base_mask: u32,
+    owner_mask: u32,
+    group_mask: u32,
+    everyone_mask: u32,
+    next_owner_mask: u32,
+    inv_type: i32,
+    asset_type: i32,
+    flags: u32,
+    creation_date: u32,
+    part_returned: bool,
+    entity_props_before: u32,
+    entity_props_after: u32,
+}
+
+/// The recording, and the pin it was made at.
+fn fixture() -> Fixture {
+    let fixture: Fixture = serde_json::from_str(include_str!(
+        "../../../../../fixtures/xfer/observations.json"
+    ))
+    .expect("the xfer recording parses");
+    assert_eq!(
+        fixture.revision, PIN10,
+        "the recording is at the pin this row's references name"
+    );
+    fixture
+}
+
+/// One recorded case by name, and the assertion that it is one of the four.
+fn rez_script_case<'a>(fixture: &'a Fixture, name: &str) -> &'a Case {
+    fixture
+        .rez_script_cases
+        .iter()
+        .find(|case| case.name == name)
+        .unwrap_or_else(|| panic!("the recording holds a case named {name}"))
+}
+
+fn uuid(text: &str) -> Uuid {
+    text.parse()
+        .unwrap_or_else(|err| panic!("the recorded uuid {text} parses: {err}"))
+}
+
+/// The step's eighteen words as the job the circuit posts. `description` is the
+/// one field the step does not name: the packet's `Description` is an empty
+/// variable-length string on all four, so the job carries the empty string the
+/// wire carries and not a figure the recording would have to invent.
+fn job_of(step: &Step, agent: Uuid) -> RezScriptJob {
+    RezScriptJob {
+        agent,
+        item_id: uuid(&step.item_id),
+        part: uuid(&step.folder),
+        name: step.name.clone(),
+        description: String::new(),
+        inv_type: step.inv_type,
+        asset_type: step.asset_type,
+        owner: uuid(&step.owner),
+        creator: uuid(&step.creator),
+        group: uuid(&step.group_id),
+        base_permissions: step.base_mask,
+        current_permissions: step.owner_mask,
+        everyone_permissions: step.everyone_mask,
+        next_permissions: step.next_owner_mask,
+        flags: step.flags,
+        creation_date: step.creation_date,
+    }
+}
+
+/// The recorded prim as a stored group: its uuid, name, owner, group, five masks
+/// and serial, and — for the one case that starts with an item — that item read
+/// back from the state's first entry, for the reason the module doc gives.
+fn recorded_group(case: &Case, held: bool) -> crate::ObjectGroup {
+    let mut root = crate::xml::blank_part();
+    root.uuid = uuid(&case.prim_before.uuid);
+    root.name = case.prim_before.name.clone();
+    root.owner_id = uuid(&case.prim_before.owner_id);
+    root.group_id = uuid(&case.prim_before.group_id);
+    root.base_mask = case.prim_before.base_mask;
+    root.owner_mask = case.prim_before.owner_mask;
+    root.group_mask = case.prim_before.group_mask;
+    root.everyone_mask = case.prim_before.everyone_mask;
+    root.next_owner_mask = case.prim_before.next_owner_mask;
+    root.inventory_serial = Some(case.prim_before.inventory_serial);
+    // The scripted flag the prim carried before the act, so the assertion below
+    // reads a change and not an absence: all four cases start clear.
+    if case.prim_before.scripted_flag {
+        root.flags |= PRIM_SCRIPTED;
+    }
+    if held {
+        root.items = vec![recorded_item(&case.state.items[0])];
+    }
+    crate::ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts: vec![root],
+    }
+}
+
+fn recorded_item(item: &Item) -> crate::InventoryItem {
+    let mut out = crate::xml::blank_item(0);
+    out.item_id = uuid(&item.item_id);
+    out.asset_id = uuid(&item.asset_id);
+    out.name = item.name.clone();
+    out.description = item.description.clone();
+    out.asset_type = item.asset_type;
+    out.inv_type = item.inv_type;
+    out.flags = item.flags;
+    out.base_permissions = item.base_permissions;
+    out.current_permissions = item.current_permissions;
+    out.group_permissions = item.group_permissions;
+    out.everyone_permissions = item.everyone_permissions;
+    out.next_permissions = item.next_permissions;
+    out.creator_id = item.creator_id.clone();
+    out.last_owner_id = uuid(&item.last_owner_id);
+    out.group_id = uuid(&item.group_id);
+    out.owner_id = uuid(&item.owner_id);
+    out.creation_date = item.creation_date;
+    out
+}
+
+/// Seat the agent's presence, the half [`open_stored_viewer`] does not write.
+/// A seated viewer is not a presence: that helper posts `Request::Attach`, which
+/// writes [`Scene::viewers`] and not [`Scene::presences`], and
+/// `CanCreateObjectInventory` reads the presence at 2450 and answers false with
+/// nothing there. Q856's file holds the same seat beside its own door cases; it
+/// is private to that module, and promoting another row's test helper to
+/// `pub(super)` would churn that row's file for this one call site, so the seat
+/// is local and the two are read as the same arrangement.
+fn seat_agent(scene: &mut Scene, agent: Uuid) {
+    scene.presences.insert(
+        agent,
+        Avatar::new(agent, pose_at([64.0, 64.0, 25.0]), false),
+    );
+}
+
+/// The act, on a hand-built scene: the recorded prim admitted with its recorded
+/// masks and serial, a viewer seated and a presence seated beside it, the
+/// stored scene's bypass turned off so the gate decides, and
+/// [`Request::RezNewScript`] posted the way the region's worker posts it. What
+/// comes back is the answer's seed and the part the store holds.
+fn door(case: &Case, held: bool) -> (Scene, u32, crate::rez_script::RezScriptAnswer) {
+    door_with(case, held, false)
+}
+
+/// [`door`] with the agent's presence left out, for the case at the foot of the
+/// file that reads the pin's 2450-2453 refusal.
+fn door_with(
+    case: &Case,
+    held: bool,
+    no_presence: bool,
+) -> (Scene, u32, crate::rez_script::RezScriptAnswer) {
+    let step = &case.steps[0];
+    let agent = uuid(&step.owner);
+    let mut scene = object_scene(vec![recorded_group(case, held)], interest());
+    scene.objects.set_bypass_permissions(false);
+    let local_id = scene
+        .objects
+        .root_of_uuid(uuid(&case.prim_before.uuid))
+        .expect("the recorded prim is admitted");
+    let _feed = open_stored_viewer(&mut scene, agent);
+    if !no_presence {
+        seat_agent(&mut scene, agent);
+    }
+
+    let job = job_of(step, agent);
+    let (reply, seed) = pending();
+    assert!(
+        answer(
+            Request::RezNewScript {
+                agent,
+                job: Box::new(job),
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ),
+        "the frame carries the arm the region's worker posts to"
+    );
+    (
+        scene,
+        local_id,
+        seed.blocking_wait().expect("the frame answers"),
+    )
+}
+
+/// The part the store holds after the act: its rows, its serial and whether the
+/// scripted flag is set.
+fn after(scene: &Scene, local_id: u32) -> (Vec<crate::InventoryItem>, u32, bool) {
+    let (part, _) = scene.objects.parts_of(local_id).expect("the prim reads");
+    (
+        part.items.clone(),
+        part.inventory_serial.unwrap_or(0),
+        part.flags & PRIM_SCRIPTED != 0,
+    )
+}
+
+/// A version 4 uuid, the shape `UUID.Random()` at 2707 draws and
+/// `item_id_random` says the pin's was.
+fn assert_random_item_id(item_id: Uuid, what: &str) {
+    assert_eq!(
+        item_id.get_version_num(),
+        4,
+        "{what}: the item's id is a random one, as the pin's was"
+    );
+}
+
+/// The allowed case: the agent owns the prim, the gate answers, and the row the
+/// pin stored is the row the region stores, field for field — including the two
+/// of the three fields `AddInventoryItem` overwrites, which the recording
+/// witnesses by reading the prim's own words and not the packet's.
+#[test]
+fn the_new_script_lands_the_row_the_recording_carries() {
+    let fixture = fixture();
+    let case = rez_script_case(&fixture, "rez_script_new_lsl");
+    let step = &case.steps[0];
+
+    let (scene, local_id, answer) = door(case, false);
+    let (items, serial, scripted) = after(&scene, local_id);
+
+    assert_eq!(
+        case.gate.answer,
+        Some(true),
+        "the recording: the gate allowed"
+    );
+    assert_eq!(case.gate.calls, 1, "the recording: the gate was asked once");
+    assert_eq!(
+        case.gate.arm.as_deref(),
+        Some("owner"),
+        "the recording: the requester owns the prim, so the owner arm answered"
+    );
+    let seed = answer.seed.expect("an allowed act answers a seed");
+    assert_random_item_id(seed.item_id, "the allowed case");
+    assert_eq!(
+        seed.part_id,
+        uuid(&step.folder),
+        "the seed names the part the add landed the row on"
+    );
+    assert_eq!(
+        seed.asset_id, DEFAULT_SCRIPT_ASSET,
+        "2692 into GetDefaultScriptAsset (211-231): the packet's flags carry no \
+         Lua subtype, so the row carries Constants.DefaultScriptID"
+    );
+
+    assert_eq!(
+        items.len(),
+        case.state.item_count,
+        "the recording: one row landed on an empty prim"
+    );
+    assert_eq!(serial, case.state.serial, "1093 stepped the serial once");
+    assert_eq!(
+        serial,
+        case.prim_before.inventory_serial + 1,
+        "the serial the recording read before and after differ by the one step"
+    );
+    assert_eq!(
+        scripted, case.state.scripted_flag,
+        "492 and 1088-1092: an LSL item sets the prim's scripted flag"
+    );
+
+    let row = &items[0];
+    let want = &case.state.items[0];
+    assert_eq!(row.item_id, seed.item_id, "the seed names the stored row");
+    assert_eq!(row.asset_id, uuid(&want.asset_id));
+    assert_eq!(row.name, want.name, "the name the packet asked for, free");
+    assert_eq!(row.description, want.description);
+    assert_eq!(row.asset_type, want.asset_type);
+    assert_eq!(row.inv_type, want.inv_type);
+    assert_eq!(row.flags, want.flags);
+    assert_eq!(row.base_permissions, want.base_permissions);
+    assert_eq!(
+        row.current_permissions, want.current_permissions,
+        "HandleRezScript (10669) reads the packet's OwnerMask onto \
+         CurrentPermissions, and 2717 carries it; the row reads 512 and not the \
+         256 the packet's BaseMask gave"
+    );
+    assert_eq!(row.everyone_permissions, want.everyone_permissions);
+    assert_eq!(row.next_permissions, want.next_permissions);
+    assert_eq!(row.creator_id, want.creator_id);
+    assert_eq!(row.last_owner_id, uuid(&want.last_owner_id));
+    assert_eq!(row.owner_id, uuid(&want.owner_id));
+    assert_eq!(row.creation_date, want.creation_date);
+    assert_eq!(row.parent_id, uuid(&want.parent_id));
+    assert_eq!(row.parent_part_id, uuid(&want.parent_part_id));
+    assert_eq!(
+        row.parent_id, seed.part_id,
+        "1078-1079 overwrite both parents with the addressed part's own uuid"
+    );
+
+    // The two overwrites, each against the figure the packet carried.
+    assert_eq!(
+        row.group_permissions, 0,
+        "2721-2722: the line that would have carried the packet's group mask is \
+         commented out and GroupPermissions is written as zero"
+    );
+    assert_ne!(
+        step.group_mask, 0,
+        "the recording: the packet did carry a group mask, so the zero above is \
+         the write's and not the packet's"
+    );
+    assert_eq!(
+        row.group_id,
+        uuid(&want.group_id),
+        "1081 overwrites GroupID with the part's own"
+    );
+    assert_ne!(
+        row.group_id,
+        uuid(&step.group_id),
+        "the part's nil group and not the packet's, which is what 1081 reads"
+    );
+}
+
+/// The name the prim already holds: `AddInventoryItem` renames through
+/// `FindAvailableInventoryName` (1074, 1011-1025) and adds both rows, so the
+/// new one lands suffixed and the held one keeps its name and its id.
+#[test]
+fn a_taken_name_lands_suffixed_and_both_rows_survive() {
+    let fixture = fixture();
+    let case = rez_script_case(&fixture, "rez_script_name_taken");
+
+    let (scene, local_id, answer) = door(case, true);
+    let (items, serial, scripted) = after(&scene, local_id);
+
+    assert_eq!(
+        case.gate.answer,
+        Some(true),
+        "the recording: the gate allowed"
+    );
+    assert_eq!(
+        case.gate.arm.as_deref(),
+        Some("owner"),
+        "the recording: the owner arm answered here too, so the rename is the \
+         add's and not a second reading of the gate"
+    );
+    assert_eq!(
+        case.prim_before.inventory_serial, 1,
+        "the recording: the prim already held one row"
+    );
+    assert!(
+        answer.seed.is_some(),
+        "2741 returns the part whatever the add did, and the add landed"
+    );
+
+    assert_eq!(items.len(), case.state.item_count, "both rows are held");
+    assert_eq!(serial, case.state.serial, "the serial stepped from 1 to 2");
+    assert_eq!(scripted, case.state.scripted_flag);
+
+    let held = &items[0];
+    let fresh = &items[1];
+    assert_eq!(
+        held.name, case.state.items[0].name,
+        "the held row is untouched"
+    );
+    assert_eq!(
+        held.item_id,
+        uuid(&case.state.items[0].item_id),
+        "the held row keeps the id it came in with"
+    );
+    assert!(
+        !case.state.items[0].item_id_random,
+        "the held row is not random"
+    );
+    assert_eq!(
+        fresh.name, "plain 1",
+        "1011-1025: the suffix loop's first free name"
+    );
+    assert_eq!(fresh.name, format!("{} 1", case.state.items[0].name));
+    assert_eq!(
+        fresh.item_id,
+        answer.seed.as_ref().expect("the seed").item_id,
+        "the seed names the suffixed row and not the held one"
+    );
+    assert_eq!(
+        fresh.asset_id,
+        uuid(&case.state.items[1].asset_id),
+        "the suffixed row carries the default asset"
+    );
+    assert_ne!(held.item_id, fresh.item_id, "the recording's own witness");
+    assert!(
+        case.state.item_ids_distinct,
+        "the recording: the two ids are distinct, which is the figure that \
+         survives the oracle's substitution of the random one"
+    );
+}
+
+/// The refusing case at the gate: the prim belongs to another agent and no mask
+/// the recording gives the requester carries Modify, so 2680's gate answers and
+/// 2685 returns null. Nothing is stored, the serial does not step and the scripted
+/// flag stays clear.
+#[test]
+fn a_prim_the_agent_cannot_modify_stores_nothing() {
+    let fixture = fixture();
+    let case = rez_script_case(&fixture, "rez_script_no_modify");
+
+    let (scene, local_id, answer) = door(case, false);
+    let (items, serial, scripted) = after(&scene, local_id);
+
+    assert_eq!(
+        case.gate.answer,
+        Some(false),
+        "the recording: the gate refused"
+    );
+    assert_eq!(
+        case.gate.stop.as_deref(),
+        Some("no_modify"),
+        "the recording: the refusal is the Modify test at 2459-2461"
+    );
+    assert_eq!(case.gate.calls, 1, "the gate was asked, and said no");
+    assert_eq!(
+        case.gate.perms,
+        Some(8192),
+        "the recording: the effective mask is PermissionMask.Transfer alone \
+         (Util.cs 78), which carries no Modify"
+    );
+    assert_eq!(
+        case.gate.arm.as_deref(),
+        Some("everyone"),
+        "the recording: the requester is in no group the prim names, so the \
+         everyone arm answered"
+    );
+    assert_eq!(
+        case.gate.not_group_owned,
+        Some(true),
+        "2455-2457: the prim's group is nil, so the group arm was not taken"
+    );
+    assert_eq!(
+        case.gate.friend,
+        Some(false),
+        "the friend grant did not answer, which is what Ferroan's own gate \
+         wires as well"
+    );
+    assert!(
+        answer.seed.is_none(),
+        "2685 returns null and the worker starts nothing"
+    );
+
+    assert!(items.is_empty(), "the recording: nothing was stored");
+    assert_eq!(serial, case.state.serial);
+    assert_eq!(
+        serial, case.prim_before.inventory_serial,
+        "1093 steps the serial only on a stored add"
+    );
+    assert_eq!(scripted, case.state.scripted_flag);
+    assert!(!scripted, "CreateScriptInstance was never reached");
+    assert_eq!(
+        case.steps[0].entity_props_after, case.steps[0].entity_props_before,
+        "the recording: 2584 had no part to send properties for"
+    );
+    assert!(
+        !case.steps[0].part_returned,
+        "the recording: null came back"
+    );
+}
+
+/// The case that stops before the gate: the folder names no part, so 2670's
+/// lookup answers null and 2672-2678 returns before 2680 asks anything. The
+/// witness is `gate.calls` 0 against the storing cases' 1, and the scene is not
+/// empty — it holds the prim the other three resolve — so the null is the
+/// lookup's and not the region's.
+#[test]
+fn a_folder_naming_no_part_stores_nothing_and_never_asks_the_gate() {
+    let fixture = fixture();
+    let case = rez_script_case(&fixture, "rez_script_unknown_object");
+    let step = &case.steps[0];
+
+    assert_ne!(
+        uuid(&step.folder),
+        uuid(&case.prim_before.uuid),
+        "the recording: the folder is not the part the scene holds, so the scene \
+         is not the reason the lookup answers null"
+    );
+
+    let (scene, local_id, answer) = door(case, false);
+    let (items, serial, scripted) = after(&scene, local_id);
+
+    assert_eq!(
+        case.gate.calls, 0,
+        "the recording: the gate was never called, which is the witness that the \
+         lookup at 2670 comes before it"
+    );
+    assert!(
+        case.gate.answer.is_none(),
+        "and so the recording carries no answer for it"
+    );
+    assert!(answer.seed.is_none(), "2677 returns null");
+
+    assert!(items.is_empty(), "the recording: nothing was stored");
+    assert_eq!(serial, case.prim_before.inventory_serial);
+    assert!(!scripted, "the recording: the scripted flag stayed clear");
+    assert_eq!(case.state.item_count, 0);
+    assert!(!step.part_returned, "the recording: null came back");
+}
+
+/// The fork's other arm, which the recording cannot carry: all four of its cases
+/// send a zero `InventoryBlock.ItemID`, so none reaches
+/// `RezScriptFromAgentInventory` (2594-2647), the arm that reads the agent's own
+/// inventory through `InventoryService.GetItem` and is the row's open half. The
+/// fork stays in the scene rather than in the decoder so that arm is witnessed
+/// here and not dropped at the wire: a job naming an item answers no seed and
+/// stores nothing, however the prim is owned.
+#[test]
+fn a_packet_naming_an_item_takes_the_arm_this_row_does_not_carry() {
+    let fixture = fixture();
+    let case = rez_script_case(&fixture, "rez_script_new_lsl");
+    let step = &case.steps[0];
+    assert!(
+        uuid(&step.item_id).is_nil(),
+        "the recording: the new-script case sends a zero item id"
+    );
+
+    let agent = uuid(&step.owner);
+    let mut scene = object_scene(vec![recorded_group(case, false)], interest());
+    scene.objects.set_bypass_permissions(false);
+    let local_id = scene
+        .objects
+        .root_of_uuid(uuid(&case.prim_before.uuid))
+        .expect("the recorded prim is admitted");
+    let _feed = open_stored_viewer(&mut scene, agent);
+    seat_agent(&mut scene, agent);
+
+    let mut job = job_of(step, agent);
+    job.item_id = Uuid::from_u128(0x897a_0000_0000_0000_0000_0000_0000_0002);
+    let (reply, seed) = pending();
+    assert!(answer(
+        Request::RezNewScript {
+            agent,
+            job: Box::new(job),
+            reply,
+        },
+        &mut scene,
+        None,
+        &[],
+        0,
+        no_physics(),
+        None,
+    ));
+    let answer = seed.blocking_wait().expect("the frame answers");
+
+    assert!(
+        answer.seed.is_none(),
+        "2579-2580 sends a non-zero id to the arm this row does not carry"
+    );
+    let (items, serial, scripted) = after(&scene, local_id);
+    assert!(items.is_empty(), "and nothing is put into the object");
+    assert_eq!(serial, case.prim_before.inventory_serial);
+    assert!(!scripted);
+}
+
+/// The gate's first refusal, which the recording cannot carry either: all four of
+/// its cases seat the presence, and `CanCreateObjectInventory` reads
+/// `GetScenePresence` at 2450 and answers false with nothing there — ahead of the
+/// object, so an agent with no presence is refused whatever it named. This is the
+/// one arm every `by_id` action inside `ActionPermissions::allows` skips, and why
+/// the gate is a method and not an `ObjectAction` variant.
+#[test]
+fn an_agent_with_no_presence_is_refused_whatever_it_names() {
+    let fixture = fixture();
+    let case = rez_script_case(&fixture, "rez_script_new_lsl");
+
+    let (scene, local_id, answer) = door_with(case, false, true);
+
+    assert!(
+        answer.seed.is_none(),
+        "2450-2453: no presence, no answer, before the mask is read"
+    );
+    let (items, serial, scripted) = after(&scene, local_id);
+    assert!(
+        items.is_empty(),
+        "the agent owns the prim and every mask would have allowed it, so the \
+         refusal is the presence's and not the mask's"
+    );
+    assert_eq!(serial, case.prim_before.inventory_serial);
+    assert!(!scripted);
+}

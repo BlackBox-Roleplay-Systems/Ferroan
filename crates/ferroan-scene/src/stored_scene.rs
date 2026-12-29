@@ -10395,6 +10395,136 @@ impl StoredScene {
         })
     }
 
+    /// `RezNewScript`'s item write (Q897, P5.103a): the addressed part's own
+    /// task inventory gains the script row
+    /// [`crate::rez_script::new_script_item`] built from the viewer's packet.
+    /// The pin's call is `part.Inventory.AddInventoryItem(taskItem, false)`
+    /// (`Scene.Inventory.cs` 2731), which is the public two-argument overload
+    /// at `SceneObjectPartInventory.cs` 1032-1035 over the body at
+    /// 1072-1108 — the same body [`Self::add_notecard_item_with_masks`] ports,
+    /// and the same figures come back: the part's own uuid in both parent
+    /// columns and its own group in place of the packet's (1078-1081), the name
+    /// [`crate::notecard::find_available_name`] chose (1074, over
+    /// 1011-1024), the serial stepped once (1093) and the group's changed flag
+    /// marked (1107).
+    ///
+    /// This is the **non-exclusive** add, and that is the whole reason it is
+    /// not [`Self::add_task_item`]: the pin reaches `AddInventoryItem` here and
+    /// `AddInventoryItemExclusive` (1041-1059), the method the exclusive add
+    /// ports, from a different act. The exclusive add removes the first item of
+    /// the same name before it adds, so reusing it would delete a Contents item
+    /// to make room for a new script — data loss the pin cannot produce.
+    ///
+    /// The answer is the name that landed, and `None` is every refusal: a
+    /// hidden or unknown part, the two names the pin drops the add over (the
+    /// exhausted suffix search and the empty request, 1075-1076), Ferroan's own
+    /// cap and a taken item id (1085, 1098-1099). The caller cannot tell the
+    /// refusals apart and does not have to — the pin's `AddInventoryItem` is
+    /// void, `RezNewScript` returns the part whatever the add did (2741) and
+    /// `CreateScriptInstance` then finds no task item and records the pin's
+    /// "TaskItem ID {0} could not be found" (500-509), which Ferroan's start
+    /// door answers as [`crate::RegionScriptOutcome::Stopped`] when its re-read
+    /// finds nothing. So the name is for the log line and nothing else.
+    ///
+    /// The `Scripted` bit rides the landing as it does in [`Self::add_task_item`],
+    /// for the reason that add's doc gives: the pin sets it in
+    /// `CreateScriptInstance` (492), which the frame defers to the region's
+    /// worker and the worker cannot write part state. The test is the add's own
+    /// gate for the part's script map — `item.InvType == (int)InventoryType.LSL`
+    /// (1088-1092) — and not the asset type [`Self::add_task_item`] reads, because
+    /// this is that method's body and 1088 is its own line; the two tests
+    /// coincide on every packet the viewer's "New Script" sends, which carries
+    /// `InvType` 10 and `AssetType` 10 together.
+    ///
+    /// Three things the pin runs here have no Ferroan counterpart, as the three
+    /// [`Self::add_task_item`] names have: `TriggerScriptChangedEvent(Changed.INVENTORY)`
+    /// with `AggregateInnerPerms` (1104-1106), `HasInventoryChanged` (1094) and
+    /// the part's script map itself (1090-1091), whose Ferroan reading is the
+    /// stored rows the start's re-read walks.
+    pub(crate) fn add_script_item(&self, local_id: u32, mut item: InventoryItem) -> Option<String> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let ids = self.group_local_ids(local_id)?;
+        let views = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()?;
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        let before = parts.clone();
+        // The pin adds to the part the call addresses, so the row lands on that
+        // part and not the group's root (1078-1079 read `m_part.UUID`).
+        let addressed = parts.iter_mut().find(|part| part.local_id == local_id)?;
+        let names = addressed.items.iter().map(|item| item.name.as_str());
+        let name = crate::notecard::find_available_name(names, &item.name)?;
+        // Ferroan's own cap, the one the pin does not have, reported on the id
+        // [`Self::add_task_item`] reports on and with this act's own route.
+        let observed = addressed.items.len() as u64 + 1;
+        if observed > MAX_TASK_ITEMS {
+            refuse(
+                OBJECT_TASK_ITEMS,
+                Kind::Hard,
+                MAX_TASK_ITEMS,
+                observed,
+                "rez-script",
+            );
+            return None;
+        }
+        if addressed
+            .items
+            .iter()
+            .any(|held| held.item_id == item.item_id)
+        {
+            return None;
+        }
+        // `AddInventoryItem`'s overwrites (1078-1081).
+        item.parent_id = addressed.uuid;
+        item.parent_part_id = addressed.uuid;
+        item.name = name.clone();
+        item.group_id = addressed.group_id;
+        if item.inv_type == crate::region_start::INV_TYPE_LSL {
+            addressed.flags |= SCRIPTED;
+        }
+        addressed.items.push(item);
+        // The serial steps once per add (1093), and the wire reading of an
+        // unset serial over items is the 1 the C# counter reaches after its
+        // first step from zero, as the notecard add and the removals read it.
+        addressed.inventory_serial = Some(addressed.inventory_serial.unwrap_or(0).wrapping_add(1));
+        let root = ids[0];
+        let (root_part, children) = parts.split_first()?;
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        let attachment = self.attachment(root);
+        for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
+            if part == previous {
+                continue;
+            }
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root, 0, attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(name)
+    }
+
     /// The `CopyBundleToInventory` preparation for one admitted group
     /// (`InventoryAccessModule.cs` 538–545): narrow the root's next-owner mask
     /// to Copy, Transfer, Modify and Export plus Move, and snapshot the group

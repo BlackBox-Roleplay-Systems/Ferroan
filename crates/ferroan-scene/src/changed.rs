@@ -19,12 +19,19 @@
 //! This module names the five flags the appearance and media writes raise. The
 //! six an earlier row already raised keep the private constant beside their own
 //! raiser — moving those would churn files this row does not own, and
-//! `CHANGED_OWNER` is declared twice on purpose, once per raiser. The list below
-//! carries all fifteen with both halves so the two are read as one vocabulary:
+//! `CHANGED_OWNER` is declared twice on purpose, once per raiser. `INVENTORY` is
+//! declared twice since Q897, and its second copy is a module constant rather
+//! than an associated one: two associated constants of one inherent `impl Scene`
+//! collide however far apart the modules declaring them are, and `CHANGED_OWNER`
+//! escapes that only because one of its two declarations is not associated. The
+//! list below carries all fifteen with both halves so the two are read as one
+//! vocabulary:
 //!
 //! - `INVENTORY` 1 — `AddInventoryItem`'s not-allowed-drop branch
 //!   (`SceneObjectPartInventory.cs` 1097–1105); the region raises it from
-//!   `frame/scene_inventory_edits.rs` on a removal.
+//!   `frame/scene_inventory_edits.rs` on a removal and from
+//!   `frame/scene_rez_new_script.rs` on Q897's add, the second raiser holding the
+//!   value as a module constant and not an associated one.
 //! - `COLOR` 2 — [`CHANGED_COLOR`], raised with [`CHANGED_TEXTURE`] below.
 //! - `SHAPE` 4 — [`CHANGED_SHAPE`], from `UpdateShape`'s unconditional trigger
 //!   (`SceneObjectPart.cs` 5240).
