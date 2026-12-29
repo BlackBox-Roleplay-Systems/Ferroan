@@ -56,6 +56,19 @@
 //! `ActivityDetector.OnConnectionClose` 100-124 at Pin10 stores the position an
 //! agent had when its connection closed and the scenario that follows asks for
 //! `last`.
+//!
+//! Four corners 200 m apart are out of chat range of one another, so no single
+//! ask reaches all of them and the witness has to make one visit per corner. Each
+//! visit is therefore bounded on its own and every outstanding object gets one,
+//! which puts the total at [`ARRIVAL`] + [`FIRST`] + N × ([`LAND`] + [`VISIT`]) +
+//! [`LAND`] for N distinct objects — 58 s for the one-object `trivial` set, 127 s
+//! for the four-corner set, and 771 s at the 32 objects `live.scripted-objects`
+//! allows. The bound is a bound and not an expectation: a set whose objects
+//! answer the first ask is witnessed without the loop running at all, which is
+//! what `trivial` and `collision-plate` do, and those two finish in the region of
+//! [`ARRIVAL`] + [`FIRST`]. The walk back is the last [`LAND`], and the visits are
+//! counted rather than timed because a clock cannot tell a set that is slow from
+//! a set whose objects cannot hear each other.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -78,31 +91,29 @@ use crate::world::{self, CHAT_SAY};
 /// and the refusal is kept as a check on the data rather than as the guard.
 pub const ASK: &str = "ferroan scripted ask";
 
-/// How long the whole set gets to answer before the missing lines are named.
-/// The region has already started the scripts by the time the bot logs in, so
-/// this is a wait for a listener to be reached and not for a compile. The waits
-/// are bounded further by [`FIRST`], [`VISIT`] and [`ARRIVAL`], and the total is
-/// [`ARRIVAL`] + [`WAIT`] + 2 × [`LAND`] — about 70 s, and not the product of
-/// the two.
-///
-/// The second [`LAND`] is the walk back to where the region put the avatar, which
-/// runs after the loop and is bounded by the same constant. The first is a walk
-/// already under way when [`WAIT`] expires, which is finished and not abandoned:
-/// the loop tests the deadline at its top, so the only work that can pass it is
-/// the one walk in flight, and every [`wait`]'s `until` is
-/// `deadline.min(now + VISIT)` — which is why [`VISIT`] is not a term of the
-/// total either, however many objects the set carries.
-const WAIT: Duration = Duration::from_secs(30);
-
 /// How long the first ask is given before the witness starts walking. A set
 /// whose objects stand near the login point answers here and the witness never
-/// moves, which is what every committed set does; this bounds how long a set
-/// that does not is left alone before the witness goes to it.
+/// moves, which is what `trivial` and `collision-plate` do; `corners` does
+/// not, and this bounds how long such a set is left alone before the witness
+/// goes to it.
 const FIRST: Duration = Duration::from_secs(10);
 
 /// How long one object gets to answer its own ask before the witness walks to
 /// the next, so a script that never started does not spend the whole budget on
-/// the first object of a set that has several.
+/// the first object of a set that has several. The wait ends early when that
+/// object's own lines have arrived and not when the set's have, which is what
+/// lets one visit hand the next object its whole [`VISIT`] rather than whatever
+/// was left of a shared budget.
+///
+/// There is deliberately **no** shared wall-clock deadline over the whole wait.
+/// The review of 29 December 2026 found one: a 30 s `WAIT` bounded the total and
+/// the loop tested it at its top, so a set whose objects stand out of chat range
+/// of each other starved whichever object the manifest named last — four corners
+/// 200 m apart heard three of four, and reversing the manifest made a different
+/// one the missing one. A total bound is only honest when it counts every term
+/// that can run, and here the term it could not count was the visits it had not
+/// reached. Every outstanding object now gets [`VISIT`] of its own, and the
+/// number of visits is bounded by the object count rather than by a clock.
 const VISIT: Duration = Duration::from_secs(8);
 
 /// How long the login's own `AgentMovementComplete` is given, which is where the
@@ -170,9 +181,10 @@ pub struct Expected {
 
 /// Log the chat account in, ask every script to say its line, and wait until
 /// every pair [`Harness::scripted_witnesses`] names has been heard from the
-/// object that owes it, walking to the ones that stay silent. The account is
-/// logged out on every path out of the circuit, the error paths included.
-/// object that owes it, walking to the ones that stay silent.
+/// object that owes it, walking to the ones that stay silent. Each visit ends
+/// when the object it walked to has answered and not when the whole set has, so
+/// one silent object does not spend the budget the next one owes it. The account
+/// is logged out on every path out of the circuit, the error paths included.
 ///
 /// The chat type is checked and both halves of the pair are matched exactly, so
 /// a witness line can only be heard from the script of the installed set that
@@ -181,11 +193,7 @@ pub async fn witness(http: &reqwest::Client, harness: &Harness) -> Result<String
     if harness.scripted_witnesses.is_empty() {
         return Err("the harness was asked to witness a set and names no lines".to_string());
     }
-    let expected: BTreeSet<(Uuid, String)> = harness
-        .scripted_witnesses
-        .iter()
-        .map(|expected| (expected.object, expected.line.clone()))
-        .collect();
+    let expected = pairs_of(&harness.scripted_witnesses);
 
     // One account, and not the estate owner's. A live run's comparisons count
     // logins, and the estate owner is the account they count:
@@ -245,31 +253,29 @@ async fn visit(
     let mut heard: BTreeSet<(Uuid, String)> = BTreeSet::new();
     let (start, handle) = arrival(session, expected, &mut heard).await?;
     let mut here = start;
-    let deadline = Instant::now() + WAIT;
 
     // The first ask goes out from where the region put the avatar. A set whose
     // objects stand near the login point is witnessed without the witness moving
-    // at all, and the account's position is left as the region set it.
+    // at all, and the account's position is left as the region set it. This is
+    // the one wait over the whole set, and the only one: no object has been
+    // singled out yet, so a set that answers from where it stands is done here.
     ask(session).await?;
-    let until = deadline.min(Instant::now() + FIRST);
-    wait(session, expected, &mut heard, until).await?;
+    wait(session, expected, &mut heard, None, Instant::now() + FIRST).await?;
 
-    // Then one walk per object whose line has not arrived, and the ask again on
+    // Then one visit per object whose line has not arrived, and the ask again on
     // landing. An object already inside the range is asked again without a walk,
-    // which is the one thing a late listener can still be waiting for.
+    // which is the one thing a late listener can still be waiting for. Each visit
+    // ends when the object it walked to has answered and not when the whole set
+    // has, so a set whose members cannot hear one another — four corners 200 m
+    // apart — still gives every one of them a VISIT of its own, and the loop ends
+    // when every outstanding object has had one rather than when a clock says so.
     let visits = visits_of(&harness.scripted_witnesses);
     let mut visited: BTreeSet<Uuid> = BTreeSet::new();
     loop {
-        let stuck: BTreeSet<Uuid> = expected
-            .difference(&heard)
-            .map(|(object, _)| *object)
-            .collect();
-        if stuck.is_empty() || Instant::now() >= deadline {
-            break;
-        }
-        let Some((object, target)) = next_visit(&visits, &stuck, &visited) else {
-            // Every missing line belongs to an object already visited, so
-            // walking again would only spend the budget.
+        let Some((object, target)) = next_step(&visits, expected, &heard, &visited) else {
+            // Nothing is outstanding, or every outstanding line belongs to an
+            // object already visited, so walking again would only spend the
+            // budget on a script that has already had its ask.
             break;
         };
         visited.insert(object);
@@ -277,8 +283,14 @@ async fn visit(
             here = walk(session, handle, target, expected, &mut heard).await?;
         }
         ask(session).await?;
-        let until = deadline.min(Instant::now() + VISIT);
-        wait(session, expected, &mut heard, until).await?;
+        wait(
+            session,
+            expected,
+            &mut heard,
+            Some(object),
+            Instant::now() + VISIT,
+        )
+        .await?;
     }
 
     // The account goes back where the region put it before it logs out, so the
@@ -310,6 +322,17 @@ async fn visit(
     ))
 }
 
+/// The pairs a set owes, in the order the set names them and deduplicated, which
+/// is what both the waiter and the tests below wait for. The loader refuses a
+/// repeat anywhere in a set (`xtask/src/scripted_objects.rs`), so the deduplication
+/// is a guard on the order rather than on the data.
+fn pairs_of(witnesses: &[Expected]) -> BTreeSet<(Uuid, String)> {
+    witnesses
+        .iter()
+        .map(|witness| (witness.object, witness.line.clone()))
+        .collect()
+}
+
 /// One visit per object, in the order the set names them, so an object carrying
 /// two scripts is walked to once and the walks run in a fixed order whatever the
 /// inbox does.
@@ -328,17 +351,38 @@ fn visits_of(witnesses: &[Expected]) -> Vec<(Uuid, Vec3)> {
     out
 }
 
-/// The next object to walk to: the first one the set names whose line has not
-/// arrived and that has not been visited. `None` when every missing line belongs
-/// to an object already visited, which is what ends the walk loop rather than
-/// sending the avatar round the region a second time.
-fn next_visit(
+/// Whether `object` still owes a line the set names. The pair is matched whole
+/// and not by object alone, so an object carrying two scripts owes both and is
+/// not done when the first of them arrives.
+fn owes(
+    object: Uuid,
+    expected: &BTreeSet<(Uuid, String)>,
+    heard: &BTreeSet<(Uuid, String)>,
+) -> bool {
+    expected
+        .iter()
+        .any(|pair| pair.0 == object && !heard.contains(pair))
+}
+
+/// The next object to walk to: the first one the set names that still owes a
+/// line and that has not been visited. `None` when nothing is outstanding or
+/// when every outstanding line belongs to an object already visited, which is
+/// what ends the walk loop rather than sending the avatar round the region a
+/// second time.
+///
+/// The visit count and not a clock is what bounds the loop. `visited` grows by
+/// one on every iteration and nothing is ever returned twice, so the loop runs
+/// at most `visits.len()` times, and that is bounded by the object count the
+/// loader refuses a set above (`live.scripted-objects`, 32, at
+/// `xtask/src/scripted_objects.rs`).
+fn next_step(
     visits: &[(Uuid, Vec3)],
-    stuck: &BTreeSet<Uuid>,
+    expected: &BTreeSet<(Uuid, String)>,
+    heard: &BTreeSet<(Uuid, String)>,
     visited: &BTreeSet<Uuid>,
 ) -> Option<(Uuid, Vec3)> {
     visits.iter().find_map(|(object, target)| {
-        (stuck.contains(object) && !visited.contains(object)).then_some((*object, *target))
+        (!visited.contains(object) && owes(*object, expected, heard)).then_some((*object, *target))
     })
 }
 
@@ -399,14 +443,25 @@ async fn ask(session: &mut Session) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-/// Drive the session until every pair has been heard or `until` passes.
+/// Drive the session until the lines this visit is waiting for have been heard
+/// or `until` passes. `object` is the one just asked: `None` for the first ask,
+/// from where the region put the avatar, which waits for the whole set because no
+/// single object has been singled out yet, and `Some` for a visit, which ends as
+/// soon as that object's own lines have arrived.
+///
+/// Waiting for the whole set during a visit is what starved the last object of a
+/// set whose members cannot hear one another. The visit kept driving past its own
+/// answer because the distant ones were still missing, the shared 30 s deadline
+/// ran down meanwhile, and the loop's deadline test then ended it before the
+/// fourth corner was ever walked to.
 async fn wait(
     session: &mut Session,
     expected: &BTreeSet<(Uuid, String)>,
     heard: &mut BTreeSet<(Uuid, String)>,
+    object: Option<Uuid>,
     until: Instant,
 ) -> Result<(), String> {
-    while Instant::now() < until && heard.len() < expected.len() {
+    while Instant::now() < until && outstanding(object, expected, heard) {
         session
             .drive(STEP)
             .await
@@ -414,6 +469,20 @@ async fn wait(
         drain(session, expected, heard);
     }
     Ok(())
+}
+
+/// Whether anything is still outstanding for this visit to wait for: every pair
+/// the set has not heard yet for the first ask, and only the pairs `object` owes
+/// for a visit.
+fn outstanding(
+    object: Option<Uuid>,
+    expected: &BTreeSet<(Uuid, String)>,
+    heard: &BTreeSet<(Uuid, String)>,
+) -> bool {
+    match object {
+        None => heard.len() < expected.len(),
+        Some(object) => owes(object, expected, heard),
+    }
 }
 
 /// Local-teleport the avatar to `target` and return where it landed. The
@@ -615,17 +684,18 @@ mod tests {
             "an object carrying two scripts is visited once, in the set's order"
         );
 
-        let both = BTreeSet::from([plate(), falling()]);
-        let none: BTreeSet<Uuid> = BTreeSet::new();
+        let pairs = pairs_of(&witnesses);
+        let silent: BTreeSet<(Uuid, String)> = BTreeSet::new();
+        let unvisited: BTreeSet<Uuid> = BTreeSet::new();
         assert_eq!(
-            next_visit(&visits, &both, &none).map(|(object, _)| object),
+            next_step(&visits, &pairs, &silent, &unvisited).map(|(object, _)| object),
             Some(plate()),
             "the first silent object the set names"
         );
 
         let visited = BTreeSet::from([plate()]);
         assert_eq!(
-            next_visit(&visits, &both, &visited).map(|(object, _)| object),
+            next_step(&visits, &pairs, &silent, &visited).map(|(object, _)| object),
             Some(falling()),
             "an object already visited is not walked to again"
         );
@@ -634,18 +704,213 @@ mod tests {
         // the case that ends the loop rather than spending the budget a second
         // time on an object whose script has already had its ask.
         let all_visited = BTreeSet::from([plate(), falling()]);
-        let only_falling = BTreeSet::from([falling()]);
+        let heard = BTreeSet::from([(falling(), LINE_2.to_owned())]);
         assert_eq!(
-            next_visit(&visits, &only_falling, &all_visited).map(|(object, _)| object),
+            next_step(&visits, &pairs, &heard, &all_visited).map(|(object, _)| object),
             None,
             "the walk loop ends rather than visiting an object twice"
         );
 
         assert_eq!(
-            next_visit(&visits, &both, &none),
+            next_step(&visits, &pairs, &silent, &unvisited),
             Some((plate(), Vec3::new(128.0, 132.0, 26.5))),
             "the visit carries the position the set wrote"
         );
+    }
+
+    /// The four corners the review of 29 December 2026 planted: four copies of
+    /// the `trivial` script at the x and y coordinates 24 and 224, all at
+    /// z = 26.5 as the review has them, each with its own ids and its own line,
+    /// under the ids `fixtures/scripted-objects/corners/set.json` carries.
+    const CORNERS: [[f32; 3]; 4] = [
+        [24.0, 24.0, 26.5],
+        [24.0, 224.0, 26.5],
+        [224.0, 24.0, 26.5],
+        [224.0, 224.0, 26.5],
+    ];
+
+    fn corner(n: u8) -> Uuid {
+        Uuid::parse_str(&format!("89500003-0000-4000-8000-00000000000{n}")).unwrap()
+    }
+
+    fn corner_line(n: u8) -> String {
+        format!("ferroan scripted corner {n} started")
+    }
+
+    fn corner_witnesses() -> Vec<Expected> {
+        CORNERS
+            .iter()
+            .enumerate()
+            .map(|(index, position)| {
+                let name = (index + 1) as u8;
+                expected(corner(name), &corner_line(name), *position)
+            })
+            .collect()
+    }
+
+    /// The same four corners with only the manifest order reversed, which is the
+    /// experiment the review ran: it changed no position, no id and no line, and
+    /// the missing script moved from the one named last to the one named first.
+    fn reversed_corner_witnesses() -> Vec<Expected> {
+        let mut witnesses = corner_witnesses();
+        witnesses.reverse();
+        witnesses
+    }
+
+    /// Run the loop's selection to its end over a set where nothing answers, and
+    /// return the objects it walked to. This is `visit`'s loop without the
+    /// session: the same `next_step`, the same `visited`, and the same
+    /// insert-before-the-work order that makes the loop terminate.
+    fn walked(witnesses: &[Expected], heard: &BTreeSet<(Uuid, String)>) -> Vec<Uuid> {
+        let visits = visits_of(witnesses);
+        let pairs = pairs_of(witnesses);
+        let mut visited: BTreeSet<Uuid> = BTreeSet::new();
+        let mut out: Vec<Uuid> = Vec::new();
+        while let Some((object, _)) = next_step(&visits, &pairs, heard, &visited) {
+            visited.insert(object);
+            out.push(object);
+        }
+        out
+    }
+
+    /// Every outstanding object gets a visit of its own, in either manifest
+    /// order. The review's finding was that the witness heard three of the four
+    /// corners and reported the fourth's script as never started, and that
+    /// reversing the manifest made a *different* corner the missing one — so the
+    /// defect was in the order the set happened to name its objects and not in
+    /// the set, and holding only one order would not have held it.
+    #[test]
+    fn every_outstanding_corner_gets_its_own_visit_in_either_manifest_order() {
+        for witnesses in [corner_witnesses(), reversed_corner_witnesses()] {
+            let silent: BTreeSet<(Uuid, String)> = BTreeSet::new();
+            let visited = walked(&witnesses, &silent);
+            assert_eq!(
+                visited,
+                visits_of(&witnesses)
+                    .iter()
+                    .map(|(object, _)| *object)
+                    .collect::<Vec<_>>(),
+                "every silent object is walked to exactly once, in the set's own order"
+            );
+            assert_eq!(visited.len(), 4, "all four corners get a visit");
+        }
+
+        // A corner that has already answered is skipped and the others are
+        // unaffected, which is the case the review's first run reached: objects
+        // 1, 2 and 3 answered and object 4 was the one never walked to.
+        let heard = BTreeSet::from([(corner(1), corner_line(1))]);
+        assert_eq!(
+            walked(&corner_witnesses(), &heard),
+            vec![corner(2), corner(3), corner(4)],
+            "a corner that answered is not walked to again"
+        );
+        heard = BTreeSet::from([(corner(4), corner_line(4))]);
+        assert_eq!(
+            walked(&corner_witnesses(), &heard),
+            vec![corner(1), corner(2), corner(3)],
+            "the last corner named is still reached when an earlier one answered"
+        );
+
+        // And when all four answer there is nothing to walk to at all, so the
+        // loop ends without spending a visit.
+        let all: BTreeSet<(Uuid, String)> =
+            (1..=4u8).map(|n| (corner(n), corner_line(n))).collect();
+        assert!(
+            walked(&corner_witnesses(), &all).is_empty(),
+            "a set that answered everything is witnessed without a walk"
+        );
+    }
+
+    /// A visit ends when the object it walked to has answered and not when the
+    /// whole set has. These two conditions are what the review's finding turns
+    /// on, and they differ exactly when one object has answered while another is
+    /// still silent — which for a set whose members cannot hear one another is
+    /// every visit but the last.
+    #[test]
+    fn a_visit_ends_on_its_own_object_and_not_on_the_whole_set() {
+        let witnesses = corner_witnesses();
+        let pairs = pairs_of(&witnesses);
+
+        let mut heard = BTreeSet::from([(corner(1), corner_line(1))]);
+        assert!(
+            outstanding(None, &pairs, &heard),
+            "the first ask waits for the whole set, so three missing lines keep it going"
+        );
+        assert!(
+            outstanding(Some(corner(2)), &pairs, &heard),
+            "corner 2 has not answered, so its visit is still waiting"
+        );
+        assert!(
+            !outstanding(Some(corner(1)), &pairs, &heard),
+            "corner 1 has answered, so the visit that walked to it ends however many \
+             corners are still silent"
+        );
+
+        // An object carrying two scripts owes both, so hearing one of them does
+        // not end its visit. This is the pair case `a_line_is_heard_only_from_the
+        // _object_that_owes_it` holds for the sender, applied to the wait.
+        let two = vec![
+            expected(plate(), LINE_1, [128.0, 132.0, 26.5]),
+            expected(plate(), LINE_2, [128.0, 132.0, 26.5]),
+        ];
+        let pairs = pairs_of(&two);
+        let mut heard = BTreeSet::from([(plate(), LINE_1.to_owned())]);
+        assert!(
+            owes(plate(), &pairs, &heard),
+            "the plate owes a second line, so its visit is not over"
+        );
+        assert!(
+            outstanding(Some(plate()), &pairs, &heard),
+            "and the wait for it is still going"
+        );
+        heard.insert((plate(), LINE_2.to_owned()));
+        assert!(
+            !owes(plate(), &pairs, &heard),
+            "both lines heard, the plate owes nothing"
+        );
+
+        // An object the set does not name owes nothing, so it is never waited
+        // for and never walked to.
+        assert!(
+            !owes(falling(), &pairs, &heard),
+            "an object outside the set is not somebody's debt"
+        );
+    }
+
+    /// All four corners stand out of say range of where the region puts the
+    /// avatar, and out of range of one another, so no single ask reaches more
+    /// than one of them. That is the fact the review's reproduction rests on and
+    /// it is held here rather than assumed: were a corner inside the range, the
+    /// committed set would not witness the walk path at all and the test above
+    /// would be holding a loop no run reaches.
+    #[test]
+    fn all_four_corners_stand_out_of_say_range_of_the_login_position() {
+        // Where the region puts the avatar, as `fixtures/login/flow/success.json`
+        // 27 records a C# login landing at, the same vector
+        // `a_walk_is_only_made_for_an_object_out_of_say_range` takes it from.
+        let here = Vec3::new(128.5, 130.25, 30.0);
+        for (index, position) in CORNERS.iter().enumerate() {
+            let target = Vec3::new(position[0], position[1], position[2]);
+            assert!(
+                needs_walk(here, target),
+                "corner {} stands {:.1} m from the login position and is walked to",
+                index + 1,
+                (here - target).length()
+            );
+        }
+        for a in 0..CORNERS.len() {
+            for b in (a + 1)..CORNERS.len() {
+                let from = Vec3::new(CORNERS[a][0], CORNERS[a][1], CORNERS[a][2]);
+                let to = Vec3::new(CORNERS[b][0], CORNERS[b][1], CORNERS[b][2]);
+                assert!(
+                    needs_walk(from, to),
+                    "corners {} and {} stand {:.1} m apart, so one ask cannot serve both",
+                    a + 1,
+                    b + 1,
+                    (from - to).length()
+                );
+            }
+        }
     }
 
     /// The range the witness keeps in hand is inside the pin's, and the two

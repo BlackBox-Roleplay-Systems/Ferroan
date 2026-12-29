@@ -481,7 +481,7 @@ fn load_dir(dir: &Path, name: &str) -> Result<Set, String> {
             // script started - which is the one failure the witness exists to
             // catch, and a source that contains the ask trivially contains its
             // own witness line, so the committed-set test could not see it
-            // either. Refused here rather than left to the two committed sets.
+            // either. Refused here rather than left to the three committed sets.
             if raw.witness == ferroan_bot::scripted_objects::ASK {
                 return Err(format!(
                     "{there}: the witness line is the ask itself, {:?}, so the bot would count \
@@ -1453,7 +1453,7 @@ mod tests {
 
     #[test]
     fn the_committed_sets_load_and_their_scripts_agree_with_them() {
-        for name in ["trivial", "collision-plate"] {
+        for name in ["trivial", "collision-plate", "corners"] {
             let set = load(name).unwrap_or_else(|error| panic!("{name}: {error}"));
             assert!(!set.objects.is_empty());
             let mut lines = BTreeSet::new();
@@ -1487,10 +1487,15 @@ mod tests {
                         script.name,
                         script.witness
                     );
-                    // A hand-written source ends with a newline, which 622 of
-                    // the 640 `.lsl` files this tree tracks do; the 18 that do
+                    // A hand-written source ends with a newline, which 658 of
+                    // the 677 `.lsl` files this tree tracks do; the 19 that do
                     // not are the `fixtures/script-oracle/` inputs, which are
-                    // byte-exact captured source and are not touched here. The
+                    // byte-exact captured source and are not touched here. Both
+                    // figures are a census and not a recall — `git ls-files
+                    // '*.lsl'` for the list, the last byte of each file for the
+                    // rest, counted 2026-12-29 when `corners/` joined the tree —
+                    // and the sentence it replaces read 622 of 640 with 18
+                    // without, which no run had ever re-measured. The
                     // check is a truncation guard as much as a convention: a
                     // source cut off mid-file still compiles to something and
                     // still says nothing, so the byte that says a file was
