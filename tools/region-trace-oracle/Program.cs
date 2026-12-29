@@ -88,6 +88,17 @@ const string LongSource = "default { state_entry() { integer i; integer n; for (
 const string SiblingSource = "default { state_entry() { llSay(0, \"entered\"); } touch_start(integer num) { llSay(0, \"touched\"); } }";
 const string TalkerSource = "integer n; default { state_entry() { n = n + 1; llSay(0, \"up \" + (string)n); } touch_start(integer num) { n = n + 10; llSay(0, \"n \" + (string)n); } }";
 const string CrasherSource = "default { state_entry() { llSay(0, \"crasher up\"); } touch_start(integer num) { llSay(0, \"touching\"); llModPow(1, 1, 0); llSay(0, \"after\"); } }";
+// The Q878 sources. `HeldChangedSource` is `PausedSource`'s state and handler
+// with the changed say moved onto channel 0 and marked, so that the two
+// scenarios differ in nothing but the load's flag while the comparison tests can
+// still read the say: `Side::drain` in `script_lifecycle.rs` holds the capture's
+// own rule that a script speaks only on channel 0, and the pin's harness has no
+// such rule because it records the channel beside the message. The marker is
+// what makes `tick-changed-runs` a figure and not a subtraction. The second
+// kills inside the load's own first slice, which `CrasherSource` cannot, because
+// its kill waits for a touch.
+const string HeldChangedSource = "default { state_entry() { llSay(0, \"entered\"); } changed(integer change) { llSay(0, \"changed:\" + (string)change); } }";
+const string EntryCrasherSource = "default { state_entry() { llSay(0, \"crasher up\"); llModPow(1, 1, 0); llSay(0, \"after\"); } }";
 
 var trace = new StringBuilder();
 trace.Append("# Region-start execution trace, captured from the pinned scheduler.\n");
@@ -559,12 +570,122 @@ trace.Append("pin ").Append(wantPin).Append('\n');
     trace.Append("applied-item-flag ").Append(YesNo(ItemFlag(h, item))).Append('\n');
 }
 
+// ── stopped-changed: what a held load is owed, and what the tick spends
+// (Q878, P4.G12.12a1) ──
+// The load's held-fresh branch returns at PhloxExecutionScheduler.cs 405, which
+// sits before the on_rez post (542-549), the attach post (556-560) and the
+// arrival changed (563-583), so a script loaded with its Running flag off is
+// owed its state_entry and nothing else; the held-fresh arm posts that one at
+// 2054 and queues the script (2055-2056). The `stopped` scenario cannot show
+// the difference, because its source has no `changed` handler for a stale post
+// to run through. This one runs the `parcel-paused` scenario's state and
+// handler, so the two scenarios differ in nothing but the load's flag, and the
+// same handler is the witness: posted and queued under a parcel pause
+// (`queued-events 1`), posted nowhere under a hold. Its say is on channel 0 and
+// marked, for the reason `HeldChangedSource`'s comment gives.
+//
+// The start is the viewer's checkbox, `EventManager.TriggerStartScript`, which
+// reaches `PhloxEngine.OnStartScript` (1011-1014) and so
+// `ChangeEnabledStatus(itemID, true)` (774-783) — the door the pin's own
+// `stopped`-then-start leg goes through in `reset-while-stopped`.
+{
+    using var h = new SchedulerHarness();
+    var item = StartRegion(h, h.Prim, HeldChangedSource, running: false);
+    if (!h.PumpUntil(() => h.Diagnose(item).Contains("loadedScripts=1"), Wait()))
+    {
+        Console.Error.WriteLine("stopped-changed load never completed: " + h.Diagnose(item));
+        return 2;
+    }
+    h.Pump(8);
+    // The window that proves the load said nothing, the `stopped` scenario's own.
+    h.PumpExeFor(Settle());
+    trace.Append("scenario stopped-changed\n");
+    trace.Append("source ").Append(HeldChangedSource).Append('\n');
+    if (h.SaidOn.Count == 0)
+    {
+        trace.Append("said\n");
+    }
+    else
+    {
+        trace.Append("said");
+        foreach (var (channel, message) in h.SaidOn)
+        {
+            trace.Append(' ').Append(channel).Append(':').Append(message);
+        }
+        trace.Append('\n');
+    }
+    trace.Append("lifetime ").Append(Lifetime(h, item)).Append('\n');
+    // The owner ticks the box. The arrival changed the load did not post cannot
+    // run here, so the marked count is the figure the fix is held to.
+    h.ClearSaid(item);
+    h.Scene.EventManager.TriggerStartScript(h.Prim.LocalId, item);
+    if (!h.PumpUntil(() => h.SaidOn.Any(m => m.Message == "entered"), Wait()))
+    {
+        Console.Error.WriteLine("stopped-changed never started: " + h.Diagnose(item));
+        return 2;
+    }
+    // The window that proves the tick ran nothing past the state_entry.
+    h.PumpExeFor(Settle());
+    trace.Append("tick-runs ").Append(h.SaidOn.Count(m => m.Message == "entered")).Append('\n');
+    trace.Append("tick-changed-runs ").Append(h.SaidOn.Count(m => m.Message.StartsWith("changed:", StringComparison.Ordinal))).Append('\n');
+    trace.Append("tick-running ").Append(YesNo(h.Engine.GetScriptState(item))).Append('\n');
+    trace.Append("tick-general-enable ").Append(Token(h.StatusOf(item), "GeneralEnable=")).Append('\n');
+}
+
+// ── crashed-in-entry: the kill in the load's own first slice (Q878) ──
+// TerminateWithError (3452-3478) is the same door whatever drove the handler
+// that faulted, and 3463 turns the item's stored Running flag off with the
+// session's; the comment at 3464-3468 names the harm the write carries — a
+// script that died in its first slice was never dirty, so the killed state
+// never reached the row. `crashed-then-reset` provokes its kill with a touch
+// after the start, so it cannot show the first-slice case, and the figure below
+// is the one the review asked for: the flag standing on before the load is
+// pumped and off after it.
+//
+// The shout carries the item's random asset id, as `crashed-then-reset`'s does,
+// so its text is not recorded here — only that it went out, and the line the
+// handler never reaches.
+{
+    using var h = new SchedulerHarness();
+    var item = StartRegion(h, h.Prim, EntryCrasherSource, running: true);
+    // The flag's figure before anything is pumped. The harness stops the master
+    // thread (SchedulerHarness.cs 143-144) and DoWork is pumped by hand, so the
+    // load has not run and this is the load's own starting figure and not a race
+    // with the kill below.
+    bool before = ItemFlag(h, item);
+    if (!h.PumpUntil(() => h.RunStateOf(item) == "Killed", Wait()))
+    {
+        Console.Error.WriteLine("crashed-in-entry never ended: " + h.Diagnose(item));
+        return 2;
+    }
+    h.PumpExeFor(Settle());
+    string killed = h.StatusOf(item);
+    bool shout = h.SaidOn.Any(m => m.Message.Contains("encountered a problem and was stopped", StringComparison.Ordinal));
+    trace.Append("scenario crashed-in-entry\n");
+    trace.Append("source ").Append(EntryCrasherSource).Append('\n');
+    trace.Append("entry-item-flag-before ").Append(YesNo(before)).Append('\n');
+    trace.Append("entry-line-ran ").Append(YesNo(h.SaidOn.Any(m => m.Message == "crasher up"))).Append('\n');
+    trace.Append("killed-run-state ").Append(Token(killed, "RunState=")).Append('\n');
+    trace.Append("killed-terminated ").Append(YesNo(h.Engine.IsScriptTerminated(item))).Append('\n');
+    trace.Append("killed-running ").Append(YesNo(h.Engine.GetScriptState(item))).Append('\n');
+    trace.Append("killed-general-enable ").Append(Token(killed, "GeneralEnable=")).Append('\n');
+    // The same two figures `crashed-then-reset` records beside its own kill, so
+    // the two scenarios can be read against each other: the interpreter stays in
+    // `m_AllScripts` whatever drove the handler that faulted (371-372 adds it
+    // before the drive, and `TerminateWithError` removes nothing).
+    trace.Append("killed-interpreter ").Append(YesNo(h.InterpreterFor(item) is not null)).Append('\n');
+    trace.Append("killed-on-run-queue ").Append(YesNo(h.IsOnRunQueue(item))).Append('\n');
+    trace.Append("killed-item-flag ").Append(YesNo(ItemFlag(h, item))).Append('\n');
+    trace.Append("killed-shout ").Append(YesNo(shout)).Append('\n');
+    trace.Append("killed-line-after ").Append(YesNo(h.SaidOn.Any(m => m.Message == "after"))).Append('\n');
+}
+
 string body = trace.ToString();
 string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body))).ToLowerInvariant();
 Directory.CreateDirectory(args[0]);
 File.WriteAllText(Path.Combine(args[0], "trace.txt"), body);
 File.WriteAllText(Path.Combine(args[0], "trace.sha256"), digest + "\n");
-Console.WriteLine("scenarios 12 " + digest);
+Console.WriteLine("scenarios 14 " + digest);
 return 0;
 
 /// <summary>Adds the item to the part and starts it the way the region does:

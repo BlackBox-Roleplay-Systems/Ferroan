@@ -179,7 +179,7 @@ use crate::avatars::{
     TriggeredSound, block_rotation,
 };
 use crate::cast_ray;
-use crate::client_flags::{LinksetPermissions, PermissionMode};
+use crate::client_flags::{LinksetPermissions, PermissionMode, TargetPart};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
 use crate::controls::ControlState;
@@ -323,6 +323,12 @@ mod scene_terrain_download;
 // wrappers below, and the three `Inbound` posts and their apply arms in
 // `inbound.rs`. The place, the alerts, the hand-off and the merge live there.
 mod scene_terrain_upload;
+// Q856's (P5.103) task-inventory file: `RequestInventoryFile`'s text builder,
+// its two name tables, the part's file cache and the inventory-edit gate, in
+// their own file while this file is being split, as the split's busy-file rule
+// carries. The push wrapper is below and the `Inbound` post and its apply arm
+// are in `inbound.rs`.
+mod scene_task_inventory_file;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
@@ -365,6 +371,14 @@ mod scene_state;
 // carries the `mod` line and the re-export beneath it.
 mod scene_ban_enforcement;
 pub use scene_ban_enforcement::BanLines;
+// Q511c (P4.G14.1c): the script door's own file, per the same busy-file rule.
+// `osLocalTeleportAgent` reaches `ScenePresence.LocalTeleport`
+// (`ScenePresence.cs` 1909-2000 at Pin10) and not the entity-transfer module
+// the six Q511 bodies ride, so the move, the land rule inside it and the spec
+// that carries its one packet all live here, and this file carries the `mod`
+// line, the `SCENE_LOCAL_TELEPORT_AGENT` import and the one dispatch arm below.
+// The rule itself is `scene_ban_enforcement.rs`'s and is not copied.
+mod scene_local_teleport;
 // Q458's own file, not a moved area: the ground textures and terrain edits
 // the P4.G7.6 row names, beside `scene_state` as the row's brief sets.
 mod scene_ground_textures_modify_land;
@@ -478,6 +492,11 @@ mod scene_estate_access;
 // 960–1013, 1015–1064 and 1067–1200, and one delta can carry any of the six
 // bits, the group pair running between the allow pair and the ban pair.
 mod scene_estate_groups;
+// Q703's own module, beside the join's as the same rule asks: the `land clear`
+// door and the frame's reset behind it, while this file is being split
+// (Q795c); the map the reset leaves is `parcels::clear` and the commands are
+// the region's `land_console`.
+mod scene_land_console;
 // Q650: the parcel join's doors — the region's post into the inbound queue
 // and the frame's apply behind it — live in their own file while this file is
 // being split (Q795c), the way the dispatcher's busy-file rule for the row
@@ -532,6 +551,13 @@ mod scene_attachments;
 // one-post `script_answer` door beside the other inbound doors, and the
 // `ScriptQuestion` arm of the `packet_kinds` test helper.
 mod scene_permissions;
+// Q846's (P4.11a) own module: the viewer's three script-control packets, the
+// two permission gates they run, the start and stop trigger the packet raises
+// and the reset it does not, and the note the trigger fires. This file carries
+// the declaration, the three `Inbound` posts' apply arms, the three one-post
+// doors beside the other inbound doors and the `ScriptStarted`/`ScriptStopped`
+// posts' item id.
+mod scene_script_control;
 // Q571d's (P2.13d) own module, not a Q795 move and the row's own ask: the
 // appearance attachment model and the two ground-detach forms live here, and
 // this file carries the declaration, the `Inbound::ObjectDrop` post's apply
@@ -689,6 +715,12 @@ mod scene_engine_identity;
 mod scene_forced_link_counts;
 mod scene_inventory_edits;
 mod scene_inventory_getters;
+// Q878's own module, written into it from the start as Q795c's split asks of a
+// feature: `PhloxEngine.SetItemRunningFlag` (1000-1008) and the frame's entry
+// to the store's write of the item's Running flag. As `scene_forced_link_counts`
+// above, this file carries the module line, the declaration and the one dispatch
+// arm below, and no body.
+mod scene_item_running;
 // Q482e's landmark leg: `llTeleportAgent`'s landmark branch is the pin's one
 // scene-side body that reads an asset for a teleport, so the scan, the door
 // admission and the answer's decode live in their own module and this file
@@ -714,6 +746,11 @@ mod scene_position;
 // `impl Scene` from the start and this file carries only the declaration and the
 // two arm groups.
 mod scene_prim_params_faces;
+// Q504's own module, for the same reason as the two above: the row adds no
+// banner group to this file, so the physics, sit and behaviour rules it widens
+// the two prim-params switches with live in their own `impl Scene` from the
+// start and this file carries only the declaration and the two arm groups.
+mod scene_prim_params_physics_sit;
 mod scene_region_identity;
 mod scene_remote_load;
 mod scene_render_material;
@@ -820,6 +857,19 @@ mod script_save;
 // row leaves out.
 mod scene_grab;
 pub use scene_grab::GrabSurface;
+// Q863's lure row (P5.110, `TeleportLureRequest`): the frame half of
+// `LureModule.OnTeleportLureRequest` (`LureModule.cs` 192–201) — the fake
+// parcel id the viewer's lure names, parsed with the pin's non-validating
+// read, and the `ServerTeleport::Region` spec Q482c's far-handle forms already
+// ride. New methods of this row land there and not in this file, which is busy;
+// what this file carries is the `mod` declaration, the two `Request` variants
+// the row adds — `LureModule`, which the region's `[Messaging]` selection posts
+// through `set_lure_module`, and `TeleportLureRequest`, which the door posts
+// and the frame thread answers by parsing — their two dispatch arms in name
+// order, and the field the test module's two `Scene` literals set.
+// `docs/found/Q863.md` names what the row leaves out — `StartLure` (70),
+// `TeleportCancel` (72) and `TeleportProgress`.
+mod scene_lure;
 // Q858's god row (P5.105), not a Q795 move: the viewer's own
 // `RequestGodlikePowers` and the (258) `GrantGodlikePowers` it answers. The
 // handler, the three gates the pin's method has and the two sends are in their
@@ -843,6 +893,26 @@ mod scene_group_title;
 // busy; the declaration and the seven dispatch arms are the whole of its edit
 // here, as Q466's and Q483's rows did.
 mod scene_forces;
+// Q844a's URL-source row (P4.33a): the region's source of URL bridges, the one
+// the frame boxes per session at a start and hands to the script thread as that
+// start's URL slot. Q445's shape and not Q445's mechanism — the bridge is a
+// start's argument and not a thread's state, so the source stays as scene state
+// and no thread-side call carries it. New methods of this row land there and not
+// in this file, which is busy; the declaration, the `Request::UrlSource` variant
+// and its dispatch arm are the whole of its edit here, as Q483's and Q490's rows
+// did.
+mod scene_url_source;
+// Q520's sun row (P4.G15.4), not a Q795 move: the seven bodies of the legacy
+// region sun settings, the estate sun settings stub, the current sun hour and
+// the sun parameters under both names, and the four private reads they share,
+// live in their own `impl Scene` from the start. New methods of this row land
+// there and not in this file, which is busy; the declaration, the seven
+// dispatch arms below and the `mod tests` line beside them are the whole of its
+// edit here, as Q464's, Q466's and Q542's rows did. No new import follows: the
+// `scene_ids` names the arms match on arrive by the glob above, and the two
+// types the row's writer names — `SettingsSave` and `EnvironmentModule` — are
+// imported in the child, as Q803's door module imports its own.
+mod scene_sun_settings;
 // Q851's (P2.8h) own module, not a Q795 move: the row adds no banner group to
 // this file, so the one insert a planned rez group of several parts needs —
 // the clamp, the local ids in link order, the arrival schedule, the commit, the
@@ -858,6 +928,22 @@ mod scene_rez_group;
 // edit here, as Q464's and Q466's rows did. The deadline itself is
 // `stored_scene.rs`'s, written by the five paths that turn the bit on.
 mod scene_temp_objects;
+// Q842b3's review round: the avatar's collision door, moved out of this file
+// with no edit to any body but its visibility, because the method is a port
+// and this file is not - a port carries the original notice with its source
+// files and the pin in its header (docs/PORTING.md "File headers"), and this
+// file carries this repository's MIT notice and cites the pin inline. The
+// declaration and the caller `apply_collision_delivery` below are the whole
+// of its edit here, in the shape Q837's and Q758's rows set.
+mod scene_avatar_collision;
+// Q844b's URL-response row (P4.33b, P4.F3.10): the four bodies that answer and
+// read an inbound request — `llHTTPResponse`, `llGetHTTPHeader`,
+// `llSetContentType` and `osSetContentType` — with the mime table and the
+// owner's-viewer test, over the bridges Q844a's source boxes. New methods of
+// this row land there and not in this file, which is busy; the declaration and
+// the four dispatch arms are the whole of its edit here, as Q844a's and Q483's
+// rows did.
+mod scene_url_response;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -1375,15 +1461,49 @@ fn resolve_texture_arg(items: &[InventoryItem], text: &str) -> TextureArg {
     }
 }
 
-/// A rule's own `ShoutError`, the first of them. The pin's `ShoutError` speaks
-/// inside the rule and the walk runs on (`SetPrimParams` 7801-7854), so a list
-/// whose rules shout twice speaks twice, and [`SceneAnswer::ValueDelayed`]
-/// carries one shout; the walk's own stop shout wins over this one in
-/// [`Scene::prim_params_set`], being the one Q501's recording witnesses.
-fn record_shout(slot: &mut Option<String>, body: String) {
-    if slot.is_none() {
-        *slot = Some(body);
+/// The rule-body `ShoutError`s one setter walk collects, in the order the walk
+/// met them. The pin's `ShoutError` speaks inside the rule and the walk runs on
+/// (`SetPrimParams` 7801-7854), so a list whose rules shout twice speaks twice;
+/// `Scene::prim_params_set` carries every line the pin spoke on the one answer
+/// the call gives and the shim speaks them inside the call in this order
+/// (Q504's review FIX, replacing the repeats Q372's seam posted once the drive
+/// had ended), the walk's own stop joining them after when the walk stopped.
+struct RuleShouts {
+    /// The lines collected so far, each already cut to the pin's chat width by
+    /// `script_error_shout` and carrying the `Script error:` prefix the pin's
+    /// `ShoutError` prefixes with, so one entry is at most `MaxChatBytes`
+    /// (1024) and the block one answer holds is at most the cap times that.
+    lines: Vec<String>,
+    /// Every miss the walk met, the ones past the cap included: the count the
+    /// readout's observed value reports, and the only number that still grows
+    /// once the collection has stopped. The width is the diagnostics' own, as
+    /// both walk caps are, so the refusal needs no conversion.
+    seen: u64,
+}
+
+impl RuleShouts {
+    fn new() -> Self {
+        Self {
+            lines: Vec::new(),
+            seen: 0,
+        }
     }
+
+    /// True once the walk met more misses than the cap collects.
+    fn over_cap(&self) -> bool {
+        self.seen > crate::prim_params::PRIM_PARAMS_SET_SHOUT_CAP
+    }
+}
+
+/// One rule-body `ShoutError`, cut and pushed in the order the walk met it.
+/// The cut happens here and once: the answer carries these lines as the pin
+/// spoke them, so nothing downstream cuts a second time.
+fn record_shout(slot: &mut RuleShouts, body: String) {
+    slot.seen += 1;
+    if slot.over_cap() {
+        return;
+    }
+    slot.lines.push(script_error_shout(&body));
 }
 
 // ── The Q376 notecard answers ───────────────────────────────────────────────
@@ -1589,6 +1709,21 @@ pub type ParcelSender = Arc<dyn Fn(Uuid, &[u8]) + Send + Sync>;
 /// limit readout shows; Q625's give path passes `inventory-give`.
 pub type GiveSender = Arc<dyn Fn(Uuid, &[u8]) + Send + Sync>;
 
+/// Queues one `ScriptRunningReply` element for an agent, the shape
+/// [`GiveSender`] has. The region points it at the recipient's own queue with
+/// the caller name a limit readout shows; Q846's script-control read passes
+/// `script-running-reply`.
+pub type ScriptSender = Arc<dyn Fn(Uuid, &[u8]) + Send + Sync>;
+
+/// Whether one viewer asked to be told a script's engines (Q846). The shape is
+/// [`ScriptSender`]'s without the element: a live question the region answers
+/// from its own caps registry, and the pin's own shape —
+/// `LLClientView.WantsScriptEngines` (3719-3724 at Pin10) reads
+/// `m_scene.CapsModule?.GetCapsForUser(CircuitCode).Flags` at the moment it
+/// builds the reply, and not at login. `None` on the scene is that `CapsModule`
+/// null: no viewer is told, and the reply takes the pin's five-argument form.
+pub type ScriptEnginesWanted = Arc<dyn Fn(Uuid) -> bool + Send + Sync>;
+
 /// A same-region teleport the circuit already accepted. The frame applies the
 /// landing (`TeleportAgentWithinRegion`) and stores the pose. The circuit
 /// sends the packets.
@@ -1607,12 +1742,16 @@ pub type GiveSender = Arc<dyn Fn(Uuid, &[u8]) + Send + Sync>;
 /// at 1993-1997 belong to `ScenePresence.LocalTeleport`, whose one caller in the
 /// pin is `Scene.RequestLocalTeleport` (`Scene.cs` 5365-5369), reached only from
 /// the two engines' `osLocalTeleportAgent` (`OSSL_Api.cs` 949,
-/// `LSLSystemAPI.cs` 13129) and not yet bound here. So every caller that exists
-/// today passes zero - which the clamp leaves zero and the gate writes as zero -
-/// and lands as before. A non-zero velocity arrives with the `osLocalTeleportAgent`
-/// binding, which is the parent row P4.G14.1's own line and follows all three of
-/// its parts; whether that binding shares this arm or takes one of its own is its
-/// decision. `docs/found/Q511b.md` records the pair.
+/// `LSLSystemAPI.cs` 13129). Q511c (P4.G14.1c) bound that name and took an arm
+/// of its own rather than this one, `src/frame/scene_local_teleport.rs`, because
+/// the two doors are not one door and the eight differences between them are
+/// recorded in that module's doc; the viewer's is the door that zeroes the
+/// velocity, so every caller of *this* arm still passes zero - which the clamp
+/// leaves zero and the gate writes as zero - and lands as before, while the
+/// non-zero velocity the pin's gate exists for arrives on the script's arm. The
+/// two doors share `finite_teleport_velocity`, so both report a non-finite
+/// component under one limit id and the route tells the two refusals apart.
+/// `docs/found/Q511b.md` records the pair and `docs/found/Q511c.md` the eight.
 #[derive(Clone, Copy, Debug)]
 pub struct LocalTeleport {
     pub position: [f32; 3],
@@ -2900,6 +3039,25 @@ pub(crate) struct InertiaObservation {
     pub(crate) forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
 }
 
+/// One alert a region module sends to one viewer's client: the two forms
+/// `IClientAPI` declares (1240 and 1243) and `LLClientView` builds, an
+/// `AlertMessage` packet and an `AgentAlertMessage` packet, which are two
+/// different packets and not two texts of one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ViewerAlert {
+    /// `SendAlertMessage(text)`: `LLClientView.cs` 3186-3192 builds an
+    /// `AlertMessage` packet whose `AlertInfo` is empty, carried here as
+    /// [`AvatarPacket::Alert`].
+    Chat(String),
+    /// `SendAgentAlertMessage(text, modal)`: `LLClientView.cs` 3232-3244
+    /// stamps the receiving viewer's own agent id and carries the caller's
+    /// `modal`, prepending the "/" a non-modal message keeps unless it is one
+    /// of the four the method excludes; `ferroan_client::agent_alert` writes
+    /// that rule on the circuit's side. The module's save refusals pass
+    /// `false`.
+    Dialog(String, bool),
+}
+
 pub(crate) enum Request {
     /// One account lookup's answer, posted by the region's account worker with
     /// the job it took (Q484b). The frame fans the `ByKey` answer out to the
@@ -3824,6 +3982,24 @@ pub(crate) enum Request {
         item: Uuid,
         reply: oneshot::Sender<Option<Uuid>>,
     },
+    /// `land clear` (Q703): the region's console handler has put the pin's
+    /// question to its session and been answered `y`, and the frame runs
+    /// `Clear(true)` (`LandManagementModule.cs` 874-897) over the parcel map.
+    /// The reply carries what ran; the body is `frame::scene_land_console` and
+    /// the map the reset leaves is `parcels::clear`.
+    LandClear {
+        reply: oneshot::Sender<crate::land_console::LandCleared>,
+    },
+    /// `land show`'s one live read (Q703): the scene answers with the parcel map
+    /// its edits have been replacing, the two capacity inputs, the prim counts
+    /// and every parcel's bitmap-derived endpoints, so both report legs print
+    /// the region as it is and not as it started. `HandleShowCommand`
+    /// (`LandManagementModule.cs` 2755 and 2783 at Pin10) reads `m_landList`
+    /// under its lock for the same three reads; the body is
+    /// `frame::scene_land_console` and the types are `crate::land_console`.
+    LandSnapshot {
+        reply: oneshot::Sender<Option<crate::land_console::LandSnapshot>>,
+    },
     /// One landmark fetch's answer, posted by the region's landmark worker
     /// with the job it took (Q448). The frame parses the landmark's text and
     /// answers the asker's prim through the dataserver fan-out, or moves the
@@ -3937,6 +4113,14 @@ pub(crate) enum Request {
         caller: ThreadId,
         reply: Sender<Option<DamageWait>>,
     },
+    /// The resolved `[Messaging]` lure selection, installed before logins
+    /// (Q863): `LureModule.Initialise` (`LureModule.cs` 48-58) and its
+    /// `RegionLoaded` transfer leg (74-96) read the section before the first
+    /// client, and the region folds both into the one boolean.
+    LureModule {
+        enabled: bool,
+        reply: oneshot::Sender<()>,
+    },
     /// `MakeChildAgent`: child, no actor, and `made_child` when a viewer is
     /// attached. The position stays where it is.
     MakeChild {
@@ -3971,6 +4155,23 @@ pub(crate) enum Request {
     #[cfg(test)]
     MoveForwarded {
         reply: oneshot::Sender<Vec<(u32, MoveWrite)>>,
+    },
+    /// One row a viewer inventory move's read-back found, posted by the region's
+    /// inventory worker as it arrives (Q854). The frame seats one
+    /// `BulkUpdateInventory` event for it on the mover's own viewer, as
+    /// [`Self::ResponseDone`] seats a decline's packets; the worker does not
+    /// wait, and one post carries one row and not the job's rows gathered.
+    MoveItemDone {
+        actor: Uuid,
+        update: inventory_transfer::GiveCopy,
+    },
+    /// One viewer inventory move's last delivery, posted by the region's
+    /// inventory worker once it has posted the job's rows (Q854). The frame
+    /// applies it and frees the job's place in [`INVENTORY_OP_JOBS`], so the
+    /// bound counts moves the region has admitted and not yet answered. It
+    /// carries no row and seats nothing.
+    MoveJobDone {
+        slot: crate::inventory_ops::MoveSlot,
     },
     /// `NPCModule.MoveToTarget` (`NPCModule.cs` 246–266) for one NPC (Q629):
     /// the record check, the presence lookup, the seated and ground-sitting
@@ -4648,6 +4849,20 @@ pub(crate) enum Request {
         records: Vec<DetectRecord>,
         reply: oneshot::Sender<Vec<CollisionNotify>>,
     },
+    /// Install the question the pin's `WantsScriptEngines` answers from the
+    /// region's caps module, beside [`Request::ScriptOut`] (Q846). The region
+    /// installs it before logins, as it installs the sink.
+    ScriptEnginesWanted {
+        probe: ScriptEnginesWanted,
+        reply: oneshot::Sender<()>,
+    },
+    /// Install the sink a `ScriptRunningReply` element is queued through, beside
+    /// [`Request::GiveOut`] (Q846). The region installs it before logins, as it
+    /// installs the other two event sinks.
+    ScriptOut {
+        send: ScriptSender,
+        reply: oneshot::Sender<()>,
+    },
     /// One `llRezObject` or `llRezAtRoot` (Q450d). The frame thread runs
     /// `RezChecked`'s asset-free checks and answers a refusal at once; a call
     /// that reaches the asset is queued to the region's script-rez worker with
@@ -4659,11 +4874,15 @@ pub(crate) enum Request {
     },
     /// The asset a [`Request::ScriptRez`] job asked for, back from the region's
     /// worker. The frame thread runs the plan and answers the reply the job
-    /// carried, which the worker holds alongside it in its queue.
+    /// carried, which the worker holds alongside it in its queue. The worker
+    /// also holds a [`Request::ScriptRezAsset`]'s second reply: the hand-off the
+    /// frame sends after the answer, carrying the placed group's script items
+    /// and the start parameter for Q450e's walk (Q450e).
     ScriptRezAsset {
         job: Box<crate::script_rez::RezJob>,
         reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
         asset: crate::inventory_rez::RezAsset,
+        scripts: oneshot::Sender<crate::script_rez::RezScriptStart>,
     },
     /// A scene call a script makes inline (Q432c): the frame reads or writes
     /// the part the script belongs to and answers on the script thread's own
@@ -4822,6 +5041,33 @@ pub(crate) enum Request {
     SetHomeAlert {
         agent: Uuid,
         text: String,
+    },
+    /// `PhloxEngine.SetItemRunningFlag` (`PhloxEngine.cs` 1000-1008 at Pin10
+    /// `7dbaf74dd6`, Q878): one script item's stored Running flag written to
+    /// the value the script's own act left it at, on the frame thread where the
+    /// row lives. The script thread raises it at the three acts the pin's
+    /// scheduler reaches the door from — `TerminateWithError`'s kill
+    /// (`PhloxExecutionScheduler.cs` 3463), `ResetNow`'s crashed arm (866) and
+    /// the restore of a stopped row (488) — through
+    /// [`ferroan_scripting::SceneBridge::set_item_running`].
+    ///
+    /// It is a request of its own and not a `ScriptScene`, for the reason
+    /// [`Request::ControlsRelease`] states: no LSL function reaches it on any of
+    /// the three acts. `llSetScriptState` does reach the same door
+    /// (`LSLSystemAPI.cs` 2959), and that call is P4.G12.12b (Q509a).
+    ///
+    /// `local` is the part's local id the session carries from its start
+    /// (Q372's review FIX), and `None` is a session with no part — a restore
+    /// the restart carried no routing for — which writes nothing, as the pin's
+    /// null part does (1002, 1004). The reply is for ordering, not for a
+    /// result, the same reason [`Request::ControlsRelease`] gives: the act has
+    /// happened by the time the door answers, and a save taken behind it reads
+    /// the flag the act wrote.
+    SetItemRunningFlag {
+        local: Option<u32>,
+        item: Uuid,
+        running: bool,
+        reply: Sender<()>,
     },
     /// `EstateModule.SetLocalCovenant` (Q663): the filter at
     /// `EstateModule.cs` 196 (`s.RegionInfo.EstateSettings.EstateID !=
@@ -5147,6 +5393,34 @@ pub(crate) enum Request {
         request: LocalTeleport,
         reply: oneshot::Sender<TeleportStored>,
     },
+    /// One `TeleportLureRequest` (71) the region's arm posted (Q863), as
+    /// `LureModule.OnTeleportLureRequest` (`LureModule.cs` 192-201) runs it on
+    /// the frame thread behind the module's own gate. It carries no reply, as
+    /// [`Request::Wake`] and [`Request::SetViewerAddress`] do not: the pin's
+    /// handler is void and its refusals are packets, so there is nothing for
+    /// the region to carry back.
+    ///
+    /// The variant keeps the packet's name rather than the queue's: the same
+    /// three words name `SceneCall::TeleportLureRequest` in `ferroan-client`
+    /// and `TerrainFrame::teleport_lure_request` beside it, so
+    /// `clippy::enum_variant_names` is allowed here and not answered by
+    /// renaming one layer out of the other two.
+    #[allow(clippy::enum_variant_names)]
+    TeleportLureRequest {
+        agent: Uuid,
+        lure_id: Uuid,
+        flags: u32,
+    },
+    /// The region's URL source (Q844a): the region's URL module behind one
+    /// bridge per session, held as scene state so every start after it boxes
+    /// its session's bridge over the seat the pin's `RequestURL` reads off the
+    /// script's host and hands it to the script thread as that start's URL
+    /// slot. The answer carries nothing; the arm writes the field and no thread
+    /// is reached, which is the difference from `ServiceSource` above.
+    UrlSource {
+        source: Arc<dyn ferroan_scripting::UrlHostSource>,
+        reply: oneshot::Sender<()>,
+    },
     /// `Scene.m_useTrashOnDelete` (`Scene.cs` 272, `[Startup] UseTrashOnDelete`).
     UseTrashOnDelete {
         use_trash: bool,
@@ -5172,6 +5446,13 @@ pub(crate) enum Request {
     ViewerAddress {
         agent: Uuid,
         reply: oneshot::Sender<Option<std::net::SocketAddr>>,
+    },
+    /// One module's alert to one viewer, with no answer: the packet is queued
+    /// on the viewer's own circuit and the caller carries on, as
+    /// `InventoryAccessModule.cs` 341-358 does.
+    ViewerAlert {
+        agent: Uuid,
+        alert: ViewerAlert,
     },
     /// One `ChatFromViewer` line raised for the region's listens before the
     /// avatars are served (Q836, P4.F3.3a), as the pin raises it
@@ -5756,6 +6037,30 @@ pub const REMOTE_LOAD_JOBS: usize = 16;
 /// that move.
 pub const RESPONSE_JOBS: usize = 16;
 
+/// Viewer inventory operations the region has admitted and not yet answered
+/// (`region.inventory-op-jobs`, Q854). C# runs `Scene.MoveInventoryItem`
+/// (`Scene.Inventory.cs` 1685-1700) to completion on the packet's own handler
+/// thread — the `MoveItems` call and every `GetItem` read-back inside it — so
+/// this is a Ferroan bound like [`RESPONSE_JOBS`]: the frame thread does no I/O
+/// (D39) and the move needs a worker. One job is one packet, not one item: a
+/// packet carries up to 255 blocks (`Reader::block_count` reads the list count
+/// as one byte) and the worker makes the one `MoveItems` call and the
+/// read-backs for all of them, so the bound is on how much inventory work a
+/// region has taken on at once, not on how many items one viewer may move.
+///
+/// The count is jobs admitted *and not yet answered*, and not only the ones
+/// still in the queue: a place is reserved before the job is built and freed
+/// when the frame applies the job's last delivery, so a job the worker has
+/// taken and a frame that has not seated its rows still hold one. A channel of
+/// the same capacity on its own gives its place back when the worker receives
+/// the job, and a slow frame would then accumulate completions without bound
+/// (Q854's independent review). A full bound refuses the packet before any
+/// service call: nothing moves, no element is sent and the mover hears nothing.
+/// The pin has no queue-full condition to answer that with, and a move the
+/// inventory service refuses is a different case: 1691-1692 logs the answer and
+/// the read-backs run regardless, which is the order the worker keeps.
+pub const INVENTORY_OP_JOBS: usize = 16;
+
 /// Notecard fetch jobs the frame has accepted and the region's notecard
 /// worker has not taken yet (`region.notecard-fetch-jobs`, Q375). One job is
 /// one cache-missed notecard read; the pin queues every miss on the
@@ -5954,6 +6259,20 @@ pub struct TerrainFrame {
     /// holds only the dialogs that move a copy.
     response_tx: tokio::sync::mpsc::Sender<inventory_transfer::ResponseJob>,
     response_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_transfer::ResponseJob>>>,
+    /// Inventory operations the viewer sent and the region's inventory worker
+    /// has not taken yet, bounded by [`INVENTORY_OP_JOBS`] (Q854). One is one
+    /// packet's worth of moves. Handed out once by [`Self::inventory_op_inbox`],
+    /// as `response_rx` above is.
+    inventory_op_tx: tokio::sync::mpsc::Sender<crate::inventory_ops::MoveJob>,
+    inventory_op_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::MoveJob>>>,
+    /// Moves the frame has admitted and the region has not answered yet — the
+    /// `region.inventory-op-jobs` count (Q854). A [`MoveSlot`]
+    /// (`crate::inventory_ops::MoveSlot`) is reserved here before the job is
+    /// built and freed when the frame applies the job's last delivery, so the
+    /// count holds the jobs the worker has taken as well as the ones still in
+    /// `inventory_op_tx`, and a slow frame holds capacity instead of the
+    /// completions piling up behind it.
+    inventory_op_waiting: Arc<AtomicUsize>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
     /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
@@ -6240,6 +6559,17 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One module's alert to one viewer: the pin's `IClientAPI.SendAlertMessage`
+    /// and `IClientAPI.SendAgentAlertMessage` (1240 and 1243), which are two
+    /// packets and not two texts of one. No answer, because neither call waits
+    /// on the delivery — `InventoryAccessModule.cs` 341-358 sends and carries
+    /// on — and a viewer with no circuit open simply does not receive it, as
+    /// `Scene.send` reaches nobody when the agent has no viewer attached. A
+    /// stopped frame refuses the question.
+    pub fn viewer_alert(&self, agent: Uuid, alert: ViewerAlert) -> Result<(), TerrainError> {
+        self.request(Request::ViewerAlert { agent, alert })
+    }
+
     /// `Scene.GetRootAgentCount` (Q691, `RemoteAdminPlugin.cs` 2377–2400), the
     /// count `XmlRpcGetAgentCount` reports: the root-presence count
     /// [`Scene::root_agent_count`] reads, which is
@@ -6501,6 +6831,16 @@ impl TerrainFrame {
     /// this once at startup, before logins (Q711).
     pub fn set_bypass_permissions(&self, bypass: bool) {
         self.objects.set_bypass_permissions(bypass);
+    }
+
+    /// `PermissionsModule.m_allowedScriptEditors == UserSet.Administrators`
+    /// (`PermissionsModule.cs` 102, 177-178), which `CanEditScript` tests
+    /// (1426-1427) and which refuses an ordinary owner at the viewer's script
+    /// checkbox. The region resolves the `allowed_script_editors` key and calls
+    /// this once at startup, before logins (Q846), as it does for
+    /// [`set_bypass_permissions`](Self::set_bypass_permissions).
+    pub fn set_script_editors_admins_only(&self, admins_only: bool) {
+        self.objects.set_script_editors_admins_only(admins_only);
     }
 
     /// `[InterestManagement]` and the viewer-object cache, already parsed.
@@ -6935,6 +7275,24 @@ impl TerrainFrame {
     pub fn set_dwell_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::DwellModule { enabled, reply })?;
+        Ok(answer)
+    }
+
+    /// `LureModule.Initialise` (`LureModule.cs` 48-58) and its
+    /// `RegionLoaded` leg (74-96): the `[Messaging]` section's `LureModule`
+    /// key and the message transfer module's own selection of it, as the
+    /// region's config resolved both — on when the section is present, the
+    /// key is `LureModule` or absent, and `[Messaging] MessageTransferModule`
+    /// is absent or names one of the two modules that register
+    /// `IMessageTransferModule`; off without the section, with any other
+    /// `LureModule`, or with a `MessageTransferModule` neither transfer module
+    /// accepts, where the pin's `RegionLoaded` clears `m_Enabled` (89) and
+    /// unsubscribes (91-93). The region calls this once at startup, before
+    /// logins, as the pin's `Initialise` runs before the first client; false
+    /// until then, as `m_Enabled`'s field initializer (46) is false.
+    pub fn set_lure_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::LureModule { enabled, reply })?;
         Ok(answer)
     }
 
@@ -7559,7 +7917,7 @@ impl TerrainFrame {
     /// Test-only, and the reason is the gate rather than the taste: production
     /// has no caller for it, and a `pub(crate)` door with no caller is a
     /// dead-code warning under `-D warnings`. The precedent for a `#[cfg(test)]`
-    /// `pub(crate)` door on a runtime type is `avatars.rs` 734-735 and
+    /// `pub(crate)` door on a runtime type is `avatars.rs` 743-744 and
     /// `bits.rs` 71-72.
     #[cfg(test)]
     pub(crate) fn seed_local_ids(&self, seed: u32) {
@@ -7781,6 +8139,19 @@ impl TerrainFrame {
     /// transfer, and `agent` is the client it arrived on for the upload's half.
     pub fn xfer_abort(&self, agent: Uuid, xfer_id: u64) -> Result<(), TerrainError> {
         self.push(Inbound::XferAbort { agent, xfer_id })
+    }
+
+    /// [`Inbound::RequestTaskInventory`] (Q856, P5.103): the viewer asked for one
+    /// prim's task-inventory file. `Scene.RequestTaskInventory`
+    /// (`Scene.Inventory.cs` 1882-1890) resolves the local id and hands the part
+    /// and the download engine to `RequestInventoryFile`
+    /// (`SceneObjectPartInventory.cs` 1521-1680), which registers the file with
+    /// [`crate::xfer::XferModule::add_new_file`] and answers with one
+    /// `ReplyTaskInventory`. The chunks the viewer's own `RequestXfer` then earns
+    /// ride the feed as [`AvatarPacket::Xfer`], exactly as the terrain download's
+    /// do.
+    pub fn request_task_inventory(&self, agent: Uuid, local_id: u32) -> Result<(), TerrainError> {
+        self.push(Inbound::RequestTaskInventory { agent, local_id })
     }
 
     /// Tests only (Q735): shift the clock the frame loop's `xfer_tick` hands
@@ -8192,6 +8563,119 @@ impl TerrainFrame {
         self.request(Request::ResponseDone { job, outcome })
     }
 
+    /// A viewer's `MoveInventoryItem` (id 268, Q854), as the circuit decoded
+    /// it. `agent` is the mover — the circuit's authenticated agent — and is
+    /// the principal every service call in the job carries; nothing in `packet`
+    /// names an agent.
+    ///
+    /// `LLClientView.HandleMoveInventoryItem` (10525-10545) reads the packet's
+    /// blocks into a list of `InventoryItemBase` and raises
+    /// `OnMoveInventoryItem` once for the whole list;
+    /// `Scene.MoveInventoryItem` (`Scene.Inventory.cs` 1685-1700) then makes
+    /// one `MoveItems` call for the list and one `GetItem` read-back per block,
+    /// sending the mover a `BulkUpdateInventory` event for each row that came
+    /// back. All of it runs on the packet's own handler thread at the pin, so
+    /// the frame admits the job onto the region's inventory worker and the
+    /// worker answers [`Self::move_item_done`] for each row as it reads it
+    /// back.
+    ///
+    /// There is no gate here and the pin has none either: the move carries no
+    /// permission test, and who may move what is the inventory service's to
+    /// decide. A packet whose blocks the service refuses moves nothing and
+    /// still answers with whatever the read-backs find, which is the pin's
+    /// order at 1691-1699.
+    pub fn inventory_move_items(
+        &self,
+        agent: Uuid,
+        packet: crate::inventory_ops::MoveItems,
+    ) -> Result<(), TerrainError> {
+        // The place in the bound is reserved before the job is built, as the
+        // buy, take and set-home doors reserve theirs, so a refused packet
+        // allocates nothing. The place is freed when the frame applies the
+        // job's last delivery and not when the worker takes the job, so a slow
+        // frame holds capacity instead of the completions piling up behind it.
+        let Some(slot) = crate::inventory_ops::MoveSlot::take(&self.inventory_op_waiting) else {
+            return Ok(());
+        };
+        self.enqueue_inventory_op(crate::inventory_ops::MoveJob {
+            actor: agent,
+            items: packet.items,
+            slot,
+        });
+        Ok(())
+    }
+
+    /// Hand one admitted inventory operation to the region's inventory worker.
+    /// A closed queue, with no worker, drops it with a log line; either way
+    /// nothing moves and nobody is told, and the job's place in the bound goes
+    /// with it. The pin has no queue to fill or close, and a move the inventory
+    /// service refuses still answers with its read-backs (1691-1692).
+    ///
+    /// The full arm is the transport's and not the bound's:
+    /// [`MoveSlot::take`](crate::inventory_ops::MoveSlot) has already counted
+    /// this job against [`INVENTORY_OP_JOBS`], and a job counted is a job in
+    /// the channel, so a channel of the same capacity cannot be full here. The
+    /// arm stays as the shape the other workers' sends carry, and reports
+    /// nothing, because the bound's one readout is the slot's.
+    fn enqueue_inventory_op(&self, job: crate::inventory_ops::MoveJob) {
+        // Read off before the send moves the job, and the send's own error hands
+        // it back for the closed arm's line.
+        let (actor, blocks) = (job.actor, job.items.len());
+        match self.inventory_op_tx.try_send(job) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                tracing::warn!(
+                    "ferroan-scene: the inventory queue is full past its bound; the {blocks} inventory moves of {actor} were not made"
+                );
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                tracing::warn!(
+                    "ferroan-scene: no inventory worker; the {} inventory moves of {} were not made",
+                    job.items.len(),
+                    job.actor
+                );
+            }
+        }
+    }
+
+    /// The region's inventory worker takes this once.
+    pub fn inventory_op_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::inventory_ops::MoveJob>> {
+        self.inventory_op_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// One row a move's read-back found, posted by the region's inventory worker
+    /// as it arrives. `Scene.MoveInventoryItem` (`Scene.Inventory.cs`
+    /// 1694-1699) sends `SendBulkUpdateInventory(n)` where it reads each block,
+    /// so the frame seats one `BulkUpdateInventory` element on the mover's own
+    /// viewer per post and in the order the posts arrive; the worker does not
+    /// wait, as [`Self::response_done`] does not. A stopped frame refuses the
+    /// post.
+    pub fn move_item_done(
+        &self,
+        actor: Uuid,
+        update: inventory_transfer::GiveCopy,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::MoveItemDone { actor, update })
+    }
+
+    /// One admitted move's last delivery, posted by the region's inventory worker
+    /// once it has posted the job's rows. The frame applies it and frees the
+    /// job's place in [`INVENTORY_OP_JOBS`], which is what lets the worker take
+    /// the next packet: the bound counts moves the region has admitted *and not
+    /// yet answered*, so a frame that falls behind holds capacity instead of
+    /// accumulating completions (Q854's independent review). A job whose
+    /// read-backs found no row posts nothing here and its worker frees the place
+    /// itself, as there is nothing on the frame's channel to wait for. A stopped
+    /// frame refuses the post and the slot frees with it.
+    pub fn move_job_done(&self, slot: crate::inventory_ops::MoveSlot) -> Result<(), TerrainError> {
+        self.request(Request::MoveJobDone { slot })
+    }
+
     /// The region's user-account reach (Q484b), installed before the region's
     /// scripts start: the pin's `World.UserAccountService` for the two requests'
     /// account leg and for `llName2Key`'s fallback (`LSLSystemAPI.cs` 4916 and
@@ -8316,6 +8800,34 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Install the sink a `ScriptRunningReply` element is queued through (Q846).
+    /// The region points it at one agent's event queue before logins are
+    /// enabled, beside [`Self::set_give_sender`]. A missing sink is not an error
+    /// here: it is the pin's `IEventQueue` null, and the read answers with the
+    /// UDP packet instead.
+    pub fn set_script_sender(&self, send: ScriptSender) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScriptOut { send, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the question that decides whether a `ScriptRunningReply` element
+    /// carries the script's two engine fields (Q846). The pin asks its caps
+    /// module per viewer at the moment it builds the reply —
+    /// `LLClientView.WantsScriptEngines` (3719-3724 at Pin10) — and the region
+    /// points this at one agent's seed flags through `CapsRegistry::seed_flags`,
+    /// before logins are enabled, beside [`Self::set_script_sender`]. A frame
+    /// that installs none answers the pin's `CapsModule` null: every viewer gets
+    /// the five-argument element, and nothing logs.
+    pub fn set_script_engines_wanted(
+        &self,
+        probe: ScriptEnginesWanted,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScriptEnginesWanted { probe, reply })?;
+        Ok(answer)
+    }
+
     /// `RegionInfo.RegionSettings.RegionUUID`, the second region value an
     /// outgoing instant message carries. The region calls this once at startup,
     /// before logins, beside [`Self::set_parcel_region`].
@@ -8379,16 +8891,25 @@ impl TerrainFrame {
     /// The object asset a [`Self::script_rez`] job asked for, back from the
     /// region's script-rez worker. The frame thread runs the plan and answers
     /// the reply the job carried.
+    ///
+    /// `scripts` is the hand-off Q450e added: the frame sends the placed group's
+    /// script items and the call's start parameter on it **after** the answer,
+    /// so the worker starts them only once the calling script has its key and
+    /// `object_rez` is posted. A dropped receiver is not an error — the frame
+    /// has somewhere to put the list and nobody to walk it, which is the state
+    /// a region with no script-rez worker is in.
     pub fn script_rez_asset(
         &self,
         job: crate::script_rez::RezJob,
         reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
         asset: inventory_rez::RezAsset,
+        scripts: oneshot::Sender<crate::script_rez::RezScriptStart>,
     ) -> Result<(), TerrainError> {
         self.request(Request::ScriptRezAsset {
             job: Box::new(job),
             reply,
             asset,
+            scripts,
         })
     }
 
@@ -8866,6 +9387,14 @@ impl TerrainFrame {
     /// and the collider set P3.18a's dispatch named for it, terrain included
     /// as id 0. One inbound slot, no answer: the pin's collision dispatch
     /// replies to nothing, so a refused post is lost.
+    ///
+    /// `delivery.avatar` routes it to the door its flag names, through
+    /// [`Scene::apply_collision_delivery`], so an avatar's delivery posted here
+    /// runs `ScenePresence.PhysicsCollisionUpdate`'s sound half (Q842b3,
+    /// P4.20d2c) and a prim's runs `PhysicsCollision`'s. Nothing outside this
+    /// crate's tests calls it: in a running region the deliveries come from the
+    /// physics worker's own post and [`drain_collision_deliveries`] runs them,
+    /// and this door exists for a caller the frame does not own.
     pub fn collision_sound(&self, delivery: ferroan_physics::Delivery) -> Result<(), TerrainError> {
         self.push(Inbound::CollisionSound(delivery))
     }
@@ -10217,6 +10746,66 @@ impl TerrainFrame {
         })
     }
 
+    /// One `GetScriptRunning` (Q846): the viewer's Running checkbox asking
+    /// what a script's state is. The body is [`Scene::get_script_running`] in
+    /// `scene_script_control`; one inbound slot, no answer back down the
+    /// channel, and the reply itself leaves from inside the frame — the LLSD
+    /// element `IEventQueue.ScriptRunningEvent` where the region installed a
+    /// sink and the `ScriptRunningReply` packet where it installed none
+    /// (`scene_script_control.rs` 203 and 222–236). A viewer with no session
+    /// here gets nothing, and a script the engine does not hold gets nothing
+    /// too, which is the pin's own no-answer case (`PhloxEngine.cs`
+    /// 1022–1034).
+    pub fn get_script_running(
+        &self,
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::GetScriptRunning {
+            agent,
+            object_id,
+            item_id,
+        })
+    }
+
+    /// One `SetScriptRunning` (Q846): the viewer's Running checkbox written.
+    /// The body is [`Scene::set_script_running`] in `scene_script_control`,
+    /// which runs `CanEditScript`, the engine's general enable and the
+    /// attachments module's note. One inbound slot, no answer: a refusal is
+    /// silent at the pin too (`Scene.Inventory.cs` 3563–3564).
+    pub fn set_script_running(
+        &self,
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
+        running: bool,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::SetScriptRunning {
+            agent,
+            object_id,
+            item_id,
+            running,
+        })
+    }
+
+    /// One `ScriptReset` (Q846): the script editor's reset. The body is
+    /// [`Scene::reset_script`] in `scene_script_control`, which resolves the
+    /// part, runs `CanResetScript` and calls the engine's reset. One inbound
+    /// slot, no answer.
+    pub fn reset_script(
+        &self,
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ScriptReset {
+            agent,
+            object_id,
+            item_id,
+        })
+    }
+
     /// One forwarded `AgentAnimation`: each block's id and `StartAnim`. A
     /// missing avatar, or a child, is left alone (`avnChangeAnim`). One
     /// inbound slot, no answer.
@@ -10232,6 +10821,19 @@ impl TerrainFrame {
     /// inbound slot, no answer.
     pub fn set_always_run(&self, agent: Uuid, always_run: bool) -> Result<(), TerrainError> {
         self.push(Inbound::AlwaysRun { agent, always_run })
+    }
+
+    /// The region's own crossing state for one avatar, raised when the hop
+    /// starts and cleared when it settles, and carried by neither event's
+    /// packet (Q511c). A missing avatar is left alone, as the always-run is.
+    /// One inbound slot, no answer.
+    ///
+    /// A movement update carries the same word. The circuit posts this behind
+    /// any update it is still holding, so the region's transition is the later
+    /// of the two and a viewer that stops moving leaves the flag neither stale
+    /// nor wrongly cleared.
+    pub fn set_in_transit(&self, agent: Uuid, transit: bool) -> Result<(), TerrainError> {
+        self.push(Inbound::InTransit { agent, transit })
     }
 
     /// One forwarded `AgentSetAppearance` (`Client_OnSetAppearance`). A missing
@@ -12835,6 +13437,18 @@ fn answer(
         Request::ItemExperience { reply, .. } => {
             let _ = reply.send(item_experience);
         }
+        Request::LandClear { reply } => {
+            // The heightmap this loop owns (Q703): `UpdateGeometryValues`
+            // samples `m_scene.Heightmap` for both box corners
+            // (`LandObject.cs` 1309, 1327 at Pin10), so the reset's parcel has
+            // to be built over the region's real terrain and not over an empty
+            // map, or the parcel properties a standing viewer is sent carry a
+            // zero Z on a region with hills.
+            let _ = reply.send(scene.apply_land_clear(map));
+        }
+        Request::LandSnapshot { reply } => {
+            let _ = reply.send(scene.land_snapshot());
+        }
         Request::LandmarkFetched { job, fetch } => {
             scene.landmark_fetched(job, fetch);
         }
@@ -12931,6 +13545,10 @@ fn answer(
             let wait = scene.ll_set_health(host, target, health, caller);
             let _ = reply.send(wait);
         }
+        Request::LureModule { enabled, reply } => {
+            scene.lure_module = enabled;
+            let _ = reply.send(());
+        }
         Request::MakeChild { agent, reply } => {
             if let Some(avatar) = presences.get_mut(&agent) {
                 avatar.body.set_child(true);
@@ -12975,6 +13593,14 @@ fn answer(
         Request::MoveForwarded { reply } => {
             let _ = reply.send(scene.move_forwarded.clone());
         }
+        Request::MoveItemDone { actor, update } => {
+            scene.deliver_move_item(actor, &update);
+        }
+        // The job's place in the bound, freed here and not when the worker took
+        // the job: applying the job's last delivery is what releases the
+        // capacity, so a frame that falls behind holds it (Q854's review). The
+        // slot carries no row and seats nothing.
+        Request::MoveJobDone { slot: _slot } => {}
         Request::MoveToTarget {
             agent,
             pos,
@@ -13674,8 +14300,9 @@ fn answer(
             // write worker and the answer goes back with it, so the frame never
             // waits on the row (Q803). The column is the one the script named;
             // an OAR load's telehub save is admitted from the frame's own tick,
-            // not from a request (Q219b).
-            scene.admit_settings_save(
+            // not from a request (Q219b). The admit's own verdict is dropped
+            // here because `done` already carries it.
+            let _ = scene.admit_settings_save(
                 crate::environment_door::SettingsSave::Sun(use_estate_sun),
                 done,
             );
@@ -13753,12 +14380,42 @@ fn answer(
             let notifies = collision_notifies(scene, target, &records);
             let _ = reply.send(notifies);
         }
+        Request::ScriptEnginesWanted { probe, reply } => {
+            scene.script_engines_wanted = Some(probe);
+            let _ = reply.send(());
+        }
+        Request::ScriptOut { send, reply } => {
+            scene.script_out = Some(send);
+            let _ = reply.send(());
+        }
         Request::ScriptRez { request, reply } => {
             scene.script_rez_call(*request, reply);
         }
-        Request::ScriptRezAsset { job, reply, asset } => {
+        Request::ScriptRezAsset {
+            job,
+            reply,
+            asset,
+            scripts,
+        } => {
             let answer = scene.script_rez_place(*job, asset);
+            // The answer goes out **before** the hand-off (Q450e). `object_rez`
+            // was posted inside `script_rez_place` already, so the post is ahead
+            // of anything the hand-off can start; answering first is what stops
+            // this worker from beginning a load before the caller has been
+            // answered. It is not what fixes the two deliveries' order: the pin
+            // delivers the rezzed object's own events first, its post hopping to
+            // a pool work item while its load goes straight to the scheduler, and
+            // nothing here pins Ferroan's against it. D39 is why Ferroan cannot
+            // take the pin's shape either — starting a script is I/O. The clone is
+            // bounded by the object asset's own byte ceiling, which the plan
+            // enforced before it read the group; `REGION_REZ_SCRIPT_SEEDS` caps
+            // what the worker's walk starts, not what crosses this channel.
+            let hand_off = script_rez::RezScriptStart {
+                scripts: answer.scripts.clone(),
+                start_parameter: answer.start_parameter,
+            };
             let _ = reply.send(answer);
+            let _ = scripts.send(hand_off);
         }
         Request::ScriptScene { call, reply } => {
             // The frame's own scene-call handler (Q432c): the read or the
@@ -13908,6 +14565,20 @@ fn answer(
         }
         Request::SetHomeAlert { agent, text } => {
             scene.send(&agent, AvatarPacket::AgentAlert(text));
+        }
+        Request::SetItemRunningFlag {
+            local,
+            item,
+            running,
+            reply,
+        } => {
+            // `PhloxEngine.SetItemRunningFlag` (`PhloxEngine.cs` 1000-1008,
+            // Q878): the item's stored Running flag written where the row
+            // lives, at one of the three acts the pin's scheduler reaches the
+            // door from. `None` is a session with no part and writes nothing,
+            // as the pin's null part does.
+            scene.scene_set_item_running(local, item, running);
+            let _ = reply.send(());
         }
         Request::SetLocalCovenant {
             estate_id,
@@ -14065,8 +14736,8 @@ fn answer(
         } => {
             // The frame re-reads the item: the region walked the stored
             // groups before the fetch, and the part or item may have moved
-            // on since. A stopped or gone item is not started, and an empty
-            // source is the pin's missing asset.
+            // on since. A gone item is not started, and an empty source is
+            // the pin's missing asset.
             //
             // The re-read runs through the live layers (Q450b): a region
             // start's item lives in an admitted group, a rez's in the
@@ -14087,11 +14758,17 @@ fn answer(
                                 let _ = reply.send(RegionScriptOutcome::Stopped);
                             }
                         }
-                        Some((_, _, stored)) if !stored.running => {
-                            if let Some(reply) = take_reply(&held) {
-                                let _ = reply.send(RegionScriptOutcome::Stopped);
-                            }
-                        }
+                        // The asset is read before the flag: the pin's
+                        // scheduler reads `ScriptRunning` at
+                        // `PhloxExecutionScheduler.cs` 397, inside the load's
+                        // fresh-start branch, which is reached only once the
+                        // item's script instance exists. The fetch that
+                        // answers "asset ID ... could not be found" is
+                        // earlier, in `SceneObjectPartInventory
+                        // .CreateScriptInstance` — the same refusal
+                        // [`RegionScriptOutcome::MissingAsset`] names. An
+                        // item with neither a source nor its flag on is the
+                        // pin's missing asset and not a held script.
                         Some((_, _, _)) if source.is_empty() => {
                             if let Some(reply) = take_reply(&held) {
                                 let _ = reply.send(RegionScriptOutcome::MissingAsset);
@@ -14104,9 +14781,22 @@ fn answer(
                         // carries no facts: the session drives with the nil
                         // host, as the pin's rootless group refuses. A
                         // refused admission never reaches the script thread,
-                        // so the frame answers the hold with the refusal.
+                        // so the frame answers the parked reply with the
+                        // refusal.
                         Some((part, root, stored)) => {
                             let item_id = item.item_id;
+                            // Q878 (P4.G12.12a1), the pin's loaded-and-held
+                            // branch (`PhloxExecutionScheduler.cs` 395-405):
+                            // an item whose stored Running flag is off is
+                            // loaded and held with its owner's flag off, and
+                            // the `state_entry` the load owes is posted by
+                            // the start that follows — the owner ticking the
+                            // box — and not by this one. The refusal this
+                            // arm used to answer is gone; `hold` rides the
+                            // start down instead, and the record still
+                            // answers [`RegionScriptOutcome::Stopped`],
+                            // because nothing ran and nothing was posted.
+                            let hold = !stored.running;
                             // The part's local id for the reset's HTTP
                             // release (Q372's review FIX), resolved here as
                             // the scene-call handler resolves the same
@@ -14122,17 +14812,33 @@ fn answer(
                             let facts = root
                                 .as_ref()
                                 .map(|root| gate_facts_from(&part, root, &stored));
+                            // The session's URL bridge (Q844a), boxed here over
+                            // the seat the pin's `RequestURL` reads off the
+                            // script's host: the item's own id, the part it runs
+                            // in, and the root's UUID, which is the group the pin
+                            // charges the URL to (`UrlModule.cs` 243-248). A
+                            // rootless part carries the nil group and still gets
+                            // a bridge, because the pin's grant is not conditional
+                            // on a root; the facts above answer `None` there for a
+                            // different reason, being the session's host.
+                            let url = scene.url_bridge(
+                                item_id,
+                                part.uuid,
+                                root.map_or(Uuid::nil(), |root| root.uuid),
+                            );
                             let sent = decide_async(
                                 thread,
                                 item,
                                 &source,
                                 arrival,
                                 parcel_allows,
+                                hold,
                                 sink,
                                 stored.flags,
                                 layout,
                                 facts,
                                 local,
+                                url,
                                 Box::new(move |outcome| {
                                     if let Some(reply) = take_reply(&done) {
                                         let _ = reply.send(outcome);
@@ -14337,7 +15043,9 @@ fn answer(
             // either - the recording's `max-finite` row carries `3.4028235E+38`
             // back through the clamp unchanged - so bounding one here would
             // diverge from the reference rather than match it.
-            // `docs/found/Q511b.md` records the gap as open. The clamp keeps a
+            // `docs/found/Q511c.md` records the readout this now leaves: Q511b
+            // refused the value with no id, and Q511c gave the guard one name and
+            // both doors share it, the route telling them apart. The clamp keeps a
             // `NaN`, so the guard runs on the clamped value and not the request's.
             let clamped = clamp_teleport_velocity(
                 request.velocity,
@@ -14345,11 +15053,8 @@ fn answer(
                 request.size_x,
                 request.size_y,
             );
-            let velocity = if clamped.iter().all(|component| component.is_finite()) {
-                clamped
-            } else {
-                [0.0, 0.0, 0.0]
-            };
+            let velocity =
+                scene_local_teleport::finite_teleport_velocity(clamped, "teleport-local");
             let look_at = flatten_look(request.look_at);
             let mut flags = request.flags;
             if let Some(avatar) = scene.presences.get(&agent)
@@ -14423,6 +15128,28 @@ fn answer(
             });
         }
 
+        Request::TeleportLureRequest {
+            agent,
+            lure_id,
+            flags,
+        } => {
+            // Q863: the pin's `LureModule.OnTeleportLureRequest` (192-201),
+            // which runs on the region's thread behind the module's own
+            // subscription. The body is `frame/scene_lure.rs`, beside the
+            // gate it reads.
+            scene.lure_request(agent, lure_id, flags);
+        }
+
+        Request::UrlSource { source, reply } => {
+            // Q844a: the region installs the source before its script walk
+            // starts an item, the window Q445's `ServiceSource` arm above
+            // documents. Unlike that arm this one reaches no thread — the
+            // bridge is a start's argument and the frame loop boxes it at each
+            // start (`Scene::url_bridge`) — so there is nothing for a script
+            // thread to refuse and nothing to warn about.
+            scene.url_source = Some(source);
+            let _ = reply.send(());
+        }
         Request::UseTrashOnDelete { use_trash, reply } => {
             scene.use_trash_on_delete = use_trash;
             let _ = reply.send(());
@@ -14484,6 +15211,12 @@ fn answer(
                     .and_then(|avatar| avatar.viewer_address),
             );
         }
+        Request::ViewerAlert { agent, alert } => match alert {
+            ViewerAlert::Chat(text) => scene.send(&agent, AvatarPacket::Alert(text)),
+            ViewerAlert::Dialog(text, modal) => {
+                scene.send(&agent, AvatarPacket::AgentAlertModal(text, modal))
+            }
+        },
         Request::ViewerChat {
             chat,
             places,
@@ -15383,14 +16116,7 @@ fn drain_collision_deliveries(physics: &Physics, scene: &mut Scene) {
         return;
     }
     for delivery in &deliveries {
-        if delivery.avatar {
-            // Q842b2 (P4.20d2b): avatar deliveries go to PhysicsCollisionUpdate,
-            // which raises collision script events for the avatar's attachments.
-            scene.avatar_collision_update(delivery);
-        } else {
-            // Prim deliveries go to PhysicsCollision (the sound gate).
-            scene.collision_sound(delivery);
-        }
+        scene.apply_collision_delivery(delivery);
     }
 }
 
@@ -16437,6 +17163,27 @@ impl Scene {
         }
     }
 
+    /// One delivery to the door its own flag names: an avatar's to
+    /// [`Scene::avatar_collision_update`] (Q842b2, P4.20d2b) and a prim's to
+    /// [`Scene::collision_sound`] (Q611, P5.72a).
+    ///
+    /// Both callers run the same value through here, so the flag means one thing
+    /// wherever a delivery arrives: [`drain_collision_deliveries`] for what the
+    /// physics worker posted, and the `Inbound::CollisionSound` arm for what a
+    /// caller outside the frame posts through [`TerrainFrame::collision_sound`].
+    /// Before Q842b3 the second of those called the prim door directly and
+    /// ignored the flag, so an avatar-flagged delivery posted through the public
+    /// door was read as a part whose local id is the avatar's — which names no
+    /// part, so it resolved to nothing and the avatar heard nothing at all, in
+    /// silence and with no diagnostic.
+    fn apply_collision_delivery(&mut self, delivery: &ferroan_physics::Delivery) {
+        if delivery.avatar {
+            self.avatar_collision_update(delivery);
+        } else {
+            self.collision_sound(delivery);
+        }
+    }
+
     /// `SceneObjectPart.PhysicsCollision` (2982-3129) on one P3.18a delivery:
     /// the guard, the empty-update state clear, the started and land-start
     /// reads that gate the sound list, and the state the next delivery reads.
@@ -16585,97 +17332,6 @@ impl Scene {
         final_state.last_land_collide = this_hit_land;
         self.objects
             .set_part_sound_state(delivery.prim, final_state);
-    }
-
-    /// `ScenePresence.PhysicsCollisionUpdate` (`ScenePresence.cs` 5705-5797 at
-    /// Pin10 `7dbaf74dd6`): the avatar's collision door. It receives the collision
-    /// set the physics worker dispatched for this avatar, updates the avatar's
-    /// collision state, and raises collision script events for the avatar's
-    /// attachments.
-    ///
-    /// Q842b2 (P4.20d2b). The pin's method is subscribed to the physics actor's
-    /// `OnCollisionUpdate` event and runs synchronously on the heartbeat thread.
-    /// Ferroan's frame and physics worker are two threads (D6), so the collision
-    /// data crosses a bounded post and the frame drains it on its own tick.
-    ///
-    /// The collision plane is already applied by `character::apply` from the
-    /// `CharacterAnswer.planes` field; this method will handle the script events and
-    /// damage. The pin's empty `catch` at 7367 is not copied — when the script
-    /// events are wired, a fault that can happen will go to the diagnostics helper,
-    /// and the empty catch is recorded as a bug under `docs/tranquillity-bugs/`.
-    ///
-    /// The pin gates this door twice and Ferroan defers both gates: the
-    /// `IsChildAgent || IsInTransit` return at 5707-5711 and the
-    /// `!ParcelAllowThisAvatarSounds && m_attachments.Count == 0` return at
-    /// 7222-7224. [D-Q842b2](../../../docs/decisions/D-Q842b2-the-avatar-door-s-two-deferred-gates.md)
-    /// is the register of the deferral.
-    fn avatar_collision_update(&mut self, delivery: &ferroan_physics::Delivery) {
-        // Find the avatar by local id. The characters map is keyed by agent UUID
-        // and carries the local id the worker knows the avatar by.
-        let agent = self
-            .characters
-            .iter()
-            .find(|(_, seat)| seat.local_id == delivery.prim)
-            .map(|(agent, _)| *agent);
-
-        let Some(agent) = agent else {
-            // An avatar the frame does not hold. The worker answered only what it
-            // was given, so this is a bug on this side; the delivery is dropped.
-            return;
-        };
-
-        let Some(avatar) = self.presences.get_mut(&agent) else {
-            // The avatar left between the worker's dispatch and this drain.
-            return;
-        };
-
-        // Q842b2: the pin's PhysicsCollisionUpdate computes the collision plane
-        // from the contact set (5718-5743 at Pin10). Ferroan's physics worker
-        // already computed the plane and applied it via character::apply, so this
-        // method does not recompute it. The pin's damage block (5747-5796) is
-        // not built yet; that is a later row.
-
-        if delivery.colliders.is_empty() {
-            // 7231-7251 at Pin10: the empty-update path. If the last state was
-            // also empty, nothing to do. Otherwise, send collision_end and
-            // land_collision_end events to the attachments, then clear the state.
-            if avatar.last_colliders.is_empty() && !avatar.last_land_collide {
-                return;
-            }
-
-            // The pin sends the end events to the attachments here. Q842b2 will
-            // wire the script events; for now, just clear the state.
-            avatar.last_colliders.clear();
-            avatar.last_land_collide = false;
-            return;
-        }
-
-        // 7254-7365 at Pin10: the non-empty path. The pin computes which colliders
-        // started, ended, or continued, then raises collision events for each group.
-        // This method tracks the state for now; the script event wiring is a later
-        // part of this row.
-
-        let mut this_hit_land = false;
-        let mut this_hit_colliders: Vec<u32> = Vec::new();
-
-        // The delivery's order is the order the worker's contact reports first
-        // named these colliders, and this loop copies it rather than sorting it.
-        // `RaiseCollisionScriptEvents` appends to `thisHitColliders` while it
-        // walks `coldata.Keys` in the dictionary's enumeration order (7267 and
-        // 7291 at Pin10, 7257 and 7281 at Pin9) and stores the list at 7365, and
-        // `CreateColliderArgs` (7163 at Pin10, 7153 at Pin9) fills an
-        // attachment's detect entries in the stored order, so index zero is the
-        // first collider the frame reported and not the lowest id. Q842b2.
-        for (id, _contact) in &delivery.colliders {
-            if *id == 0 {
-                this_hit_land = true;
-            } else {
-                this_hit_colliders.push(*id);
-            }
-        }
-
-        avatar.last_colliders = this_hit_colliders;
-        avatar.last_land_collide = this_hit_land;
     }
 
     /// `SceneObjectPart.SendCollisionSound` (3132-3157): the zero-sound
@@ -20344,22 +21000,35 @@ impl Scene {
     }
 
     /// Queue one element on an agent's event queue, as `emit_parcel` does for
-    /// the parcel properties.
-    fn emit_give(&self, agent: Uuid, element: &[u8]) {
+    /// the parcel properties. `dropped` completes the log line below with what
+    /// the agent was going to be told by the element the region could not
+    /// queue: a give's answer and a move's answer are not the same thing to a
+    /// reader of that line, and each caller names its own.
+    fn emit_event(&self, agent: Uuid, element: &[u8], dropped: &str) {
         match &self.give_out {
             Some(send) => send(agent, element),
             // The two docs on `give_out` and `set_give_sender` promise this log,
             // and the state is worth one: the region installs the sink before
-            // logins, so a give that reaches here is a mis-wired region, and the
-            // recipient still gets the instant message at 250-257 telling them of
-            // a copy whose element never reached their queue. `emit_parcel` stays
-            // silent because its own doc says so.
+            // logins, so an element that reaches here is a mis-wired region, and
+            // the agent still gets whatever the caller sends after it without the
+            // element that was meant to precede it. `emit_parcel` stays silent
+            // because its own doc says so.
             None => tracing::warn!(
-                "ferroan-scene: no event-queue sink is installed, so the {}-byte bulk update for {} was dropped and the recipient is told of a copy they cannot see",
+                "ferroan-scene: no event-queue sink is installed, so the {}-byte bulk update for {} was dropped and {}",
                 element.len(),
-                agent
+                agent,
+                dropped
             ),
         }
+    }
+
+    /// One element of a give's answer on the recipient's queue (Q625).
+    fn emit_give(&self, agent: Uuid, element: &[u8]) {
+        self.emit_event(
+            agent,
+            element,
+            "the recipient is told of a copy they cannot see",
+        );
     }
 
     /// An `InventoryAccepted`'s forward (Q665, `InventoryTransferModule.cs`
@@ -20437,6 +21106,35 @@ impl Scene {
             // move the service took stays.
             inventory_transfer::ResponseOutcome::Stopped => {}
         }
+    }
+
+    /// One row a viewer inventory move's read-back found (Q854).
+    /// `Scene.MoveInventoryItem` 1694-1699 sends `SendBulkUpdateInventory(n)`
+    /// for every block whose read-back was not null, in packet order, to the
+    /// mover's own client and with no presence gate — the rule Q665's
+    /// create-update reply follows (`InventoryTransferModule.cs` 371, 325) and
+    /// not the IAR walk's, which [`Self::iar_present_gate`] gates.
+    ///
+    /// `SendBulkUpdateInventory` (2843-2853) routes an `InventoryItemBase` to
+    /// `SendBulkUpdateInventoryItem` (2855-2859), which hands the event queue
+    /// the item, the viewer's own agent id and **no** transaction id, so the
+    /// queue draws one per element (`EventQueueGetHandlers.cs` 474,
+    /// `transationID ?? UUID.Random()`). The element itself is
+    /// [`inventory_transfer::bulk_update_element`], the writer
+    /// `SendBulkUpdateInventoryItem` 466-516 was recorded from, over the row
+    /// the service holds after the move.
+    ///
+    /// One row per call and not the job's rows in a loop: 1696 sends each where
+    /// it reads it, so the mover is told the first row while the second block is
+    /// still being read, and a worker that gathered them would hold the first
+    /// behind the last.
+    fn deliver_move_item(&self, actor: Uuid, update: &inventory_transfer::GiveCopy) {
+        let element = inventory_transfer::bulk_update_element(actor, Uuid::new_v4(), update);
+        self.emit_event(
+            actor,
+            element.as_bytes(),
+            "the mover is not told the move landed",
+        );
     }
 
     /// `SendLandUpdateToClient`: one sequence-0 element for the parcel under
@@ -23723,21 +24421,22 @@ impl Scene {
         for root in &roots {
             self.offer_object_rez(local_id, *root);
         }
-        // The two seams this row leaves are logged here and named in
-        // docs/found/Q450d.md; the third it named, the `object_rez` post, is
-        // Q450c's and is made above.
-        if !placed.scripts.is_empty() {
-            log::debug!(
-                "ferroan-scene: {} script item(s) of a rezzed object are not started (Q450b); start parameter {}",
-                placed.scripts.len(),
-                job.parameter
-            );
-        }
+        // Of the three seams this path named, the one this row closes is the
+        // scripts: the rezzed group's items ride out in the answer below and the
+        // region worker starts them. The third, the `object_rez` post, was
+        // Q450c's and is made above. The velocity is the seam still open: the
+        // log below names it, `script_rez.rs`'s module doc names it, and
+        // docs/found/Q450e.md records why it stays open.
         if job.velocity != [0.0; 3] {
             // `SceneGraph.cs` 415–420 applies it as an impulse to a physical
-            // root actor, and this path has no actor.
+            // root actor. The actor is not the obstacle it was described as:
+            // `sync_prim_bodies` places a post-startup root's body on the next
+            // beat, and the pin's own actor exists by 415 because
+            // `AddNewSceneObject` attaches and applies physics synchronously.
+            // What is missing is the carry — `ferroan_physics::ScenePrim` holds
+            // no velocity and no impulse — so Q450f owns applying it.
             log::debug!(
-                "ferroan-scene: a rezzed object's velocity is not applied; the scene holds no actor for a post-startup rez"
+                "ferroan-scene: a rezzed object's velocity is not applied; the physics prim carries none (Q450f)"
             );
         }
         script_rez::ScriptRezAnswer {
@@ -23827,6 +24526,7 @@ impl Scene {
     fn can_rez_at(&self, agent: Uuid, position: [f32; 3]) -> bool {
         let groups = self.login_groups(agent);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent,
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -23931,6 +24631,7 @@ impl Scene {
                 .get(&target.root.group_id)
                 .map(|powers| (target.root.group_id, *powers));
             let actor = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: false,
                 mode: PermissionMode::Enforce,
@@ -23946,18 +24647,39 @@ impl Scene {
         .unwrap_or(false)
     }
 
+    /// `CanMoveObject` (`Scene.Permissions.cs` 529–546 at Pin10
+    /// `7dbaf74dd6`) over the region's installed mode, [`Self::permission_mode`]
+    /// and not a literal. The pin reads its `OnMoveObject` delegate (139) and
+    /// skips the whole handler loop when no module is installed, so 545's
+    /// `return true` admits every move — and the null guards at 534–535 sit
+    /// inside that branch, so with no handler a null group or client is never
+    /// even inspected. `DefaultPermissionsModule` subscribes at
+    /// `PermissionsModule.cs` 290 and its own `CanMoveObject` (1562–1580)
+    /// takes the bypass branch at 1569–1574, driven by
+    /// `serverside_object_permissions` (158, inverted, default true and so not
+    /// bypassed), with the null-and-deleted guard at 1566–1567 ahead of it.
+    /// [`ActionPermissions::allows`] already carries all three arms — `NoModule`
+    /// answers true, `Bypass` the forced value under the pin's one refusal of a
+    /// non-owner moving another's attachment, `Enforce` the masks — so the mode
+    /// was the only thing this gate had wrong. Q859's three drag and spin
+    /// callers reach it through here: [`Scene::apply_object_grab_update`]'s
+    /// admitted-move test and the two spin handlers' gates in
+    /// `frame/scene_grab.rs`. The ordinary object edit's `can_move` shares the
+    /// call and so gains the same three arms the pin gives it.
     fn allows_move(&self, agent: Uuid, local_id: u32) -> bool {
         let groups = self.login_groups(agent);
         let presence = self.presence_state(agent);
         let administrator = self.is_administrator(agent);
+        let mode = self.permission_mode;
         self.with_target(local_id, |target| {
             let membership = groups
                 .get(&target.root.group_id)
                 .map(|powers| (target.root.group_id, *powers));
             let actor = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: false,
-                mode: PermissionMode::Enforce,
+                mode,
                 membership,
                 presence,
                 administrator,
@@ -23987,6 +24709,7 @@ impl Scene {
                 .get(&target.root.group_id)
                 .map(|powers| (target.root.group_id, *powers));
             let actor = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: false,
                 mode: PermissionMode::Enforce,
@@ -24267,6 +24990,18 @@ impl Scene {
             SCENE_LISTEN_REMOVE => self.scene_listen_remove(call),
             SCENE_OS_LISTEN_REGEX => self.scene_os_listen_regex(call),
             SCENE_HTTP_REQUEST => self.scene_http_request(call),
+            // The four of P4.33b (Q844b), which answer and read the request
+            // `llHTTPRequest`'s counterpart brings in: `llHTTPResponse` stores
+            // the answer, `llGetHTTPHeader` reads one of the request's headers,
+            // and `llSetContentType` and `osSetContentType` store the content
+            // type the answer is wrapped under, the `os` form as given and
+            // behind the gate. The bodies, the mime table and
+            // `IsFromOwnersViewerInRegion` are in `scene_url_response.rs`, and
+            // the arms are in name order as the row's four are.
+            SCENE_GET_HTTP_HEADER => self.scene_get_http_header(call),
+            SCENE_HTTP_RESPONSE => self.scene_http_response(call),
+            SCENE_OS_SET_CONTENT_TYPE => self.scene_os_set_content_type(call),
+            SCENE_SET_CONTENT_TYPE => self.scene_set_content_type(call),
             SCENE_SET_REMOTE_SCRIPT_ACCESS_PIN => self.scene_set_remote_script_access_pin(call),
             SCENE_REMOTE_LOAD_SCRIPT_PIN => self.scene_remote_load_script_pin(call),
             // Q561's `iw` form (P4.G27.5): the pin's `doShout` false gates only
@@ -24491,6 +25226,12 @@ impl Scene {
             }
             SCENE_TELEPORT_OWNER_GRID => self.scene_os_teleport(call, OsTeleportForm::OwnerGrid),
             SCENE_TELEPORT_OWNER_POS => self.scene_os_teleport(call, OsTeleportForm::OwnerPos),
+            // Q511c's own handler, in its own module `scene_local_teleport`:
+            // the seventh name of the row, and the one whose destination is a
+            // presence move. It takes the map and the physics because
+            // `LocalTeleport`'s Z raise reads the ground and its momentum leg
+            // writes the Jolt character's carry.
+            SCENE_LOCAL_TELEPORT_AGENT => self.scene_local_teleport_agent(call, map, physics),
             SCENE_SET_PRIM_FLOAT_ON_WATER => self.scene_set_prim_float_on_water(call, physics),
             // The two `osMakeNotecard` forms share the pin's one gate name
             // and threat level — `OsslCheck(TlHigh, "osMakeNotecard")` at
@@ -24996,6 +25737,32 @@ impl Scene {
             SCENE_GET_LINK_SIT_ACTIVE_RANGE => self.scene_os_get_link_sit_active_range(call),
             SCENE_GET_STAND_TARGET => self.scene_os_get_stand_target(call),
             SCENE_GET_LINK_STAND_TARGET => self.scene_os_get_link_stand_target(call),
+            // Q520's seven sun calls (P4.G15.4): the legacy region sun
+            // settings, the estate sun settings stub, the current sun hour and
+            // the sun parameters under both names. The bodies are
+            // `LSLSystemAPI.cs` 13539-13551, 13554-13557, 13560-13565, 13584,
+            // 13587, 13590-13594 and 13597-13601 at Pin10, over the shared
+            // `OsslSunParam` at 13568-13581 and `RegionSettings.cs` 362-367,
+            // 376-380, 396-400 and 402-406; the handlers are this row's own
+            // module, `frame/scene_sun_settings.rs`, and no body of one lives
+            // here. The row's edit to this file is this comment, the seven
+            // arms, the `mod` line above and the `mod tests` line beside it,
+            // and — since the write answers a refused admission rather than
+            // dropping it — the `let _ =` on the `SaveRegionSettings` arm's
+            // admit, whose verdict that arm's `done` channel already carries.
+            // The five whose body opens with the full check carry
+            // `gate=handler` on their markers and run it in the handler; the
+            // two bare `OsslCheck()` names carry no `gate=` key and the
+            // generator's master-switch test (Q530's shape) is the one that
+            // runs; `osSunSetParam`'s and `osSunGetParam`'s `TlNone` passes the
+            // shipped ceiling where the three estate-form `Allow_` lines refuse.
+            SCENE_GET_CURRENT_SUN_HOUR => self.scene_get_current_sun_hour(),
+            SCENE_GET_SUN_PARAM => self.scene_get_sun_param(call),
+            SCENE_SET_ESTATE_SUN_SETTINGS => self.scene_set_estate_sun_settings(call),
+            SCENE_SET_REGION_SUN_SETTINGS => self.scene_set_region_sun_settings(call),
+            SCENE_SET_SUN_PARAM => self.scene_set_sun_param(call),
+            SCENE_SUN_GET_PARAM => self.scene_sun_get_param(call),
+            SCENE_SUN_SET_PARAM => self.scene_sun_set_param(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -25794,7 +26561,7 @@ impl Scene {
     /// scripts never started — is dropped there too, as the pin's
     /// `PostScriptEvent` answers false and its lane ignores the answer.
     ///
-    /// The pin's part-level aggregate gate (`SceneObjectPart.cs` 4755's
+    /// The pin's part-level aggregate gate (`SceneObjectPart.cs` 4754's
     /// `ScriptEvents & scriptEvents.changed`) suppresses the post when no
     /// script of the part subscribes to `changed`; the frame does not track
     /// the subscriptions, so it posts regardless and the deliveries drop —
@@ -26856,6 +27623,7 @@ impl Scene {
     fn lsl_can_edit(&self, agent: Uuid, local_id: u32) -> bool {
         let groups = self.login_groups(agent);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent,
             is_god: false,
             mode: self.permission_mode,
@@ -27690,19 +28458,26 @@ impl Scene {
     /// `llTargetOmega` (Q467): the pin's body at `LSLSystemAPI.cs`
     /// 11204-11208 and `PrimTargetOmega` at 11218-11226. The null host
     /// returns; the prim the script names spins, so a child writes its own
-    /// angular velocity, not the root's. The physical-actor branch
-    /// (`axis * (spinrate * gain)` when the part's actor is physical) has no
-    /// Ferroan counterpart this turn — no scene-prim rotational-velocity seam
-    /// exists — and every harness recording takes the else branch: a gain of
-    /// zero stops the spin, and otherwise the axis times the spin rate, the
-    /// axis not normalized (the pin's doc at 11210-11217).
-    /// [`crate::look_at::target_omega`] is that branch; the `NotEqual` gate
-    /// of `UpdateAngularVelocity` (1076-1083) compares components with C#'s
-    /// `!=` — a NaN omega differs from the stored one — and the drag's
-    /// `RecordScriptOmega` refusal (`SceneObjectGroup.cs` 5165-5177) never
-    /// fires on a scene with no drag. The write itself is `ApplyAngularVelocity` (1089-1094): the
-    /// setter's NaN/infinity guard, the revised block, the stamp and the
-    /// terse offer.
+    /// angular velocity, not the root's. The omega is the pin's else branch: a
+    /// gain of zero stops the spin, and otherwise the axis times the spin rate,
+    /// the axis not normalized (the pin's doc at 11210-11217). The physical
+    /// branch beside it (11220-11222) has no Ferroan counterpart — no
+    /// scene-prim rotational-velocity seam exists for `actor.RotationalVelocity`
+    /// (1115-1119) and the getter's refresh off it (1101-1105) to ride, as
+    /// [docs/found/Q467.md] records — and this row's capture cannot witness it
+    /// either, the harness that recorded it registering no physics module, as
+    /// `Scene::prim_omega_write` records.
+    ///
+    /// All of it after the arguments runs through
+    /// [`Self::prim_omega_write`], the one body the pin's `PrimTargetOmega`
+    /// reaches from its three entry points, so this function and PRIM_OMEGA's
+    /// rule share the omega, the `NotEqual` gate of `UpdateAngularVelocity`
+    /// (1076-1083), the `ApplyAngularVelocity` write (1089-1094) and the
+    /// unsaved `s_primOmegas` entry (11225). The entry is what
+    /// [`StoredScene::prim_omega`] reads back: before Q504's review round this
+    /// path left it unwritten, so a script that called `llTargetOmega` and then
+    /// read `PRIM_OMEGA` got the gain the scene synthesises — 1 for a spin —
+    /// and not the gain it asked for.
     fn scene_target_omega(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
@@ -27720,29 +28495,12 @@ impl Scene {
         let Some(gain) = call.args.floats.get(1) else {
             return SceneAnswer::Failed("llTargetOmega arrived without its gain".into());
         };
-        let omega = crate::look_at::target_omega([*x, *y, *z], *spinrate, *gain);
         // The describe above resolved the addressed part through the same
-        // runtime map and by_local_id index this read resolves, so within the
+        // runtime map and by_local_id index the write resolves, so within the
         // frame loop the two cannot disagree; should they ever, the pin's
         // gone-part answer is the void — not a gate read against a zero the
         // part does not hold.
-        let Some(current) = self
-            .objects
-            .script_part(local_id)
-            .map(|part| part.angular_velocity)
-        else {
-            return gone;
-        };
-        if (current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2])
-            && self.objects.script_angular_velocity(local_id, omega)
-        {
-            let offer = if facts.attachment {
-                Offer::Full(local_id)
-            } else {
-                Offer::Terse(local_id)
-            };
-            self.offer_edit(&[offer]);
-        }
+        self.prim_omega_write(local_id, &facts, [*x, *y, *z], *spinrate, *gain);
         gone
     }
 
@@ -31541,30 +32299,39 @@ impl Scene {
     // beyond its arms, so two rows landing together merge there.
 
     /// The setter walk over the caller's selection, and the answer the pin's
-    /// setter bodies answer: nothing for a walk that ran to its end, and the
-    /// walk's own shout for a walk that stopped with one. The pin's
-    /// `ShoutError` speaks inside the call and the call still answers its
-    /// void, so the shout rides `ValueDelayed`, spoken before the answer the
-    /// way Q432d's inventory reads ride it; the sleep the pin closes the two
-    /// non-fast forms with is not carried (docs/found/Q501.md), and `sleep_ms`
-    /// is zero. A walk that stops on the application cap — Ferroan's guard,
-    /// `script.prim-params-set-applies`, which the pin has none of — refuses
-    /// the call: the frame thread answers the scene call (D39), so the cap
-    /// bounds one call's scene work, and the rules before it stay applied as
-    /// a pin stop leaves them (Q501's review round, docs/found/Q501.md). A rule
-    /// the pin's own case threw out of the syscall ends the walk at this prim
-    /// too, and its answer carries the exception's own text, which stops the
-    /// script the way a divide by zero does rather than failing one call
-    /// (Q502's review round, docs/found/Q502.md).
+    /// setter bodies answer: nothing for a walk that ran to its end with no
+    /// rule body shouting, every line the pin spoke for one that ran to its end
+    /// over bodies that did, and the walk's own shout joining them for a walk
+    /// that stopped with one. The pin's `ShoutError` speaks inside the call and
+    /// the call still answers its void, so the lines ride the answer and the
+    /// shim speaks them before it pushes, in the order the pin spoke them —
+    /// `ValueSpoken`, Q504's review FIX, replacing the shape Q372's seam gave,
+    /// which carried the first line and posted each later one once the drive
+    /// had ended, so behind whatever the script said next. The sleep the pin
+    /// closes the two non-fast forms with is not carried (docs/found/Q501.md),
+    /// and `sleep_ms` is zero. A walk that stops on the application cap —
+    /// Ferroan's guard, `script.prim-params-set-applies`, which the pin has
+    /// none of — refuses the call: the frame thread answers the scene call
+    /// (D39), so the cap bounds one call's scene work, and the rules before it
+    /// stay applied as a pin stop leaves them (Q501's review round,
+    /// docs/found/Q501.md). A walk whose rule bodies missed past the shout cap
+    /// refuses the same way on `script.prim-params-set-shouts`, that cap
+    /// bounding the block one answer holds and not the walk: the rules after it
+    /// ran as the pin runs them, and the readout names the count the walk met.
+    /// A rule the pin's own case threw out of the syscall ends the walk at this
+    /// prim too, and its answer carries the exception's own text ahead of every
+    /// line the rules spoke before it, which stops the script the way a divide
+    /// by zero does rather than failing one call (Q502's review round,
+    /// docs/found/Q502.md).
     fn prim_params_set(&self, host: u32, parts: Vec<u32>, list: &[ListValue]) -> SceneAnswer {
         let mut parts = parts;
-        // The one shout a rule of this row can raise itself: the projector's
-        // missing texture (7701). The pin's `ShoutError` speaks inside the rule
-        // and the walk runs on, so a list whose rules shout twice speaks twice
-        // where [`SceneAnswer::ValueDelayed`] carries one shout; the first is
-        // kept, and the walk's own stop shout — the one Q501's recording
-        // witnesses — wins over both.
-        let mut rule_shout: Option<String> = None;
+        // The lines the rule bodies raise themselves: the projector's missing
+        // texture (7701) and the collision sound's missing name (9895-9899). The
+        // pin's `ShoutError` speaks each inside the rule and the walk runs on
+        // (`SetPrimParams` 7801-7854), so a list whose rules shout twice speaks
+        // twice, and every line the walk met is collected here in that order and
+        // cut to the pin's chat width as it goes, ready for the answer to carry.
+        let mut rule_shouts = RuleShouts::new();
         // The one exception a rule of this row can throw and its own case cannot
         // catch: `case PRIM_TYPE`'s conversions (`LSLSystemAPI.cs` 8395-8486). The
         // rule answers the pin's text with it, the walk ends at this prim, and the
@@ -31584,67 +32351,101 @@ impl Scene {
             list,
             &mut parts,
             &|link| self.objects.link_parts(host, link),
-            &mut |part, code, values| {
+            &mut |part, code, values, pass| {
                 self.prim_param_write(
                     host_part.as_ref(),
                     part,
                     code,
                     values,
-                    &mut rule_shout,
+                    pass,
+                    &mut rule_shouts,
                     &mut thrown,
                 );
                 thrown.take()
             },
         );
-        let walk_shout = match &end {
-            crate::prim_params::SetWalkEnd::Shouted(stop) => Some(script_error_shout(&stop.body())),
-            // A thrown rule carries no walk shout of its own: on the pin the
-            // exception left the syscall and stopped the script before the walk
-            // could speak. What a rule spoke before it threw rides the kill
-            // below and not this arm.
+        // A walk that stopped on the application cap refuses on that id first:
+        // the work bound is the reason the walk stopped, and a miss count past
+        // the shout cap beside it would report a second fact under the first's
+        // cause.
+        if let crate::prim_params::SetWalkEnd::Capped { observed } = &end {
+            ferroan_diag::refuse(
+                ferroan_diag::SCRIPT_PRIM_PARAMS_SET_APPLIES,
+                ferroan_diag::Kind::Hard,
+                crate::prim_params::SET_WALK_APPLY_CAP,
+                *observed,
+                "script.scene",
+            );
+            return SceneAnswer::Failed("prim-params setter walk past its application cap".into());
+        }
+        // Then the cap on what one answer holds. The collection stopped at the
+        // cap and the count did not, so this is the guard on the block the answer
+        // carries (`script.prim-params-set-shouts`, docs/LIMITS.md), and the
+        // rules after it ran as the pin runs them: the refusal costs the call its
+        // answer and not its work, the shape the application cap above has.
+        if rule_shouts.over_cap() {
+            ferroan_diag::refuse(
+                ferroan_diag::SCRIPT_PRIM_PARAMS_SET_SHOUTS,
+                ferroan_diag::Kind::Hard,
+                crate::prim_params::PRIM_PARAMS_SET_SHOUT_CAP,
+                rule_shouts.seen,
+                "script.scene",
+            );
+            return SceneAnswer::Failed("prim-params setter walk past its shout cap".into());
+        }
+        // The pin's spoken sequence: the rule-body misses in the order the walk
+        // met them, then the walk's own stop if it stopped. A miss always precedes
+        // the stop — the walk runs the miss's rule and reaches the stop's rule
+        // after it — so this is the order the pin spoke them, and the order the
+        // answer carries them in.
+        let mut sequence = rule_shouts.lines;
+        if let crate::prim_params::SetWalkEnd::Shouted(stop) = &end {
+            sequence.push(script_error_shout(&stop.body()));
+        }
+        // A thrown rule carries no walk stop of its own — on the pin the exception
+        // left the syscall and stopped the script before the walk could speak — so
+        // its sequence is the misses before the throw, and the kill carries every
+        // one of them ahead of its own text: the pin spoke each as its rule ran,
+        // and the termination follows the last.
+        let thrown = match end {
+            crate::prim_params::SetWalkEnd::Threw(message) => Some(message),
+            // The pin's `case PRIM_TYPE` is the one setter case whose conversions
+            // sit outside any `try`/`catch`, so the exception left `SetPrimParams`
+            // and its caller stopped the script (`PhloxExecutionScheduler.cs`
+            // 1441-1449), the same kill a divide by zero raises. The rules after
+            // it never run; the three ends below are the walk's own, and the cap
+            // one returned above.
             crate::prim_params::SetWalkEnd::Done
-            | crate::prim_params::SetWalkEnd::Threw(_)
+            | crate::prim_params::SetWalkEnd::Shouted(_)
             | crate::prim_params::SetWalkEnd::Capped { .. } => None,
         };
-        let shout = walk_shout.or_else(|| rule_shout.map(|body| script_error_shout(&body)));
-        match end {
-            crate::prim_params::SetWalkEnd::Done | crate::prim_params::SetWalkEnd::Shouted(_) => {
-                match shout {
-                    Some(shout) => SceneAnswer::ValueDelayed {
-                        value: SceneValue::Void,
-                        sleep_ms: 0,
-                        shout: Some(shout),
-                    },
-                    None => SceneAnswer::Value(SceneValue::Void),
+        match thrown {
+            // A rule that spoke before the throw — the projector's missing texture
+            // at 7701, which runs through 662 and then lets 8398 raise — carries
+            // every line it spoke with the kill, so the diagnostic the pin already
+            // issued is not lost to the termination that follows it. The recorded
+            // case speaks the one warning and then the kill.
+            Some(message) => {
+                if sequence.is_empty() {
+                    SceneAnswer::Failed(message.into())
+                } else {
+                    SceneAnswer::FailedSpoken {
+                        shouts: sequence,
+                        message: message.into(),
+                    }
                 }
             }
-            crate::prim_params::SetWalkEnd::Capped { observed } => {
-                ferroan_diag::refuse(
-                    ferroan_diag::SCRIPT_PRIM_PARAMS_SET_APPLIES,
-                    ferroan_diag::Kind::Hard,
-                    crate::prim_params::SET_WALK_APPLY_CAP,
-                    observed,
-                    "script.scene",
-                );
-                SceneAnswer::Failed("prim-params setter walk past its application cap".into())
+            None => {
+                if sequence.is_empty() {
+                    SceneAnswer::Value(SceneValue::Void)
+                } else {
+                    SceneAnswer::ValueSpoken {
+                        value: SceneValue::Void,
+                        sleep_ms: 0,
+                        shouts: sequence,
+                    }
+                }
             }
-            // The pin's `case PRIM_TYPE` is the one setter case whose conversions
-            // sit outside any `try`/`catch`, so the exception left
-            // `SetPrimParams` and its caller stopped the script
-            // (`PhloxExecutionScheduler.cs` 1441-1449), the same kill a divide by
-            // zero raises. The rules after it never run. A rule that spoke before
-            // it threw — the projector's missing texture at 7701, which runs
-            // through 662 and then lets 8398 raise — carries that one shout with
-            // the kill, so the diagnostic the pin already issued is not lost to
-            // the termination that follows it. `record_shout` kept the first, and
-            // the recorded case speaks the one warning and then the kill.
-            crate::prim_params::SetWalkEnd::Threw(message) => match shout {
-                Some(shout) => SceneAnswer::FailedShouted {
-                    shout,
-                    message: message.into(),
-                },
-                None => SceneAnswer::Failed(message.into()),
-            },
         }
     }
 
@@ -31808,21 +32609,26 @@ impl Scene {
     /// `LogUnimplementedPrimRule` (7859-7865) writes its one line to the
     /// server log, which no recording sees and Ferroan does not carry.
     ///
-    /// `values` is the rule's arguments without its code, and `shout` collects
-    /// the one `ShoutError` a rule can raise itself — the projector's missing
-    /// texture (7701), which the pin speaks inside the rule and the walk runs
-    /// on past. Every other refusal in these arms is the pin's `break`: the
-    /// rule is skipped, nothing is said and nothing is written. `thrown`
-    /// collects the exception text of the one rule whose conversions the pin's
-    /// own case did not catch — PRIM_TYPE (Q502's review round) — and the walk
-    /// ends there, so the caller answers the kill instead of a walk.
+    /// `values` is the rule's arguments without its code, `pass` is the
+    /// `RulePass` this rule's applications share — rebuilt by the walk for every
+    /// rule, so a group-wide rule settles its group once and skips the rest of
+    /// it — and `shout` collects the one `ShoutError` a rule body can raise
+    /// itself: the projector's missing texture (7701) and the collision sound's
+    /// missing name (9895-9899), which the pin speaks inside the rule and the
+    /// walk runs on past. Every other refusal in these arms is the pin's
+    /// `break`: the rule is skipped, nothing is said and nothing is written.
+    /// `thrown` collects the exception text of the one rule whose conversions
+    /// the pin's own case did not catch — PRIM_TYPE (Q502's review round) — and
+    /// the walk ends there, so the caller answers the kill instead of a walk.
+    #[allow(clippy::too_many_arguments)]
     fn prim_param_write(
         &self,
         host: Option<&ObjectPart>,
         local_id: u32,
         code: i32,
         values: &[ListValue],
-        shout: &mut Option<String>,
+        pass: &mut crate::prim_params::RulePass,
+        shout: &mut RuleShouts,
         thrown: &mut Option<String>,
     ) {
         use crate::prim_params::{
@@ -32464,6 +33270,65 @@ impl Scene {
             }
             crate::prim_params::PRIM_TEXGEN => self.prim_face_texgen_set(local_id, values),
             crate::prim_params::PRIM_TEXTURE => self.prim_face_texture_set(host, local_id, values),
+            // ── Q504's physics, sit and behaviour rules ─────────────────────
+            //
+            // The pin's cases at 8017 PRIM_PHYSICS, 8018 PRIM_PHANTOM and 8019
+            // PRIM_TEMP_ON_REZ (one shared case), 8057 PRIM_OMEGA, 8072
+            // PRIM_CLICK_ACTION, 8080 PRIM_SIT_TARGET, 8090 PRIM_PHYSICS_SHAPE_TYPE,
+            // 8250 PRIM_CAST_SHADOWS, 8255 PRIM_ALLOW_UNSIT and 8256
+            // PRIM_SCRIPTED_SIT_ONLY (one shared case), 8267 PRIM_SIT_FLAGS,
+            // 8273 PRIM_DAMAGE, 8282 PRIM_HEALTH, 8287 PRIM_COLLISION_SOUND and
+            // 8384 PRIM_PHYSICS_MATERIAL. The bodies are in
+            // `scene_prim_params_physics_sit`, so this file carries the dispatch
+            // and nothing else, and the paths are spelled out rather than added to
+            // the `use` above so the group merges against whatever another row adds
+            // to that list at the same time.
+            //
+            // 8057 PRIM_OMEGA and 8287 PRIM_COLLISION_SOUND join the group in
+            // Q504's second pass: the first stores the pin's unsaved
+            // `s_primOmegas` entry beside the part's own angular velocity and
+            // the second writes the part's two collision-sound columns, so
+            // neither needed a store the walk could not reach. The physics actor
+            // the shape write rebuilds is still not here and is D147's.
+            // docs/found/Q504.md names each.
+            crate::prim_params::PRIM_ALLOW_UNSIT | crate::prim_params::PRIM_SCRIPTED_SIT_ONLY => {
+                self.prim_sit_bit_set(local_id, code, values)
+            }
+            // 8250-8253 and 8282-8285 are the pin's two no-op cases, and the walk
+            // has already advanced past each rule's values before it reaches
+            // either: PRIM_CAST_SHADOWS stores nothing ("a no-op in SL ... Halcyon
+            // has no rule") and PRIM_HEALTH accepts a float and drops it, the
+            // scene keeping no health for a prim. Neither tests its value, so an
+            // arm that reads none is the pin's own behaviour and not a gap.
+            crate::prim_params::PRIM_CAST_SHADOWS | crate::prim_params::PRIM_HEALTH => {}
+            crate::prim_params::PRIM_CLICK_ACTION => self.prim_click_action_set(local_id, values),
+            crate::prim_params::PRIM_COLLISION_SOUND => {
+                // The rule runs whatever the slot holds. The pin's `ShoutError`
+                // speaks inside the rule and its `return` leaves the list to run
+                // on, so a miss costs the call its shout and not the rules after
+                // it: every miss is recorded in order and every line rides the
+                // answer the call gives, and a resolving name that follows a miss
+                // still stores (gating the call on the slot would drop it — this
+                // row's first self-review round).
+                if let Some(body) = self.prim_collision_sound_set(local_id, values) {
+                    record_shout(shout, body);
+                }
+            }
+            crate::prim_params::PRIM_DAMAGE => self.prim_damage_set(local_id, values),
+            crate::prim_params::PRIM_OMEGA => self.prim_omega_set(local_id, values),
+            crate::prim_params::PRIM_PHYSICS
+            | crate::prim_params::PRIM_PHANTOM
+            | crate::prim_params::PRIM_TEMP_ON_REZ => {
+                self.prim_object_status_set(local_id, code, values, pass)
+            }
+            crate::prim_params::PRIM_PHYSICS_MATERIAL => {
+                self.prim_physics_material_set(local_id, values)
+            }
+            crate::prim_params::PRIM_PHYSICS_SHAPE_TYPE => {
+                self.prim_physics_shape_set(local_id, values)
+            }
+            crate::prim_params::PRIM_SIT_FLAGS => self.prim_sit_flags_set(local_id, values),
+            crate::prim_params::PRIM_SIT_TARGET => self.prim_sit_target_set(local_id, values),
             _ => {}
         }
     }
@@ -32973,6 +33838,62 @@ impl Scene {
                 crate::prim_params::PRIM_TEXTURE => {
                     self.prim_face_texture_get(host, local_id, &slice[idx..], out);
                     idx += 1;
+                }
+                // ── Q504's physics, sit and behaviour reads ──────────────────
+                //
+                // The pin's cases at 9146 PRIM_CAST_SHADOWS, 9150
+                // PRIM_ALLOW_UNSIT, 9154 PRIM_SCRIPTED_SIT_ONLY, 9158
+                // PRIM_SIT_FLAGS, 9162 PRIM_DAMAGE, 9168 PRIM_HEALTH, 9172
+                // PRIM_COLLISION_SOUND, 9254 PRIM_PHYSICS, 9258 PRIM_TEMP_ON_REZ,
+                // 9262 PRIM_PHANTOM, 9277 PRIM_CLICK_ACTION, 9281 PRIM_SIT_TARGET
+                // and 9292 PRIM_PHYSICS_SHAPE_TYPE.
+                //
+                // PRIM_PHYSICS_MATERIAL has **no** getter case in the pin, and
+                // `get_value_count` answers 0 for it, so the default arm below is
+                // its read: it consumes nothing and contributes nothing.
+                // 9266 PRIM_OMEGA and 9172 PRIM_COLLISION_SOUND join the group in
+                // Q504's second pass, over `PrimOmega` 11244-11259 and
+                // `PrimCollisionSound` 9909-9914.
+                crate::prim_params::PRIM_ALLOW_UNSIT
+                | crate::prim_params::PRIM_SCRIPTED_SIT_ONLY => {
+                    self.prim_sit_bit_get(local_id, code, out);
+                }
+                // 9146-9148: "SL: it will always return 0". The literal is the
+                // pin's and not the part's stored bit, so a prim that casts shadows
+                // still reads 0 here and reads its bit through `llGetObjectDetails`.
+                crate::prim_params::PRIM_CAST_SHADOWS => {
+                    out.push(ListValue::Int(0));
+                }
+                crate::prim_params::PRIM_CLICK_ACTION => {
+                    self.prim_click_action_get(local_id, out);
+                }
+                crate::prim_params::PRIM_COLLISION_SOUND => {
+                    self.prim_collision_sound_get(local_id, out);
+                }
+                crate::prim_params::PRIM_DAMAGE => {
+                    self.prim_damage_get(local_id, out);
+                }
+                // 9168-9170: "Objects start with 0 health by default"; the scene
+                // keeps none, so the read is the literal the pin adds.
+                crate::prim_params::PRIM_HEALTH => {
+                    out.push(ListValue::Float(0.0));
+                }
+                crate::prim_params::PRIM_OMEGA => {
+                    self.prim_omega_get(local_id, out);
+                }
+                crate::prim_params::PRIM_PHYSICS
+                | crate::prim_params::PRIM_PHANTOM
+                | crate::prim_params::PRIM_TEMP_ON_REZ => {
+                    self.prim_object_status_get(local_id, code, out);
+                }
+                crate::prim_params::PRIM_PHYSICS_SHAPE_TYPE => {
+                    self.prim_physics_shape_get(local_id, out);
+                }
+                crate::prim_params::PRIM_SIT_FLAGS => {
+                    self.prim_sit_flags_get(local_id, out);
+                }
+                crate::prim_params::PRIM_SIT_TARGET => {
+                    self.prim_sit_target_get(local_id, out);
                 }
                 _ => {
                     // 9400-9402: the unknown rule consumes its getter value
@@ -36119,10 +37040,13 @@ impl Scene {
     /// The seventh name of the row, `osLocalTeleportAgent`, is not here. It
     /// ends at `World.RequestLocalTeleport` — `Scene.cs` 5365-5369, one line,
     /// `sp.LocalTeleport(position, vel, lookat, flags)` — which is a presence
-    /// move with no entity-transfer module behind it, and the three gaps in
-    /// front of it are the scene block's two vector slots against the
-    /// signature's three, the local request's missing velocity field and the
-    /// land-restriction refusal Ferroan has no counterpart of.
+    /// move with no entity-transfer module behind it. The three gaps Q511
+    /// recorded in front of it have all since closed and none of them here: the
+    /// scene block's two vector slots against the signature's three (#1069,
+    /// Q511a), the local request's missing velocity field (#1079, Q511b) and
+    /// the land-restriction refusal, which Q511c ports as
+    /// `Scene::test_land_restrictions` in `scene_ban_enforcement.rs` and
+    /// reaches from its own arm in `src/frame/scene_local_teleport.rs`.
     /// docs/found/Q511.md records the split.
     fn scene_os_teleport(&self, call: &SceneCall, form: OsTeleportForm) -> SceneAnswer {
         // The pin's answer for a null host, a null target and a refused gate:
@@ -36624,6 +37548,10 @@ impl Scene {
             return;
         };
         if start.die_at_edge {
+            // The group's own UUIDs, read before it leaves: the contents cache
+            // is keyed by them and `part_uuids_of_group` resolves through the
+            // runtime maps `delete_at_edge` retires.
+            let part_uuids = self.part_uuids_of_group(root);
             // The edge delete is the pin's `DeleteSceneObject(sog, false)`
             // (`SceneObjectGroup.cs` 1199), whose two-argument form is
             // `removeScripts: true` (`Scene.cs` 2923-2926), so the group's
@@ -36632,10 +37560,12 @@ impl Scene {
             let leaving = self.leaving_group_items(root);
             if self.objects.delete_at_edge(root, start.root_id, &start.ids) {
                 self.retire_control_records(&leaving);
-                // The wind volumes of the group end with it.
+                // The edge delete is `DeleteSceneObject`, and the wind volumes
+                // of the group end with it — and so does its contents cache.
                 self.wind.on_object_being_removed_from_scene(start.root_id);
                 self.kill_object_everywhere(root);
                 self.flush_storage_deletes();
+                self.retire_task_inventory_files(&part_uuids);
             }
             return;
         }
@@ -36697,11 +37627,16 @@ impl Scene {
         // way the item has left this region and no start in it can read a record
         // back, which is the lifetime the review's FIX names. Carrying a record
         // across with the saved grant is Q287's, the review's DISCUSS follow-on.
+        // The group's own UUIDs are read before the delete for the reason
+        // `retire_task_inventory_files` gives: the contents cache is keyed by
+        // them.
+        let part_uuids = self.part_uuids_of_group(root);
         let leaving = self.leaving_group_items(root);
         if self.objects.end_crossing_left(root, root_id) {
             self.retire_control_records(&leaving);
             self.wind.on_object_being_removed_from_scene(root_id);
             self.flush_storage_deletes();
+            self.retire_task_inventory_files(&part_uuids);
         }
         for (viewer_agent, _) in self.viewer_order() {
             if let Some(viewer) = self.viewers.get(&viewer_agent) {
@@ -36790,13 +37725,12 @@ impl Scene {
         // None depends on the face or the entry, so one computation serves
         // every loop iteration, and the pre-write part reads the same owner,
         // group and animation fields the write cannot change.
-        let Some((part, root, children)) = self.objects.link_children(local_id) else {
+        let Some((part, root, masks)) = self.objects.linkset_target(local_id) else {
             return Err(crate::media_write::MediaError::NoPart);
         };
-        let masks = LinksetPermissions::from_parts(&root, &children);
         let target = ActionTarget {
-            root: &root,
-            part: &part,
+            root: TargetPart::from(&*root),
+            part: TargetPart::from(&*part),
             masks,
             // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
             attachment: false,
@@ -36805,6 +37739,7 @@ impl Scene {
         let groups = self.login_groups(agent);
         let presence = self.presence_state(agent);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent,
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -37214,6 +38149,7 @@ impl Scene {
     fn allows_by_id(&self, agent: Uuid, local_id: u32, action: ObjectAction<'_>) -> bool {
         let groups = self.login_groups(agent);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent,
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -37238,6 +38174,7 @@ impl Scene {
     ) -> bool {
         let groups = self.login_groups(agent);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent,
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -39085,27 +40022,42 @@ impl Scene {
         parcels.is_administrator(root.owner_id)
     }
 
+    /// Every open viewer is offered the edit, in the circuit order
+    /// [`Self::viewer_order`] gives.
     fn offer_edit(&self, offers: &[Offer]) {
+        let order = self.viewer_order();
+        for (viewer_agent, _) in order {
+            self.offer_to(viewer_agent, offers);
+        }
+    }
+
+    /// One viewer is offered the whole list, part by part in the order it
+    /// arrives — the shape `ScenePresence.SendAttachmentUpdate` sends in
+    /// (`ScenePresence.cs` 6206–6207 for the wearer, then 6224–6225 per other
+    /// presence, Q859). Both refusals are the frame's own: a closed circuit
+    /// takes nothing, and a part the prioritizer gives no responsiveness to is
+    /// passed over. [`Self::offer_edit`] reaches it for every viewer in circuit
+    /// order, and [`Self::offer_worn_terse`] for a worn group's wearer and its
+    /// loop at 6212–6226.
+    fn offer_to(&self, agent: Uuid, offers: &[Offer]) {
+        if !self.is_open(&agent) {
+            return;
+        }
+        let Some(viewer) = self.viewers.get(&agent) else {
+            return;
+        };
         for offer in offers {
             let (local_id, terse) = match *offer {
                 Offer::Terse(id) => (id, true),
                 Offer::Full(id) => (id, false),
             };
-            for (viewer_agent, _) in self.viewer_order() {
-                if !self.is_open(&viewer_agent) {
-                    continue;
-                }
-                let Some(priority) = self.offer_priority(viewer_agent, local_id) else {
-                    continue;
-                };
-                let Some(viewer) = self.viewers.get(&viewer_agent) else {
-                    continue;
-                };
-                if terse {
-                    viewer.link.feed.offer_terse(priority, local_id);
-                } else {
-                    viewer.link.feed.offer_full(priority, local_id);
-                }
+            let Some(priority) = self.offer_priority(agent, local_id) else {
+                continue;
+            };
+            if terse {
+                viewer.link.feed.offer_terse(priority, local_id);
+            } else {
+                viewer.link.feed.offer_full(priority, local_id);
             }
         }
     }
@@ -39126,6 +40078,7 @@ impl Scene {
                 .get(&target.root.group_id)
                 .map(|powers| (target.root.group_id, *powers));
             let actor = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: false,
                 mode: PermissionMode::Enforce,
@@ -39382,22 +40335,64 @@ impl Scene {
         Some(best_avatar_responsiveness(&looker, &entity))
     }
 
-    fn with_target<T>(
+    fn with_target<T>(&self, local_id: u32, body: impl FnOnce(&ActionTarget) -> T) -> Option<T> {
+        self.with_target_attachment(local_id, false, body)
+    }
+
+    /// [`Self::with_target`] with the group's attachment state read by the caller
+    /// rather than answered `false`.
+    ///
+    /// Three gates read the real state and all three read it the same way, through
+    /// [`StoredScene::is_attachment`] (`stored_scene.rs` 11426), which resolves a
+    /// linkset member to its root and tests that root — `part.ParentGroup.IsAttachment`
+    /// over `GetSceneObjectPart(objectLocalID)`:
+    /// `can_edit_object_inventory` (`scene_task_inventory_file.rs` 1063),
+    /// `allows_script_reset` and `allows_script_edit`
+    /// (`scene_script_control.rs` 516 and 569). The pin's
+    /// `GetObjectPermissions` refuses a worn object at 961, ahead of the owner's
+    /// friend grant (969) and a group's powers (973), and what it refuses is the
+    /// **mask** and not the action — an owner still reads its own worn object's
+    /// owner perms (958) and an administrator still reads `AllEffective` (944), so
+    /// a return in front of the gate would have taken both away.
+    /// [`ActionPermissions::object_mask`] holds that arm in the same position, so
+    /// the state belongs in the target. Every other caller goes through
+    /// [`Self::with_target`], which answers `false`: [`Self::can_take`] and
+    /// [`Self::can_delete`] read it through their own guards, and the derez path
+    /// never reaches its check at all (TB184, `DeRezObjects` 2915-2921's
+    /// tautology, recorded at `scene_attachments.rs` 561-566). Current group powers
+    /// and friend grants for the remaining handlers are Q876's.
+    fn with_target_attachment<T>(
         &self,
         local_id: u32,
-        body: impl FnOnce(&ActionTarget<'_>) -> T,
+        attachment: bool,
+        body: impl FnOnce(&ActionTarget) -> T,
     ) -> Option<T> {
-        let (part, root, children) = self.objects.link_children(local_id)?;
-        let masks = LinksetPermissions::from_parts(&root, &children);
-        let target = ActionTarget {
-            root: &root,
-            part: &part,
-            masks,
-            // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
-            attachment: false,
-            deleted: false,
-        };
-        Some(body(&target))
+        // The four words and the masks are read off the store's own borrow of each
+        // part, here and not out of an answer the store hands back. Two things hold
+        // that and they are not the same thing. The borrow is what
+        // `StoredScene::with_linkset_gate_target` witnesses: a copy inserted
+        // between its walk and this body answers a fresh allocation the body can
+        // name. A copy taken *here* is past that channel: the body is handed the
+        // store's borrows either way, so the addresses delivered to it say nothing
+        // about what it does next, and a copy answers the same four words one
+        // expression later. What holds a copy here is the row rather than the
+        // address — a clone of a part carries its `items` with it, and
+        // `crate::objects::item_copies` counts every copy of one under
+        // `cfg(test)` — so `a_refused_contents_request_copies_no_inventory_row`
+        // reddens, and it drives this door and not a callback of its own.
+        // The target owns nothing, so `body` runs after the store has let go of
+        // both and the permission body behind it — `is_attachment` takes the
+        // store's lock — never meets the runtime guard.
+        self.objects
+            .with_linkset_gate_target(local_id, |part, root, masks| ActionTarget {
+                root: TargetPart::from(root),
+                part: TargetPart::from(part),
+                masks,
+                // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
+                attachment,
+                deleted: false,
+            })
+            .map(|target| body(&target))
     }
 
     /// `Scene.DeRezObjects` for Take, TakeCopy and Delete (`Scene.Inventory.cs`
@@ -39616,6 +40611,7 @@ impl Scene {
                     .parts_of(root)
                     .map(|(_, root_part)| root_part.uuid);
                 let claims = self.claims_of_group(root);
+                let part_uuids = self.part_uuids_of_group(root);
                 let sitters = self.sitters_of_group(root);
                 // The NPC sitters stand before the group leaves, on the pin's
                 // own order — C# enqueues the copy before
@@ -39642,6 +40638,9 @@ impl Scene {
                     // pin's `removeScripts: true` ends the instances that
                     // carried them (`Scene.cs` 2938-2939).
                     self.retire_control_records(&leaving);
+                    // The contents cache leaves with the parts too, for the
+                    // reason `retire_task_inventory_files` gives.
+                    self.retire_task_inventory_files(&part_uuids);
                     if let Some(root_uuid) = root_uuid {
                         self.wind.on_object_being_removed_from_scene(root_uuid);
                     }
@@ -39870,6 +40869,7 @@ impl Scene {
             let root_id = target.root.uuid;
             let owner = target.root.owner_id;
             let permissions = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: rights.is_god,
                 mode: PermissionMode::Enforce,
@@ -39912,6 +40912,22 @@ impl Scene {
             .copied()
             .filter(|part| self.objects.root_of_uuid(*part) == Some(root))
             .collect()
+    }
+
+    /// Every part UUID of the group `root`, for the per-part side maps that
+    /// leave with the parts. [`Self::claims_of_group`] reads the sit claims and
+    /// so names only the parts a presence sits in; this reads the group itself
+    /// through [`StoredScene::group_parts`], the walk the sit and the
+    /// script-item paths already use, and answers empty for a hidden or unknown
+    /// address the way that read does. The answer is a [`HashSet`] and not the
+    /// [`Vec`] its neighbour gives because a group runs to
+    /// `region.linkset-prims`' 10,000 prims while the map it is checked against
+    /// runs to `region.objects`' 100,000 entries.
+    fn part_uuids_of_group(&self, root: u32) -> HashSet<Uuid> {
+        let Some((_root, parts)) = self.objects.group_parts(root) else {
+            return HashSet::new();
+        };
+        parts.iter().map(|part| part.uuid).collect()
     }
 
     /// Every presence seated on a part of the group `root`, reported with the
@@ -40090,6 +41106,7 @@ impl Scene {
         };
         let uuid = root_part.uuid;
         let claims = self.claims_of_group(root);
+        let part_uuids = self.part_uuids_of_group(root);
         let sitters = self.sitters_of_group(root);
         // The NPC sitters stand first, and before the group leaves: the pin's
         // `DeleteGroupFromScene` runs `StandUp()` while every part is still in
@@ -40126,6 +41143,9 @@ impl Scene {
         // The claims leave with the parts, as the pin's sit state dies with
         // the part it sits in (D203).
         self.sit_claims.retain(|part, _| !claims.contains(part));
+        // The contents cache leaves with the parts too, for the reason the
+        // derez path's own retire gives.
+        self.retire_task_inventory_files(&part_uuids);
         // The wind volumes end with the group, as `DeleteSceneObject`'s
         // removal event ends them, keyed by the root's UUID.
         self.wind.on_object_being_removed_from_scene(uuid);
@@ -40168,6 +41188,7 @@ impl Scene {
             let root_id = target.root.uuid;
             let owner = target.root.owner_id;
             let permissions = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: rights.is_god,
                 mode: PermissionMode::Enforce,
@@ -40552,6 +41573,11 @@ mod tests {
     mod ground_edits_replay;
     mod ground_replay;
     mod health_damage;
+    // Q878's frame-level witnesses (P4.G12.12a1): the loaded-and-held start's
+    // session, which the region's walk cannot read back because the handle is
+    // crate-private and the walk is in another crate, and the kill's flag
+    // write through the frame's own door.
+    mod held_region_start;
     mod http_flag_grammar;
     mod http_post_bound;
     mod http_post_fanout;
@@ -40570,6 +41596,14 @@ mod tests {
     mod iw_notecard_remote_script_replay;
     mod iw_search_replay;
     mod keyframed_replay;
+    mod land_restriction_replay;
+    // Q703's land console's own tests: `land clear` through the frame's door,
+    // the two queues it offers and the rows a restart reads back. The name is
+    // the row's and not a fixture's, as `parcel_join` (Q650) sets, and every
+    // path inside it is a `crate::` one, because a child of this module called
+    // `land_console` would shadow the seam type `crate::land_console` on a
+    // relative path — the trap `oar_objects_replay` above records.
+    mod land_console;
     mod link_inventory_getters_replay;
     mod link_inventory_replay;
     mod link_object_message_replay;
@@ -40628,6 +41662,7 @@ mod tests {
     mod prim_media_past_list;
     mod prim_media_replay;
     mod prim_params_faces_replay;
+    mod prim_params_physics_sit_replay;
     mod prim_params_replay;
     mod probes;
     mod push_replay;
@@ -40638,8 +41673,10 @@ mod tests {
     mod save_appearance_replay;
     mod scale_replay;
     mod scene_admin;
+    mod scene_grab_movement;
     mod scene_grab_replay;
     mod script_accounting_replay;
+    mod script_control;
     mod script_profiler_replay;
     mod script_rez_queue;
     mod set_home;
@@ -40658,7 +41695,9 @@ mod tests {
     mod status_replay;
     mod stored_arrival;
     mod sun_moon_day_replay;
+    mod sun_settings_replay;
     mod targets_replay;
+    mod task_inventory_replay;
     mod telehub_replay;
     mod teleports;
     mod teleports_replay;
@@ -40669,6 +41708,7 @@ mod tests {
     mod texture_animation_replay;
     mod texture_replay;
     mod time_replay;
+    mod url_door_replay;
     mod vehicle_replay;
     mod velocity_mass_replay;
     mod velocity_mass_worker;
@@ -40780,6 +41820,8 @@ mod tests {
             parcel_region: crate::parcels::ParcelRegion::default(),
             ban_lines: scene_ban_enforcement::BanLines::default(),
             give_out: None,
+            script_out: None,
+            script_engines_wanted: None,
             server_teleport_out: None,
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
@@ -40789,6 +41831,7 @@ mod tests {
             land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
+            lure_module: false,
             prim_limits_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
@@ -40801,6 +41844,8 @@ mod tests {
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
             xfer: crate::xfer::XferModule::new(),
+            task_inventory_files: HashMap::new(),
+            task_inventory_bytes: 0,
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -40811,6 +41856,7 @@ mod tests {
             live_god_flags: LiveGodFlags::new(),
             scripts_enabled: true,
             ossl: bare_gate(),
+            url_source: None,
             grid: crate::grid_info::GridInfo::default(),
             grid_service: HashMap::new(),
             npc: crate::npc::NpcModule::default(),
@@ -42431,7 +43477,7 @@ mod tests {
     /// Ferroan's side of the gate wired the way the production module is:
     /// `PermissionMode::Enforce` running `ActionPermissions::allows` over
     /// `ObjectAction::EditById`, which reads the owner mask's modify bit
-    /// (`object_permissions.rs` 257), clamped by the part's base mask
+    /// (`object_permissions.rs` 401), clamped by the part's base mask
     /// (`client_flags.rs` 137). The three cases differ only in the two owner
     /// masks, and the pin's refusal carries no error and no sleep, so the bare
     /// `Value(Void)` the two refusals answer is itself the evidence that no
@@ -42453,7 +43499,7 @@ mod tests {
         // the mask gate at 6806-6812 passes and the call reaches the region's
         // edit permission, and one `llCreateLink(child, 1)` through the
         // bridge's own request shape. Each root also carries the base mask
-        // `client_flags.rs` 398 installs on a production part: `effective_owner`
+        // `client_flags.rs` 321 installs on a production part: `effective_owner`
         // is clamped by it (`client_flags.rs` 137), and a blank part's zero
         // would clear the modify bit under either owner mask, so the refusal
         // would then be the scene's and not the gate's.
@@ -60846,7 +61892,7 @@ mod tests {
     /// and `part_rotation` are the two `StandUp`'s non-zero-offset path reads
     /// and no earlier test needed: `StandTarget` and the part's own
     /// `RotationOffset`, which `sit_facts` carries as `stand_offset` and
-    /// `world_rotation` (`stored_scene.rs` 2065–2069, 2087).
+    /// `world_rotation` (`stored_scene.rs` 2115–2119, 2137).
     struct Seat {
         target: [f32; 3],
         rotation: [f32; 4],
@@ -63930,6 +64976,12 @@ mod tests {
                 // the permissions tests read straight off the feed.
                 | AvatarPacket::ScriptControlChange(_)
                 | AvatarPacket::ScriptQuestion(_)
+                // `SendScriptRunningReply` (Q846, `LLClientView.cs`
+                // 3697-3717) falls on the viewer's own (243) request, never
+                // on an arrival, and names no agent id either: the packet's
+                // three fields are the object, the item and the flag, which
+                // the script-control tests read straight off the feed.
+                | AvatarPacket::ScriptRunningReply(_)
                 | AvatarPacket::GenericMessage(_)
                 | AvatarPacket::RemoveInventoryItem(_)
                 | AvatarPacket::ClearFollowCamProperties(_)
@@ -63963,7 +65015,12 @@ mod tests {
                 // `Request::Arrive` arm's `SyncViewerState`
                 // (`ScenePresence.cs` 2478).
                 | AvatarPacket::GrantGodlikePowers { .. }
-                | AvatarPacket::TelehubInfo(_) => None,
+                | AvatarPacket::TelehubInfo(_)
+                // 290's names the prim whose task inventory was asked for and the
+                // serial and file name the reply settled on (Q856). The task
+                // inventory tests read all three straight off the feed, which
+                // `take_avatar_packets` hands them whole.
+                | AvatarPacket::ReplyTaskInventory(_) => None,
                 // The dialog family's four sends (Q368) fall on the one viewer
                 // the handler named, never on an arrival, and none of the four
                 // carries an `AgentData`, so there is no session to stamp and
@@ -65903,6 +66960,8 @@ mod tests {
             parcel_region: crate::parcels::ParcelRegion::default(),
             ban_lines: scene_ban_enforcement::BanLines::default(),
             give_out: None,
+            script_out: None,
+            script_engines_wanted: None,
             server_teleport_out: None,
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
@@ -65912,6 +66971,7 @@ mod tests {
             land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
+            lure_module: false,
             prim_limits_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
@@ -65924,6 +66984,8 @@ mod tests {
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
             xfer: crate::xfer::XferModule::new(),
+            task_inventory_files: HashMap::new(),
+            task_inventory_bytes: 0,
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -65934,6 +66996,7 @@ mod tests {
             live_god_flags: LiveGodFlags::new(),
             scripts_enabled: true,
             ossl: bare_gate(),
+            url_source: None,
             grid: crate::grid_info::GridInfo::default(),
             grid_service: HashMap::new(),
             npc: crate::npc::NpcModule::default(),
@@ -86165,6 +87228,282 @@ mod tests {
         );
     }
 
+    /// Q854 (P5.101): the viewer's own move at the frame — the packet's blocks
+    /// admitted onto the region's inventory worker as one job carrying the
+    /// circuit's agent, the worker's read-backs seated on the mover's own queue
+    /// one `BulkUpdateInventory` element per row as each arrives, and the bound
+    /// that holds a place until the frame has applied them.
+    ///
+    /// The decode from the wire packet is
+    /// `crates/ferroan-client/src/circuit_tests.rs`'s, the worker's calls,
+    /// principal and ordering are
+    /// `crates/ferroan-region/src/inventory_ops_drive.rs`'s and the recording
+    /// is `every_recorded_move_replays`. None of the three reaches this wiring
+    /// — `SceneCall::InventoryMove`'s arm in `scene_call.rs`,
+    /// `inventory_move_items`, `MoveSlot::take`, `Request::MoveItemDone`'s and
+    /// `Request::MoveJobDone`'s arms and `deliver_move_item` — so this is the
+    /// test that reddens when any of them is deleted.
+    ///
+    /// The mover is attached to nothing and logs in nowhere: the move carries
+    /// no gate, as the pin's carries none, so an element's destination is the
+    /// agent id alone and the sink is the whole of the witness.
+    #[test]
+    fn an_inventory_move_travels_from_the_queue_to_the_movers_viewer() {
+        // The refusal counter is process-global, so this test takes the lock in
+        // turn, as the script-rez queue bound test does.
+        static MOVE_METRICS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = MOVE_METRICS.lock().unwrap();
+
+        let mover = Uuid::from_u128(0x854_0001);
+        let stranger = Uuid::from_u128(0x854_0002);
+        let first_item = Uuid::from_u128(0x854_0040);
+        let second_item = Uuid::from_u128(0x854_0041);
+        let first_folder = Uuid::from_u128(0x854_0010);
+        let second_folder = Uuid::from_u128(0x854_0011);
+        let asset_id = Uuid::from_u128(0x854_0042);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(mover)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let queued = Arc::new(std::sync::Mutex::new(Vec::<(Uuid, Vec<u8>)>::new()));
+        let sink = Arc::clone(&queued);
+        // Kept as a handle so the sink can be re-installed below: a second
+        // `set_give_sender` is another request on the frame's own channel, and
+        // the frame answers it only after everything posted before it. That is
+        // how the test waits for the frame to have applied a delivery without
+        // watching a log line.
+        let sender: GiveSender = Arc::new(move |agent, bytes| {
+            sink.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push((agent, bytes.to_vec()));
+        });
+        frame
+            .set_give_sender(Arc::clone(&sender))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // 10525-10545: the packet's blocks in packet order and the circuit's
+        // agent as the mover. No block carries an agent id of its own.
+        let blocks = || crate::inventory_ops::MoveItems {
+            items: vec![
+                crate::inventory_ops::MoveItem {
+                    id: first_item,
+                    folder: first_folder,
+                    name: "First".to_owned(),
+                },
+                crate::inventory_ops::MoveItem {
+                    id: second_item,
+                    folder: second_folder,
+                    name: String::new(),
+                },
+            ],
+        };
+        frame.inventory_move_items(mover, blocks()).unwrap();
+        let mut inbox = frame.inventory_op_inbox().expect("the inbox");
+        let job = inbox.try_recv().expect("the admitted move is queued");
+        assert_eq!(job.actor, mover, "the circuit's authenticated agent");
+        assert_ne!(job.actor, stranger, "and not some other agent");
+        assert_eq!(
+            job.items.iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![first_item, second_item],
+            "the blocks in packet order"
+        );
+        assert_eq!(
+            job.items.iter().map(|item| item.folder).collect::<Vec<_>>(),
+            vec![first_folder, second_folder],
+            "each block to the folder its own packet named"
+        );
+        assert_eq!(
+            job.items[1].name, "",
+            "10540: a block with no name carries the empty string"
+        );
+        assert!(
+            inbox.try_recv().is_err(),
+            "one packet is one job and not one per block"
+        );
+        assert!(
+            frame.inventory_op_inbox().is_none(),
+            "the region's worker takes the inbox once"
+        );
+
+        // The bound: sixteen jobs admitted and not yet answered, and the
+        // seventeenth refused and reported. Nothing answers a job while this
+        // runs — no worker is spawned here and the two rows below are not yet
+        // posted — so the place the job above holds is still held, fifteen more
+        // admissions fill the bound, and the count is jobs admitted and not jobs
+        // refused.
+        //
+        // Admitted *and not yet answered*, and not only queued, is the whole of
+        // Q854's independent review's fourth finding: the queue is a channel of
+        // the same capacity, and a tokio channel gives its slot back when the
+        // worker receives the job, so a worker that had received all sixteen and
+        // posted their rows to the frame's request channel was free to take the
+        // next packet while a frame behind on that channel accumulated
+        // completions without bound. The places come back when the frame applies
+        // the deliveries, and the second bound check below is what witnesses it.
+        let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
+        assert_eq!(
+            INVENTORY_OP_JOBS, 16,
+            "the bound moved off the number docs/limits/region.inventory-op-jobs.md documents"
+        );
+        for _ in 0..INVENTORY_OP_JOBS - 1 {
+            frame.inventory_move_items(stranger, blocks()).unwrap();
+        }
+        frame.inventory_move_items(stranger, blocks()).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
+            before + 1,
+            "the bound reports `region.inventory-op-jobs` once"
+        );
+        assert!(
+            queued.lock().unwrap().is_empty(),
+            "a refused move sends nothing"
+        );
+
+        // The worker's answer: the two rows the read-backs found, each posted as
+        // it arrived and the job's end posted after them — the order
+        // `Scene.MoveInventoryItem` 1694-1699 reads and sends them in, and the
+        // one that keeps the job's place held until the mover has been told.
+        let row = |id: Uuid, folder: Uuid, name: &str| crate::inventory_transfer::GiveCopy {
+            id,
+            owner: mover,
+            asset_id,
+            name: name.to_owned(),
+            description: String::new(),
+            asset_type: 6,
+            inv_type: 6,
+            folder,
+            flags: 0,
+            creator_id: mover.to_string(),
+            creator_data: String::new(),
+            base_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            current_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            next_permissions: 0,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            group_id: Uuid::nil(),
+            group_owned: false,
+            sale_price: 0,
+            sale_type: 0,
+            creation_date: 1_700_000_456,
+        };
+        let updates = vec![
+            row(first_item, first_folder, "First"),
+            row(second_item, second_folder, "Second"),
+        ];
+        for update in &updates {
+            frame.move_item_done(mover, update.clone()).unwrap();
+        }
+        frame.move_job_done(job.slot).unwrap();
+
+        // 1696-1698: one element per row, on the mover's own queue, in packet
+        // order, and each one exactly what `SendBulkUpdateInventoryItem`
+        // (`EventQueueGetHandlers.cs` 466-516) builds over that row.
+        let mut transactions = Vec::new();
+        for (index, update) in updates.iter().enumerate() {
+            let (agent, bytes) = wait_for_give("a move element", || {
+                let held = queued.lock().unwrap_or_else(|poison| poison.into_inner());
+                held.get(index).cloned()
+            });
+            assert_eq!(agent, mover, "the mover's own queue");
+            let element = String::from_utf8(bytes).expect("the element is text");
+            assert!(
+                element.contains("<key>message</key><string>BulkUpdateInventory</string>"),
+                "the element is a bulk update: {element}"
+            );
+            for (key, id) in [
+                ("AgentID", mover),
+                ("ItemID", update.id),
+                ("FolderID", update.folder),
+            ] {
+                assert!(
+                    element.contains(&format!("<key>{key}</key><uuid>{id}</uuid>")),
+                    "the element names {key} {id}: {element}"
+                );
+            }
+            // The transaction is the frame's own draw (474), so the element is
+            // compared with it read back out and not with a fixed id.
+            let at = element
+                .find("<key>TransactionID</key><uuid>")
+                .expect("the element carries a transaction id");
+            let from = at + "<key>TransactionID</key><uuid>".len();
+            let transaction =
+                Uuid::parse_str(&element[from..from + 36]).expect("a transaction uuid");
+            assert_eq!(
+                element,
+                crate::inventory_transfer::bulk_update_element(mover, transaction, update),
+                "the frame queued exactly the element the module builds"
+            );
+            transactions.push(transaction);
+        }
+        // 474: `transationID ?? UUID.Random()` draws one per element and
+        // `SendBulkUpdateInventoryItem` is handed no transaction id, so two
+        // rows carry two ids and not one draw for the whole move.
+        assert_ne!(
+            transactions[0], transactions[1],
+            "the queue drew a transaction per element"
+        );
+        assert_eq!(
+            queued.lock().unwrap().len(),
+            2,
+            "a move sends one element per row and nothing else"
+        );
+
+        // The place came back through delivery. Re-installing the sink is another
+        // request on the frame's channel and the frame answers it only after it
+        // has applied the job's end above, so the fifteen stranger jobs are the
+        // only places left held: one more admission fills the bound and the next
+        // is refused and reported. An end-of-job request that did not free its
+        // slot — forgotten in the arm, or never posted by the worker — leaves
+        // sixteen held here and refuses the first admission instead, which reads
+        // as two reports and not one.
+        frame
+            .set_give_sender(Arc::clone(&sender))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
+        frame.inventory_move_items(stranger, blocks()).unwrap();
+        frame.inventory_move_items(stranger, blocks()).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
+            before + 1,
+            "the answered job's place is free, and the bound reports once more"
+        );
+
+        // A closed queue is not this bound: with the receiver gone the packet
+        // drops with its own log line and the bound reports nothing.
+        let closed = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(mover)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        drop(closed.inventory_op_inbox().expect("the inbox"));
+        let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
+        closed.inventory_move_items(mover, blocks()).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
+            before,
+            "a closed queue is not the bound and reports nothing"
+        );
+    }
+
     /// Q626: the folder answer at the frame — the per-item refusal alerts the
     /// give raised inside `GiveInventoryFolder` (200) go to the sender first,
     /// then the walk's packets (213) and the rewritten message (257) to the
@@ -91203,6 +92542,58 @@ mod tests {
         }
     }
 
+    /// `PrimUpdateFlags.TerseUpdate` (`IClientAPI.cs` 645): `Position |
+    /// Rotation | Velocity | Acceleration | AngularVelocity`, 0x1F000. A terse
+    /// block carries no flags word of its own — the kind of the update is the
+    /// flags — so a recorded row at this value is the one
+    /// `SendGroupTerseUpdate` (`SceneObjectGroup.cs` 4156–4174) raises, and the
+    /// drag and turn handlers raise it through `Scene.PacketHandlers.cs`
+    /// 375, 404–409 and 464–468.
+    const LINK_TERSE_FLAGS: u32 = 0x0001_F000;
+
+    /// One drain pass: the queued full updates and the terse blocks as
+    /// `(local id, flags)` pairs, a terse block recorded at
+    /// [`LINK_TERSE_FLAGS`], and the killed ids. Everything else the pass
+    /// drops.
+    fn wire_updates_and_kills(feed: &ViewerFeed) -> (Vec<(u32, u32)>, Vec<u32>) {
+        let mut batch: (Vec<(u32, u32)>, Vec<u32>) = (Vec::new(), Vec::new());
+        feed.drain_pass(
+            false,
+            &mut batch,
+            |_: &(Vec<(u32, u32)>, Vec<u32>), _| true,
+            |batch, update| match update {
+                ViewerUpdate::Full { part, queued, .. } => {
+                    batch.0.push((part.local_id, queued.flags))
+                }
+                ViewerUpdate::PrimTerse { block, .. } => batch.0.push((
+                    u32::from_le_bytes(block[0..4].try_into().expect("four bytes")),
+                    LINK_TERSE_FLAGS,
+                )),
+                ViewerUpdate::Kill { local_id } => batch.1.push(local_id),
+                _ => {}
+            },
+        );
+        batch
+    }
+
+    /// Wait until the drain holds at least `expected` updates of either kind
+    /// and return them, with no kill among them.
+    fn wait_updates(feed: &ViewerFeed, expected: usize) -> Vec<(u32, u32)> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let (updates, kills) = wire_updates_and_kills(feed);
+            assert!(kills.is_empty(), "a kill arrived: {kills:?}");
+            if updates.len() >= expected {
+                return updates;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the operation did not queue its updates"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// Wait until the drain holds at least `expected` full updates and return
     /// their local id, queued flags and texture bytes, with no kill among
     /// them. The texture bytes are the block's own `texture_entry`, read the
@@ -94878,11 +96269,11 @@ mod tests {
 
         // The group leaves through the store's own door and not through the
         // viewer's, for a reason this row does not own. `CanDeleteObject`'s
-        // target read (`StoredScene::link_children`, and `describe` beside it)
-        // answers the stored snapshot, so after the buy — which leaves the buyer
-        // only on the posed overlay, `SetOwner` writing no taint — the buyer is
-        // refused and the seller admitted, where the pin reads the live group
-        // `SetOwner` re-owned in place (`SceneObjectGroup.cs` 3918-3944).
+        // target read (`StoredScene::with_linkset_gate_target`, and `describe`
+        // beside it) answers the stored snapshot, so after the buy — which leaves
+        // the buyer only on the posed overlay, `SetOwner` writing no taint — the
+        // buyer is refused and the seller admitted, where the pin reads the live
+        // group `SetOwner` re-owned in place (`SceneObjectGroup.cs` 3918-3944).
         // docs/found/Q655.md records that divergence. `remove_group` is the
         // removal both production paths call (`delete_without_trash` and the
         // copy path's), so the state the recount has to survive is the real one.
@@ -95204,7 +96595,7 @@ mod tests {
         );
         let cases: serde_json::Value = serde_json::from_str(text).expect("the link fixture parses");
         let cases = cases.as_array().expect("the link fixture is an array");
-        assert_eq!(cases.len(), 32, "the link fixture case count");
+        assert_eq!(cases.len(), 41, "the link fixture case count");
         for case in cases {
             replay_link_case(case);
         }
@@ -95299,11 +96690,9 @@ mod tests {
 
         // The fixture uuid to the ferroan local id, and the part name to it.
         let mut build_local_of: HashMap<Uuid, u32> = HashMap::new();
-        let mut fixture_uuids: HashSet<Uuid> = HashSet::new();
         for group in frame.stored_groups().iter() {
             for part in &group.parts {
                 build_local_of.insert(part.uuid, part.local_id);
-                fixture_uuids.insert(part.uuid);
             }
         }
         let name_local: HashMap<&str, u32> = part_names
@@ -95317,9 +96706,32 @@ mod tests {
                 )
             })
             .collect();
+        // The drag and the turn name the part the way the pin's handlers take
+        // it: `ProcessObjectGrab` by local id, `ProcessObjectGrabUpdate`,
+        // `ProcessSpinStart`, `ProcessSpinObject` and `ProcessSpinObjectStop`
+        // by uuid (`Scene.PacketHandlers.cs` 315–353, 355–397, 437–447,
+        // 455–469, 475–478).
+        let name_uuid: HashMap<&str, Uuid> = part_names
+            .iter()
+            .map(|(part_name, uuid)| (part_name.as_str(), *uuid))
+            .collect();
+        let part_uuid = |value: &serde_json::Value| -> Uuid {
+            let part_name = value
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: a part name"));
+            *name_uuid
+                .get(part_name)
+                .unwrap_or_else(|| panic!("{name}: part {part_name}"))
+        };
 
         // The operation, resolved through the fixture's part names.
         let input = &case["input"];
+        // The two ops a viewer's hand drives, whose rows carry the restuff the
+        // members' own group positions are checked against below.
+        let by_hand = matches!(
+            input["op"].as_str().unwrap_or_else(|| panic!("{name}: op")),
+            "drag" | "turn"
+        );
         let agent = *agents
             .get(
                 input["agent"]
@@ -95375,6 +96787,55 @@ mod tests {
                     )
                     .unwrap();
             }
+            // Q859's drag: `ProcessObjectGrab` then one `ProcessObjectGrabUpdate`
+            // per recorded position, and the optional degrab
+            // (`Scene.PacketHandlers.cs` 315–353, 355–397, 400–429).
+            "drag" => {
+                let local = resolve(&input["part"]);
+                let uuid = part_uuid(&input["part"]);
+                // `GrabMovement`'s 250 ms window (`SceneObjectGroup.cs`
+                // 4921–4927) reads `Util.GetTimeStampMS`, milliseconds since
+                // boot, against a `lastTouchTime` that starts at 0 (4850). The
+                // pin's oracle has been up for seconds by the time it drags, so
+                // the replay freezes the same clock well past the window and
+                // the drag is measured on the movement and not on how long the
+                // frame has been building.
+                frame.set_collision_clock_override(Some(10_000));
+                frame.object_grab(agent, local, None).unwrap();
+                for position in input["positions"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name}: a drag records its positions"))
+                {
+                    frame
+                        .object_grab_update(agent, uuid, link_fixture_vec(position), None)
+                        .unwrap();
+                }
+                if input["end"].as_str() == Some("degrab") {
+                    frame.object_de_grab(agent, local, None).unwrap();
+                }
+                // Two or three posts on one queue, and the offers each raises,
+                // so this case drains more frames than a single-operation one.
+                wait_frames(&frame, 8);
+            }
+            // Q859's turn: `ProcessSpinStart` then one `ProcessSpinObject` per
+            // recorded rotation, and the optional spin stop
+            // (`Scene.PacketHandlers.cs` 437–447, 455–469, 475–478).
+            "turn" => {
+                let uuid = part_uuid(&input["part"]);
+                frame.object_spin_start(agent, uuid).unwrap();
+                for rotation in input["rotations"]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name}: a turn records its rotations"))
+                {
+                    frame
+                        .object_spin_update(agent, uuid, link_fixture_quat(rotation))
+                        .unwrap();
+                }
+                if input["end"].as_str() == Some("spinstop") {
+                    frame.object_spin_stop(agent, uuid).unwrap();
+                }
+                wait_frames(&frame, 8);
+            }
             other => panic!("{name}: op {other}"),
         }
         // The pin's one throwing case: the duplicated child listing. The pin
@@ -95385,6 +96846,11 @@ mod tests {
         // dedupes by root and merges once; the replay compares that part
         // against the single-merge transform (docs/found/Q71.md).
         let artifact = case["threw"].as_str().map(|_| {
+            assert_eq!(
+                input["op"].as_str(),
+                Some("link"),
+                "{name}: a throwing case the replay has no rule for"
+            );
             let child_name = input["children"][0].as_str().expect("a child name");
             let parent_name = input["parent"].as_str().expect("a parent name");
             let world_part = |part_name: &str| {
@@ -95425,9 +96891,9 @@ mod tests {
             &name,
             fixture_groups,
             &build_local_of,
-            &fixture_uuids,
             artifact.as_ref(),
             &mut ferroan_local_of,
+            by_hand,
         );
         // The pin's throw aborted the properties reply to the operating agent;
         // ferroan's dedupe completes the operation, so that one client holds
@@ -95447,15 +96913,16 @@ mod tests {
     }
 
     /// The scene: every fixture group matched to a ferroan group, then every
-    /// part compared field by field.
+    /// part compared field by field. `by_hand` marks the row a viewer's drag or
+    /// turn drove, whose parts also carry their own backup coordinates.
     fn compare_link_scene(
         frame: &TerrainFrame,
         name: &str,
         fixture_groups: &[serde_json::Value],
         build_local_of: &HashMap<Uuid, u32>,
-        fixture_uuids: &HashSet<Uuid>,
         artifact: Option<&(Uuid, [f32; 3])>,
         ferroan_local_of: &mut HashMap<u32, u32>,
+        by_hand: bool,
     ) {
         // Ferroan's live groups: every true root among the runtime ids and the
         // admitted roots.
@@ -95483,6 +96950,12 @@ mod tests {
                     .unwrap_or_else(|| vec![root]),
             ));
         }
+
+        // The admitted parts' uuids, which are the map's own keys: the caller
+        // fills both from one walk of the stored groups, so the set travels
+        // with the map and not beside it. A generated group's ferroan
+        // counterpart is the one whose root is not among them.
+        let fixture_uuids: HashSet<Uuid> = build_local_of.keys().copied().collect();
 
         let mut taken = vec![false; ferroan_groups.len()];
         for group in fixture_groups {
@@ -95622,6 +97095,45 @@ mod tests {
                     name,
                     artifact_offset,
                 );
+                // Every member's `group_position` column is its group's own, the
+                // pin's `GroupPosition` getter answering a child with its root's
+                // (`SceneObjectPart.cs` 873-897) and the recorder taking the
+                // getter's answer. The group's check above compares that figure
+                // against Ferroan's, so a per-member comparison of the column
+                // against the same figure adds nothing -- provided the column
+                // really is the group's, which is checked here rather than
+                // assumed.
+                assert!(
+                    link_fixture_near3(
+                        link_fixture_vec(&member["group_position"]),
+                        link_fixture_vec(&group["position"])
+                    ),
+                    "{name}: a member's group position against its group's"
+                );
+                // The part's own backup coordinates, read directly and not
+                // through the getter's answer above. `UpdateGroupPosition`
+                // restuffs the new position into every child SOP of the linkset
+                // (`SceneObjectGroup.cs` 976-984, "because physics may not have
+                // linksets but just loose SOPs in world") and the database writer
+                // binds each part's own column (`persist.rs` 1212), so a hand move
+                // that stopped at the root would save a child at the place it
+                // stood before. Only the two ops a viewer's hand drives say so:
+                // `LinkNonRootPart` leaves an absorbed child's own field at the
+                // world position it computed (`SceneObjectGroup.cs` 4810-4811) and the
+                // column above is the getter's answer over it, so a link row
+                // carries no restuff to compare and Ferroan's field is the pin's.
+                if by_hand {
+                    let own = frame
+                        .objects
+                        .view(ferroan_local)
+                        .unwrap_or_else(|| panic!("{name}: no part at {ferroan_local}"))
+                        .part
+                        .group_position;
+                    assert!(
+                        link_fixture_near3(own, link_fixture_vec(&group["position"])),
+                        "{name}: a part's own group position"
+                    );
+                }
             }
         }
         assert_eq!(
@@ -95731,40 +97243,43 @@ mod tests {
             link_fixture_near4(part.rotation, link_fixture_quat(&member["offset_rotation"])),
             "{name}: an offset rotation"
         );
-        // The C# `GroupPosition` getter reports a child's root position, and
-        // `GetWorldPosition`/`GetWorldRotation` compose through the root.
+        // The C# `GroupPosition` getter answers a child with its root's position
+        // and writes that into the child's field before returning it
+        // (`SceneObjectPart.cs` 873-897), and the oracle records the column
+        // through the getter (`tools/link-oracle/Program.cs` 1102), so the column
+        // is the root's for every member that is not the root. The children's own
+        // stored coordinates are compared directly on the drag and turn rows
+        // below, which is where a restuff has something to say.
+        // `GetWorldPosition`/`GetWorldRotation` compose through the root, and the
+        // root's rotation is the root's for both.
         let root_local = frame
             .objects
             .describe(local)
             .expect("part facts")
             .root_local_id;
         let root_view = frame.objects.view(root_local).expect("the part root");
-        let (root_position, root_rotation) = if root_local == local {
+        let (group_position, root_rotation) = if root_local == local {
             (part.group_position, part.rotation)
         } else {
             (root_view.part.group_position, root_view.part.rotation)
         };
-        assert!(
-            link_fixture_near3(root_position, link_fixture_vec(&member["group_position"])),
-            "{name}: a group position"
-        );
         let absolute = if root_local == local {
-            root_position
+            group_position
         } else {
             let rotated = link_fixture_quat_rotate(root_rotation, part.offset);
             [
-                root_position[0] + rotated[0],
-                root_position[1] + rotated[1],
-                root_position[2] + rotated[2],
+                group_position[0] + rotated[0],
+                group_position[1] + rotated[1],
+                group_position[2] + rotated[2],
             ]
         };
         let expected_absolute = match artifact_offset {
             Some(delta) => {
                 let rotated = link_fixture_quat_rotate(root_rotation, delta);
                 [
-                    root_position[0] + rotated[0],
-                    root_position[1] + rotated[1],
-                    root_position[2] + rotated[2],
+                    group_position[0] + rotated[0],
+                    group_position[1] + rotated[1],
+                    group_position[2] + rotated[2],
                 ]
             }
             None => link_fixture_vec(&member["absolute"]),
@@ -95851,9 +97366,18 @@ mod tests {
         }
     }
 
-    /// The wire: each client's queued full updates as a multiset of
+    /// The wire: each client's queued updates as a multiset of
     /// `(ferroan local, flags)`, the properties count, no kills and no
     /// alerts.
+    ///
+    /// The pin records a terse update and a full update in one `updates` list,
+    /// each with the flags it queued them under, and the two cannot be told
+    /// apart by any other field — so a row whose flags are
+    /// [`LINK_TERSE_FLAGS`] is compared against a ferroan terse block and every
+    /// other row against a queued full update. Q859's drag and turn are the
+    /// first cases to record a terse row: `SendGroupTerseUpdate`
+    /// (`SceneObjectGroup.cs` 4156–4174) reaches every client, including when
+    /// `CanMoveObject` refused the movement and the group did not move.
     fn compare_link_wire(
         name: &str,
         wire_clients: &[serde_json::Value],
@@ -95890,8 +97414,8 @@ mod tests {
                     )
                 })
                 .collect();
-            let mut got = wait_fulls(feed, want.len());
-            let (extra, kills) = wire_fulls_and_kills(feed);
+            let mut got = wait_updates(feed, want.len());
+            let (extra, kills) = wire_updates_and_kills(feed);
             assert!(kills.is_empty(), "{name}: a kill arrived: {kills:?}");
             assert!(
                 extra.is_empty(),
@@ -95954,6 +97478,12 @@ mod tests {
         part.creation_date = world["creation_date"].as_i64().expect("a date") as i32;
         part.sale_type = spec["sale_type"].as_u64().expect("a sale type") as u8;
         part.sale_price = spec["sale_price"].as_i64().expect("a sale price") as i32;
+        // The pin's `BlockGrab`, which `GrabMovement` refuses a drag on before
+        // its physics branch (`SceneObjectGroup.cs` 4896–4900) and reports in
+        // the part's status word. Only the row that sets it carries the field:
+        // the thirty-two cases recorded before Q859 name no part that blocks a
+        // grab, and a field every row carried would churn the whole fixture.
+        part.block_grab = spec["block_grab"].as_bool().unwrap_or(false);
         let position = link_fixture_vec(&spec["position"]);
         part.group_position = root_position;
         part.offset = [
@@ -98869,7 +100399,7 @@ mod tests {
         part.group_position = at;
         part.shape.pcode = 9;
         part.shape.scale = [1.0, 1.0, 1.0];
-        // Every loader leaves `SoundRadius` at 0 (`objects.rs` 978, 1867, 2610).
+        // Every loader leaves `SoundRadius` at 0 (`objects.rs` 1231, 2155, 2919).
         assert_eq!(part.sound_radius, 0.0);
         let groups = vec![crate::ObjectGroup {
             from_item_id: Uuid::nil(),

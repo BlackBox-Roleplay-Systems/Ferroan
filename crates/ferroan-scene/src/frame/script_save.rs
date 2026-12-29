@@ -208,9 +208,17 @@ impl TerrainFrame {
 /// saved beside it (Q799's review FIX), the parcel's answer (the
 /// fresh-start fallthrough's), the sink, the engine layout and the reply.
 ///
-/// The re-read runs as the fresh start's does (Q450b's live layers): a stopped
-/// or gone item is not restored, and an empty source is the pin's missing
-/// asset. The engine decision then runs as the restart's own: an item only
+/// The re-read runs as the fresh start's does (Q450b's live layers): a gone
+/// item is not restored, and an empty source is the pin's missing asset. The
+/// thread's restore reads no Running flag, as the pin's restore arm reads
+/// none (`PhloxExecutionScheduler.cs` 414-491 at Pin10): the payload's own
+/// lifecycle figure decides what runs, and a row that comes back stopped has
+/// its flag written off to agree (`thread.rs`'s restore, Q878). The
+/// fresh-start fallthrough is the one path here that reads it, passing
+/// `!stored.running` down as the hold (397) — it starts a script from scratch
+/// rather than restoring one, and the restore arm's silence covers restored
+/// rows and not that path.
+/// The engine decision then runs as the restart's own: an item only
 /// YEngine can compile is not restored — its payload can only have come from a
 /// start whose engine choice has since moved — and the fresh start machinery
 /// starts it as a fresh start would, so the item answers as a fresh start
@@ -247,11 +255,6 @@ pub(super) fn restore_at_restart(
                         let _ = reply.send(RegionScriptOutcome::Stopped);
                     }
                 }
-                Some((_, _, stored)) if !stored.running => {
-                    if let Some(reply) = take_reply(&held) {
-                        let _ = reply.send(RegionScriptOutcome::Stopped);
-                    }
-                }
                 Some((_, _, _)) if source.is_empty() => {
                     if let Some(reply) = take_reply(&held) {
                         let _ = reply.send(RegionScriptOutcome::MissingAsset);
@@ -274,17 +277,32 @@ pub(super) fn restore_at_restart(
                         // still refuses, arrives as a fresh start's does, under
                         // `script.yengine-only` (D125).
                         let done = Arc::clone(&held);
+                        // The session's URL bridge (Q844a), boxed over the same
+                        // seat the fresh start's arm boxes it over, because the
+                        // restart's fallthrough is a fresh start.
+                        let url = scene.url_bridge(
+                            item_id,
+                            part.uuid,
+                            root.map_or(Uuid::nil(), |root| root.uuid),
+                        );
                         let sent = decide_async(
                             thread,
                             item,
                             source,
                             REGION_START_ARRIVAL,
                             parcel_allows,
+                            // Q878: the fresh start the fallthrough turns
+                            // into holds an item whose flag is off, as the
+                            // frame's own fresh start does. The restore
+                            // above it reads no flag; this one starts a
+                            // script from scratch and reads it.
+                            !stored.running,
                             sink,
                             stored.flags,
                             layout,
                             facts,
                             local,
+                            url,
                             Box::new(move |outcome| {
                                 if let Some(reply) = take_reply(&done) {
                                     let _ = reply.send(outcome);
@@ -437,6 +455,7 @@ mod tests {
                 false,
                 0,
                 true,
+                false,
                 sink,
                 StartRouting {
                     object: Uuid::nil(),

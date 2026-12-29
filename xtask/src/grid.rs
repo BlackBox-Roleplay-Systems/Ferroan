@@ -99,6 +99,12 @@ mod bakes_capture;
 mod child_capture;
 #[path = "child_teleport_capture.rs"]
 mod child_teleport_capture;
+/// The two-server motion comparator over Q830's course (Q834): `cargo xtask
+/// live compare-course` reads the two pose-samples recordings one course run
+/// writes and judges position, collision plane and the moment of each contact
+/// against Q153d's envelope table.
+#[path = "course_compare.rs"]
+pub(crate) mod course_compare;
 #[path = "edit_linkset.rs"]
 mod edit_linkset;
 #[path = "edit_transform.rs"]
@@ -6437,6 +6443,18 @@ mod tests {
                 while !flag.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
+                            // The same trap `crates/ferroan-region/tests/
+                            // script_outbound_door.rs`'s server had and lost on
+                            // `checks (windows-latest)`: an accepted stream
+                            // inherits the listener's non-blocking mode on
+                            // Windows and not on Linux, and a read timeout does
+                            // nothing to a non-blocking stream, so the read
+                            // below would answer `WouldBlock` and record an
+                            // empty request. Linux does not inherit the mode, so
+                            // this stub -- gated to Linux whole -- cannot reach
+                            // that leg; the line is here so the trap is not
+                            // carried into a gate that widens.
+                            let _ = stream.set_nonblocking(false);
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                             let mut bytes = [0_u8; 4096];
                             let read = stream.read(&mut bytes).unwrap_or(0);

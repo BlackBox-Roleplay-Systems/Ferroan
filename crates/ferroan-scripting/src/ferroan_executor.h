@@ -335,6 +335,31 @@ extern "C" {
  * `X(...)` row); unlike the object-event kind, whose index the head carries,
  * this kind names one event and the head carries no index. */
 #define FERROAN_HEAD_ATTACH 16
+/* The inbound `http_request` kind (Q844a): the post a request arriving at a
+ * granted URL becomes, which `UrlModule.HttpRequestHandler` carries to the
+ * script's own event queue — `url.engine.PostScriptEvent(url.itemID,
+ * "http_request", new Object[] { requestID.ToString(), request.HttpMethod,
+ * requestBody })` (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`). The head
+ * carries the post's three texts: the request's id in head_hreq_id, its
+ * method in head_hreq_method and its body in head_hreq_body, each pointer
+ * valid for the call and its length at most
+ * FERROAN_URL_POST_KEY_BYTES for the two texts and
+ * FERROAN_URL_POST_BODY_BYTES for the body. This kind is the reason the
+ * inbound post rides the session's posted queue and not the engine's URL
+ * events: the pin appends every event one script's queue takes to the one
+ * `RuntimeState.QueueEvent` and delivers the oldest
+ * (`PhloxExecutionScheduler.cs` 1527 at Pin10), so a request that arrives
+ * between two posted events runs between them and not after both. The
+ * grant and the denial a URL call answers still ride the engine's URL
+ * events, which the drive takes only once the posted queue is empty — those
+ * two are posted by a URL call from inside a handler, so nothing the script
+ * queued can be behind one. Code 17 — the chase that left main's Q478 attach
+ * kind 16 on the merge this round lands on, the timer, listen, remote-data,
+ * object-event, dataserver, changed, control, email, link-message,
+ * http_response, object_rez, linkset_data, damage, run_time_permissions,
+ * target and attach kinds having taken 0 through 16 before it, so this row
+ * takes the next free code, 17. */
+#define FERROAN_HEAD_HTTP_REQUEST 17
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -482,6 +507,26 @@ extern "C" {
  * control, Q372 http response, Q450c object_rez, Q440 linkset_data, Q474's
  * two damage events and Q809's run_time_permissions. */
 #define FERROAN_RAN_ATTACH 31
+/* The inbound `http_request` event (Q844a) takes the code after the attach
+ * one, for the same reason: main's is the published one each time —
+ * origin/main's Q466 published 27 through 30 for the four target events and
+ * Q478's 31 for the attach — so this row takes the next free code, 32. The
+ * rows behind it published 4 through 31 first: main's Q272 object event,
+ * Q375 dataserver, Q273a email, Q243 link message, Q507 changed, Q475
+ * control, Q372 http response, Q450c object_rez, Q440 linkset_data, Q474's
+ * two damage events, Q809's run_time_permissions and Q478's attach.
+ *
+ * The code is the pin's own event name, `SupportedEventList.Events
+ * .HTTP_REQUEST` (`SupportedEventList.cs` 35 at Pin10 `7dbaf74dd6`, whose
+ * value is 12), spelled as the harness's trace spells it. It was 0 before
+ * this row: an `http_request` the engine delivered from its URL events read
+ * as "outside the vocabulary" and handed the drive report no ran entry, so
+ * the min-delay trace never named the event a URL call answered. Both
+ * producers of that event now carry this code — the grant and the denial
+ * and the inbound post alike — because the pin arms its floor at every
+ * handler start whatever the event (`PhloxExecutionScheduler.cs` 3142) and
+ * records what ran by name. */
+#define FERROAN_RAN_HTTP_REQUEST 32
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -549,6 +594,20 @@ typedef struct FerroanRegion FerroanRegion;
 #define FERROAN_URL_CODE_BYTES 48
 #define FERROAN_URL_STATUS_BYTES 32
 #define FERROAN_URL_BODY_BYTES 1024
+
+/*
+ * The caps on one inbound http_request post (Q844a). The bridge's three are
+ * the module's answer to a call; these are the region's listener's answer to
+ * a client, and the body's is the URL module's own inbound cap
+ * (lsl_http.rs's BODY_BYTE_CAP, reported under lsl-http.body-bytes), reused
+ * here so the boundary refuses what the module would have refused first. The
+ * two texts are the request id's and the method's, both short: the pin posts
+ * `requestID.ToString()` and `request.HttpMethod` whole
+ * (UrlModule.cs 807 at Pin10 7dbaf74dd6) and bounds neither, the id being a
+ * UUID's 36 characters and the method the parser read off the request line.
+ */
+#define FERROAN_URL_POST_KEY_BYTES 64
+#define FERROAN_URL_POST_BODY_BYTES 16384
 
 typedef struct FerroanUrlBridge {
     void *user;
@@ -624,7 +683,20 @@ typedef struct FerroanTargetHead {
  * state change dropped it. A script the engine holds asleep is parked:
  * *sleep reports the seconds and *finished is 0; the host serves the sleep
  * and calls ferroan_executor_region_continue. run == 0 leaves the script
- * unrun, a parcel-paused start with its events queued. Copies out the
+ * unrun, a parcel-paused start with its events queued.
+ *
+ * held_fresh is the loaded-and-held start (Q878, P4.G12.12a1): the item's
+ * stored Running flag was off, and the pin's load branch returns at
+ * PhloxExecutionScheduler.cs 405 — before the on_rez post (542-549), the
+ * attach post (556-560) and the arrival changed (563-583) — so the script is
+ * owed its state_entry alone, which the held-fresh arm posts when the owner
+ * ticks the box (2051-2056). A non-zero held_fresh keeps `start_parameter`,
+ * `change` and `post_on_rez` on the session as the load's own facts and
+ * clears the two owed arrival posts, so *queued_changed and *queued_on_rez
+ * leave 0 while *queued_state_entry leaves 1, and the first drive after the
+ * tick reports no work left behind the state_entry. A parcel-paused start
+ * (run 0, held_fresh 0) keeps every post, as the pin posts all of them
+ * before it evaluates the parcel rule (594). Copies out the
  * drive's llSay messages (its outbox, emptied when the next drive begins, so
  * every say is copied out once) packed as [int32 channel][uint32
  * length][bytes], at most FERROAN_EXECUTOR_START_SAYS of them and
@@ -689,7 +761,7 @@ typedef struct FerroanTargetHead {
  */
 FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
                                             int32_t start_parameter, int post_on_rez, int run,
-                                            float sim_fps, float time_dilation,
+                                            int held_fresh, float sim_fps, float time_dilation,
                                             uint8_t *says, size_t says_cap, size_t *says_len,
                                             int *truncated, int *trunc_says, int *trunc_bytes,
                                             size_t *trunc_observed, int *queued_state_entry,
@@ -798,10 +870,11 @@ FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size
  * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER,
  * _LISTEN, _REMOTE_DATA, _DATASERVER, _OBJECT_EVENT, _CHANGED, _CONTROL
  * (Q432d), _EMAIL (Q273a), _LINK_MESSAGE (Q243), _HTTP_RESPONSE (Q372),
- * _OBJECT_REZ (Q450c), _LINKSET_DATA (Q440) or _ATTACH (Q478); a listen
- * head carries its four arguments (head_channel, the name bytes, the
- * 16-byte key, the message bytes), each pointer valid for the call and its
- * length at most FERROAN_EXECUTOR_POST_NAME_BYTES /
+ * _OBJECT_REZ (Q450c), _LINKSET_DATA (Q440), _ATTACH (Q478) or
+ * _HTTP_REQUEST (Q844a); a listen head carries its four arguments
+ * (head_channel, the name bytes, the 16-byte key, the message bytes), each
+ * pointer valid for the call and its length at most
+ * FERROAN_EXECUTOR_POST_NAME_BYTES /
  * FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
  * remote-data head carries the event's arguments but the sender, which every
  * kind posts empty (head_rd_type, the channel bytes, the message-id bytes,
@@ -852,6 +925,13 @@ FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size
  * (head_ld_action) and the entry's name and value (head_ld_name,
  * head_ld_value), each pointer valid for the call and its length at most
  * FERROAN_EXECUTOR_POST_LINKSET_BYTES.
+ * An http_request head (Q844a) carries the inbound post's three texts —
+ * head_hreq_id, head_hreq_method and head_hreq_body, each pointer valid for
+ * the call and its length at most FERROAN_URL_POST_KEY_BYTES for the id and
+ * the method and FERROAN_URL_POST_BODY_BYTES for the body — and the entry
+ * refuses a head of that kind with any of the three null. The event's detect
+ * array is the one the pin's `PostScriptEvent` overload builds, so the head
+ * carries none.
  * A target head (Q466) carries a non-null FerroanTargetHead at head_target:
  * the engine's event index (20 to 23), the handle, and the two position
  * vectors and two rotation quaternions the four kinds read. The shim copies
@@ -865,7 +945,10 @@ FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size
  * 1 on a fault or an engine refusal (text in err), 2 when the record does
  * not fit says_cap, and 3 when the script was killed by an unhandled error
  * (Q336); err then carries the engine's message. `url_dropped` receives
- * this drive's dropped http_request posts, as region_open's.
+ * this drive's dropped URL posts, as region_open's: since Q844a those are
+ * the grant and the denial a URL call answers, which still ride the
+ * engine's URL events, and not an inbound request, which rides the
+ * session's posted queue and reports a drop through `script.event-queue`.
  */
 int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float time_dilation,
                                      int head_kind, int32_t head_channel,
@@ -905,6 +988,12 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      int32_t head_hr_status,
                                      const uint8_t *head_hr_body,
                                      size_t head_hr_body_len,
+                                     const uint8_t *head_hreq_id,
+                                     size_t head_hreq_id_len,
+                                     const uint8_t *head_hreq_method,
+                                     size_t head_hreq_method_len,
+                                     const uint8_t *head_hreq_body,
+                                     size_t head_hreq_body_len,
                                      const uint8_t *head_oz_key,
                                      const uint8_t *head_attach_key,
                                      int32_t head_rtp_mask,

@@ -118,6 +118,25 @@ pub(super) struct Scene {
     /// points it at the recipient's own event queue, as it does
     /// [`Self::parcel_out`]. A missing sink logs and drops the element.
     pub(super) give_out: Option<GiveSender>,
+    /// The sink a `ScriptRunningReply` element is queued through (Q846). The
+    /// region points it at the recipient's own event queue, as it does
+    /// [`Self::give_out`], and its presence is the pin's test: `SendScriptRunningReply`
+    /// (`LLClientView.cs` 3697–3717 at Pin10) sends the event whenever
+    /// `Scene.RequestModuleInterface<IEventQueue>()` answers a module and the UDP
+    /// packet only when it answers null, so `None` here is that null and the read
+    /// falls back to the packet. Unlike [`Self::give_out`] a missing sink is not
+    /// a mis-wired region and logs nothing.
+    pub(super) script_out: Option<ScriptSender>,
+    /// The question `LLClientView.WantsScriptEngines` asks of the region's caps
+    /// module (Q846): `SendScriptRunningReply` (`LLClientView.cs` 3697-3717 at
+    /// Pin10) builds the seven-field element only for a viewer whose caps carry
+    /// `Caps.CapsFlags.ScriptEngineChoice`, set by listing `SetScriptEngine` in
+    /// its seed request (`BunchOfCaps.cs` 322-323, 410), and the five-field one
+    /// otherwise. The region installs the probe over `CapsRegistry::seed_flags`
+    /// through `TerrainFrame::set_script_engines_wanted`, beside
+    /// [`Self::script_out`], and `None` is the pin's `CapsModule` null: no
+    /// viewer is told a script's engines.
+    pub(super) script_engines_wanted: Option<ScriptEnginesWanted>,
     /// The sink a server-initiated teleport is queued through (Q482c). The
     /// region points it at the agent's circuit seat, as it does
     /// [`Self::parcel_out`]. A missing sink, or a seat that is absent or full,
@@ -194,6 +213,22 @@ pub(super) struct Scene {
     /// goes unanswered (`LLUDPServer.cs` 1327-1330 runs the pin's
     /// `NeedValidateIDs`, and 11009's `?.Invoke` finds no subscriber).
     pub(super) dwell_module: bool,
+    /// `LureModule.m_Enabled` (`LureModule.cs` 46, 48-58), as the region's
+    /// config resolved the `[Messaging]` section's `LureModule` key and the
+    /// message transfer module's own selection of it (`MessageTransferModule.cs`
+    /// 74-77, `HGMessageTransferModule.cs` 65-77). False until the region
+    /// installs it before logins, as the pin's `Initialise` runs before the
+    /// first client; while it is false `AddRegion` (62-63) subscribes no
+    /// client, so `OnNewClient` (110-115) never wires the viewer's
+    /// `OnTeleportLureRequest` and a `TeleportLureRequest` (71) moves nobody.
+    /// The pin reaches the same field a second way: `RegionLoaded` (74-96)
+    /// clears `m_Enabled` and unsubscribes (89-93) when
+    /// `RequestModuleInterface<IMessageTransferModule>()` (82) answers null,
+    /// which is what neither transfer module registers for once
+    /// `[Messaging] MessageTransferModule` names a third module. The region
+    /// folds both legs into the one boolean, as `hg_arrival.rs` folds the
+    /// transfer gate for the Hypergrid arrival.
+    pub(super) lure_module: bool,
     /// `PrimLimitsModule.m_enabled` (`PrimLimitsModule.cs` 49, 56-68), as the
     /// region's config resolved the `permissionmodules` key: on only when the
     /// list names `PrimLimitsModule` and `[Modules]` does not set
@@ -309,6 +344,31 @@ pub(super) struct Scene {
     /// `OnRegionHeartbeatEnd` (79). It starts uninitialised, as the pin's two
     /// clock fields start at 0, until [`TerrainFrame::xfer_initialise`] runs.
     pub(super) xfer: crate::xfer::XferModule,
+    /// The task-inventory file cache (Q856, P5.103): the five fields
+    /// `SceneObjectPartInventory` keeps per prim — `m_inventoryFileData`,
+    /// `m_inventoryFileName`, `m_inventoryFileNameBytes`,
+    /// `m_inventoryFileNameSerial` and `m_inventoryPrivileged` (44-48 and 62) — as
+    /// one entry per part that has built a file, keyed by the part's UUID. The
+    /// frame thread owns it, like `xfer` itself, so a second request for an
+    /// unchanged prim answers from it the way 1572-1578 does. The serial the
+    /// cache shadows is `ObjectPart::inventory_serial`, which the load and the
+    /// edits already keep.
+    ///
+    /// An entry leaves with its part. The pin's five fields live on the
+    /// `SceneObjectPart`, so they die at the delete and the map is never larger
+    /// than the parts the region holds; Ferroan's is keyed by UUID and outlives
+    /// the part on every path that removes a group without retiring it, so
+    /// `Scene::retire_task_inventory_files` runs at all eight — the derez and the
+    /// delete without the trash, the four attachment departures and the two
+    /// crossings.
+    pub(super) task_inventory_files:
+        HashMap<Uuid, crate::frame::scene_task_inventory_file::InventoryFileCache>,
+    /// The bytes [`Self::task_inventory_files`] holds across every part: the
+    /// running total `Scene::task_inventory_fits` charges a built file against
+    /// before the file is registered or the entry replaced. Kept beside the map
+    /// and not summed from it because the bound asks for the sum on every request
+    /// and the map runs to the region's part count. `task-inventory.files-bytes`.
+    pub(super) task_inventory_bytes: u64,
     /// The `ParcelInfoRequest` reply cache (`LandManagementModule.cs` 99,
     /// Q701b). The frame thread owns it: no lock and no timer thread, the
     /// purge riding the frame tick the way `appearance_due` stands in for
@@ -371,6 +431,19 @@ pub(super) struct Scene {
     /// is the handler. The gate is immutable, so the two holders are one
     /// object.
     pub(super) ossl: Arc<OsslGate>,
+    /// The region's source of URL bridges (Q844a), installed by
+    /// [`TerrainFrame::set_url_source`] before the script walk starts an item,
+    /// the window Q445's service source uses for the same reason. The frame
+    /// boxes one bridge per session here, at the start, over the three ids the
+    /// pin's `RequestURL` reads off the script's host (`UrlModule.cs` 243-248),
+    /// and hands it to the script thread as that start's URL slot. `None` is a
+    /// region that installed no source, which is what startup leaves it at when
+    /// `UrlModule::new` refuses the configured host, shard or total against its
+    /// bounds. A module the `[Network]` gate left off still installs, and
+    /// answers the pin's denial with the module's own error text through its
+    /// bridge; every start of a `None` region passes no bridge, which is the
+    /// pin's missing-URL-module case.
+    pub(super) url_source: Option<Arc<dyn ferroan_scripting::UrlHostSource>>,
     /// The region's grid identity (Q544): the four values
     /// `osGetGridName`, `osGetGridNick`, `osGetGridHomeURI` and
     /// `osGetGridGatekeeperURI` read. The pin's counterpart is
@@ -1661,6 +1734,10 @@ impl SceneBridge for FrameBridge {
     fn retake_controls(&self, owner: SceneOwner, item: Option<Uuid>) {
         self.deliver_controls_retake(owner, item);
     }
+
+    fn set_item_running(&self, local: Option<u32>, item: Uuid, running: bool) {
+        self.deliver_set_item_running(local, item, running);
+    }
 }
 
 /// The scene-call refusal for a session with no run-time mark (Q510): the
@@ -1805,6 +1882,36 @@ impl FrameBridge {
             .send(Request::ControlsRetake {
                 owner,
                 item,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.recv();
+    }
+
+    /// One running-flag write on the frame's request channel, blocked until it
+    /// has landed (Q878). Everything above applies and for the same reason: the
+    /// item's row is scene state the frame thread owns alone (D39), and the
+    /// wait is also what makes the act's own ordering a fact — a save the act
+    /// raises behind it (`StateManager.ScriptChanged`, which the pin calls at
+    /// `PhloxExecutionScheduler.cs` 3469 after the write at 3463) reads the
+    /// flag the act wrote and not the one it is about to write.
+    ///
+    /// It takes no part in the one-in-flight rule [`SceneBridge::call`] keeps,
+    /// for the reason that rule's refusal states. A closed channel or a dropped
+    /// reply means the frame has stopped and the region is closing, so this
+    /// returns nothing and reports nothing, as [`Self::deliver_release`] does;
+    /// the pin's `SetItemRunningFlag` answers void too (1000-1008).
+    pub(super) fn deliver_set_item_running(&self, local: Option<u32>, item: Uuid, running: bool) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::SetItemRunningFlag {
+                local,
+                item,
+                running,
                 reply: reply_tx,
             })
             .is_err()

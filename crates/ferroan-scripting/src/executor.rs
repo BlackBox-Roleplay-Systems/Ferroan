@@ -459,6 +459,17 @@ pub enum RanEvent {
     /// A posted `not_at_rot_target` event ran to completion (Q466): a script
     /// that missed at least one rotation target, posted once per script.
     NotAtRotTarget,
+    /// An `http_request` event ran to completion (Q844a): either the grant or
+    /// the denial a script's own `llRequestURL` was answered with
+    /// (`UrlModule.cs` 227-230 at Pin10 `7dbaf74dd6`), or an inbound request
+    /// a client reached a granted URL with, which the module's handler posts
+    /// to the script (807). This code was 0 — outside the vocabulary — until
+    /// the row, so neither producer left a ran entry and the minimum-delay
+    /// trace never named the event a URL call answered; the pin arms its floor
+    /// at every handler start whatever the event
+    /// (`PhloxExecutionScheduler.cs` 3142) and records it by its own name
+    /// (`SupportedEventList.cs` 35, whose value is 12).
+    HttpRequest,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -506,7 +517,8 @@ impl RanEvent {
             | Self::AtTarget
             | Self::NotAtTarget
             | Self::AtRotTarget
-            | Self::NotAtRotTarget => return None,
+            | Self::NotAtRotTarget
+            | Self::HttpRequest => return None,
         })
     }
 
@@ -562,6 +574,7 @@ impl RanEvent {
             29 => Some(Self::AtRotTarget),
             30 => Some(Self::NotAtRotTarget),
             31 => Some(Self::Attach),
+            32 => Some(Self::HttpRequest),
             _ => None,
         }
     }
@@ -614,6 +627,7 @@ impl fmt::Display for RanEvent {
             Self::NotAtTarget => "NOT_AT_TARGET",
             Self::AtRotTarget => "AT_ROT_TARGET",
             Self::NotAtRotTarget => "NOT_AT_ROT_TARGET",
+            Self::HttpRequest => "HTTP_REQUEST",
         })
     }
 }
@@ -661,12 +675,14 @@ pub struct RegionStart {
     /// non-zero `change`) and the state has `changed()`. A region start's
     /// change is `CHANGED_REGION_START`; a rez's is 0 (`ArrivalChange`'s
     /// default for a rez's state source), so a rez posts no changed even
-    /// when the state has the handler.
+    /// when the state has the handler. A held load posts none either
+    /// (Q878): the pin's load branch returns at 405 before the arrival post.
     pub queued_changed: bool,
     /// The load posted `on_rez` (Q450b): the request's `PostOnRez`, which
     /// the pin posts whether or not the state has the handler
     /// (`PhloxExecutionScheduler.cs` 542-549 at Pin10). A region start
-    /// never posts one.
+    /// never posts one, and a held load posts none whatever it asked for
+    /// (Q878, the 405 return before 542-549).
     pub queued_on_rez: bool,
     /// `state_entry` ran to completion.
     pub ran_state_entry: bool,
@@ -1110,14 +1126,17 @@ pub(crate) fn run_snapshot_script(
 /// number; a post past it is dropped and reported as `script.url-events`.
 pub(crate) const URL_EVENTS: u64 = 64;
 
-/// The region's URL module as the engine's four URL calls reach it
-/// (`llGetFreeURLs`, `llRequestURL`, `llRequestSecureURL`, `llReleaseURL` —
-/// `LSLSystemAPI.cs` 15393-15422, the inline shims of `SyscallShim.cs`
-/// 4397-4428). The pin's calls are inline: every entry runs on the script
-/// thread inside one call, and the module's `http_request` post rides the
-/// engine's event queue, not the service lane (P4.21 is not a dependency).
-/// A missing module is a missing bridge — the calls answer the pin's
-/// no-module returns without reaching the host.
+/// The region's URL module as the engine's URL calls reach it: the four of
+/// P4.F3.9 (`llGetFreeURLs`, `llRequestURL`, `llRequestSecureURL`,
+/// `llReleaseURL` — `LSLSystemAPI.cs` 15393-15422, the inline shims of
+/// `SyscallShim.cs` 4397-4428) and the three of P4.33b that answer and read a
+/// request (`llHTTPResponse`, `llGetHTTPHeader`, `llSetContentType` with
+/// `osSetContentType` beside them — 15337-15374 and 12681-12686). The pin's
+/// calls are inline: every entry runs on the script thread inside one call,
+/// and the module's `http_request` post rides the engine's event queue, not
+/// the service lane (P4.21 is not a dependency). A missing module is a
+/// missing bridge — the calls answer the pin's no-module returns without
+/// reaching the host.
 pub trait UrlHost: Send + Sync {
     /// `llRequestURL` / `llRequestSecureURL` (`UrlModule.cs` 223-284 and
     /// 286-352): the module draws the key, registers it or denies, and the
@@ -1132,6 +1151,26 @@ pub trait UrlHost: Send + Sync {
     /// for the call. A bound refusal is the module's own no-op with its
     /// readout, not an error.
     fn release(&self, url: &str);
+    /// `llHTTPResponse` (Q844b): the module stores the answer against the
+    /// request (`UrlModule.HttpResponse`, `UrlModule.cs` 393-434) — the code,
+    /// the body under the stored content type's wrapping rule, and the
+    /// `responseSent` flag a second call reads to refuse itself. The pin's
+    /// body is void and so is this: a request the map does not hold, and one
+    /// whose body is past the module's bound, both leave the script with
+    /// nothing to see and the module's own readout with the refusal.
+    fn respond(&self, request: Uuid, status: i32, body: &str);
+    /// `llGetHTTPHeader` (Q844b): one header of the request under the name's
+    /// lowercase form (`UrlModule.GetHttpHeader`, `UrlModule.cs` 436-451).
+    /// The empty text is both the pin's miss and its `?? string.Empty`, and a
+    /// name past the module's bound answers it too.
+    fn header(&self, request: Uuid, name: &str) -> String;
+    /// `llSetContentType` and `osSetContentType` (Q844b): the mime string the
+    /// module stores against the request (`UrlModule.HttpContentType`,
+    /// `UrlModule.cs` 378-391). The call carries no mapping of its own — the
+    /// constant table and the HTML override are the callers' — and a type past
+    /// the module's bound leaves nothing stored, as a request the map does not
+    /// hold does.
+    fn content_type(&self, request: Uuid, type_name: &str);
 }
 
 /// One request's answer: the key the call returns, and the status word and
@@ -1970,6 +2009,18 @@ pub(crate) fn set_format_clock(clock: Option<Arc<dyn Fn() -> u64>>) {
 /// rez door passes `0` and true (`InventoryAccessModule.cs` 1114); a region
 /// start passes false and 0. `run` false is the parcel-paused start: the
 /// source is compiled and the queued events reported, and nothing runs.
+/// `held_fresh` is the loaded-and-held start (Q878, P4.G12.12a1): the item's
+/// stored Running flag was off, and the pin's load branch returns at
+/// `PhloxExecutionScheduler.cs` 405 — before the `on_rez` post (542-549), the
+/// attach post (556-560) and the arrival changed (563-583) — so the script is
+/// owed its `state_entry` alone, which the held-fresh arm posts when the owner
+/// ticks the box (2051-2056). A true `held_fresh` keeps `start_parameter`,
+/// `change` and `post_on_rez` on the session as the load's own facts and
+/// clears the two arrival debts, so [`RegionStart::queued_changed`] and
+/// [`RegionStart::queued_on_rez`] leave false and the first drive after the
+/// tick reports no work left behind the `state_entry`. A parcel-paused start
+/// (`run` false, `held_fresh` false) keeps every post, as the pin posts all of
+/// them before it evaluates the parcel rule (594).
 /// `url` is the region's URL module for the session's four URL calls
 /// (P4.F3.9, Q373); `None` is the missing module, and the calls answer the
 /// pin's no-module returns (`LSLSystemAPI.cs` 15393-15422). The script thread
@@ -1990,6 +2041,7 @@ pub(crate) fn region_open(
     post_on_rez: bool,
     start_parameter: i32,
     run: bool,
+    held_fresh: bool,
     clock: crate::stats::RegionClock,
     facts: Option<GateFacts>,
     url: Option<Arc<dyn UrlHost>>,
@@ -2001,6 +2053,7 @@ pub(crate) fn region_open(
         post_on_rez,
         start_parameter,
         run,
+        held_fresh,
         clock,
         url,
     );
@@ -2008,12 +2061,14 @@ pub(crate) fn region_open(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn region_open_inner(
     source: &[u8],
     change: i32,
     post_on_rez: bool,
     start_parameter: i32,
     run: bool,
+    held_fresh: bool,
     clock: crate::stats::RegionClock,
     url: Option<Arc<dyn UrlHost>>,
 ) -> Result<(RegionSession, RegionStart, RegionDrive), RegionFault> {
@@ -2110,6 +2165,7 @@ fn region_open_inner(
             start_parameter,
             c_int::from(post_on_rez),
             c_int::from(run),
+            c_int::from(held_fresh),
             clock.sim_fps,
             clock.time_dilation,
             says.as_mut_ptr(),
@@ -3084,6 +3140,55 @@ fn region_continue_inner(
             head_hr_body_len = http.body.len();
             head_rtp_mask = 0;
         }
+        // An inbound `http_request` head (Q844a) carries none of the
+        // listen, remote_data, object, dataserver, http_response or
+        // key-kind payload: its three texts are borrowed below, the way the
+        // linkset_data head's two are, and the boundary refuses this kind
+        // without them (FERROAN_HEAD_HTTP_REQUEST in
+        // `ferroan_executor.h`, kind 17 — Q372's http_response holds 10,
+        // Q450c's object_rez 11, Q440's linkset_data 12 and Q478's attach
+        // 16).
+        Some(crate::events::PostRef::HttpRequest(_)) => {
+            head_kind = 17;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
+            head_rtp_mask = 0;
+        }
         // An email head (Q273a) carries none of the listen, remote_data,
         // object or dataserver payload: its five values ride the packed
         // buffer below, which the boundary checks for its own kind
@@ -3589,6 +3694,41 @@ fn region_continue_inner(
         head_ld_value = core::ptr::null();
         head_ld_value_len = 0;
     }
+    // The inbound `http_request` head's three texts (Q844a): the request's own
+    // id, its method and its body, borrowed out of the queue's payload for the
+    // call as every head's payload is, and for the same reason — the payload
+    // stays in the session's queue until the drive reports the outcome, which
+    // is after the call returns. The two texts are each bounded at
+    // `POST_KEY_BYTES` and the body at `POST_HTTP_REQUEST_BODY_BYTES` when the
+    // post was admitted (`ScriptThread::post_http_request` refuses a longer
+    // one on `script.http-request-post-bytes` before the command queues), and
+    // the boundary checks the same three caps for the kind
+    // (FERROAN_URL_POST_KEY_BYTES and FERROAN_URL_POST_BODY_BYTES in
+    // `ferroan_executor.h`). A non-request head passes three null pointers and
+    // three zero lengths, as the boundary refuses them for its kind alone.
+    let (
+        head_hreq_id,
+        head_hreq_id_len,
+        head_hreq_method,
+        head_hreq_method_len,
+        head_hreq_body,
+        head_hreq_body_len,
+    );
+    if let Some(crate::events::PostRef::HttpRequest(post)) = head {
+        head_hreq_id = post.request_id.as_ptr();
+        head_hreq_id_len = post.request_id.len();
+        head_hreq_method = post.method.as_ptr();
+        head_hreq_method_len = post.method.len();
+        head_hreq_body = post.body.as_ptr();
+        head_hreq_body_len = post.body.len();
+    } else {
+        head_hreq_id = core::ptr::null();
+        head_hreq_id_len = 0;
+        head_hreq_method = core::ptr::null();
+        head_hreq_method_len = 0;
+        head_hreq_body = core::ptr::null();
+        head_hreq_body_len = 0;
+    }
     // SAFETY:
     // Ownership: `raw` is the handle `region_open` returned and this value
     // still owns; the call does not free it. `says` and `err` are ours, and
@@ -3610,7 +3750,9 @@ fn region_continue_inner(
     // `POST_DATASERVER_BYTES` for a dataserver, Q375, `POST_LINK_TEXT_BYTES`
     // for a link message's text, Q243, `POST_KEY_BYTES` for its key text,
     // Q371's fix, and `POST_HTTP_BODY_BYTES` for an http_response, Q372, and
-    // `POST_LINKSET_BYTES` for a linkset-data event's name and value, Q440),
+    // `POST_LINKSET_BYTES` for a linkset-data event's name and value, Q440,
+    // and `POST_KEY_BYTES` for an inbound http_request's id and method and
+    // `POST_HTTP_REQUEST_BODY_BYTES` for its body, Q844a),
     // checked when the event was posted, and at `EMAIL_POST_BYTES` plus its
     // twenty bytes of headers for an email, Q273a, checked when the event was
     // posted and again at the boundary. An object head's `head_count` is the detect
@@ -3638,7 +3780,16 @@ fn region_continue_inner(
     // from the `PostRef` the session's queue handed this drive, non-null
     // exactly for that kind and null for every other, which the boundary
     // refuses for its own, and crossing as neither a length nor an owned
-    // buffer for the reasons the object_rez key's does. A target head's
+    // buffer for the reasons the object_rez key's does. An inbound
+    // `http_request` head's `head_hreq_id`, `head_hreq_method` and
+    // `head_hreq_body` (Q844a) are the queue's three texts, borrowed by
+    // `as_ptr()` from the `PostRef` the session's queue handed this drive,
+    // non-null exactly for that kind and null for every other, which the
+    // boundary refuses for its own; they cross as lengths the shim bounds at
+    // `FERROAN_URL_POST_KEY_BYTES` and `FERROAN_URL_POST_BODY_BYTES`, the
+    // caps the post was admitted under, and the payload is owned by the
+    // session and outlives the call, as the linkset_data head's two texts
+    // are. A target head's
     // `head_target` (Q466) points at the `target_head` above, owned by this
     // frame and valid for the call; its `event` is one of the four indices the
     // shim checks against (`at_target` 20 through `not_at_rot_target` 23) and
@@ -3704,6 +3855,12 @@ fn region_continue_inner(
             head_hr_status,
             head_hr_body,
             head_hr_body_len,
+            head_hreq_id,
+            head_hreq_id_len,
+            head_hreq_method,
+            head_hreq_method_len,
+            head_hreq_body,
+            head_hreq_body_len,
             head_oz_key,
             head_attach_key,
             head_rtp_mask,
@@ -6214,6 +6371,7 @@ unsafe extern "C" {
         start_parameter: i32,
         post_on_rez: c_int,
         run: c_int,
+        held_fresh: c_int,
         sim_fps: f32,
         time_dilation: f32,
         says: *mut u8,
@@ -6351,6 +6509,12 @@ unsafe extern "C" {
         head_hr_status: i32,
         head_hr_body: *const u8,
         head_hr_body_len: usize,
+        head_hreq_id: *const u8,
+        head_hreq_id_len: usize,
+        head_hreq_method: *const u8,
+        head_hreq_method_len: usize,
+        head_hreq_body: *const u8,
+        head_hreq_body_len: usize,
         head_oz_key: *const u8,
         head_attach_key: *const u8,
         head_rtp_mask: i32,
@@ -8190,14 +8354,31 @@ pub(crate) struct FerroanSceneList {
     pub top_count: usize,
 }
 
+/// One shout a scene answer runs inside the call, mirroring
+/// `FerroanSceneShout` in `executor.cpp`: the bytes and the capacity
+/// [`ferroan_scene_free_result`] rebuilds a `Vec` from, the way the list
+/// block's elements and strings ride.
+#[repr(C)]
+pub(crate) struct FerroanSceneShout {
+    pub text: *const u8,
+    pub text_len: usize,
+    pub text_cap: usize,
+}
+
 /// The result slot [`ferroan_scene_call`] writes, mirroring
 /// `FerroanSceneResult` in `executor.cpp`. The shim zero-fills it; the
 /// status the call returns says which fields carry the answer. The pause
 /// fields (Q375) ride every value status: `sleep_ms` the milliseconds the
 /// pin's `ScriptSleep` leaves on the script — 0 leaves it alone — and the
-/// `shout` block the pin's `ShoutError` runs inside the call, already cut
-/// and prefixed as the pin cuts and prefixes it; the shim frees it with
-/// [`ferroan_scene_free_result`] after it spoke it, the way the text block.
+/// `shouts` array the pin's `ShoutError` runs inside the call, already cut
+/// and prefixed as the pin cuts and prefixes it and in the order the pin
+/// spoke them. One call can speak more than one, because the pin's
+/// `SetPrimParams` (7801-7854 at Pin10) lets `ShoutError` speak each miss
+/// and the walk run on, so the array is what keeps a list's diagnostics
+/// inside the call instead of on the command loop after its slice (Q504's
+/// review FIX); the shim frees the array and every block it holds with
+/// [`ferroan_scene_free_result`] after it spoke them all, the way the text
+/// block.
 #[repr(C)]
 pub(crate) struct FerroanSceneResult {
     pub integer: c_int,
@@ -8209,8 +8390,8 @@ pub(crate) struct FerroanSceneResult {
     pub text_cap: usize,
     pub list: *mut FerroanSceneList,
     pub sleep_ms: c_int,
-    pub shout_ptr: *mut u8,
-    pub shout_len: usize,
+    pub shouts: *mut FerroanSceneShout,
+    pub shout_count: usize,
     pub shout_cap: usize,
 }
 
@@ -8265,17 +8446,23 @@ thread_local! {
 }
 
 /// The pause a [`SceneAnswer::ValueDelayed`] answer carried (Q375): the
-/// sleep's milliseconds and the shout's bytes. The generated arm is a
+/// sleep's milliseconds and the shouts' bytes, in the order the pin spoke
+/// them. The generated arm is a
 /// pass-through expression with no room to answer twice, so the slot the
 /// [`scene_arm`] sets carries the pause to [`ferroan_scene_call`], which
 /// reads it back into the result slot right after the dispatch — the
 /// thread's own, as [`SCENE_BLOCKS_IN_FLIGHT`] is, and safe on the same
 /// rule: one call is in flight per thread ([`SceneBridge`] refuses a
 /// second concurrent caller), and the drive-facts pattern
-/// ([`set_drive_facts`]) covers the same shape.
+/// ([`set_drive_facts`]) covers the same shape. More than one shout rides
+/// it where the pin's own rule speaks more than one inside the call
+/// (Q504's review FIX): the shim speaks them all before it pushes, so a
+/// say the script runs after the call cannot precede any of them.
 struct ScenePause {
     sleep_ms: u32,
-    shout: Option<Vec<u8>>,
+    /// The shouts the call runs, in the order the pin spoke them; empty
+    /// when the call runs none.
+    shouts: Vec<Vec<u8>>,
 }
 
 thread_local! {
@@ -8496,12 +8683,38 @@ fn scene_arm(
             SCENE_PAUSE.with(|slot| {
                 *slot.borrow_mut() = Some(ScenePause {
                     sleep_ms,
-                    shout: shout.map(String::into_bytes),
+                    shouts: shout.into_iter().map(String::into_bytes).collect(),
                 });
             });
             Ok(value)
         }
         SceneAnswer::ValueDelayed { .. } => {
+            write_err(
+                err,
+                err_cap,
+                "scene call answered a value the binding does not name",
+            );
+            Err(SCENE_INTERNAL)
+        }
+        // Q504's review FIX: the same admission and the same pause slot as
+        // [`SceneAnswer::ValueDelayed`]'s, with every shout the pin spoke
+        // inside the call riding together, so the shim speaks them in the
+        // order it spoke them before it pushes and none of them waits for the
+        // command loop a posted repeat rides.
+        SceneAnswer::ValueSpoken {
+            value,
+            sleep_ms,
+            shouts,
+        } if value.expect() == expect => {
+            SCENE_PAUSE.with(|slot| {
+                *slot.borrow_mut() = Some(ScenePause {
+                    sleep_ms,
+                    shouts: shouts.into_iter().map(String::into_bytes).collect(),
+                });
+            });
+            Ok(value)
+        }
+        SceneAnswer::ValueSpoken { .. } => {
             write_err(
                 err,
                 err_cap,
@@ -8525,7 +8738,21 @@ fn scene_arm(
             SCENE_PAUSE.with(|slot| {
                 *slot.borrow_mut() = Some(ScenePause {
                     sleep_ms: 0,
-                    shout: Some(shout.into_bytes()),
+                    shouts: vec![shout.into_bytes()],
+                });
+            });
+            write_err(err, err_cap, &message);
+            Err(SCENE_THROW)
+        }
+        // The same, over every shout the pin spoke before it threw (Q504's
+        // review FIX): a list whose rules missed twice and whose `case
+        // PRIM_TYPE` then raised carries both diagnostics ahead of the kill,
+        // the order the pin's own bodies run in.
+        SceneAnswer::FailedSpoken { shouts, message } => {
+            SCENE_PAUSE.with(|slot| {
+                *slot.borrow_mut() = Some(ScenePause {
+                    sleep_ms: 0,
+                    shouts: shouts.into_iter().map(String::into_bytes).collect(),
                 });
             });
             write_err(err, err_cap, &message);
@@ -8778,39 +9005,52 @@ fn encode_scene_result(
 }
 
 /// Fills the result slot with the pause the call's answer carried (Q375):
-/// the sleep's milliseconds and, when the answer had one, the shout's heap
-/// block — written the way [`write_scene_text`] writes a text answer's, and
-/// freed by the shim with [`ferroan_scene_free_result`] after it spoke the
-/// shout. The slot the thread's arm set is taken here, so a second read of
-/// it finds nothing. It runs for a value status, whose slot
-/// [`encode_scene_result`] just wrote and checked the null of, and for the
-/// throw a shouted refusal answers, whose caller tests the slot for null
-/// before this runs; the two share the empty-slot return, so a refusal with
-/// nothing spoken writes nothing.
+/// the sleep's milliseconds and, when the answer had shouts, the array of
+/// their heap blocks — each written the way [`write_scene_text`] writes a
+/// text answer's, and freed by the shim with [`ferroan_scene_free_result`]
+/// after it spoke them all, in order. The slot the thread's arm set is taken
+/// here, so a second read of it finds nothing. It runs for a value status,
+/// whose slot [`encode_scene_result`] just wrote and checked the null of,
+/// and for the throw a shouted refusal answers, whose caller tests the slot
+/// for null before this runs; the two share the empty-slot return, so a
+/// refusal with nothing spoken writes nothing.
 fn write_scene_pause(result: *mut FerroanSceneResult) {
     let Some(pause) = SCENE_PAUSE.with(|slot| slot.borrow_mut().take()) else {
         return;
     };
     let sleep_ms = i32::try_from(pause.sleep_ms).unwrap_or(i32::MAX);
+    // The blocks and the array that names them, both left to the shim's free
+    // exactly as [`write_scene_list`] leaves the list's elements and its
+    // boxed header: neither `Vec` is dropped here, and the free rebuilds
+    // each from the pointer, length and capacity recorded below.
+    let mut slots: Vec<FerroanSceneShout> = Vec::with_capacity(pause.shouts.len());
+    for mut block in pause.shouts {
+        // The free rebuilds a Vec from the recorded pointer, so an empty
+        // shout reserves a byte the way an empty text answer does; the
+        // pin's shout texts are never empty, and the reservation keeps the
+        // empty case from crossing a dangling pointer either way.
+        if block.is_empty() {
+            block.reserve(1);
+        }
+        let block = std::mem::ManuallyDrop::new(block);
+        slots.push(FerroanSceneShout {
+            text: block.as_ptr(),
+            text_len: block.len(),
+            text_cap: block.capacity(),
+        });
+    }
+    let mut slots = std::mem::ManuallyDrop::new(slots);
     // SAFETY: the caller passes the writable result slot of the call that is
-    // in flight, and the shim reads the slot and frees the shout block with
-    // `ferroan_scene_free_result` on this same thread. The call runs on the
-    // script thread alone, so no other thread reads or frees the slot while
-    // this writes it.
+    // in flight, and the shim reads the slot and frees the array and every
+    // block it names with `ferroan_scene_free_result` on this same thread.
+    // The call runs on the script thread alone, so no other thread reads or
+    // frees the slot while this writes it.
     unsafe {
         (*result).sleep_ms = sleep_ms;
-        if let Some(shout) = pause.shout {
-            let mut block = std::mem::ManuallyDrop::new(shout);
-            // The free rebuilds a Vec from the recorded pointer, so an empty
-            // shout reserves a byte the way an empty text answer does; the
-            // pin's shout texts are never empty, and the reservation keeps
-            // the empty case from crossing a dangling pointer either way.
-            if block.is_empty() {
-                block.reserve(1);
-            }
-            (*result).shout_ptr = block.as_mut_ptr();
-            (*result).shout_len = block.len();
-            (*result).shout_cap = block.capacity();
+        if !slots.is_empty() {
+            (*result).shouts = slots.as_mut_ptr();
+            (*result).shout_count = slots.len();
+            (*result).shout_cap = slots.capacity();
             SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() + 1));
         }
     }
@@ -8943,9 +9183,10 @@ fn write_scene_list(
 }
 
 /// Frees the blocks [`ferroan_scene_call`] wrote: a text block for a text or
-/// key answer, the boxed list for a list answer. The shim calls it after its
-/// push copied the bytes, on the push's success and on the VM's refusal of
-/// the push both. A null slot frees nothing.
+/// key answer, the boxed list for a list answer, and — when the call spoke
+/// any — the shout array and every block it names, each of them. The shim
+/// calls it after its push copied the bytes, on the push's success and on
+/// the VM's refusal of the push both. A null slot frees nothing.
 ///
 /// # Safety
 ///
@@ -8975,14 +9216,24 @@ pub unsafe extern "C" fn ferroan_scene_free_result(result: *mut FerroanSceneResu
             slot.text_cap = 0;
             SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() - 1));
         }
-        if !slot.shout_ptr.is_null() {
-            drop(Vec::from_raw_parts(
-                slot.shout_ptr,
-                slot.shout_len,
-                slot.shout_cap,
-            ));
-            slot.shout_ptr = ptr::null_mut();
-            slot.shout_len = 0;
+        if !slot.shouts.is_null() {
+            // The array and every block it names. Each inner `Vec` is
+            // rebuilt from the pointer, length and capacity the write
+            // recorded and dropped before the array's own buffer goes, so
+            // nothing reads a block through memory the array's drop has
+            // already returned. The counter takes one for the field, as the
+            // list's does for its three allocations: the free releases the
+            // whole field or none of it.
+            let array = Vec::from_raw_parts(slot.shouts, slot.shout_count, slot.shout_cap);
+            for shout in array {
+                drop(Vec::from_raw_parts(
+                    shout.text as *mut u8,
+                    shout.text_len,
+                    shout.text_cap,
+                ));
+            }
+            slot.shouts = ptr::null_mut();
+            slot.shout_count = 0;
             slot.shout_cap = 0;
             SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() - 1));
         }
@@ -14232,8 +14483,8 @@ seen = 1
                 text_cap: 0,
                 list: ptr::null_mut(),
                 sleep_ms: 0,
-                shout_ptr: ptr::null_mut(),
-                shout_len: 0,
+                shouts: ptr::null_mut(),
+                shout_count: 0,
                 shout_cap: 0,
             };
             let mut err = [0 as c_char; 512];
@@ -14302,8 +14553,8 @@ seen = 1
             text_cap: 0,
             list: ptr::null_mut(),
             sleep_ms: 0,
-            shout_ptr: ptr::null_mut(),
-            shout_len: 0,
+            shouts: ptr::null_mut(),
+            shout_count: 0,
             shout_cap: 0,
         };
         let mut err = [0 as c_char; 512];
@@ -14640,8 +14891,8 @@ seen = 1
             text_cap: 0,
             list: ptr::null_mut(),
             sleep_ms: 0,
-            shout_ptr: ptr::null_mut(),
-            shout_len: 0,
+            shouts: ptr::null_mut(),
+            shout_count: 0,
             shout_cap: 0,
         };
         let mut err = [0 as c_char; 512];
@@ -15101,10 +15352,10 @@ seen = 1
 
     /// The entry's own contract for an answer that speaks (Q432d): the value
     /// encodes under its own status and the shout text rides the result's
-    /// heap block — the pause channel Q375 built, this row the first
-    /// consumer of its shout — which the shim frees with
-    /// `ferroan_scene_free_result` after it spoke it. The block the call
-    /// wrote is freed here exactly once, as every direct entry test frees
+    /// shout array as its one block — the pause channel Q375 built, this row
+    /// the first consumer of its shout — which the shim frees with
+    /// `ferroan_scene_free_result` after it spoke them. The blocks the call
+    /// wrote are freed here exactly once, as every direct entry test frees
     /// its own.
     #[test]
     fn a_shout_answer_rides_its_value_through_the_entry() {
@@ -15130,8 +15381,8 @@ seen = 1
             text_cap: 0,
             list: ptr::null_mut(),
             sleep_ms: 0,
-            shout_ptr: ptr::null_mut(),
-            shout_len: 0,
+            shouts: ptr::null_mut(),
+            shout_count: 0,
             shout_cap: 0,
         };
         let mut err = [0 as c_char; 512];
@@ -15161,16 +15412,18 @@ seen = 1
             "the shout's value is not the empty text"
         );
         assert_eq!(result.sleep_ms, 0, "the shout's call left a sleep");
+        assert_eq!(
+            result.shout_count, 1,
+            "the answer that speaks one shout carried more than one"
+        );
         // SAFETY: the call wrote the shout's heap block into the slot on
-        // this thread, and `shout_len` is the block's own length; the slice
+        // this thread, and `text_len` is the block's own length; the slice
         // borrows it until the free below, and no other call runs on this
         // thread between the two.
         let text = unsafe {
-            std::str::from_utf8(std::slice::from_raw_parts(
-                result.shout_ptr as *const u8,
-                result.shout_len,
-            ))
-            .expect("the shout block is valid UTF-8")
+            let shout = &*result.shouts;
+            std::str::from_utf8(std::slice::from_raw_parts(shout.text, shout.text_len))
+                .expect("the shout block is valid UTF-8")
         };
         assert_eq!(text, "Script error: material \"no-such\" not found");
         // SAFETY: the block, if the call wrote one, came from this call and
@@ -15182,6 +15435,109 @@ seen = 1
             baseline,
             "the answered shout call held a block"
         );
+    }
+
+    /// A void answer that speaks releases the pause it carried (Q504's review
+    /// FIX). The test above reads the entry's own contract and frees the slot
+    /// itself, so it passes with the shim's leak in place: the leak is in the
+    /// arm of `scene_invoke` that answers a status carrying no block to push,
+    /// and only a run through the shim can see it. This one drives a real
+    /// script whose scene call answers `result=void` with two shouts — the
+    /// `SetPrimParams` collision-sound shape, where the pin's rule speaks each
+    /// miss and the walk runs on (`LSLSystemAPI.cs` 7801-7854 at Pin10) — and
+    /// reads the thread's in-flight count back after every run.
+    ///
+    /// The count is the witness for both allocations the write transfers: the
+    /// shout array and the message buffers inside it are `ManuallyDrop`ed at
+    /// the write and released by the one `ferroan_scene_free_result` the arm
+    /// now makes, so a count that returns to its baseline is the release of
+    /// the whole field, and a count that grows is an arm that returned without
+    /// it. The run repeats because one leaked field per call is what grows a
+    /// process, and the repetition is what makes the growth the reading: with
+    /// the leak restored the count moves by one per run and the first run
+    /// already fails, so the loop is the witness and not a threshold.
+    ///
+    /// The mutation that proves this test is removing the
+    /// `ferroan_scene_free_result(&result)` from the `FERROAN_SCENE_VOID` arm
+    /// of `scene_invoke`; the four scalar arms' copies are proved by the same
+    /// mutation on the bridge below answering another kind, which the kind
+    /// check refuses, so the void binding is the one this row's shape reaches.
+    #[test]
+    fn a_void_answer_that_speaks_releases_its_pause() {
+        /// The frame's side of the collision-sound miss: a void answer with
+        /// both misses riding it, in the order the pin spoke them.
+        struct VoidSpokenBridge;
+
+        impl SceneBridge for VoidSpokenBridge {
+            fn call(&self, _call: SceneCall) -> SceneAnswer {
+                SceneAnswer::ValueSpoken {
+                    value: SceneValue::Void,
+                    sleep_ms: 0,
+                    shouts: vec![
+                        "Script error: Could not find sound 'Missing bell'".to_string(),
+                        "Script error: Could not find sound 'Another bell'".to_string(),
+                    ],
+                }
+            }
+        }
+
+        let baseline = scene_blocks_in_flight();
+        let bridge: Arc<dyn SceneBridge> = Arc::new(VoidSpokenBridge);
+        // The say after the call is the window detector, as the arena tests'
+        // is: it proves the script ran past the scene call, so the count read
+        // back is the post-answer count and not the count of a run that died
+        // inside the call.
+        let source = b"default {\n\
+                         state_entry() {\n\
+                             llSay(0, \"before\");\n\
+                             llParticleSystem([1, 2]);\n\
+                             llSay(0, \"after\");\n\
+                         }\n\
+                     }";
+        let runs = 8u32;
+        for run_index in 1..=runs {
+            let _context = crate::scene::drive_context(
+                Some(&bridge),
+                Some(SceneOwner::Part(Uuid::nil())),
+                SessionId::Item(Uuid::nil()),
+                None,
+            )
+            .expect("the bridge and the owner are both present");
+            let run = run_script_says(source, true, crate::RegionClock::default())
+                .unwrap_or_else(|error| panic!("the answered call did not run: {error:?}"));
+            assert!(
+                run.fault.is_none(),
+                "run {run_index}: the answered call stopped the run: {:?}",
+                run.fault
+            );
+            assert_eq!(
+                run.says,
+                vec![
+                    HostSay {
+                        channel: 0,
+                        message: b"before".to_vec(),
+                    },
+                    HostSay {
+                        channel: i32::MAX,
+                        message: b"Script error: Could not find sound 'Missing bell'".to_vec(),
+                    },
+                    HostSay {
+                        channel: i32::MAX,
+                        message: b"Script error: Could not find sound 'Another bell'".to_vec(),
+                    },
+                    HostSay {
+                        channel: 0,
+                        message: b"after".to_vec(),
+                    },
+                ],
+                "run {run_index}: the void answer did not speak both misses in order"
+            );
+            assert_eq!(
+                scene_blocks_in_flight(),
+                baseline,
+                "run {run_index} of {runs}: the void answer that spoke held its pause"
+            );
+        }
     }
 
     /// The contract refusal an answer that speaks can trip (Q432d): a
@@ -15226,8 +15582,8 @@ seen = 1
             text_cap: 0,
             list: ptr::null_mut(),
             sleep_ms: 0,
-            shout_ptr: ptr::null_mut(),
-            shout_len: 0,
+            shouts: ptr::null_mut(),
+            shout_count: 0,
             shout_cap: 0,
         };
         let mut err = [0 as c_char; 512];
@@ -15266,11 +15622,12 @@ seen = 1
         );
         // The refused answer's pause never crossed: the entry cleared the
         // thread's slot at the call's start and the refusal arm set nothing,
-        // so the result carries no sleep and no shout block.
+        // so the result carries no sleep and no shout array.
         assert_eq!(result.sleep_ms, 0, "the refused answer left its sleep");
-        assert!(
-            result.shout_ptr.is_null(),
-            "the refused answer left its shout"
+        assert!(result.shouts.is_null(), "the refused answer left its shout");
+        assert_eq!(
+            result.shout_count, 0,
+            "the refused answer left a shout in its array"
         );
         // SAFETY: the slot is this test's own and came from the
         // `ferroan_scene_call` above; the refusal writes no block, and the

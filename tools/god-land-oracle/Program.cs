@@ -10,6 +10,7 @@ using System.Text.Json;
 using Nini.Config;
 using OpenMetaverse;
 using OpenSim.Framework;
+using OpenSim.Framework.Console;
 using OpenSim.Region.CoreModules.World.Land;
 using OpenSim.Region.CoreModules.World.Permissions;
 using OpenSim.Region.Framework.Interfaces;
@@ -22,7 +23,10 @@ namespace Ferroan.GodLandOracle;
 /// Observations of the two god parcel handlers the pin's
 /// <c>LandManagementModule</c> answers:
 /// <c>ClientOnParcelGodForceOwner</c> (LandManagementModule.cs 1729-1747) and
-/// <c>ClientOnParcelGodMark</c> (2392-2488), at Pin10 7dbaf74dd6.
+/// <c>ClientOnParcelGodMark</c> (2392-2488), at Pin10 7dbaf74dd6 — and, in the
+/// <c>landConsole</c> group, of the module's own console commands: what
+/// <c>HandleShowCommand</c> (2737-2768) writes for each of its four legs, and the
+/// four OpenMetaverse enum name tables its two report builders print.
 /// </summary>
 /// <remarks>
 /// The scene is a real <c>Scene</c> over a real <c>RegionInfo</c>, the land
@@ -773,6 +777,461 @@ static class Program
         });
     }
 
+    /// <summary>
+    /// The land console's own observation (Q703): what the pin's
+    /// <c>HandleShowCommand</c> (2737-2768) writes for the summary leg
+    /// (2744-2746 into <c>AppendParcelsSummaryReport</c> 2770-2804), the detail leg
+    /// (2764 into <c>AppendParcelReport</c> 2806-2878), the unknown-local-id leg
+    /// (2757-2761) and the unparseable-argument leg (2750), together with the four
+    /// OpenMetaverse enum name tables the two report builders print.
+    /// </summary>
+    /// <remarks>
+    /// The console is a real <see cref="CommandConsole"/>, so
+    /// <c>RegisterCommands</c> (2698-2716) builds the pin's own help tree and
+    /// <c>RunCommand</c> (769-773) splits the line with the pin's own
+    /// <c>Parser</c> and hands the handler the pin's own argument array —
+    /// <c>["land", "show", …]</c>, since <c>ResolveCommand</c> sets
+    /// <c>result = cmd</c> and rewrites only the matched tokens. That array is what
+    /// makes 2744's <c>args.Length &lt;= 2</c> the summary leg and 2750's
+    /// <c>args[2]</c> the local id, so neither is assumed here.
+    /// <para>
+    /// The text is read from <c>System.Console.Out</c> for the length of each call,
+    /// which is where <c>ConsoleBase.Output</c> (82-110) writes, so every byte is
+    /// the pin's own formatting and nothing here reformats it.
+    /// </para>
+    /// <para>
+    /// Two stand-ins feed the legs this oracle cannot reach from a region alone: an
+    /// <c>IUserManagement</c> for the owner-name branch 2789-2797 and 2820-2828
+    /// takes on an individually owned parcel, and an <c>IPrimCountModule</c> for
+    /// the eight prim rows 2842-2850 prints — two the pin computes off the land
+    /// object itself and six from an <c>IPrimCounts</c>, which the module
+    /// dereferences with no null test (2844). Neither is a module
+    /// this repository models, so the fixture carries every answer beside the text
+    /// it produced. The port replays all of it: the seven columns and the 44 rows,
+    /// the two bitmap endpoints derived from Ferroan's own parcel map, the two
+    /// capacity rows from the region's own capacity and object bonus, and both
+    /// stand-ins reproduced exactly, so all 44 rows are compared byte for byte
+    /// against the capture and none of them is a substitution. The six counts are
+    /// the ones a replay would otherwise get wrong without saying so: Ferroan's
+    /// tally counts objects and a console test's region holds none, so all six
+    /// would answer zero, and six zeros cannot tell six fields apart. The recorded
+    /// answers are what the replay installs in their place.
+    /// </para>
+    /// </remarks>
+    static object ObserveLandConsole()
+    {
+        var info = new RegionInfo
+        {
+            RegionName = "Fixture",
+            ScopeID = Scope,
+            RegionSizeX = RegionSize,
+            RegionSizeY = RegionSize,
+            // A known world position, so RegionHandle (427-429) is a number this
+            // oracle records rather than the zero a bare RegionInfo carries, and
+            // the fake IDs 1271 and 1292 build carry a region handle of their own.
+            WorldLocX = 1024,
+            WorldLocY = 2048,
+        };
+        info.EstateSettings.EstateOwner = EstateOwner;
+
+        var config = new Settings().Config();
+        AddLandManagement(config, new Case("land-console"));
+        var scene = new FixtureScene(info, config);
+
+        scene.RegisterModuleInterface<IUserManagement>(InputProxy.For<IUserManagement>((m, a) =>
+        {
+            if (m != "GetUserName" || a.Length != 1)
+                throw Unexpected(m);
+            return (UUID)a[0] == ParcelOwner ? ParcelOwnerName : AbsentResident;
+        }));
+        scene.RegisterModuleInterface<IPrimCountModule>(InputProxy.For<IPrimCountModule>((m, a) =>
+            m == "GetPrimCounts" && a.Length == 1 ? PrimCounts() : throw Unexpected(m)));
+
+        var permissions = new DefaultPermissionsModule();
+        permissions.Initialise(config);
+        permissions.AddRegion(scene);
+        if (scene.RequestModuleInterface<IPermissionsModule>() != permissions)
+            throw new InvalidOperationException("DefaultPermissionsModule did not register");
+
+        // The real console, installed for the whole observation: 2700 reads
+        // MainConsole.Instance.Commands, and the handlers read ConsoleScene (2739)
+        // and Output (2729, 2733, 2759, 2767), all of which the real
+        // CommandConsole/ConsoleBase answer. ConsoleScene is left null, the first
+        // half of 2739's guard.
+        var console = new CommandConsole("fixture> ");
+        ICommandConsole previous = MainConsole.Instance;
+        MainConsole.Instance = console;
+        try
+        {
+            var module = new LandManagementModule();
+            module.Initialise(config);
+            module.AddRegion(scene);
+            module.RegionLoaded(scene);
+            if (!ReferenceEquals(scene.LandChannel, module))
+                throw new InvalidOperationException("LandManagementModule did not register as the land channel");
+
+            // One parcel covering the whole region. A second row would be the same
+            // format string written a second time, and a whole-region parcel's last
+            // cell (63, 63) is the cell a frame built the way ferroan-scene's
+            // `test_parcel_cover` builds one also ends on, so both sides of the
+            // comparison carry the same number.
+            var parcel = AddParcel(module, scene, Id("c1"), ParcelName, ParcelOwner, UUID.Zero,
+                false, ParcelStatus.LeasePending, Bitmap());
+            LandData land = parcel.LandData;
+            int localId = land.LocalID;
+            string ownerName = OwnerNameOf(land);
+
+            // The pin's own table, built with the seven columns 2775-2781 names and
+            // the seven cells 2798-2799 put in the row. It is not a second reading
+            // of the pin: the check below fails the run unless it reproduces the
+            // captured text, so a column list or a width that drifted from the
+            // source cannot cut a captured line at the wrong offset in the Rust
+            // test that reads it.
+            var probe = new ConsoleDisplayTable();
+            probe.AddColumn("Parcel Name", ConsoleDisplayUtil.ParcelNameSize);
+            probe.AddColumn("ID", 3);
+            probe.AddColumn("Area", 6);
+            probe.AddColumn("Starts", ConsoleDisplayUtil.VectorSize);
+            probe.AddColumn("Ends", ConsoleDisplayUtil.VectorSize);
+            probe.AddColumn("Owner", ConsoleDisplayUtil.UserNameSize);
+            probe.AddColumn("fakeID", 38);
+            object[] cells =
+            {
+                land.Name,
+                land.LocalID,
+                land.Area,
+                parcel.StartPoint,
+                parcel.EndPoint,
+                ownerName,
+                parcel.FakeID,
+            };
+            probe.AddRow(cells);
+            string header = $"Land information for {info.RegionName}";
+            string expected = header + "\n" + probe.ToString();
+            string summaryText = Report(RunCommand(console, "land show"));
+            if (summaryText != expected)
+                throw new InvalidOperationException(
+                    "the probe table did not reproduce the pin's summary:"
+                    + Diff(expected, summaryText));
+
+            return new
+            {
+                package = new
+                {
+                    name = typeof(ParcelFlags).Assembly.GetName().Name,
+                    version = typeof(ParcelFlags).Assembly.GetName().Version?.ToString(),
+                },
+                // Every member of the four enums the report builders print, named
+                // and numbered off the assembly the pin binds, so the port's four
+                // name tables are the package's spellings and not a reading of a
+                // declaration order.
+                enums = new
+                {
+                    parcelFlags = EnumNames(typeof(ParcelFlags)),
+                    landingType = EnumNames(typeof(LandingType)),
+                    parcelStatus = EnumNames(typeof(ParcelStatus)),
+                    parcelCategory = EnumNames(typeof(ParcelCategory)),
+                },
+                // What each enum's ToString() answers for a value the assembly does
+                // not name, which is the leg 2833, 2834, 2836 and 2866 reach when a
+                // land row carries one. The three single-valued enums answer their
+                // number. The bit field does not answer the way a reading of the
+                // member list suggests: bit 24 (16777216) is one the assembly leaves
+                // unnamed, the gap between 8388608 and 33554432 in enums.parcelFlags,
+                // and a value with that bit set answers its whole number and not the
+                // names of the bits beside it. The last line is the rule's other
+                // half -- the fixture parcel's own flags, every one of whose set bits
+                // the assembly names, which is the value 2834 printed as the Flags
+                // row of the detail text below.
+                unnamed = new
+                {
+                    parcelStatus = ((ParcelStatus)99).ToString(),
+                    landingType = ((LandingType)99).ToString(),
+                    parcelCategory = ((ParcelCategory)99).ToString(),
+                    parcelFlagsNone = ((ParcelFlags)0).ToString(),
+                    parcelFlagsUnnamedBit = ((ParcelFlags)(1 | (1 << 24))).ToString(),
+                    parcelFlagsUnnamedBitAlone = ((ParcelFlags)(1 << 24)).ToString(),
+                    parcelFlagsUnnamedBetween =
+                        ((ParcelFlags)((1 << 24) | (1 << 25) | 1)).ToString(),
+                    // 2834 casts the row's `uint` to the enum before handing it to
+                    // `AddRow`, so this is the cast value's `ToString()` and the
+                    // value the detail text's Flags row carries below.
+                    parcelFlagsAllNamed = ((ParcelFlags)land.Flags).ToString(),
+                },
+                regionName = info.RegionName,
+                regionHandle = info.RegionHandle,
+                standIns = new
+                {
+                    parcelOwner = ParcelOwner.ToString(),
+                    parcelOwnerName = ownerName,
+                    absentResident = AbsentResident,
+                    primCounts = new
+                    {
+                        owner = PrimOwner,
+                        @group = PrimGroup,
+                        others = PrimOthers,
+                        selected = PrimSelected,
+                        total = PrimTotal,
+                        simulator = PrimSimulator,
+                    },
+                },
+                parcel = ParcelRecord(parcel, ownerName),
+                // The four legs, each as the text the pin wrote for it.
+                summary = new
+                {
+                    header,
+                    // The seven columns 2775-2781 names, read back off the table
+                    // that reproduced the capture, with the indent and the spacing
+                    // `ConsoleDisplayTable.GetFormatString` (105-123) lays them out
+                    // with. The port prints all seven: Starts and Ends (2778-2779)
+                    // come off `ParcelMap::parcel_endpoints`, which walks the map's
+                    // own cells the way `UpdateGeometryValues` (1203-1331) does.
+                    columns = probe.Columns
+                        .Select(column => new { name = column.Header, width = column.Width })
+                        .ToArray(),
+                    // The seven cells 2798-2799 put in the row, each as the
+                    // `ToString()` the table's own `{i,-width}` format reaches for.
+                    // A test that rebuilds the captured text from these and from
+                    // `columns` is reading the pin's layout and not inventing one.
+                    cells = cells.Select(cell => cell.ToString()).ToArray(),
+                    indent = probe.Indent,
+                    spacing = probe.TableSpacing,
+                    text = summaryText,
+                },
+                detail = new { localId, text = Report(RunCommand(console, $"land show {localId}")) },
+                missing = Report(RunCommand(console, "land show 99")),
+                badText = Report(RunCommand(console, "land show not-a-number")),
+            };
+        }
+        finally
+        {
+            MainConsole.Instance = previous;
+        }
+    }
+
+    /// <summary>The name the user stand-in answers for an id it does not know.</summary>
+    const string AbsentResident = "Absent Resident";
+
+    /// <summary>
+    /// The name the user stand-in answers for the parcel's owner, which is what
+    /// 2781-2790 and 2819-2828 reach for on an individually owned parcel. The
+    /// fixture records it beside the text it produced, so a reader can see the
+    /// owner cell is the stand-in's answer and not the owner's id.
+    /// </summary>
+    const string ParcelOwnerName = "Resident One";
+
+    /// <summary>
+    /// The parcel's name, longer than the summary's forty-character first column
+    /// (2776, <c>ConsoleDisplayUtil.ParcelNameSize</c>), so the capture witnesses
+    /// that the pin's table overflows a column rather than clipping it.
+    /// </summary>
+    const string ParcelName = "A parcel name that runs past the forty character column";
+
+    /// <summary>The six prim counts 2845-2850 reads, which are this oracle's own
+    /// numbers rather than the pin's: <c>AppendParcelReport</c> dereferences
+    /// <c>lo.PrimCounts</c> with no null test (2844), so the module must be there.
+    /// They are distinct so a transposition shows, and the fixture carries them so
+    /// a reader can see which rows they fed.</summary>
+    const int PrimOwner = 11;
+    const int PrimGroup = 7;
+    const int PrimOthers = 5;
+    const int PrimSelected = 3;
+    const int PrimTotal = 26;
+    const int PrimSimulator = 100;
+
+    /// <summary>
+    /// One parcel added through the module's own <c>AddLandObject</c> (739-828),
+    /// which assigns the local id (755-756), fills <c>PrimCounts</c> from the
+    /// prim-count module (749-750) and runs <c>ForceUpdateLandInfo</c> (819), so
+    /// the geometry, the area and the fake ID at 1264-1330 are the pin's own.
+    /// </summary>
+    static LandObject AddParcel(
+        LandManagementModule module,
+        Scene scene,
+        UUID globalId,
+        string name,
+        UUID owner,
+        UUID group,
+        bool groupOwned,
+        ParcelStatus status,
+        bool[,] bitmap)
+    {
+        var land = new LandData
+        {
+            GlobalID = globalId,
+            Name = name,
+            Description = $"the {name} description",
+            OwnerID = owner,
+            GroupID = group,
+            IsGroupOwned = groupOwned,
+            Status = status,
+            // A bit field with names on both sides of the sale and directory pair
+            // and the two URL bits the port's flag table spelled differently from
+            // the assembly, so 2838's cast prints a join several names long and the
+            // capture carries the spelling rather than a reading of it.
+            Flags = BaseFlags
+                    | (uint)(ParcelFlags.ForSale | ParcelFlags.ShowDirectory
+                        | ParcelFlags.AllowTerraform | ParcelFlags.SoundLocal
+                        | ParcelFlags.UrlWebPage | ParcelFlags.UrlRawHtml),
+            Category = ParcelCategory.Business,
+            LandingType = (byte)LandingType.LandingPoint,
+            OtherCleanTime = 300,
+            SalePrice = 512,
+            ClaimPrice = 256,
+            ClaimDate = 1_700_000_000,
+            PassPrice = 96,
+            PassHours = 12.5f,
+            Dwell = 45,
+            SeeAVs = true,
+            ObscureMusic = true,
+            ObscureMedia = false,
+            MediaURL = "https://example.test/media",
+            MusicURL = "https://example.test/music",
+            MediaType = "video/test",
+            MediaDescription = "Screen",
+            MediaAutoScale = 1,
+            MediaWidth = 1024,
+            MediaHeight = 768,
+            MediaLoop = true,
+            UserLocation = new Vector3(128.5f, 64f, 22f),
+            UserLookAt = new Vector3(130f, 66.25f, 22f),
+            AuctionID = 7,
+            AuthBuyerID = Stranger,
+        };
+        var parcel = new LandObject(land, scene) { LandBitmap = bitmap };
+        ILandObject added = module.AddLandObject(parcel);
+        if (added is null)
+            throw new InvalidOperationException($"AddLandObject refused the parcel {name}");
+        return (LandObject)added;
+    }
+
+    /// <summary>The stand-in prim counts 2846 dereferences.</summary>
+    static IPrimCounts PrimCounts() => InputProxy.For<IPrimCounts>((method, args) => method switch
+    {
+        "get_Owner" => PrimOwner,
+        "get_Group" => PrimGroup,
+        "get_Others" => PrimOthers,
+        "get_Selected" => PrimSelected,
+        "get_Total" => PrimTotal,
+        "get_Simulator" => PrimSimulator,
+        _ => throw Unexpected(method),
+    });
+
+    /// <summary>
+    /// The owner name both report builders reach for the fixture's parcel: the
+    /// user stand-in's answer, because the parcel is individually owned, which is
+    /// the 2794-2797 and 2825-2828 leg of each ternary. The group leg (2789-2793
+    /// and 2820-2824) is read and not measured — one parcel cannot be group owned
+    /// and individually owned at once, and this fixture holds one — so
+    /// docs/found/Q703.md records it as a reading.
+    /// </summary>
+    static string OwnerNameOf(LandData land)
+    {
+        if (land.IsGroupOwned)
+            throw new InvalidOperationException(
+                "the land console fixture holds one individually owned parcel");
+        return ParcelOwnerName;
+    }
+
+    /// <summary>
+    /// One parcel's inputs beside the name its owner cell carries. The two AABB
+    /// corners and the claim date are recorded here and not in <see cref="Record"/>,
+    /// which the twenty-four god-packet cases share and which carries neither:
+    /// 2817-2818 and 2868 print them, so the fixture has to hold what the pin
+    /// printed and what a test reading it has to rebuild the parcel from.
+    /// </summary>
+    static object ParcelRecord(LandObject lo, string ownerName)
+    {
+        var land = lo.LandData;
+        return new
+        {
+            record = Record(land),
+            fakeId = land.FakeID.ToString(),
+            claimDate = land.ClaimDate,
+            startPoint = new[] { lo.StartPoint.X, lo.StartPoint.Y },
+            endPoint = new[] { lo.EndPoint.X, lo.EndPoint.Y },
+            aabbMin = new[] { land.AABBMin.X, land.AABBMin.Y, land.AABBMin.Z },
+            aabbMax = new[] { land.AABBMax.X, land.AABBMax.Y, land.AABBMax.Z },
+            ownerName,
+        };
+    }
+
+    /// <summary>
+    /// Run one console line and return what the pin wrote. <c>ConsoleBase.Output</c>
+    /// (82-108) writes to <c>System.Console.Out</c>, so the capture is that writer
+    /// for the length of the call; the process's own result line is printed after
+    /// every capture is released.
+    /// </summary>
+    static string RunCommand(CommandConsole console, string line)
+    {
+        var captured = new StringWriter();
+        TextWriter saved = System.Console.Out;
+        System.Console.SetOut(captured);
+        try
+        {
+            console.RunCommand(line);
+        }
+        finally
+        {
+            System.Console.SetOut(saved);
+        }
+        return captured.ToString();
+    }
+
+    /// <summary>
+    /// The captured text as the report it holds. <c>ConsoleBase.Output</c> ends
+    /// every call with a newline of its own (82-108) and the report already ends
+    /// with one — the table's format string does (117-121), and 2771's
+    /// <c>"Land information for {0}\n"</c> does for the summary's first line — so
+    /// the capture ends with two and the second is the console's, not the report's.
+    /// Only that one is dropped: the report's own final newline stays, because a
+    /// test that compares the whole text has to compare it whole.
+    /// </summary>
+    static string Report(string captured) =>
+        captured.EndsWith('\n') ? captured[..^1] : captured;
+
+    /// <summary>
+    /// Where two texts of this oracle's own first differ, for the probe check's
+    /// failure: the first line that is not equal, or the length of the shorter one
+    /// when one is a prefix of the other.
+    /// </summary>
+    static string Diff(string expected, string actual)
+    {
+        string[] want = expected.Split('\n');
+        string[] got = actual.Split('\n');
+        for (int i = 0; i < Math.Min(want.Length, got.Length); i++)
+        {
+            if (want[i] != got[i])
+                return $"line {i + 1} of {want.Length} is [{want[i]}] and not [{got[i]}]";
+        }
+        return $"one text has {want.Length} lines and the other {got.Length}";
+    }
+
+    /// <summary>
+    /// One enum's every member, named, with the number the package gives it. The two
+    /// report builders print <c>ld.Status</c> (2836), <c>(ParcelFlags)ld.Flags</c>
+    /// (2838), <c>(LandingType)ld.LandingType</c> (2840) and <c>ld.Category</c>
+    /// (2869) through their own <c>ToString()</c>, so the spellings are read off the
+    /// assembly the pin binds and not inferred from a declaration order.
+    /// </summary>
+    static object[] EnumNames(Type type)
+    {
+        Type underlying = Enum.GetUnderlyingType(type);
+        string[] names = Enum.GetNames(type);
+        Array values = Enum.GetValues(type);
+        var rows = new List<object>();
+        for (int i = 0; i < names.Length; i++)
+        {
+            rows.Add(new
+            {
+                name = names[i],
+                value = Convert.ChangeType(
+                    values.GetValue(i), underlying, System.Globalization.CultureInfo.InvariantCulture),
+            });
+        }
+        return rows.ToArray();
+    }
+
     static int Main(string[] args)
     {
         if (args.Length != 4 || args[0] is not ("generate" or "verify") || args[2] != "--revision"
@@ -847,6 +1306,10 @@ static class Program
                 // RegisterCommands (181, 2700) rather than faulting there. Each
                 // case registers the same five, so the list is deduplicated.
                 console = new { commands = ConsoleCommands.Distinct().ToArray() },
+                // The land console's own observation (Q703): `land show`'s four
+                // legs as the pin wrote them, the four enum name tables the two
+                // report builders print, and the one parcel behind them.
+                landConsole = ObserveLandConsole(),
                 cases = rows,
             };
             var options = new JsonSerializerOptions

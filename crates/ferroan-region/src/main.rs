@@ -107,6 +107,14 @@ mod presence_bridge;
 mod scene_call;
 mod startup;
 
+// Q860 (row P5.107): the profiles bridge. It did not move out of this file —
+// there was nothing here for it to move from — and is declared beside the four
+// above because it follows their rule: the (261) generic messages' dispatch is
+// its own file, `profile_bridge::HANDLERS` holding one entry per method in name
+// order, so a later method of the row lands there and a merge that changes one
+// of them lands there too rather than in this file.
+mod profile_bridge;
+
 #[cfg(test)]
 use circuit_dispatch::dispatch;
 #[cfg(test)]
@@ -938,6 +946,16 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     // (`Scene.Permissions.cs` 222–234). The buy's `SetOwner` fold gate and
     // the contents move's removal gate read it (Q711).
     frame.set_bypass_permissions(config.staff_permissions != StaffPermissions::Enforce);
+    // `m_allowedScriptEditors == UserSet.Administrators`
+    // (`PermissionsModule.cs` 102, 177-178), read from `allowed_script_editors`
+    // with the pin's `gods` alias and the parse at 598, which also takes a
+    // decimal integer, so `1` closes the gate as the two words do
+    // (`config.rs` `user_set_is_administrators`, recorded against
+    // `fixtures/permissions/script-editors.json`).
+    // `CanEditScript` (1426-1427) refuses an ordinary owner at the viewer's
+    // script checkbox under it, and the scene's edit gate reads it from the
+    // stored scene (Q846).
+    frame.set_script_editors_admins_only(config.script_editors_admins_only);
     // `TerrainModule.AddRegion`'s `m_baked` (`TerrainModule.cs` 243-250,
     // Q624): the pin's `Scene.Bakedmap` row is the estate-limit baseline and
     // the `Revert` brush's revert map. The store's row goes in before any
@@ -1009,6 +1027,18 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     // and the region installs the resolved flag here.
     frame
         .set_dwell_module(config.dwell_module)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[Messaging]` lure module (Q863): `LureModule.Initialise`
+    // (`LureModule.cs` 48-58) and its `RegionLoaded` transfer leg (74-96)
+    // read the section before the first client, and the region installs the
+    // resolved flag here, so a region that disabled local lures — or that
+    // names no message transfer module — moves no viewer on a
+    // `TeleportLureRequest` (71).
+    frame
+        .set_lure_module(config.lure_module)
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -2553,6 +2583,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::ScriptQuestion(packet) => {
                     out.push(ferroan_client::AvatarPacket::ScriptQuestion(packet));
                 }
+                // The frame answered the viewer's own (243) `GetScriptRunning`
+                // (Q846) from the script thread's lifecycle for that item.
+                // Like the two script packets above it carries no `AgentData`,
+                // so there is no session for the circuit to stamp.
+                ferroan_scene::AvatarPacket::ScriptRunningReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ScriptRunningReply(packet));
+                }
                 // Q571d: the ground detach's two viewer replies, already
                 // built by the frame. The session stamp and the coding
                 // override are the circuit's, as they are for `RegionInfo`
@@ -2605,6 +2642,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 }
                 ferroan_scene::AvatarPacket::XferAbort(packet) => {
                     out.push(ferroan_client::AvatarPacket::XferAbort(packet));
+                }
+                // The task-inventory reply (Q856, P5.103): the frame built it
+                // whole from the part's own inventory and the cache it keeps,
+                // and it carries no `AgentData`, so as the three above there is
+                // no session for the circuit to stamp and the conversion hands
+                // it over as it does `InitiateDownload`.
+                ferroan_scene::AvatarPacket::ReplyTaskInventory(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ReplyTaskInventory(packet));
                 }
                 ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
                     out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
@@ -3995,6 +4040,288 @@ mod tests {
                 .is_err(),
             "a refused agent queues nothing"
         );
+        harness.finish().await.unwrap();
+    }
+
+    use ferroan_protocol::msgs::{
+        AvatarClassifiedReply, AvatarNotesReply, AvatarPicksReply, GenericMessage, PickInfoReply,
+        generic_message::ParamList,
+    };
+
+    /// The profile service the production route talks to: one route answering
+    /// all four methods, and every answer built out of the ids the request
+    /// carried and not out of a table the stub chose. A reply that comes back
+    /// therefore names the avatar the (261) asked about, which is what separates
+    /// this from the client's canned-reply tests. `calls` records the method
+    /// names in the order the service saw them, so a leg answered from another's
+    /// cache entry, or from nothing at all, is red rather than merely quiet.
+    /// The handle ends the stub when the test does: `docs/TESTING.md` asks a
+    /// test that opens a service to leave no task behind.
+    async fn profile_stub() -> (
+        std::net::SocketAddr,
+        Arc<Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    let answer = profile_answer(&body, &recorded);
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        answer,
+                    )
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, calls, serve)
+    }
+
+    /// One answer, read out of the envelope the bridge sent. The four shapes are
+    /// the ones the pin's service answers and `fixtures/profiles/service.json`
+    /// records: a `result` array of rows for the two lists and a `result` map
+    /// for the notes and the pick record. Every id is echoed back and every text
+    /// is built from the avatar it belongs to — the target's last two hex digits
+    /// in the names, its number in the position — so a reply carrying another
+    /// avatar's text, or one a table had chosen, fails here.
+    fn profile_answer(body: &str, calls: &Mutex<Vec<String>>) -> String {
+        let request: Value = serde_json::from_str(body).expect("the envelope");
+        let method = request["method"].as_str().unwrap_or_default().to_owned();
+        calls.lock().expect("the calls").push(method.clone());
+        let params = &request["params"];
+        let id = |member: &str| {
+            params[member]
+                .as_str()
+                .and_then(|text| text.parse::<Uuid>().ok())
+                .unwrap_or(Uuid::nil())
+        };
+        let last_two = |target: Uuid| target.to_string()[34..].to_owned();
+        match method.as_str() {
+            "avatarclassifiedsrequest" => {
+                let target = id("creatorId");
+                let tag = last_two(target);
+                json!({
+                    "result": [{"classifieduuid": target.to_string(), "name": format!("ad-{tag}")}]
+                })
+                .to_string()
+            }
+            "avatarnotesrequest" => {
+                let target = id("TargetId");
+                let tag = last_two(target);
+                json!({"result": {"TargetId": target.to_string(), "Notes": format!("notes-{tag}")}})
+                    .to_string()
+            }
+            "avatarpicksrequest" => {
+                let target = id("creatorId");
+                let tag = last_two(target);
+                json!({"result": [{"pickuuid": target.to_string(), "name": format!("pick-{tag}")}]})
+                    .to_string()
+            }
+            "pickinforequest" => {
+                let pick = id("PickId");
+                let creator = id("CreatorId");
+                let tag = last_two(creator);
+                let n = u32::from_str_radix(&tag, 16).unwrap_or(0);
+                json!({
+                    "result": {
+                        "PickId": pick.to_string(),
+                        "CreatorId": creator.to_string(),
+                        "Name": format!("name-{tag}"),
+                        "ParcelName": format!("parcel-{tag}"),
+                        "GlobalPos": format!("<{n},{n},{n}>"),
+                    }
+                })
+                .to_string()
+            }
+            other => {
+                json!({"error": {"message": format!("the stub answers no {other}")}}).to_string()
+            }
+        }
+    }
+
+    /// One (261) with the method name and the parameters a viewer writes, each
+    /// field NUL-terminated the way `Utils.StringToBytes` leaves it, and the
+    /// asking viewer's own id and session the circuit's packet check matches.
+    fn profile_packet(expect: &CircuitExpect, method: &str, args: &[Uuid]) -> GenericMessage {
+        let mut message = GenericMessage::default();
+        message.agent_data.agent_id = expect.agent_id;
+        message.agent_data.session_id = expect.session_id;
+        let mut name = method.as_bytes().to_vec();
+        name.push(0);
+        message.method_data.method = name;
+        for arg in args {
+            let mut field = arg.to_string().into_bytes();
+            field.push(0);
+            message.param_list.push(ParamList { parameter: field });
+        }
+        message
+    }
+
+    /// The first packet of `id` on `socket` and nothing else: the arrival left
+    /// other datagrams on the wire and the circuit resends a reliable packet
+    /// this socket never acks, so a leg reads forward to the one its method
+    /// names rather than taking whatever comes next. A datagram that will not
+    /// parse is not the one being waited for either, so the read passes it by
+    /// and carries on; the wait itself ends with a message naming what never
+    /// came.
+    async fn only_packet<M: Msg>(socket: &tokio::net::UdpSocket, id: MsgId) -> M {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut bytes = vec![0; 65536];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let Ok(packet) = parse_packet(&bytes[..len]) else {
+                    continue;
+                };
+                if packet.id == id {
+                    return packet.decode::<M>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the reply the method names leaves the region")
+    }
+
+    /// The four profile methods on the production route, end to end: a (261)
+    /// datagram on a seated viewer's circuit, the login-scene closure
+    /// `dispatch_circuits` installs, `profile_bridge` holding the packet's own
+    /// arguments, the service `[UserProfiles] ProfileServiceURL` names, and the
+    /// packet each method's answer names coming back with the text the service
+    /// answered for the avatar that request named.
+    ///
+    /// Nothing else in the repository covers that chain. The client's test
+    /// installs canned replies and never reads the request arguments, and the
+    /// bridge's tests enter the bridge directly, so an arm that passed an empty
+    /// argument list would leave both green while every production handler
+    /// answered `SceneReply::Missing` and sent nothing. This sends four requests
+    /// for four different avatars and requires each reply's text to be the one
+    /// built from that avatar's id, so the arguments have to have travelled from
+    /// the packet into the service call and the answer back into the packet; the
+    /// service's own call log is asserted beside them, which is what says the
+    /// configured connector was reached and not a bridge that answered itself.
+    ///
+    /// The mappings are the pin's. `SendAvatarClassifiedReply`
+    /// (`LLClientView.cs` 4411-4435) carries the asking viewer at 4418 and the
+    /// avatar asked about at 4419 with one `Data` block per row (4425-4432); the
+    /// (176)'s target is the one the service deserialized and not the one the
+    /// request named (`UserProfileModule.cs` 1424-1425); `SendAvatarPicksReply`
+    /// (4374-4409) sorts, cuts and widens what the module read; and
+    /// `SendPickInfoReply` (4520-4544) takes thirteen arguments in its own order
+    /// with both call sites passing `ParcelName` as the eighth
+    /// (`UserProfileModule.cs` 1041-1043 and 1122-1124), so the (184)'s `User`
+    /// field carries the parcel's name. The request side is the module's:
+    /// `creatorId` is `OSD.FromUUID(targetID)` (559 and 921), the two list
+    /// method strings are 563 and 924, the notes carry the asker's own id
+    /// (1409) and the pick record two arguments (1026-1030).
+    #[tokio::test]
+    async fn a_261_profile_packet_travels_the_production_route_to_the_service_and_back() {
+        let (addr, calls, serve) = profile_stub().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserProfiles]\nProfileServiceURL=http://{addr}/\n"),
+        )
+        .await;
+        let (owner, socket) = seated_viewer(&harness).await;
+
+        // One avatar per method, so no leg can be answered from another's cache
+        // entry and the text each reply carries names the leg it belongs to.
+        let classifieds = Uuid::from_u128(0xa1);
+        let notes = Uuid::from_u128(0xb2);
+        let picks = Uuid::from_u128(0xc3);
+        let creator = Uuid::from_u128(0xd4);
+        let pick = Uuid::from_u128(0xe5);
+
+        // The (42), the four in the table's own name order.
+        send(
+            &socket,
+            &profile_packet(&owner, "avatarclassifiedsrequest", &[classifieds]),
+            3,
+        )
+        .await;
+        let reply: AvatarClassifiedReply = only_packet(&socket, AvatarClassifiedReply::ID).await;
+        assert_eq!(
+            reply.agent_data.agent_id, owner.agent_id,
+            "LLClientView.cs 4418"
+        );
+        assert_eq!(reply.agent_data.target_id, classifieds, "4419");
+        assert_eq!(reply.data.len(), 1, "4425-4432, one block per row");
+        assert_eq!(reply.data[0].classified_id, classifieds);
+        assert_eq!(field_str(&reply.data[0].name), "ad-a1");
+
+        // The (176).
+        send(
+            &socket,
+            &profile_packet(&owner, "avatarnotesrequest", &[notes]),
+            4,
+        )
+        .await;
+        let reply: AvatarNotesReply = only_packet(&socket, AvatarNotesReply::ID).await;
+        assert_eq!(
+            reply.data.target_id, notes,
+            "UserProfileModule.cs 1424-1425"
+        );
+        assert_eq!(field_str(&reply.data.notes), "notes-b2");
+
+        // The (178).
+        send(
+            &socket,
+            &profile_packet(&owner, "avatarpicksrequest", &[picks]),
+            5,
+        )
+        .await;
+        let reply: AvatarPicksReply = only_packet(&socket, AvatarPicksReply::ID).await;
+        assert_eq!(
+            reply.agent_data.agent_id, owner.agent_id,
+            "4418's own sender"
+        );
+        assert_eq!(reply.agent_data.target_id, picks);
+        assert_eq!(reply.data.len(), 1);
+        assert_eq!(reply.data[0].pick_id, picks);
+        assert_eq!(field_str(&reply.data[0].pick_name), "pick-c3");
+
+        // The (184): two arguments, and the eighth carrying the parcel's name.
+        send(
+            &socket,
+            &profile_packet(&owner, "pickinforequest", &[creator, pick]),
+            6,
+        )
+        .await;
+        let reply: PickInfoReply = only_packet(&socket, PickInfoReply::ID).await;
+        assert_eq!(reply.agent_data.agent_id, owner.agent_id);
+        assert_eq!(reply.data.pick_id, pick);
+        assert_eq!(reply.data.creator_id, creator);
+        assert_eq!(field_str(&reply.data.name), "name-d4");
+        assert_eq!(field_str(&reply.data.user), "parcel-d4", "1041-1043");
+        assert_eq!(
+            reply.data.pos_global.to_array(),
+            [212.0, 212.0, 212.0],
+            "the position the service answered"
+        );
+
+        let seen: Vec<String> = calls.lock().expect("the calls").clone();
+        assert_eq!(
+            seen,
+            vec![
+                "avatarclassifiedsrequest".to_owned(),
+                "avatarnotesrequest".to_owned(),
+                "avatarpicksrequest".to_owned(),
+                "pickinforequest".to_owned(),
+            ],
+            "the service saw one call per method, in the order the packets went"
+        );
+        serve.abort();
         harness.finish().await.unwrap();
     }
 
@@ -9869,6 +10196,85 @@ mod tests {
         );
     }
 
+    /// The two handles a saved item's two services are asked through (Q857),
+    /// both of them production wiring no test drives. Every test of a save
+    /// builds its own rig and calls `bind_frame` and `bind_staff` on it
+    /// (`fetch_caps.rs` 5573 and 5575), so the shipped region is the only place
+    /// either line runs, and deleting either leaves the suite green while
+    /// `FetchCaps::seated` (`fetch_caps.rs` 1770) answers `false` for every
+    /// agent — every save refused as one whose avatar left the scene, at
+    /// `Scene.Inventory.cs` 745's own lookup, and no alert queued on the
+    /// circuit — and `is_administrator` (`fetch_caps.rs` 1870) answers `false`
+    /// for every agent, so a script saved under
+    /// `allowed_script_editors = Administrators` is refused whatever the
+    /// account's level says. Neither deletion is one the compiler catches: a
+    /// wholesale removal takes the call with the handle it feeds, and the
+    /// source assertion is what reddens on it, in the shape the two tests above
+    /// already use.
+    #[test]
+    fn the_saves_bind_the_frame_and_the_staff_gate() {
+        let source = include_str!("startup.rs");
+        // `serve` is the driver: its body runs to the first brace at column
+        // zero and the stages below it are the moved body. The gate is bound in
+        // the driver's own text and the frame in the stage that builds the cap,
+        // so the two are read from those two slices and nowhere else.
+        let driver = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("\n}\n")
+            .expect("the driver's close")
+            .0;
+        let caps = startup_stage(source, "stage_caps");
+
+        let staff = driver
+            .find("fetch.bind_staff(")
+            .expect("the driver binds the region's staff gate onto the saves");
+        assert!(
+            driver[staff..].starts_with("fetch.bind_staff(simulation.staff_gate())"),
+            "the gate must be the simulation's own live one, which the estate load \
+             and the account levels write through, and not a copy taken from the \
+             config; the call is `{}`",
+            driver[staff..].lines().next().unwrap_or("")
+        );
+        let built = driver
+            .find("stage_caps(")
+            .expect("the driver calls stage_caps");
+        let workers = driver
+            .find("stage_workers(")
+            .expect("the driver calls stage_workers");
+        assert!(
+            built < workers && workers < staff,
+            "the cap the gate binds onto is built at {built} and the simulation that \
+             owns the gate at {workers}, so the bind at {staff} must sit after both"
+        );
+
+        let frame = caps
+            .find("fetch.bind_frame(")
+            .expect("stage_caps binds the frame the two saves read presence from");
+        let guard = caps[..frame]
+            .rfind("if let Some(terrain) = terrain {")
+            .expect("the frame is the terrain the stage was handed");
+        assert!(
+            caps[frame..].starts_with("fetch.bind_frame(Arc::clone(terrain))"),
+            "the handle must be the stage's own frame, the one the parcel caps and \
+             the dynamic-texture cache hold, and not a second one built for the saves"
+        );
+        assert!(
+            !caps[guard + "if let Some(terrain) = terrain {".len()..frame].contains("\n    }\n"),
+            "the bind sits inside the stage's `if let Some(terrain)` and not beside it, \
+             where a region with no frame would bind one"
+        );
+        let handed = caps
+            .find("Ok((\n        fetch,")
+            .expect("stage_caps hands the cap out");
+        assert!(
+            frame < handed,
+            "the frame is bound at {frame} and the cap is handed out at {handed}, so a \
+             driver holding it earlier would hold one with no frame"
+        );
+    }
+
     /// The attachments wiring (Q571b), both halves: `load_terrain` installs
     /// the resolved section and the gate's input — the frame's own door
     /// reads the active state back, on with the gate open and dark with it
@@ -10594,17 +11000,17 @@ mod tests {
         );
         assert!(
             squashed.contains("environment_module,services,email_egress,))"),
-            "the stage hands the strong holder back as the fifth element of its \
-             tuple and the mail worker's end as the sixth; dropping either there \
+            "the stage hands the strong holder back as the fourth element of its \
+             tuple and the mail worker's end as the fifth; dropping either there \
              leaves nothing for the driver to hold"
         );
         let driver_squashed: String = driver.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
             driver_squashed
-                .contains("environment_module,_services,_email_egress,)=stage_environment("),
-            "the driver binds the fifth element as the named `_services`, which \
+                .contains("environment_module,_services,_email_egress)=stage_environment("),
+            "the driver binds the fourth element as the named `_services`, which \
              holds the `Arc` the installed doors upgrade weakly for the run, and \
-             the sixth as the named `_email_egress`, whose drop ends the mail \
+             the fifth as the named `_email_egress`, whose drop ends the mail \
              worker; `_` in either place drops it at the `let` and the doors \
              answer the pin's missing-store returns from then on (D240), while \
              the mail worker outlives the region"
@@ -10744,6 +11150,17 @@ mod tests {
         assert!(
             body.contains("frame\n        .set_dwell_module(config.dwell_module)"),
             "the terrain load must install the resolved [Dwell] flag, argument whole"
+        );
+        // The same for Q863's lure gate (Q863 FIX 1): `LureModule.Initialise`
+        // (`LureModule.cs` 48-58) and its `RegionLoaded` transfer leg (74-96)
+        // resolve the `[Messaging]` section before the first client, and a
+        // frame nothing installs leaves `lure_module` at its false field
+        // initializer — the pin's `m_Enabled` (46) — so a deleted call here
+        // would silently turn every region's local lures off, and the
+        // behavioural test beside it installs its own flag and cannot see that.
+        assert!(
+            body.contains("frame\n        .set_lure_module(config.lure_module)"),
+            "the terrain load must install the resolved [Messaging] lure flag, argument whole"
         );
         assert!(
             body.contains("frame\n        .set_region_handle(config.handle())"),
@@ -12987,7 +13404,7 @@ mod tests {
         DisableSimulator, KickUser, LogoutReply, LogoutRequest, RegionHandshake, SetAlwaysRun,
         StartPingCheck, UseCircuitCode,
     };
-    use ferroan_protocol::{Msg, MsgId, build_packet, parse_packet};
+    use ferroan_protocol::{Msg, MsgId, build_packet, field_str, parse_packet};
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
     use uuid::Uuid;
@@ -19096,6 +19513,205 @@ mod tests {
         assert!(
             adapter.take_avatar_packets(usize::MAX).is_empty(),
             "the aborted transfer sends nothing"
+        );
+    }
+
+    /// Q856's door in the running region. The post the circuit makes reaches the
+    /// frame as `SceneCall::RequestTaskInventory`, the frame answers with the
+    /// `ReplyTaskInventory` `SendTaskInventory` (`LLClientView.cs` 2964-2988)
+    /// writes by hand, and the `SceneFeed` turns it into the wire message — so a
+    /// dropped arm in either match fails here rather than at a viewer. The file
+    /// that answer named is then downloadable through the same region:
+    /// `Util.FieldToString` (`Util.cs` 1680-1707) drops a field's last byte, so
+    /// the viewer's `RequestXfer` names the string without 1672's terminator, and
+    /// the region's own download engine serves the recording's text back.
+    ///
+    /// The prim is the recording's notecard prim, admitted through `with_objects`
+    /// and found by its uuid rather than by a guessed local id. The gate is the
+    /// stored scene's own, which starts on bypass — the reading the pin's
+    /// no-permissions-module façade answers — so the file carries the asset id
+    /// exactly as `task_inventory_notecard` does. The byte-for-byte comparison of
+    /// every recorded text against the builder is the scene suite's; this one
+    /// walks the region's own legs and holds the served bytes to the recording.
+    #[tokio::test]
+    async fn the_task_inventory_door_answers_in_the_region_and_serves_the_file() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/xfer/observations.json");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let case = fixture["inventory_cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"].as_str() == Some("task_inventory_notecard"))
+            .expect("the recording carries the notecard case");
+        let step = &case["steps"][0];
+        let reply = &step["reply"][0];
+        let part_uuid = Uuid::parse_str(case["prim"]["uuid"].as_str().unwrap()).unwrap();
+        let text = step["state"]["files"][0]["text"].as_str().unwrap();
+
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = part_uuid;
+        root.name = "notecard box".to_owned();
+        root.inventory_serial = Some(case["prim"]["inventory_serial"].as_u64().unwrap() as u32);
+        root.items = case["prim"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                let id = |field: &str| Uuid::parse_str(item[field].as_str().unwrap()).unwrap();
+                let word = |field: &str| item[field].as_u64().unwrap() as u32;
+                let code = |field: &str| item[field].as_i64().unwrap() as i32;
+                let mut out = ferroan_scene::blank_item(0);
+                out.item_id = id("item_id");
+                out.asset_id = id("asset_id");
+                out.name = item["name"].as_str().unwrap().to_owned();
+                out.description = item["description"].as_str().unwrap().to_owned();
+                out.asset_type = code("type");
+                out.inv_type = code("inv_type");
+                out.flags = word("flags");
+                out.base_permissions = word("base_permissions");
+                out.current_permissions = word("current_permissions");
+                out.group_permissions = word("group_permissions");
+                out.everyone_permissions = word("everyone_permissions");
+                out.next_permissions = word("next_permissions");
+                out.creator_id = item["creator_id"].as_str().unwrap().to_owned();
+                out.last_owner_id = id("last_owner_id");
+                out.group_id = id("group_id");
+                out.owner_id = id("owner_id");
+                out.creation_date = word("creation_date");
+                out
+            })
+            .collect();
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+        )
+        .unwrap();
+
+        let agent = Uuid::from_u128(0x856);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(true.into()),
+                    circuit_open: Arc::new(true.into()),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Test".into(),
+                        last_name: "User".into(),
+                        title: String::new(),
+                        texture: Vec::new(),
+                        visual_params: Vec::new(),
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 0,
+                    rights: Default::default(),
+                    god: ferroan_scene::GodController::default(),
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let local_id = frame
+            .local_id_of_uuid(part_uuid)
+            .expect("the recorded part is admitted");
+        let adapter = SceneFeed {
+            feed,
+            viewer: agent,
+            region_handle: 7,
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache: false,
+            events: None,
+        };
+
+        let answer = scene_call(&frame, agent, SceneCall::RequestTaskInventory { local_id })
+            .reply()
+            .await
+            .unwrap();
+        assert!(matches!(answer, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+        let packets = adapter.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "one answer rides the feed");
+        let ferroan_client::AvatarPacket::ReplyTaskInventory(reply_packet) = &packets[0] else {
+            panic!("a task-inventory reply");
+        };
+        assert_eq!(
+            reply_packet.inventory_data.task_id, part_uuid,
+            "the part the viewer named"
+        );
+        assert_eq!(
+            reply_packet.inventory_data.serial,
+            reply["serial"].as_i64().unwrap() as i16,
+            "the serial the call answers with"
+        );
+        let filename = &reply_packet.inventory_data.filename;
+        assert_eq!(
+            filename.len(),
+            reply["name_len"].as_u64().unwrap() as usize,
+            "2981 puts the name field's byte count in the packet"
+        );
+        assert_eq!(
+            filename.last(),
+            Some(&0),
+            "1672's `Utils.StringToBytes` appended the terminator"
+        );
+        // The name the viewer sends back with its `RequestXfer`: the field read
+        // the way `HandleRequestXfer` (10351) reads it.
+        let requested = ferroan_protocol::field_str(filename);
+        assert_eq!(
+            requested.len() + 1,
+            filename.len(),
+            "one byte short of the field, as 1707 drops"
+        );
+
+        let download = scene_call(
+            &frame,
+            agent,
+            SceneCall::XferRequest {
+                xfer_id: 1,
+                file_name: requested,
+                task_throttle: 18_500,
+                ping_ms: 20,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        assert!(matches!(download, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+        let packets = adapter.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the file's first chunk");
+        let ferroan_client::AvatarPacket::Xfer(chunk) = &packets[0] else {
+            panic!("an xfer chunk");
+        };
+        assert_eq!(chunk.xfer_id.id, 1);
+        assert_eq!(
+            chunk.xfer_id.packet,
+            ferroan_scene::xfer::LAST_PACKET_BIT,
+            "the recording's {} bytes are under the engine's thousand-byte payload, \
+             so the one packet is also the last and carries the bit XferModule.cs \
+             413-422 or's on",
+            text.len()
+        );
+        let mut want = u32::try_from(text.len())
+            .expect("the recording's text is under four gigabytes")
+            .to_le_bytes()
+            .to_vec();
+        want.extend_from_slice(text.as_bytes());
+        assert_eq!(
+            chunk.data_packet.data, want,
+            "the total length and then the recording's whole text, which is under \
+             the thousand-byte chunk the engine cuts at"
         );
     }
 
