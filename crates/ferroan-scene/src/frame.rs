@@ -709,6 +709,12 @@ mod scene_engine_identity;
 mod scene_forced_link_counts;
 mod scene_inventory_edits;
 mod scene_inventory_getters;
+// Q878's own module, written into it from the start as Q795c's split asks of a
+// feature: `PhloxEngine.SetItemRunningFlag` (1000-1008) and the frame's entry
+// to the store's write of the item's Running flag. As `scene_forced_link_counts`
+// above, this file carries the module line, the declaration and the one dispatch
+// arm below, and no body.
+mod scene_item_running;
 // Q482e's landmark leg: `llTeleportAgent`'s landmark branch is the pin's one
 // scene-side body that reads an asset for a teleport, so the scan, the door
 // admission and the answer's decode live in their own module and this file
@@ -5029,6 +5035,33 @@ pub(crate) enum Request {
     SetHomeAlert {
         agent: Uuid,
         text: String,
+    },
+    /// `PhloxEngine.SetItemRunningFlag` (`PhloxEngine.cs` 1000-1008 at Pin10
+    /// `7dbaf74dd6`, Q878): one script item's stored Running flag written to
+    /// the value the script's own act left it at, on the frame thread where the
+    /// row lives. The script thread raises it at the three acts the pin's
+    /// scheduler reaches the door from — `TerminateWithError`'s kill
+    /// (`PhloxExecutionScheduler.cs` 3463), `ResetNow`'s crashed arm (866) and
+    /// the restore of a stopped row (488) — through
+    /// [`ferroan_scripting::SceneBridge::set_item_running`].
+    ///
+    /// It is a request of its own and not a `ScriptScene`, for the reason
+    /// [`Request::ControlsRelease`] states: no LSL function reaches it on any of
+    /// the three acts. `llSetScriptState` does reach the same door
+    /// (`LSLSystemAPI.cs` 2959), and that call is P4.G12.12b (Q509a).
+    ///
+    /// `local` is the part's local id the session carries from its start
+    /// (Q372's review FIX), and `None` is a session with no part — a restore
+    /// the restart carried no routing for — which writes nothing, as the pin's
+    /// null part does (1002, 1004). The reply is for ordering, not for a
+    /// result, the same reason [`Request::ControlsRelease`] gives: the act has
+    /// happened by the time the door answers, and a save taken behind it reads
+    /// the flag the act wrote.
+    SetItemRunningFlag {
+        local: Option<u32>,
+        item: Uuid,
+        running: bool,
+        reply: Sender<()>,
     },
     /// `EstateModule.SetLocalCovenant` (Q663): the filter at
     /// `EstateModule.cs` 196 (`s.RegionInfo.EstateSettings.EstateID !=
@@ -14514,6 +14547,20 @@ fn answer(
         Request::SetHomeAlert { agent, text } => {
             scene.send(&agent, AvatarPacket::AgentAlert(text));
         }
+        Request::SetItemRunningFlag {
+            local,
+            item,
+            running,
+            reply,
+        } => {
+            // `PhloxEngine.SetItemRunningFlag` (`PhloxEngine.cs` 1000-1008,
+            // Q878): the item's stored Running flag written where the row
+            // lives, at one of the three acts the pin's scheduler reaches the
+            // door from. `None` is a session with no part and writes nothing,
+            // as the pin's null part does.
+            scene.scene_set_item_running(local, item, running);
+            let _ = reply.send(());
+        }
         Request::SetLocalCovenant {
             estate_id,
             covenant,
@@ -14670,8 +14717,8 @@ fn answer(
         } => {
             // The frame re-reads the item: the region walked the stored
             // groups before the fetch, and the part or item may have moved
-            // on since. A stopped or gone item is not started, and an empty
-            // source is the pin's missing asset.
+            // on since. A gone item is not started, and an empty source is
+            // the pin's missing asset.
             //
             // The re-read runs through the live layers (Q450b): a region
             // start's item lives in an admitted group, a rez's in the
@@ -14692,11 +14739,17 @@ fn answer(
                                 let _ = reply.send(RegionScriptOutcome::Stopped);
                             }
                         }
-                        Some((_, _, stored)) if !stored.running => {
-                            if let Some(reply) = take_reply(&held) {
-                                let _ = reply.send(RegionScriptOutcome::Stopped);
-                            }
-                        }
+                        // The asset is read before the flag: the pin's
+                        // scheduler reads `ScriptRunning` at
+                        // `PhloxExecutionScheduler.cs` 397, inside the load's
+                        // fresh-start branch, which is reached only once the
+                        // item's script instance exists. The fetch that
+                        // answers "asset ID ... could not be found" is
+                        // earlier, in `SceneObjectPartInventory
+                        // .CreateScriptInstance` — the same refusal
+                        // [`RegionScriptOutcome::MissingAsset`] names. An
+                        // item with neither a source nor its flag on is the
+                        // pin's missing asset and not a held script.
                         Some((_, _, _)) if source.is_empty() => {
                             if let Some(reply) = take_reply(&held) {
                                 let _ = reply.send(RegionScriptOutcome::MissingAsset);
@@ -14709,9 +14762,22 @@ fn answer(
                         // carries no facts: the session drives with the nil
                         // host, as the pin's rootless group refuses. A
                         // refused admission never reaches the script thread,
-                        // so the frame answers the hold with the refusal.
+                        // so the frame answers the parked reply with the
+                        // refusal.
                         Some((part, root, stored)) => {
                             let item_id = item.item_id;
+                            // Q878 (P4.G12.12a1), the pin's loaded-and-held
+                            // branch (`PhloxExecutionScheduler.cs` 395-405):
+                            // an item whose stored Running flag is off is
+                            // loaded and held with its owner's flag off, and
+                            // the `state_entry` the load owes is posted by
+                            // the start that follows — the owner ticking the
+                            // box — and not by this one. The refusal this
+                            // arm used to answer is gone; `hold` rides the
+                            // start down instead, and the record still
+                            // answers [`RegionScriptOutcome::Stopped`],
+                            // because nothing ran and nothing was posted.
+                            let hold = !stored.running;
                             // The part's local id for the reset's HTTP
                             // release (Q372's review FIX), resolved here as
                             // the scene-call handler resolves the same
@@ -14747,6 +14813,7 @@ fn answer(
                                 &source,
                                 arrival,
                                 parcel_allows,
+                                hold,
                                 sink,
                                 stored.flags,
                                 layout,
@@ -41435,6 +41502,11 @@ mod tests {
     mod ground_edits_replay;
     mod ground_replay;
     mod health_damage;
+    // Q878's frame-level witnesses (P4.G12.12a1): the loaded-and-held start's
+    // session, which the region's walk cannot read back because the handle is
+    // crate-private and the walk is in another crate, and the kill's flag
+    // write through the frame's own door.
+    mod held_region_start;
     mod http_flag_grammar;
     mod http_post_bound;
     mod http_post_fanout;
