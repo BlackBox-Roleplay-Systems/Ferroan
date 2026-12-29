@@ -549,7 +549,7 @@ impl Scene {
         // property over `m_vehicleParams` (`SceneObjectPart.cs` 3861-3872), not
         // a column of the loaded record: `llSetVehicleType` writes it through
         // [`StoredScene::set_vehicle`], which for a part that was never rezzed
-        // puts the store on the runtime overlay (`stored_scene.rs` 4623-4638).
+        // puts the store on the runtime overlay (`stored_scene.rs` 5300-5315).
         // [`StoredScene::script_part`] resolves the live runtime part and the
         // admitted snapshot and **not** that overlay, so reading the vehicle off
         // the part it returns misses a script's own `llSetVehicleType` after a
@@ -766,7 +766,7 @@ impl Scene {
     /// A standing wearer answers `Velocity` (875-888), whose getter takes the
     /// actor's while it has one and its `m_velocity` cache otherwise.
     /// [`Presence::velocity`] is that cache: the frame's own step writes it
-    /// (`motion.rs` 1493), a hop's return writes it (1027), and Q511c's local
+    /// (`motion.rs` 1503), a hop's return writes it (1034), and Q511c's local
     /// teleport writes it as `m_velocity` (`scene_local_teleport.rs` 600).
     /// Q465a (P4.G8.2a).
     fn wearer_velocity(

@@ -138,7 +138,7 @@
 //!   section the frame cannot hold**, and [`worn_gone_the_presence_absent_state`]
 //!   below proves its three arms on a hand-built scene instead: every door that
 //!   marks a group worn also writes the presence-side list, and `RemoveClient`
-//!   derez's a root's worn groups before it leaves (`frame.rs` 14006-14012), so
+//!   derez's a root's worn groups before it leaves (`frame.rs` 14857-14863), so
 //!   no frame state reaches it.
 //! - worn-no-actor: the same rig with the wearer's actor taken away after one
 //!   run. `GetMass` (`ScenePresence.cs` 6281-6291) answers `m_lastKnownMass`
@@ -147,7 +147,7 @@
 //!   the mass the wearer **last had**, `1.954922`, and not zero. Ferroan carries
 //!   the pin's two fields for those two arms — [`Avatar::mass`], the actor's own
 //!   and `0` while it holds none, and [`Avatar::last_known_mass`]
-//!   (`frame/inbound.rs` 1039 and 1055) — and [`Avatar::get_mass`] (1950) is the
+//!   (`frame/inbound.rs` 1056 and 1072) — and [`Avatar::get_mass`] (1978) is the
 //!   method's two arms. The two runs answer the same six lines here, but not for
 //!   that reason: no door this rig reaches takes the wearer's actor away without
 //!   also clearing the flag or landing a hop, so the rig's wearer holds one
@@ -1464,7 +1464,7 @@ fn velocity_mass_seat_part() -> ObjectPart {
 /// the wearer logs in with and the pose its arrival is handed.
 ///
 /// `Request::Pose` builds the presence and keeps the pose it is handed
-/// (`frame.rs` 13824-13834), so this is the wearer's `m_velocity` from the moment
+/// (`frame.rs` 14668-14689), so this is the wearer's `m_velocity` from the moment
 /// the presence exists — the field [`Scene::wearer_velocity`] answers for a
 /// standing wearer, and the one Q511c's local teleport writes the same way
 /// (`scene_local_teleport.rs` 600).
@@ -1929,8 +1929,8 @@ fn the_worn_seated_section_matches_the_phlox_recording() {
 /// attachment's `llGetMass` answers two lines earlier in the same run — is never
 /// reached. The two lines together are the witness: a handler that answered the
 /// presence's mass for a child, or that answered `0.01` to `llGetMass`, or that
-/// read `Body::is_child` (which adds "or not yet arrived", `motion.rs` 645)
-/// instead of `Body::child_agent` (639), fails here on one line or the other.
+/// read `Body::is_child` (which adds "or not yet arrived", `motion.rs` 652)
+/// instead of `Body::child_agent` (642), fails here on one line or the other.
 #[test]
 fn the_worn_child_section_matches_the_phlox_recording() {
     let recording = velocity_mass_recording();
@@ -1985,14 +1985,14 @@ fn the_worn_child_section_matches_the_phlox_recording() {
 /// 145-158).
 ///
 /// The rig here cannot take the actor away, and not because no door does. Two
-/// do. `Request::MakeChild` (`frame.rs` 13561) marks the wearer a child with it,
+/// do. `Request::MakeChild` (`frame.rs` 14287) marks the wearer a child with it,
 /// and a child answers `0.01` to `llGetObjectMass` (2397) where the recording's
 /// second run answers the mass, so that door hides the section whatever the flag
-/// does. `hold_for_arrival` (`frame.rs` 15579) is the other, and the one whose
+/// does. `hold_for_arrival` (`frame.rs` 16376) is the other, and the one whose
 /// state would answer the mass — it takes the actor with the flag **cleared**
-/// (`set_child(false)` at 15582), so `get_mass` answers what `remove_actor`
-/// lifted at 1941 — but it is reached only from `Request::Complete` (12846), the
-/// door `TerrainFrame::complete_hop` (10656) sends, and that door lands a hop
+/// (`set_child(false)` at 16379), so `get_mass` answers what `remove_actor`
+/// lifted at 1962 — but it is reached only from `Request::Complete` (13518), the
+/// door `TerrainFrame::complete_hop` (11287) sends, and that door lands a hop
 /// rather than seating a wearer. This rig arrives through `Request::Arrive` and
 /// never hops. So the rig's wearer arrives and holds its actor through both
 /// runs, and the two answer the same six lines — which is what the recording says
@@ -2070,7 +2070,7 @@ fn the_worn_no_actor_section_matches_the_phlox_recording() {
 /// (`AttachmentsModule.cs` 1465-1470) and `attach_to_agent` writes both halves —
 /// and the one door that would lift the presence leaves the group instead:
 /// `RemoveClient` derez's every worn attachment of an agent that is **not** a
-/// child (`frame.rs` 14006-14012, `Scene.cs` 4081-4083), so a root's worn group
+/// child (`frame.rs` 14857-14863, `Scene.cs` 4081-4083), so a root's worn group
 /// is gone with its wearer and a child's is a state the pin's own logout path
 /// does not leave. [`Scene::worn_wearer`] is therefore proved here on the state
 /// the oracle's rig builds by hand — `VelocityMassWear`'s first two writes at
@@ -2239,12 +2239,12 @@ fn worn_gone_the_presence_absent_state() {
 ///
 /// The scene is built by hand for the reason `worn-gone` is and one of its own:
 /// neither frame door that takes a wearer's actor away sets up what this test
-/// reads. `Request::MakeChild` (`frame.rs` 13561) marks the wearer a child with
+/// reads. `Request::MakeChild` (`frame.rs` 14287) marks the wearer a child with
 /// it, and a child answers `0.01` to `llGetObjectMass` (2397) — the arm beside
 /// the one under test, which would hide it. `hold_for_arrival` (`frame.rs`
-/// 15579) takes the actor with the flag cleared, so it does answer the mass
+/// 16376) takes the actor with the flag cleared, so it does answer the mass
 /// [`Avatar::add_actor`] installed, but it is reached only from
-/// `Request::Complete` (12846) and that door lands a hop rather than seating a
+/// `Request::Complete` (13518) and that door lands a hop rather than seating a
 /// wearer. The wearer here is set to the constructor stage directly; the
 /// arrival itself runs through the door `Request::Arrive` uses, with the
 /// viewer attached at the non-default height — no appearance changes while the
