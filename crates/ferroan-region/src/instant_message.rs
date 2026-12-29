@@ -602,7 +602,65 @@ pub fn format_single(value: f32) -> String {
         }
         out.push_str(&digits);
     }
-    out
+    // .NET's Single.ToString uses round-half-to-even when two equally short
+    // decimal spellings identify the same single. Rust's Display picks one;
+    // when it ends in an odd digit and the alternative (last digit -1) also
+    // round-trips, switch to the even-ending form to match the pin.
+    apply_dotnet_tie_break(&out, value)
+}
+
+/// Apply .NET's round-half-to-even tie-break to a formatted single.
+///
+/// When the last digit of the mantissa is odd and decrementing it produces a
+/// string that parses back to the same f32, use the even-ending form. This
+/// matches .NET's Single.ToString behavior for values with two equally short
+/// decimal representations.
+///
+/// Only applies to values in the normal range, not extreme values like
+/// f32::MAX or f32::MIN where the representation is already canonical.
+fn apply_dotnet_tie_break(formatted: &str, original: f32) -> String {
+    // Skip tie-breaking for extreme values where the representation is canonical
+    let abs_original = original.abs();
+    if abs_original >= 1e37 || abs_original <= 1e-37 {
+        return formatted.to_owned();
+    }
+
+    // Find the last digit in the mantissa (before any 'E' for scientific notation)
+    let mantissa_end = formatted.find('E').unwrap_or(formatted.len());
+    let mantissa = &formatted[..mantissa_end];
+
+    // Find the last digit character
+    let last_digit_pos = mantissa.chars().rev().position(|c| c.is_ascii_digit());
+    let Some(last_digit_pos) = last_digit_pos else {
+        return formatted.to_owned();
+    };
+    let byte_pos = mantissa.len() - 1 - last_digit_pos;
+
+    let last_digit = (mantissa.as_bytes()[byte_pos] - b'0') as u8;
+
+    // Only adjust if the last digit is odd (1, 3, 5, 7, 9)
+    if last_digit % 2 == 0 {
+        return formatted.to_owned();
+    }
+
+    // Decrement the last digit and build candidate string
+    let new_digit = last_digit - 1;
+    let mut candidate = String::with_capacity(formatted.len());
+    candidate.push_str(&mantissa[..byte_pos]);
+    candidate.push((b'0' + new_digit) as char);
+    candidate.push_str(&mantissa[byte_pos + 1..]);
+    // Append the exponent part if present
+    if mantissa_end < formatted.len() {
+        candidate.push_str(&formatted[mantissa_end..]);
+    }
+
+    // Check if the candidate parses back to the same value
+    let candidate_value: f32 = candidate.parse().unwrap_or(f32::NAN);
+    if candidate_value == original {
+        candidate
+    } else {
+        formatted.to_owned()
+    }
 }
 
 fn significand_and_exp(text: &str) -> (String, i32) {

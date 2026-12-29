@@ -670,10 +670,10 @@ public static class Program
             // component with that component's own `ToString` under the invariant
             // culture: a `Single`'s general format, the shortest text that reads
             // back as the same single and not as the same double. 96.1f prints
-            // `<real>96.1</real>`. A whole coordinate prints the same way under
-            // either rule, so a row whose X is 96 cannot tell the two apart and
-            // this one's is not.
-            Position = new Vector3(96.1f, 128, 20),
+            // `<real>96.1</real>`. 128.015625f exercises the round-half-to-even
+            // tie rule: both 128.01562 and 128.01563 read back as the same single,
+            // and Pin10 selects the even-ending form.
+            Position = new Vector3(96.1f, 128.015625f, 20),
             binaryBucket = Array.Empty<byte>(),
             ParentEstateID = LineParentEstateId,
             RegionID = Guid.Empty,
