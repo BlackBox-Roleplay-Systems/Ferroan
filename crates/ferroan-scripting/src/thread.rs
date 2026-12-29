@@ -18553,6 +18553,224 @@ print(ll.UnescapeURL(\"%FF%41\"))
         );
     }
 
+    /// The says and every ran completion the sink hands over, in one pass, ending
+    /// at the first quiet stretch once both have arrived.
+    ///
+    /// [`collect_says`] walks past the ran notes and drops them, and a delivered
+    /// event's completions ride beside its says, so a case that wants both cannot
+    /// use it: by the time the say arrives the completion is already gone. The
+    /// quiet stretch is what ends the pass rather than a count, because the second
+    /// of the two is not always there — a dropped event hands over neither.
+    fn collect_says_and_ran(notes: &Receiver<RegionNote>) -> (Vec<HostSay>, Vec<(RanEvent, bool)>) {
+        let mut says = Vec::new();
+        let mut ran = Vec::new();
+        let deadline = Instant::now() + NOTE_WAIT;
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "only {} say(s) and {} completion(s) arrived",
+                says.len(),
+                ran.len()
+            );
+            match notes.recv_timeout(Duration::from_millis(200)) {
+                Ok(RegionNote::Says(more)) => says.extend(more),
+                Ok(RegionNote::Ran(entries)) => ran.extend(entries),
+                Ok(RegionNote::Fault(text)) => panic!("the session faulted: {text}"),
+                Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
+                Err(RecvTimeoutError::Timeout) => {
+                    if !says.is_empty() || !ran.is_empty() {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        (says, ran)
+    }
+
+    /// The denial reaches the one script that asked for it, with the granter and
+    /// the reason the post carried (Q721).
+    ///
+    /// `EndExperienceGrant` posts `new Object[] { agent.ToString(), reason }` to
+    /// the one item whose grant ended (`ExperienceModule.cs` 710-716 at Pin10
+    /// `7dbaf74dd6`), and the engine declares the handler `event
+    /// experience_permissions_denied( key agent_id, integer reason )`
+    /// (`builtins.txt` 1650 of the pinned engine at `a02d459a`). This is the only
+    /// case in the workspace that reads those two words back out of a delivered
+    /// handler: the scene's own cases hold a scene with `FrameScriptClock::idle()`
+    /// and so no script thread at all, where `post_experience_denied` answers at
+    /// its `thread.as_ref()` guard without posting, and
+    /// [the scene's own entry](../../ferroan-scene/entries/experience-revoke-q721.md)
+    /// records that as the gap it could not close from that side.
+    ///
+    /// What only this case can witness is the pair of numbers the native boundary
+    /// holds apart from the engine's own. The admission gate reads the session's
+    /// handler mask at bit `1 << (38 - 1)`, and 38 is the literal
+    /// `EXPERIENCE_PERMISSIONS_DENIED_EVENT` in `executor.rs` — the 38th
+    /// `X(...)` row of `LUAU_LSL_EVENTS` in file order from 1
+    /// (`LSLBuiltins.h` 94). A script declaring this handler and nothing else sets
+    /// that one bit and no other, so a literal one off reads a bit the script
+    /// never set, [`executor::session_handles_experience_denied`] answers false,
+    /// and the post is dropped at admission with every other case in the workspace
+    /// still green. The queue assertion below is that contradiction. The say is
+    /// the other half: the granter's sixteen bytes and the reason crossing the
+    /// boundary intact. A null granter is refused at the head
+    /// (`FERROAN_HEAD_EXPERIENCE_DENIED`), and the engine formats the bytes it is
+    /// given byte by byte as lowercase 8-4-4-4-12 hex (`uuid_bytes_to_str`,
+    /// `llsl.cpp` 51-74, taking them in string order), which is the form the pin's
+    /// own `agent.ToString()` produces — so a reversed or truncated granter
+    /// answers a key the pin does not.
+    #[test]
+    fn a_denial_reaches_the_handler_that_asked_with_the_granter_and_the_reason() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(721);
+        let source = b"default {\
+            state_entry() { llSay(0, \"armed\"); llSleep(5.0); }\
+            experience_permissions_denied(key agent_id, integer reason) {\
+                llSay(0, (string)agent_id + \" \" + (string)reason);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 11_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread.set_scene_bridge(Arc::new(NoSceneCalls)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(721),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"armed")]);
+        assert_quiet(&notes);
+        // Asleep in the 5 s the host armed, so no drive runs between the post and
+        // the read that observes the queue — the same hold the crowd case above
+        // takes, and for the same reason: a wake-driven delivery would empty the
+        // queue before the assertion that reads it.
+        let state = thread
+            .session_state(item_id)
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.runstate, RunState::Sleeping);
+        assert!(
+            state.queue.is_empty(),
+            "the session was already carrying {} queued kind(s) before the denial",
+            state.queue.len()
+        );
+
+        // The granter, sixteen bytes in string order and varied enough that a
+        // reversed order answers a different key: `Uuid::from_u128` takes the
+        // value's big-endian bytes (`uuid` 1.29.3's `builder.rs` 206-208), so this
+        // is the key whose dashed form the handler must say.
+        let granter = Uuid::from_u128(0xdead_beef_1234_5678_9abc_def0_0000_0721);
+        thread
+            .post_experience_permissions_denied(item_id, *granter.as_bytes(), 17)
+            .unwrap();
+
+        // Admitted, and the one event the queue holds: the gate asked the engine
+        // for this session's mask and the mask answered the bit this script set.
+        let state = thread
+            .session_state(item_id)
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(
+            state.queue,
+            vec!["EXPERIENCE_PERMISSIONS_DENIED"],
+            "the denial did not queue for the one script that declared the handler, so \
+             the admission gate read a bit this script never set"
+        );
+
+        // The sleep ends and the drive runs: the handler hears both words.
+        thread.set_region_clock(Some(t0 + 5_000)).unwrap();
+        let (says, ran) = collect_says_and_ran(&notes);
+        assert_eq!(
+            says,
+            vec![say(0, b"deadbeef-1234-5678-9abc-def000000721 17")],
+            "the delivered handler did not hear the granter and the reason the post \
+             carried; 17 is the reason the pin's parcel-entry cause gives, \
+             `ExperienceModule.cs` 704's `via_agent ? 4 : 17` with `via_agent` false"
+        );
+        assert!(
+            ran.contains(&(RanEvent::ExperiencePermissionsDenied, true)),
+            "the denial did not run as EXPERIENCE_PERMISSIONS_DENIED, the completion \
+             `FERROAN_RAN_EXPERIENCE_DENIED` (35) names: {ran:?}"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A denial for a script that never asked is dropped at admission and the
+    /// script hears nothing (Q721).
+    ///
+    /// The pin discards an event the current state has no handler for before the
+    /// depth cap reads the queue — `FindEventHandler` null,
+    /// `PhloxExecutionScheduler.cs` 1811-1813, ahead of the cap at 1828 — and the
+    /// caller of this post is a walk over every scene object in the region posting
+    /// one denial per item whose grant ended. Without the gate a region full of
+    /// scripts that never asked for an Experience would spend the queue's 64 slots
+    /// on drops and have the denial it did want refused behind them, which is the
+    /// harm Q466 named for the target four and Q845 for the sweeps.
+    ///
+    /// The queue is the whole observable: the post is refused before it queues, so
+    /// there is nothing left for a later drive to deliver. The reason here is 4,
+    /// the block cause's, so the two integers the pin chooses between are each
+    /// carried by one of the two cases rather than only one of them.
+    #[test]
+    fn a_denial_for_a_script_that_never_asked_is_dropped_before_it_queues() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(722);
+        // `timer` and no `experience_permissions_denied`: the state has no handler
+        // for the denial, which is the whole of the case.
+        let source = b"default {\
+            state_entry() { llSay(0, \"armed\"); llSleep(5.0); }\
+            timer() { llSay(0, \"tick\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 12_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread.set_scene_bridge(Arc::new(NoSceneCalls)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(722),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"armed")]);
+        assert_quiet(&notes);
+
+        let granter = Uuid::from_u128(0xdead_beef_1234_5678_9abc_def0_0000_0721);
+        thread
+            .post_experience_permissions_denied(item_id, *granter.as_bytes(), 4)
+            .unwrap();
+
+        let state = thread
+            .session_state(item_id)
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the denial took a posted slot from a script that declared no handler for \
+             it, so the cap would refuse the event behind it: {:?}",
+            state.queue
+        );
+
+        // The sleep ends and a drive runs: nothing reaches the script.
+        thread.set_region_clock(Some(t0 + 5_000)).unwrap();
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
     /// A delivery clears the damage handoff the last damage head published
     /// (Q474). The pin's `RunningEvent` is the event being run and
     /// `llAdjustDamage` shouts unless it is the `on_damage`
