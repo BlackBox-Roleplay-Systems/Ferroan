@@ -22,7 +22,7 @@ flag off the second again; a second viewer records its own kill of the first.
 The run's own lines, verbatim:
 
 ```
-temp-objects: two boxes marked temporary, the second's flag taken off, a kill on each viewer and the second still answering
+temp-objects: two boxes marked temporary, the second's flag taken off and the first killed on the owner's circuit within the sweep wait
 live: run passed
 temp-objects: 530 datagram(s) in the capture, the first box took 2 kill datagram(s) on owner, 2 kill datagram(s) on chat; judgement in <run>/temp-objects/judgement.json
 capture: 530 udp, 4 http, check passed, redact passed, replay passed
@@ -45,7 +45,7 @@ outside that range and is not folded into a verdict. Two readings of it are
 taken and must agree — the bot's own `Instant` from an object's flag packet to
 the first `KillObject` on its circuit, and the capture's `time_ms` over the same
 pair — because one reading is not an agreement. In this run both gave
-73 505 ms from the bot and the same window from the capture, and
+73 149 ms from the bot and the same window from the capture, and
 `time_agrees` is true.
 
 **The document carries no identity and no elapsed figure**, which is what makes
@@ -82,11 +82,11 @@ wire rather than about one region.
 
 Three figures differ between the two runs and are deliberately not on the
 compared axis, which is what the run above shows the omissions are for. The
-elapsed figure is 73 505 ms on C# and 73 901 ms on Ferroan: both inside the
-window, and a difference of 396 ms is one region's frame timing and not a
-difference between the servers. The capture holds 530 datagrams on C# and 1502
+elapsed figure is 73 149 ms on C# and 73 504 ms on Ferroan: both inside the
+window, and a difference of 355 ms is one region's frame timing and not a
+difference between the servers. The capture holds 530 datagrams on C# and 1484
 on Ferroan, and its size is likewise a measurement of one region's traffic. Both
-viewers' rows name one local id per box on each run, 825333781 and 825333782 on
+viewers' rows name one local id per box on each run, 283782309 and 283782310 on
 the Ferroan one, which is `SceneBase.AllocateLocalId`'s scene-wide counter seen
 rather than assumed. What the comparison does put on the axis is every category
 and every count that is a decision rather than a duration: the flag words, the
@@ -96,8 +96,12 @@ citations.
 
 To regenerate: run `cargo xtask live run temp-objects grid` (no `--region`),
 then copy `<run>/temp-objects/judgement.json` here. The Ferroan arm reads it
-back from `fixtures/temp-objects-live/` and refuses on any difference. A second
-C# run on 29 December 2026, taken after the comparator's pass line and test
-fixture were corrected, produced a document byte-identical to the one committed
-here, and the Ferroan run beside it matched it: the figures above are from that
-paired pair of runs, and the regeneration is stable rather than one run's luck.
+back from `fixtures/temp-objects-live/` and refuses on any difference. Stability
+was witnessed three times rather than assumed. A second C# run on 29 December
+2026, taken after the comparator's pass line and test fixture were corrected,
+published a document byte-identical to the one committed here, and the Ferroan
+run beside it matched it. A third, taken the same day after this scenario's
+report line was corrected to name only what the scenario enforces, published a
+document byte-identical again, and the Ferroan run beside it printed the same
+match. The lines quoted above and every run-specific figure in this file are
+from that last paired pair of runs and are not stitched across the three.
