@@ -718,6 +718,20 @@ pub struct RemoteAdmin {
     /// the block (1879). The `Arc` carries the pin's single static lock
     /// across [`Clone`], which tokio's mutex is not.
     request_lock: Arc<tokio::sync::Mutex<()>>,
+    /// The one name a region-wide module registers beside the admin names
+    /// (Q868). `MessageTransferModule.PostInitialise` 103-109 at Pin10
+    /// `7dbaf74dd6` puts `grid_instant_message` on the same handler dictionary
+    /// the admin plugin fills, and `BaseHttpServer` dispatches by name with no
+    /// test of the path (659-690, 1209-1213), so when the admin listener is
+    /// shared onto the region's port this slot is where the name is answered —
+    /// the module's own handler, not [`Self::invoke`], because the pin's
+    /// dictionary lookup at 1212 happens before `InvokeXmlRpcMethod`'s password
+    /// and address checks and a grid message carries neither. `None` while the
+    /// module is disabled or while no admin is shared onto this port, in which
+    /// case `crate::grid_instant_message::router` is the mount and the name
+    /// reaches the not-found fault below as it reaches the pin's.
+    grid_instant_message:
+        Arc<tokio::sync::RwLock<Option<Arc<crate::grid_instant_message::Handler>>>>,
     /// Tests only (Q696's self-review): arms the reset door's refusal seam, so
     /// the body's frame-gone branch — the one reply shape the pin never emits —
     /// is reachable by a capture without a public stop API no production path
@@ -747,9 +761,19 @@ impl RemoteAdmin {
             services: None,
             startup: RestartStartup::default(),
             request_lock: Arc::new(tokio::sync::Mutex::new(())),
+            grid_instant_message: Arc::new(tokio::sync::RwLock::new(None)),
             #[cfg(test)]
             door_refused: false,
         })
+    }
+
+    /// Install the region-wide module's one name (Q868). Called once during
+    /// startup, before the listener is served; a second call replaces the first.
+    pub async fn set_grid_instant_message(
+        &self,
+        handler: Arc<crate::grid_instant_message::Handler>,
+    ) {
+        *self.grid_instant_message.write().await = Some(handler);
     }
 
     /// Attach what [`CREATE_REGION_METHOD`] runs on (P5.75, Q689). The listener
@@ -932,6 +956,16 @@ impl RemoteAdmin {
         let name = &request.method;
         if name.trim().is_empty() {
             return Reply::NotFound;
+        }
+        // 1209-1213: the dictionary lookup runs before `InvokeXmlRpcMethod`, so
+        // a name a region-wide module registered is answered by that module and
+        // by no password or address check of the plugin's. The body is already
+        // plain here — `handle` inflated it above — so the handler's own gzip
+        // leg belongs to the route mount, which reads the body itself.
+        if name == crate::grid_instant_message::METHOD
+            && let Some(grid) = self.grid_instant_message.read().await.clone()
+        {
+            return grid.reply(body, caller, false).await;
         }
         if !self.registered.contains(name) {
             // 1262–1269: nobody registered the name, so the server answers a
@@ -4254,7 +4288,7 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
 /// header value, which is ordinal and case-sensitive: `GZIP` does not select
 /// the stream there and is refused by the deserializer, so it does not here.
 /// A header name is not case-sensitive and `HeaderMap` folds it.
-fn is_gzip(headers: &axum::http::HeaderMap) -> bool {
+pub(crate) fn is_gzip(headers: &axum::http::HeaderMap) -> bool {
     ["content-encoding", "x-content-encoding"]
         .iter()
         .any(|name| {
@@ -4266,15 +4300,15 @@ fn is_gzip(headers: &axum::http::HeaderMap) -> bool {
 }
 
 /// One parsed `methodCall`.
-struct MethodCall {
-    method: String,
-    params: Vec<Value>,
+pub(crate) struct MethodCall {
+    pub(crate) method: String,
+    pub(crate) params: Vec<Value>,
 }
 
 impl MethodCall {
     /// `Nwc.XmlRpc.XmlRpcRequestDeserializer`, which `HandleXmlRpcRequests`
     /// runs over the body (1178–1181).
-    fn parse(body: &[u8]) -> Result<Self, String> {
+    pub(crate) fn parse(body: &[u8]) -> Result<Self, String> {
         let document = xml::parse_document(body).map_err(|error| error.to_string())?;
         if document.name != "methodCall" {
             return Err(format!("the root element is {}", sample(&document.name)));
@@ -4585,7 +4619,7 @@ impl Value {
 /// no cap. The prefix keeps the warning bounded and appends the text's full
 /// length, so the size of the request stays observable without its bytes in
 /// the record.
-fn sample(text: &str) -> String {
+pub(crate) fn sample(text: &str) -> String {
     const LIMIT: usize = 160;
     if text.len() <= LIMIT {
         return text.to_owned();
@@ -4697,7 +4731,7 @@ fn iso8601_exact(text: &str) -> Result<(), ()> {
 /// A `methodResponse` carrying one struct.
 ///
 /// Members go out in ordinal key order, for the reason the module doc gives.
-fn response(members: &[(String, Value)]) -> Vec<u8> {
+pub(crate) fn response(members: &[(String, Value)]) -> Vec<u8> {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><params><param><value><struct>",
     );

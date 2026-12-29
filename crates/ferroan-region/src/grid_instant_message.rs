@@ -1,0 +1,598 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/MessageTransferModule.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/InstantMessageModule.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Both source files carry the file header above, unchanged and identical to
+// each other. Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The region's inbound `grid_instant_message` XML-RPC method (Q868, P5.114).
+//!
+//! `MessageTransferModule.PostInitialise` 103-109 at Pin10 puts one handler on
+//! the region's own server under that name while the module is enabled, and
+//! `BaseHttpServer` dispatches it by the method name in the body with no test of
+//! the path (659-690, 1209-1213), so a caller posts to the region's
+//! `ServerURI` verbatim. `crate::remote_admin` owns the region's root read, the
+//! gzip rule, the blank-name 404, the method-not-found fault and the CORS
+//! header for the admin names; this module is the first name a **region-wide
+//! module** registers, and it carries its own bounded read under
+//! [`MAX_REQUEST_BODY`] and `im.grid-inbound-body` rather than the admin's,
+//! because the pin bounds nothing here and the admin's 250 MiB cap would charge
+//! a grid message refusal to an admin limit id.
+//!
+//! The decision is [`MessageTransfer::accept_message`]
+//! (`crate::instant_message`), the port of
+//! `processXMLRPCGridInstantMessage` 213-434 that Q331 built and
+//! `fixtures/instant-message` records; what stands here is the part that had no
+//! production caller: binding the request hashtable, reading the presence the
+//! pin's loop at 402-411 searches, deciding who may call, and turning the
+//! report into the two things the pin does with it.
+//!
+//! The reply is `InstantMessageResponse` 441-448 and nothing else: one member
+//! `success`, `"TRUE"` or `"FALSE"`. The presence search decides it and not the
+//! delivery, so a message the dialog filter at `InstantMessageModule.cs`
+//! 146-156 refuses still answers `"TRUE"` — the pin raises the event and the
+//! event's subscriber returns.
+//!
+//! The delivery is `frame.send_instant_message`, the post Q847's door doc
+//! reserves for a caller outside the frame loop. This handler runs on the HTTP
+//! server's task, so the post is fire-and-forget and the frame never waits on
+//! the network.
+//!
+//! Not here, and recorded in the crate's entry: the outbound send
+//! (`SendGridInstantMessageViaXMLRPC` 455-464 and
+//! `SendGridInstantMessageViaXMLRPCAsync` 489-602) and the offline store behind
+//! `HandleUndeliverableMessage` 186-205, which Q869 owns.
+
+use std::collections::BTreeSet;
+use std::future::poll_fn;
+use std::io::Read;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::extract::State;
+use axum::extract::connect_info::ConnectInfo;
+use axum::http::Request;
+use axum::http::header::CONTENT_LENGTH;
+use axum::response::Response;
+use axum::routing::post;
+use axum::{Router, body::Body, body::HttpBody};
+use flate2::read::GzDecoder;
+
+use ferroan_diag::{IM_GRID_INBOUND_BODY, Kind, refuse};
+use ferroan_http::control_plane::{ControlPlaneAccess, normalize_address};
+use ferroan_scene::TerrainFrame;
+use ferroan_scene::instant_message::{OutboundMessage, viewer_message};
+
+use crate::instant_message::{
+    GridInstantMessage, InboundFields, Incoming, MessageTransfer, RemoteCaller, SceneAgent,
+    on_incoming,
+};
+use crate::remote_admin::{MethodCall, Reply, Value, is_gzip, response, sample};
+
+/// The name `MessageTransferModule.PostInitialise` 108 registers, and the name
+/// `SendGridInstantMessageViaXMLRPCAsync` 489-602 posts. `god_kill.rs` carries
+/// the same literal for the one sender this tree had before Q868.
+pub const METHOD: &str = "grid_instant_message";
+
+/// Bytes in one inbound body. Ferroan cap: the pin bounds nothing, and the
+/// message's own fields run their caps only after the whole body is in memory.
+/// One mebibyte sits above the largest body those field caps can let through,
+/// counted as the wire carries it — the message and the sender name are plain
+/// text and so cost up to six bytes per escaped character, the bucket is base64
+/// at four thirds, and the thirteen remaining scalars answer `im.field-bytes` —
+/// with room for the envelope. A body past it is refused before it is parsed and
+/// answered 413 with no body, reporting under `im.grid-inbound-body`.
+pub const MAX_REQUEST_BODY: usize = 1024 * 1024;
+
+/// The fifteen keys `ContainsKey` tests at 243-251, in the pin's order, and the
+/// one key the `message_key` guard at 253-264 reads. A member the pin's
+/// `(string)` cast refuses throws into the catch at 425-429; the list is what
+/// that cast reaches.
+const CAST_KEYS: [&str; 16] = [
+    "from_agent_id",
+    "to_agent_id",
+    "im_session_id",
+    "timestamp",
+    "from_agent_name",
+    "message",
+    "dialog",
+    "from_group",
+    "offline",
+    "parent_estate_id",
+    "position_x",
+    "position_y",
+    "position_z",
+    "region_id",
+    "binary_bucket",
+    "message_key",
+];
+
+const TARGET: &str = "ferroan::grid-instant-message";
+
+/// One region's inbound grid message handler. Built once at startup, as the
+/// pin builds the module once in `Initialise` 70-88, and cloned per request by
+/// the router's state.
+#[derive(Clone)]
+pub struct Handler {
+    /// The scene the pin's `m_Scenes` holds. `None` is a region whose scene has
+    /// not loaded, which is the pin's empty `m_Scenes`: the loop at 402-411
+    /// finds nobody, `m_Scenes[0]` at 421 throws, and the catch at 425-429
+    /// answers false — the same answer [`MessageTransfer::accept_message`] gives
+    /// an empty scene list, so the two meet at `success` false either way.
+    frame: Option<Arc<TerrainFrame>>,
+    /// `[RemoteAdmin]`'s published addresses and name resolution: what
+    /// `IsTrustedAddress` 133 at Pin10 answers from, and so what
+    /// `AuthorizePrivilegedInstantMessage` 221-227 reaches for dialogs 25 and
+    /// 250 alone.
+    control_plane: ControlPlaneAccess,
+    /// `[Messaging] MessageKey` (82), read at 253-264. Empty means the module
+    /// holds no key and the guard does not run.
+    message_key: String,
+}
+
+impl Handler {
+    /// Build the handler. `message_key` comes from `RegionConfig::messaging`,
+    /// which is `[Messaging]` as `Initialise` 70-88 reads it.
+    pub fn new(
+        frame: Option<Arc<TerrainFrame>>,
+        control_plane: ControlPlaneAccess,
+        message_key: String,
+    ) -> Self {
+        Self {
+            frame,
+            control_plane,
+            message_key,
+        }
+    }
+
+    /// `processXMLRPCGridInstantMessage` 213-434 for one body, with the
+    /// delivery `InstantMessageModule` 141-204 makes of the message it raises.
+    ///
+    /// `caller` is the address the pin compares against the published set,
+    /// which is `remoteClient.Address` (303). `gzip` is true when either
+    /// `Content-Encoding` or `X-Content-Encoding` says `gzip` (1158); the body
+    /// has already been inflated when it reaches here.
+    pub async fn reply(&self, body: &[u8], caller: IpAddr, gzip: bool) -> Reply {
+        // `im.grid-inbound-body`, on the body as it arrives here. The route
+        // mount has already read no more than the cap (see [`MAX_REQUEST_BODY`]),
+        // so this leg is free there; it is the shared-server mount that needs
+        // it, because `RemoteAdmin::handle` hands over a body its own 250 MiB
+        // admin bound admitted and this handler would otherwise parse one that
+        // wide with only the per-field caps to stop it.
+        if body.len() > MAX_REQUEST_BODY {
+            refuse_body(body.len());
+            return Reply::TooLarge;
+        }
+        let plain;
+        let body: &[u8] = if gzip {
+            let mut decoder = GzDecoder::new(body);
+            let mut inflated = Vec::new();
+            // One byte past the cap, so the buffer can never grow past it:
+            // checking the length after `read_to_end` would admit a few hundred
+            // KiB of gzip that expands to gigabytes and allocate all of it
+            // first, and the declared `Content-Length` says nothing about what
+            // the stream holds.
+            let mut bounded = (&mut decoder).take(MAX_REQUEST_BODY as u64 + 1);
+            if let Some(error) = bounded.read_to_end(&mut inflated).err() {
+                tracing::warn!(
+                    target: TARGET,
+                    "Fail to decode XMLRPC request from {caller}: {error}"
+                );
+                return Reply::NotFound;
+            }
+            if inflated.len() > MAX_REQUEST_BODY {
+                refuse_body(inflated.len());
+                return Reply::TooLarge;
+            }
+            plain = inflated;
+            &plain
+        } else {
+            body
+        };
+        // 1137-1153: an unreadable or empty body is 404 with no body.
+        if body.is_empty() {
+            return Reply::NotFound;
+        }
+        self.dispatch(body, caller).await
+    }
+
+    /// The dispatch once the body is plain text.
+    async fn dispatch(&self, body: &[u8], caller: IpAddr) -> Reply {
+        // 1176-1189: a body the deserializer refuses is logged and answered 404
+        // with no body. The error text goes into the warning, which carries no
+        // cap of its own, so the record takes the body's length alone and the
+        // warning quotes the error through [`sample`].
+        let request = match MethodCall::parse(body) {
+            Ok(request) => request,
+            Err(error) => {
+                ferroan_diag::log_malformed("grid-instant-message", body, &error);
+                tracing::warn!(
+                    target: TARGET,
+                    "Fail to decode XMLRPC request from {caller}: {error}",
+                    error = sample(&error)
+                );
+                return Reply::NotFound;
+            }
+        };
+        // 1201-1203 tests the name for blank before the dictionary lookup at
+        // 1212, and the lookup is the whole of the dispatch: a name this region
+        // does not register is not a name the pin's dictionary would find here
+        // either, so it answers the 404 the region's port already answers for
+        // the path and not the `-32601` fault the admin's dispatcher writes.
+        if request.method != METHOD {
+            return Reply::NotFound;
+        }
+        // 241: `(Hashtable)request.Params[0]`. An absent parameter or one that
+        // is not a struct throws, and the catch at 425-429 answers false.
+        let Some(Value::Struct(members)) = request.params.first() else {
+            tracing::warn!(
+                target: TARGET,
+                "A grid instant message from {caller} carried no parameter struct"
+            );
+            return refusal();
+        };
+        // 243-251 tests fifteen keys with `ContainsKey` and casts none of them,
+        // so an absent key reaches the report as a missing one and the reply is
+        // false either way. What runs first is the cast itself: a member present
+        // with neither text nor null throws at 267-383 into the same catch, and
+        // the reply is false however many members are like it.
+        if cast_fault(members, !self.message_key.is_empty()) {
+            tracing::warn!(
+                target: TARGET,
+                "A grid instant message from {caller} carried a member the cast at 267-383 refuses"
+            );
+            return refusal();
+        }
+        let fields = bind(members);
+        // 402-411 searches every scene for a presence that is not a child. The
+        // pin holds its scene list for the module's life; Ferroan reads the live
+        // one per request, because a snapshot would be staler than the frame and
+        // would answer `Delivery::None` for an agent who arrived since.
+        let scenes = match self.scenes().await {
+            Ok(scenes) => scenes,
+            Err(()) => return refusal(),
+        };
+        // 303 hands the dialog and the endpoint to
+        // `ControlPlaneAccess.AuthorizePrivilegedInstantMessage` 221-227, which
+        // returns true before any address is compared for a dialog
+        // `IsPrivilegedInstantMessageDialog` 229-232 does not name and otherwise
+        // asks `IsTrustedCaller` 216-219. That is where the pin's own guard for a
+        // script's request lives — `remote is not ScriptRequestEndPoint` at 218 —
+        // and Ferroan carries it as this `script` flag, false because the
+        // endpoint this transport arrives on is another region's server and never
+        // a script's.
+        let remote = RemoteCaller {
+            address: caller.to_string(),
+            script: false,
+        };
+        // `IsTrustedAddress` is consulted only for dialogs 250 and 25, and the
+        // answer is used nowhere else, so the call costs a cached lookup on
+        // every request and no behaviour on any of them.
+        let trusted = if self.control_plane.allows(caller).await {
+            BTreeSet::from([normalize_address(caller)])
+        } else {
+            BTreeSet::new()
+        };
+        let transfer = MessageTransfer {
+            message_key: self.message_key.clone(),
+            scenes,
+            trusted,
+            ..Default::default()
+        };
+        let (report, mut message) = match transfer.accept_message(&fields, Some(&remote)) {
+            Ok(accepted) => accepted,
+            // Every bound the core charges has already reported under its own
+            // `im.*` id by the time it returns one. The pin has no bound here,
+            // so there is no pin answer to match; `success` false is the answer
+            // its own catch at 425-429 gives a request it could not finish.
+            Err(error) => {
+                tracing::warn!(
+                    target: TARGET,
+                    "A grid instant message from {caller} was refused at {:?} with {observed} bytes",
+                    error.bound,
+                    observed = error.observed
+                );
+                return refusal();
+            }
+        };
+        // The pin raises `OnIncomingInstantMessage` once per scene whose
+        // `GetScenePresence` returns a non-child recipient (402-411), and the
+        // loop carries no `break`, so a recipient seated twice is raised on
+        // twice and the count is the report's scene list. With no local root it
+        // raises `TriggerUnhandledInstantMessage` on `m_Scenes[0]` instead
+        // (412-422) so the groups module can pick a group message up; nothing
+        // subscribes to that event at this pin (`EventManager.cs` 411, triggered
+        // 2146-2165), so that raise is unobservable and this one is zero.
+        let raises = report.raises();
+        let incoming = on_incoming(raises, &mut message, unix_seconds());
+        if incoming.passed {
+            self.deliver(&message, incoming);
+        }
+        success_reply(report.success)
+    }
+
+    /// The pin's `m_Scenes`, as one scene holding every presence the frame
+    /// reports. An error is the frame stopped, which the pin has no case for;
+    /// the answer is false, which tells the sending region to look up the
+    /// recipient's location again rather than to believe the message arrived.
+    async fn scenes(&self) -> Result<Vec<Vec<SceneAgent>>, ()> {
+        let Some(frame) = self.frame.as_ref() else {
+            return Ok(Vec::new());
+        };
+        let rows = match frame.presence_rows() {
+            Ok(pending) => pending.wait().await,
+            Err(error) => {
+                tracing::warn!(
+                    target: TARGET,
+                    "A grid instant message could not read the region's presences: {error}"
+                );
+                return Err(());
+            }
+        };
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(
+                    target: TARGET,
+                    "A grid instant message could not read the region's presences: {error}"
+                );
+                return Err(());
+            }
+        };
+        Ok(vec![
+            rows.iter()
+                .map(|row| SceneAgent {
+                    agent: row.uuid,
+                    child: row.child,
+                    // A presence the frame has dropped is absent from the list, so
+                    // nothing here is deleted.
+                    deleted: false,
+                })
+                .collect(),
+        ])
+    }
+
+    /// The packet the recipient holding a presence here hears:
+    /// `LLClientView.SendInstantMessage` over the message
+    /// [`on_incoming`] left, which is the pin's `im` after 141-190.
+    ///
+    /// `incoming.passed` is what the dialog filter at 146-156 decided, and
+    /// `incoming.timestamp` is what 162-163 left. `offline` is the wire's byte
+    /// and not zero, because 158-159 needs a client and the inbound call has
+    /// none.
+    fn deliver(&self, message: &GridInstantMessage, incoming: Incoming) {
+        let Some(frame) = self.frame.as_ref() else {
+            return;
+        };
+        let outbound = OutboundMessage {
+            from_agent_id: message.from_agent_id,
+            from_agent_name: message.from_agent_name.clone(),
+            to_agent_id: message.to_agent_id,
+            dialog: message.dialog,
+            from_group: message.from_group,
+            message: message.message.clone(),
+            im_session_id: message.im_session_id,
+            offline: incoming.offline,
+            position: message.position,
+            binary_bucket: message.binary_bucket.clone(),
+            parent_estate_id: message.parent_estate_id,
+            region_id: message.region_id,
+            timestamp: incoming.timestamp,
+        };
+        // The post answers nothing and the caller does not wait on it, which is
+        // what makes this safe from a task that is not the frame loop: the
+        // channel is unbounded and the frame drains it on its own thread.
+        if let Err(error) =
+            frame.send_instant_message(message.to_agent_id, Box::new(viewer_message(&outbound)))
+        {
+            tracing::warn!(
+                target: TARGET,
+                "A delivered grid instant message could not be posted to the frame: {error}"
+            );
+        }
+    }
+}
+
+/// The router the region's port carries when `RemoteAdmin` does not own `/` on
+/// it. `POST` and the pin's method name are the whole of the match: the pin's
+/// server dispatches its XML-RPC branch on the content type for any method
+/// (659-690), and this route answers the post a caller sends and leaves every
+/// other method on the path as the region's port answers it today.
+pub fn router(handler: Arc<Handler>) -> Router {
+    Router::new().route("/", post(root)).with_state(handler)
+}
+
+async fn root(State(handler): State<Arc<Handler>>, request: Request<Body>) -> Response {
+    let gzip = is_gzip(request.headers());
+    let Some(ConnectInfo(address)) = request.extensions().get::<ConnectInfo<SocketAddr>>() else {
+        // A server started without connect info has no address to check the
+        // published set against, and refusing is the only answer that is not a
+        // guess. The same rule as `root_with` in `crate::remote_admin`.
+        tracing::error!(target: TARGET, "A grid instant message arrived with no connect info");
+        return Reply::NotFound.into_response();
+    };
+    let caller = address.ip();
+    // `HttpRequest.cs` 327-328 refuses on the declared `Content-Length` before
+    // any handler runs; the loop below then covers a body with no header at all,
+    // which a chunked request has.
+    if let Some(declared) = request
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        && declared > MAX_REQUEST_BODY as u64
+    {
+        refuse_body(declared as usize);
+        return Reply::TooLarge.into_response();
+    }
+    // The body is read frame by frame rather than with `axum::body::to_bytes`,
+    // which reports the limit and every other failure a body can have through
+    // one error type. The two must not read alike: the limit is a refusal
+    // charged to `im.grid-inbound-body` with a size actually read, while
+    // anything else is a transport fault the pin answers as a request whose body
+    // it could not read. The observed size is the bytes read up to and including
+    // the frame that crossed the bound, not the bound itself.
+    let mut body = request.into_body();
+    let mut collected: Vec<u8> = Vec::new();
+    loop {
+        let next = poll_fn(|context| Pin::new(&mut body).poll_frame(context)).await;
+        match next {
+            None => break,
+            Some(Err(error)) => {
+                tracing::warn!(
+                    target: TARGET,
+                    "the request body from {caller} could not be read: {error}"
+                );
+                return Reply::NotFound.into_response();
+            }
+            Some(Ok(frame)) => {
+                // A frame carrying trailers holds no data.
+                let Ok(chunk) = frame.into_data() else {
+                    continue;
+                };
+                let observed = collected.len().saturating_add(chunk.len());
+                if observed > MAX_REQUEST_BODY {
+                    refuse_body(observed);
+                    return Reply::TooLarge.into_response();
+                }
+                collected.extend_from_slice(&chunk);
+            }
+        }
+    }
+    handler
+        .reply(&collected, caller, gzip)
+        .await
+        .into_response()
+}
+
+/// `InstantMessageResponse` 441-448: one member, `"TRUE"` or `"FALSE"`. The
+/// CORS header rides along because the pin adds it only inside the branch where
+/// a method was found (1260), and this one was.
+fn success_reply(success: bool) -> Reply {
+    Reply::Xml {
+        body: response(&[(
+            "success".to_owned(),
+            Value::String(if success { "TRUE" } else { "FALSE" }.to_owned()),
+        )]),
+        cors: true,
+    }
+}
+
+/// `FailureResponse` 436-439, which is `InstantMessageResponse(false)`.
+fn refusal() -> Reply {
+    success_reply(false)
+}
+
+fn refuse_body(observed: usize) {
+    refuse(
+        IM_GRID_INBOUND_BODY,
+        Kind::Hard,
+        MAX_REQUEST_BODY as u64,
+        observed as u64,
+        "grid-instant-message",
+    );
+}
+
+/// `(uint)Util.UnixTimeSinceEpoch()` (163), the C# `uint` truncation of the
+/// seconds since the epoch. A clock before 1970 answers 0, which the pin's own
+/// fill would then overwrite on the next message.
+fn unix_seconds() -> u32 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as u32)
+        .unwrap_or(0)
+}
+
+/// Whether any of [`CAST_KEYS`] the pin reaches holds a value that is neither
+/// text nor null. `message_key` is reached only while the module holds a key
+/// (253-264), and a member the guard never reads throws nothing.
+fn cast_fault(members: &[(String, Value)], message_key_read: bool) -> bool {
+    CAST_KEYS.iter().any(|name| {
+        if !message_key_read && *name == "message_key" {
+            return false;
+        }
+        matches!(
+            member(members, name),
+            Some(value) if !matches!(value, Value::String(_) | Value::Nil)
+        )
+    })
+}
+
+/// One member's value, by the first hit. A repeated member name never reaches
+/// here — `MethodCall::parse` refuses the body the way the pin's deserializer
+/// does — so the first hit is the only hit.
+fn member<'a>(members: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
+    members
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
+}
+
+/// The text of one member: `None` when the key is absent, and `None` for a
+/// member the cast refuses too, which [`cast_fault`] has already answered false
+/// and which therefore never reaches this.
+fn text_of(members: &[(String, Value)], name: &str) -> Option<String> {
+    match member(members, name) {
+        Some(Value::String(text)) => Some(text.clone()),
+        // `<nil/>` boxes as null. Every cast the pin runs on a null string
+        // answers what it answers on the empty one — `UUID.TryParse` fails,
+        // `Convert.ToInt32` gives 0, `IsNullOrEmpty` is true, `== "TRUE"` is
+        // false — except `fromAgentName` at 286, which keeps the null where
+        // Ferroan carries the empty string. The crate's entry records that one
+        // difference; no viewer reads the name off a null.
+        Some(Value::Nil) => Some(String::new()),
+        _ => None,
+    }
+}
+
+/// The request hashtable as [`InboundFields`], with the pin's own null coerce
+/// for `message` at 287-289.
+fn bind(members: &[(String, Value)]) -> InboundFields {
+    InboundFields {
+        from_agent_id: text_of(members, "from_agent_id"),
+        to_agent_id: text_of(members, "to_agent_id"),
+        im_session_id: text_of(members, "im_session_id"),
+        timestamp: text_of(members, "timestamp"),
+        from_agent_name: text_of(members, "from_agent_name"),
+        message: text_of(members, "message"),
+        message_is_null: matches!(member(members, "message"), Some(Value::Nil)),
+        dialog: text_of(members, "dialog"),
+        from_group: text_of(members, "from_group"),
+        offline: text_of(members, "offline"),
+        parent_estate_id: text_of(members, "parent_estate_id"),
+        position_x: text_of(members, "position_x"),
+        position_y: text_of(members, "position_y"),
+        position_z: text_of(members, "position_z"),
+        region_id: text_of(members, "region_id"),
+        binary_bucket: text_of(members, "binary_bucket"),
+        message_key: text_of(members, "message_key"),
+    }
+}

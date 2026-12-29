@@ -1,0 +1,601 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+//! Q868 (row P5.114): an instant message that arrives from another region
+//! reaches a viewer here, over a socket, through a running region.
+//!
+//! `fixtures/instant-message` records the pinned C#'s decision and
+//! `tests/instant_message_fixtures.rs` replays it; neither opens a listener,
+//! installs a handler on a frame or reads a viewer's feed. This file is the
+//! other half the row asks for. It starts a region the way
+//! [`ferroan_region::startup`] does, builds the handler through the same
+//! [`Handler::new`] `startup.rs` calls, serves it the way `main.rs` serves a
+//! listener, posts a real `grid_instant_message` body to it over a real socket
+//! and reads the packet off the recipient's own viewer feed. Nothing here calls
+//! the handler, `MessageTransfer::accept_message`, `on_incoming` or
+//! `viewer_message` directly except where a caller address the loopback socket
+//! cannot present is the point, and that case says so.
+//!
+//! Four things are proved that a unit test cannot. The name is answered on the
+//! region's own root with no password and no address check, which is the pin's
+//! dictionary lookup at `BaseHttpServer.cs` 1209-1213 running before
+//! `RemoteAdminPlugin.InvokeXmlRpcMethod` 215-242 and not after it. The dialog
+//! filter at `InstantMessageModule.cs` 146-156 refuses a dialog the viewer
+//! never shows while the reply still says `"TRUE"`, because the pin raises the
+//! event and the event's subscriber returns. `im.offline` reaches the packet as
+//! the body left it, because 158-159 needs a client and `OnGridInstantMessage`
+//! 196-204 passes null. And the body bound answers 413 on both mounts, the
+//! shared one being handed a body the admin's wider cap already admitted.
+//!
+//! The pin is `7dbaf74dd6d4c520d31875b7e37a31fade29323a` (REFERENCES.md). The
+//! two files this ports are `MessageTransferModule.cs` and
+//! `InstantMessageModule.cs` under
+//! `Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/`.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use ferroan_http::control_plane::ControlPlaneAccess;
+use ferroan_region::config::RemoteAdminSettings;
+use ferroan_region::grid_instant_message::{self, Handler};
+use ferroan_region::remote_admin::{RemoteAdmin, Reply};
+use ferroan_scene::terse::ViewerFeed;
+use ferroan_scene::{
+    AvatarLook, AvatarPacket, DeleteRights, GodController, ObjectGroup, Presence, TerrainFrame,
+    ViewerLink,
+};
+use uuid::Uuid;
+
+/// The recipient who is here.
+const RECIPIENT: Uuid = Uuid::from_u128(0x868_0001);
+/// The second recipient, who takes the message whose timestamp the pin fills.
+const OTHER: Uuid = Uuid::from_u128(0x868_0002);
+/// The sender in the region that posted, which the packet carries as the agent
+/// block's id and is not either recipient.
+const SENDER: Uuid = Uuid::from_u128(0x868_0003);
+/// The session id, which is not nil, so the packet's `id` is it and not the XOR
+/// `LLClientView.cs` 1197-1200 writes for a nil one.
+const SESSION: Uuid = Uuid::from_u128(0x868_0004);
+/// The region the *sending* region named. The packet carries this and not the
+/// region this one is.
+const REMOTE_REGION: Uuid = Uuid::from_u128(0x868_0005);
+/// An address the published set does not name. The loopback socket cannot
+/// present it, so the two cases that need it call the handler directly.
+fn outsider() -> IpAddr {
+    IpAddr::from([10, 0, 0, 8])
+}
+/// The estate's parent the body carries.
+const ESTATE: u32 = 4;
+/// The bucket the body carries, which the packet copies and does not re-encode.
+const BUCKET: [u8; 1] = [7];
+/// The sender's name and the text, neither of which is anything else's.
+const NAME: &str = "Remote Sender";
+const TEXT: &str = "hello from the next region over";
+/// The timestamp the body carries, which 162-163 leaves alone.
+const STAMP: u32 = 1_710_000_000;
+/// The longest the wait for a packet the frame's own thread must post.
+const ARRIVAL: Duration = Duration::from_secs(30);
+/// The window that proves nothing arrives for a dialog the filter refuses. The
+/// post happens before the reply is written, so by the time the socket answers
+/// the frame has the message; the window is for the frame's own delivery thread.
+const QUIET: Duration = Duration::from_millis(1_500);
+
+/// `InstantMessageResponse` 441-448: one member `success`, and nothing else.
+/// The spelling is `XmlRpcResponseSerializer`'s with `Formatting.None`.
+fn reply_word(success: bool) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><methodResponse><params><param>\
+         <value><struct><member><name>success</name><value><string>{}</string></value>\
+         </member></struct></value></param></params></methodResponse>",
+        if success { "TRUE" } else { "FALSE" }
+    )
+}
+
+/// A `grid_instant_message` call carrying the fifteen members `ContainsKey`
+/// tests at `MessageTransferModule.cs` 243-251, in the pin's order.
+fn call(dialog: &str, offline: &str, timestamp: &str, to: Uuid) -> String {
+    let members = [
+        ("from_agent_id", SENDER.to_string()),
+        ("to_agent_id", to.to_string()),
+        ("im_session_id", SESSION.to_string()),
+        ("timestamp", timestamp.to_owned()),
+        ("from_agent_name", NAME.to_owned()),
+        ("message", TEXT.to_owned()),
+        ("dialog", dialog.to_owned()),
+        ("from_group", "TRUE".to_owned()),
+        ("offline", offline.to_owned()),
+        ("parent_estate_id", ESTATE.to_string()),
+        ("position_x", "1".to_owned()),
+        ("position_y", "2".to_owned()),
+        ("position_z", "3".to_owned()),
+        ("region_id", REMOTE_REGION.to_string()),
+        ("binary_bucket", "Bw==".to_owned()),
+    ];
+    let mut out = String::from(
+        "<methodCall><methodName>grid_instant_message</methodName><params><param>\
+         <value><struct>",
+    );
+    for (name, value) in members {
+        out.push_str("<member><name>");
+        out.push_str(name);
+        out.push_str("</name><value><string>");
+        out.push_str(&value);
+        out.push_str("</string></value></member>");
+    }
+    out.push_str("</struct></value></param></params></methodCall>");
+    out
+}
+
+/// The same body under another method name, for the two names the shared
+/// server answers differently from `grid_instant_message`.
+fn named(name: &str) -> String {
+    call("AA==", "AA==", "1", RECIPIENT).replace("grid_instant_message", name)
+}
+
+/// A running region with no stored objects: the presences are all the pin's
+/// loop at 402-411 searches for.
+async fn region() -> Arc<TerrainFrame> {
+    Arc::new(TerrainFrame::with_objects(None, Arc::new(Vec::<ObjectGroup>::new()), None).unwrap())
+}
+
+/// Attach `agent` to `feed` and log them in, the way a viewer's login leaves
+/// them: a presence the frame's `seated` answers for and an open circuit whose
+/// feed the test reads.
+async fn seat(frame: &Arc<TerrainFrame>, agent: Uuid, feed: &Arc<ViewerFeed>) {
+    frame
+        .attach(
+            agent,
+            ViewerLink {
+                feed: Arc::clone(feed),
+                seeds_sent: Arc::new(AtomicBool::new(false)),
+                circuit_open: Arc::new(AtomicBool::new(true)),
+                look: Arc::new(AvatarLook {
+                    first_name: "Rita".into(),
+                    last_name: "Receiver".into(),
+                    title: String::new(),
+                    visual_params: vec![1],
+                    texture: vec![2],
+                    height: 1.8,
+                    hover: 0.0,
+                }),
+                teleport_flags: 1 << 7,
+                rights: DeleteRights::default(),
+                god: GodController::default(),
+            },
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    frame
+        .post_login(
+            agent,
+            Presence {
+                position: [96.0, 96.0, 20.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0, 0.0, 0.0],
+                control_flags: 0,
+                draw_distance: 255.0,
+            },
+            Uuid::nil(),
+        )
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+}
+
+/// The first instant-message packet off `feed` before `deadline`, or `None`.
+/// Every other packet the frame sent is taken and dropped: the arrival seeds
+/// the feed too.
+async fn wait_for_message(
+    feed: &ViewerFeed,
+    deadline: Instant,
+) -> Option<ferroan_protocol::msgs::ImprovedInstantMessage> {
+    while Instant::now() < deadline {
+        for packet in feed.take_avatar_packets(64) {
+            if let AvatarPacket::InstantMessage(message) = packet {
+                return Some(*message);
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    None
+}
+
+/// A listener on an ephemeral loopback port serving the route mount, which is
+/// what `startup.rs` takes when `[RemoteAdmin]` is off or refused and this port
+/// has no XML-RPC dispatcher of its own.
+async fn route_listener(handler: Handler) -> String {
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind an ephemeral port");
+    let address = socket.local_addr().expect("the bound address");
+    tokio::spawn(async move {
+        axum::serve(
+            socket,
+            grid_instant_message::router(Arc::new(handler))
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .expect("the listener serves");
+    });
+    format!("http://{address}/")
+}
+
+/// A listener serving the shared server the way `main.rs` serves one when
+/// `port = 0` puts the admin on the region's own port: `RemoteAdmin`'s
+/// middleware owns `/`, and the dispatch answers the name before the plugin's
+/// password and address checks.
+async fn shared_listener(admin: Arc<RemoteAdmin>, handler: Handler) -> String {
+    admin.set_grid_instant_message(Arc::new(handler)).await;
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind an ephemeral port");
+    let address = socket.local_addr().expect("the bound address");
+    let app = axum::Router::new()
+        .fallback(not_found)
+        .layer(axum::middleware::from_fn_with_state(
+            admin,
+            RemoteAdmin::middleware,
+        ));
+    tokio::spawn(async move {
+        axum::serve(
+            socket,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .expect("the listener serves");
+    });
+    format!("http://{address}/")
+}
+
+async fn not_found() -> (axum::http::StatusCode, String) {
+    (axum::http::StatusCode::NOT_FOUND, String::new())
+}
+
+fn settings() -> RemoteAdminSettings {
+    RemoteAdminSettings {
+        enabled: true,
+        port: 0,
+        bind_ip_address: String::new(),
+        access_password: "s3cret-pass".to_owned(),
+        access_ip_addresses: Vec::new(),
+        enabled_methods: "all".to_owned(),
+        region_limit: None,
+        create_region_enable_voice: None,
+        create_region_public: None,
+        region_file_template: None,
+    }
+}
+
+/// The seconds since the epoch, read before a post whose timestamp the pin must
+/// fill, so the packet's is bounded against the run's own clock and not against
+/// a constant.
+fn seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// A region, two seated viewers and a handler on the route mount: the message
+/// arrives over the socket, the reply is the pin's and every field the body
+/// carried reaches the packet the viewer hears.
+#[tokio::test]
+async fn a_message_from_another_region_reaches_the_viewer_here() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    let other_feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    seat(&frame, OTHER, &other_feed).await;
+    let base = route_listener(Handler::new(
+        Some(Arc::clone(&frame)),
+        ControlPlaneAccess::default(),
+        String::new(),
+    ))
+    .await;
+    let client = reqwest::Client::new();
+
+    // A timestamp the body carries: `if (im.timestamp == 0)` at 162 leaves it.
+    let posted = client
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(call("AA==", "AQ==", &STAMP.to_string(), RECIPIENT))
+        .send()
+        .await
+        .expect("the root answers");
+    assert_eq!(posted.status().as_u16(), 200);
+    assert_eq!(
+        String::from_utf8_lossy(&posted.bytes().await.expect("the reply")),
+        reply_word(true),
+        "InstantMessageResponse 441-448 and nothing else"
+    );
+
+    let message = wait_for_message(&feed, Instant::now() + ARRIVAL)
+        .await
+        .expect("the viewer heard the message");
+    let (agent, block) = (&message.agent_data, &message.message_block);
+    assert_eq!(agent.agent_id, SENDER, "fromAgentID, not either recipient");
+    assert_eq!(agent.session_id, Uuid::nil(), "LLClientView.cs 1183");
+    assert_eq!(block.to_agent_id, RECIPIENT);
+    assert_eq!(block.id, SESSION, "the session id, which is not nil");
+    assert_eq!(block.dialog, 0, "InstantMessageDialog.MessageFromAgent");
+    assert!(block.from_group, "the body's from_group TRUE");
+    // 158-159 is `if (client != null) im.offline = 0;` and the inbound call has
+    // no client, so the byte the sending region wrote survives.
+    assert_eq!(block.offline, 1, "158-159 did not run");
+    assert_eq!(block.parent_estate_id, ESTATE);
+    assert_eq!(
+        block.region_id, REMOTE_REGION,
+        "the sending region's id, not this one's"
+    );
+    assert_eq!(block.position.to_array(), [1.0, 2.0, 3.0]);
+    assert_eq!(
+        block.from_agent_name,
+        format!("{NAME}\0").into_bytes(),
+        "the name and the NUL LLClientView.cs 1206 writes"
+    );
+    assert_eq!(
+        block.message,
+        format!("{TEXT}\0").into_bytes(),
+        "the text and the NUL 1211 writes"
+    );
+    assert_eq!(block.binary_bucket, BUCKET, "copied, not re-encoded");
+    assert_eq!(block.timestamp, STAMP, "162 left it alone");
+    assert_eq!(message.omitted_trailing_blocks, 0);
+
+    // A zero timestamp: 162-163 fills it with the clock, which is the one field
+    // no two runs share and so is bounded against the run's own wall clock.
+    let before = seconds();
+    let posted = client
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(call("AA==", "AA==", "0", OTHER))
+        .send()
+        .await
+        .expect("the root answers");
+    assert_eq!(posted.status().as_u16(), 200);
+    assert_eq!(
+        String::from_utf8_lossy(&posted.bytes().await.expect("the reply")),
+        reply_word(true)
+    );
+    let filled = wait_for_message(&other_feed, Instant::now() + ARRIVAL)
+        .await
+        .expect("the second viewer heard the message");
+    let after = seconds();
+    assert!(
+        u64::from(filled.message_block.timestamp) >= before
+            && u64::from(filled.message_block.timestamp) <= after,
+        "the timestamp {} is outside the run's {before}..{after}",
+        filled.message_block.timestamp
+    );
+    assert_eq!(
+        filled.message_block.offline, 0,
+        "the second body's own offline byte"
+    );
+}
+
+/// The shared server answers the name with no password. The pin's dictionary
+/// lookup at `BaseHttpServer.cs` 1209-1213 runs before
+/// `RemoteAdminPlugin.InvokeXmlRpcMethod` 215-242, so a name a region-wide
+/// module registered is answered by that module and by no auth check of the
+/// plugin's; a body that would answer 200 from a registered method tells the
+/// arm from the not-found fault beside it.
+#[tokio::test]
+async fn the_shared_server_answers_the_name_without_a_password() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let admin = Arc::new(RemoteAdmin::new(&settings()).expect("a listener"));
+    let base = shared_listener(
+        Arc::clone(&admin),
+        Handler::new(
+            Some(Arc::clone(&frame)),
+            ControlPlaneAccess::default(),
+            String::new(),
+        ),
+    )
+    .await;
+    let client = reqwest::Client::new();
+
+    let posted = client
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        // No password member at all: the plugin's own check would refuse it.
+        .body(call("KQ==", "AA==", &STAMP.to_string(), RECIPIENT))
+        .send()
+        .await
+        .expect("the root answers");
+    assert_eq!(posted.status().as_u16(), 200);
+    assert_eq!(
+        String::from_utf8_lossy(&posted.bytes().await.expect("the reply")),
+        reply_word(true)
+    );
+    let message = wait_for_message(&feed, Instant::now() + ARRIVAL)
+        .await
+        .expect("the viewer heard the message");
+    assert_eq!(message.message_block.dialog, 41, "StartTyping");
+    assert_eq!(
+        message.message_block.from_agent_name,
+        format!("{NAME}\0").into_bytes()
+    );
+
+    // A name the plugin *did* register still reaches the plugin's own auth, so
+    // the arm above is a dispatch and not a hole in one: `InvokeXmlRpcMethod`
+    // 215-242 checks the password before any body runs.
+    let guarded = client
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(named("admin_broadcast"))
+        .send()
+        .await
+        .expect("the root answers");
+    assert_eq!(guarded.status().as_u16(), 200);
+    let body = String::from_utf8_lossy(&guarded.bytes().await.expect("the reply")).to_string();
+    assert!(
+        body.contains("missing string parameter password"),
+        "a registered name is still checked: {body}"
+    );
+
+    // A name nobody registered answers the pin's fault, with the name inside
+    // brackets as 1262-1269 writes it.
+    let unknown = client
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(named("not_a_method"))
+        .send()
+        .await
+        .expect("the root answers");
+    assert_eq!(unknown.status().as_u16(), 200);
+    let body = String::from_utf8_lossy(&unknown.bytes().await.expect("the reply")).to_string();
+    assert!(
+        body.contains("not found") && body.contains("[not_a_method]"),
+        "the not-found fault carries the name: {body}"
+    );
+}
+
+/// Two refusals the socket cannot show on its own.
+///
+/// The first is the dialog filter: a dialog the viewer never shows is refused at
+/// 146-156 and no packet goes out, while the reply still says `"TRUE"`, because
+/// the pin raises the event and the event's subscriber returns. The second is
+/// the privilege gate at 303-304, which only dialogs 25 and 250 reach: the same
+/// caller an hour away is refused one dialog and answered on the other. Both
+/// need a caller the loopback socket cannot present or a wait for nothing, so
+/// the first goes through the socket and the second calls the handler.
+#[tokio::test]
+async fn a_dialog_the_viewer_does_not_show_reaches_nobody() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let handler = Handler::new(
+        Some(Arc::clone(&frame)),
+        ControlPlaneAccess::default(),
+        String::new(),
+    );
+    let base = route_listener(handler.clone()).await;
+    let client = reqwest::Client::new();
+
+    // `InstantMessageDialog.GroupInvitation` 3: not one of the five.
+    let posted = client
+        .post(&base)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(call("Aw==", "AQ==", &STAMP.to_string(), RECIPIENT))
+        .send()
+        .await
+        .expect("the root answers");
+    assert_eq!(posted.status().as_u16(), 200);
+    assert_eq!(
+        String::from_utf8_lossy(&posted.bytes().await.expect("the reply")),
+        reply_word(true),
+        "the presence search answered true and the filter is not its business"
+    );
+    assert!(
+        wait_for_message(&feed, Instant::now() + QUIET)
+            .await
+            .is_none(),
+        "146-156 returned before the packet"
+    );
+
+    // The privilege gate. Dialog 250 from an address the published set does not
+    // name stops at 303-304, before the object is built and before any raise.
+    let refused = handler
+        .reply(
+            call("+g==", "AA==", &STAMP.to_string(), RECIPIENT).as_bytes(),
+            outsider(),
+            false,
+        )
+        .await;
+    let Reply::Xml { body, .. } = refused else {
+        panic!("the refusal is a reply and not a fault");
+    };
+    assert_eq!(
+        String::from_utf8_lossy(&body),
+        reply_word(false),
+        "MessageTransferModule.cs 303-304 calls the gate"
+    );
+
+    // The same caller and the same body on a dialog the gate does not reach:
+    // a non-privileged dialog returns true before any address check.
+    let answered = handler
+        .reply(
+            call("AA==", "AA==", &STAMP.to_string(), RECIPIENT).as_bytes(),
+            outsider(),
+            false,
+        )
+        .await;
+    let Reply::Xml { body, .. } = answered else {
+        panic!("the answer is a reply and not a fault");
+    };
+    assert_eq!(String::from_utf8_lossy(&body), reply_word(true));
+    let message = wait_for_message(&feed, Instant::now() + ARRIVAL)
+        .await
+        .expect("the gate is not on dialog 0");
+    assert_eq!(message.message_block.dialog, 0);
+    assert_eq!(message.message_block.to_agent_id, RECIPIENT);
+}
+
+/// A body over the cap, whose `message` is also over `im.message-bytes`. The two
+/// refusals are told apart by the answer: the bound runs before the parse and
+/// answers 413 with no body, while the field cap runs after it and answers a
+/// parsed `success` false.
+fn oversized() -> String {
+    call("AA==", "AA==", &STAMP.to_string(), RECIPIENT).replace(
+        TEXT,
+        &"x".repeat(grid_instant_message::MAX_REQUEST_BODY + 1),
+    )
+}
+
+/// `im.grid-inbound-body` on both mounts. The route mount reads no more than the
+/// cap off the socket; the shared-server mount is handed whatever the admin's
+/// wider cap admitted, so the handler bounds what it is given as well. A leg
+/// missing from either answers something other than 413, and the body's own
+/// message is over `im.message-bytes` so a 413 says the bound ran before the
+/// parse and not the field cap after it.
+#[tokio::test]
+async fn an_oversized_body_is_refused_before_it_is_parsed() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let handler = Handler::new(
+        Some(Arc::clone(&frame)),
+        ControlPlaneAccess::default(),
+        String::new(),
+    );
+    let route = route_listener(handler.clone()).await;
+    let admin = Arc::new(RemoteAdmin::new(&settings()).expect("a listener"));
+    let shared = shared_listener(Arc::clone(&admin), handler).await;
+    let client = reqwest::Client::new();
+    let body = oversized();
+    assert!(
+        body.len() > grid_instant_message::MAX_REQUEST_BODY,
+        "the sample is not over the cap"
+    );
+
+    for (mount, base) in [("route", route), ("shared", shared)] {
+        let posted = client
+            .post(&base)
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(body.clone())
+            .send()
+            .await
+            .expect("the root answers");
+        assert_eq!(posted.status().as_u16(), 413, "{mount} mount at {base}");
+        assert!(
+            posted.bytes().await.expect("the reply").is_empty(),
+            "{mount} mount answers no body"
+        );
+    }
+
+    assert!(
+        wait_for_message(&feed, Instant::now() + QUIET)
+            .await
+            .is_none(),
+        "a body refused before the parse delivered nothing"
+    );
+}

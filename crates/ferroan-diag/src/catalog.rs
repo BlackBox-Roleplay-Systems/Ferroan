@@ -1854,6 +1854,19 @@ pub const IM_BUCKET_BYTES: &str = "im.bucket-bytes";
 pub const IM_BUCKET_TEXT: &str = "im.bucket-text";
 pub const IM_FIELD_BYTES: &str = "im.field-bytes";
 pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
+/// Bytes in one inbound `grid_instant_message` XML-RPC body
+/// (`im.grid-inbound-body`, Q868). One mebibyte. The pin bounds nothing here:
+/// `BaseHttpServer.HandleXmlRpcRequests` deserialises whatever the caller sent
+/// and `MessageTransferModule.processXMLRPCGridInstantMessage` 213-434 reads it
+/// with no size test of its own, so the only bounds the fields ever meet are
+/// `im.message-bytes`, `im.name-bytes`, `im.bucket-bytes` and `im.field-bytes`,
+/// and those run after the whole body is already in memory. The cap sits above
+/// the largest body those four can let through, counted as the wire carries it:
+/// the message and the sender name are plain text and so cost up to six bytes
+/// per escaped character, the bucket is base64 at four thirds, and the thirteen
+/// remaining scalars answer `im.field-bytes`. A body past the cap is refused
+/// before it is parsed, and answered 413 with no body.
+pub const IM_GRID_INBOUND_BODY: &str = "im.grid-inbound-body";
 /// `fromAgentName` in an `ImprovedInstantMessage` the region writes to a
 /// viewer (`im.viewer-name-bytes`).
 pub const IM_VIEWER_NAME_BYTES: &str = "im.viewer-name-bytes";

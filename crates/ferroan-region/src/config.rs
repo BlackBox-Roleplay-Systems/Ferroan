@@ -128,6 +128,53 @@ impl RegionViewDistances {
     }
 }
 
+/// `MessageTransferModule.Initialise` (70-88 at Pin10 `7dbaf74dd6`). The
+/// section absent leaves the module enabled and the key at its field initial;
+/// the section present must name `MessageTransferModule` — or be absent, whose
+/// `GetString` default is that same name — and only then is `MessageKey` read.
+/// `lure_module_enabled` reads the same section under the same two keys and
+/// answers a different question from them, so the two are not shared.
+fn messaging_settings(config: &Config) -> Messaging {
+    if !config.section_names().any(|name| name == "Messaging") {
+        return Messaging {
+            enabled: true,
+            message_key: String::new(),
+        };
+    }
+    let enabled = matches!(
+        config.get("Messaging", "MessageTransferModule"),
+        None | Some("MessageTransferModule")
+    );
+    let message_key = if enabled {
+        config
+            .get("Messaging", "MessageKey")
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        String::new()
+    };
+    Messaging {
+        enabled,
+        message_key,
+    }
+}
+
+/// The two `[Messaging]` keys `MessageTransferModule.Initialise` reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Messaging {
+    /// `Initialise` 74-80: the section absent, or `MessageTransferModule`
+    /// absent or naming `MessageTransferModule`. The section present and naming
+    /// anything else returns without setting `m_enabled`, and then
+    /// `AddRegion` (90-101) registers no module interface and `PostInitialise`
+    /// (103-109) registers no `grid_instant_message` handler.
+    pub enabled: bool,
+    /// `Initialise` 82: `cnf.GetString("MessageKey", string.Empty)`, read only
+    /// inside the branch that leaves the module enabled, and empty whenever the
+    /// section is absent. The inbound handler compares a request's
+    /// `message_key` member against it (`MessageTransferModule.cs` 253-264).
+    pub message_key: String,
+}
+
 /// Resolved public settings. Deliberately no Debug: region_secret is private.
 #[derive(Clone)]
 pub struct RegionConfig {
@@ -272,6 +319,12 @@ pub struct RegionConfig {
     /// section and neither key, so a stock region answers. The hypergrid
     /// handler is Q37e's.
     pub lure_module: bool,
+    /// `[Messaging]` as `MessageTransferModule.Initialise`
+    /// (`MessageTransferModule.cs` 70-88 at Pin10 `7dbaf74dd6`) reads it, and
+    /// the gate Q868 installs the region's `grid_instant_message` handler
+    /// under: `PostInitialise` (103-109) registers the method only while the
+    /// module is enabled.
+    pub messaging: Messaging,
     /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68): whether the
     /// optional module the parcel capacity check belongs to is loaded, and so
     /// enabled. `Initialise` reads `permissionmodules` through
@@ -1180,6 +1233,7 @@ impl RegionConfig {
             allow_region_restart_from_client,
             dwell_module,
             lure_module,
+            messaging: messaging_settings(server),
             prim_limits_module,
             staff_permissions,
             propagate_permissions,

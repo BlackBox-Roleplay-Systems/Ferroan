@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use ferroan_region::instant_message::{
     Bound, Delivery, GridInstantMessage, InboundFields, InboundStop, MessageTransfer, RemoteCaller,
-    SceneAgent, SendReport, caller_address, xmlrpc_fields,
+    SceneAgent, SendReport, caller_address, on_incoming, xmlrpc_fields,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -343,11 +343,42 @@ fn inbound_line(case: &Value) -> String {
     )
 }
 
+fn deliver_line(case: &Value) -> String {
+    let transfer = transfer_of(case);
+    let (report, mut message) = transfer
+        .accept_message(&inbound_of(case), caller_of(case).as_ref())
+        .unwrap();
+    // The clock `InstantMessageModule.cs` 162-163 reads is not recorded, so a
+    // still one stands in: the line says whether that branch ran and not the
+    // second it ran in.
+    let incoming = on_incoming(report.raises(), &mut message, 1_700_000_000);
+    let parsed = report.stop == InboundStop::Done;
+    let stamp = if !parsed {
+        "-".to_owned()
+    } else if incoming.stamped {
+        "filled".to_owned()
+    } else {
+        incoming.timestamp.to_string()
+    };
+    let shown = |value: String| if parsed { value } else { "-".to_owned() };
+    format!(
+        "DEL {id} raise={} filter={} dialog={} offline={} stamp={} to={}",
+        report.raises(),
+        if incoming.passed { "pass" } else { "none" },
+        shown(report.dialog.to_string()),
+        shown(report.offline.to_string()),
+        stamp,
+        shown(report.to_agent_id.to_string()),
+        id = case["id"].as_str().unwrap(),
+    )
+}
+
 fn line_of(case: &Value) -> String {
     match case["kind"].as_str().unwrap() {
         "wire" => wire_line(case),
         "route" => route_line(case),
         "inbound" => inbound_line(case),
+        "deliver" => deliver_line(case),
         other => panic!("kind {other}"),
     }
 }
@@ -365,6 +396,7 @@ fn instant_messages_match_dotnet_digest_and_literals() {
     );
     assert_eq!(digest_file["culture"], "en-US");
     assert_eq!(digest_file["dialogs"], "0,19,25");
+    assert_eq!(digest_file["filter"], "0,41,42,20,19");
     assert_eq!(digest_file["cases"], cases.len());
     let mut canonical = String::new();
     for case in &cases {
@@ -383,6 +415,28 @@ fn instant_messages_match_dotnet_digest_and_literals() {
         serde_json::from_str(&fs::read_to_string(fixture("literals.json")).unwrap()).unwrap();
     let rows = literals["cases"].as_array().unwrap();
     assert!(rows.len() >= 8, "literal sample is too small");
+    // Every kind the recorder knows must appear in the literal sample, so a kind
+    // cannot be added to the cases without its bytes being recorded beside the
+    // digest. The digest alone would pass on a kind whose line the sample never
+    // shows, which is the half of this fixture a reader cannot check by eye.
+    let kinds: BTreeSet<&str> = cases
+        .iter()
+        .map(|case| case["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        BTreeSet::from(["wire", "route", "inbound", "deliver"]),
+        "the recorder's kinds changed"
+    );
+    for kind in &kinds {
+        assert!(
+            rows.iter().any(|row| cases
+                .iter()
+                .find(|case| case["id"].as_str() == Some(row["id"].as_str().unwrap()))
+                .is_some_and(|case| case["kind"].as_str() == Some(*kind))),
+            "no literal case records the {kind} kind"
+        );
+    }
     for row in rows {
         let id = row["id"].as_str().unwrap();
         let case = cases

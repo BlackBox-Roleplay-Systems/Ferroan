@@ -79,6 +79,50 @@
     {
       "id": "in-empty-scenes",
       "line": "IN in-empty-scenes success=FALSE stop=parse delivery=none scenes=- pos=0,0,0 dialog=0 offline=0 timestamp=0 estate=0 group=FALSE from=00000000-0000-0000-0000-000000000000 to=00000000-0000-0000-0000-000000000000 message=0 bucket=0"
+    },
+    {
+      "id": "del-agent",
+      "line": "DEL del-agent raise=1 filter=pass dialog=0 offline=1 stamp=12 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-object",
+      "line": "DEL del-object raise=1 filter=pass dialog=19 offline=0 stamp=filled to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-typing",
+      "line": "DEL del-typing raise=1 filter=pass dialog=41 offline=0 stamp=5 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-stop-typing",
+      "line": "DEL del-stop-typing raise=1 filter=pass dialog=42 offline=0 stamp=5 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-busy",
+      "line": "DEL del-busy raise=1 filter=pass dialog=20 offline=1 stamp=filled to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-invitation",
+      "line": "DEL del-invitation raise=1 filter=none dialog=3 offline=1 stamp=5 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-session",
+      "line": "DEL del-session raise=1 filter=none dialog=13 offline=0 stamp=0 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-twice",
+      "line": "DEL del-twice raise=2 filter=pass dialog=0 offline=0 stamp=7 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-child-only",
+      "line": "DEL del-child-only raise=0 filter=none dialog=0 offline=0 stamp=3 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-god-trusted",
+      "line": "DEL del-god-trusted raise=1 filter=none dialog=250 offline=0 stamp=9 to=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    {
+      "id": "del-teleport-untrusted",
+      "line": "DEL del-teleport-untrusted raise=0 filter=none dialog=- offline=- stamp=- to=-"
     }
   ]
 }

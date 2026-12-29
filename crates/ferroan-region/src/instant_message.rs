@@ -211,6 +211,16 @@ pub struct InboundReport {
 }
 
 impl InboundReport {
+    /// How many scenes the pin raised `OnIncomingInstantMessage` on: its own
+    /// scene list when the search found a non-child recipient, and nothing
+    /// otherwise. The loop at `MessageTransferModule.cs` 402-411 carries no
+    /// `break`, so a recipient seated in two scenes is raised on twice; the
+    /// unhandled raise at 412-422 goes to an event no subscriber holds at this
+    /// pin and reaches [`on_incoming`] as zero.
+    pub fn raises(&self) -> usize {
+        usize::from(self.success) * self.scenes.len()
+    }
+
     fn failed(stop: InboundStop) -> Self {
         Self {
             success: false,
@@ -229,6 +239,74 @@ impl InboundReport {
             bucket_len: 0,
         }
     }
+}
+
+/// The five dialogs `InstantMessageModule.OnInstantMessage` 146-156 at Pin10
+/// passes on: `MessageFromAgent` 0, `StartTyping` 41, `StopTyping` 42,
+/// `BusyAutoResponse` 20 and `MessageFromObject` 19. Every other value reaches
+/// `default: return;` and the message goes no further. The bytes come from the
+/// enumeration the pin casts, which `crates/ferroan-client/src/group_chat.rs`
+/// records by reflection; 3 (`GroupInvitation`) and 13 (`SessionAdd`) are the
+/// two the recording uses as values the filter refuses.
+pub const PASSED_DIALOGS: [u8; 5] = [0, 41, 42, 20, 19];
+
+/// What `OnInstantMessage` did to one message.
+///
+/// The record names the branches and not the clock: `stamped` says whether 162
+/// ran, and `timestamp` carries what the message holds afterwards, so a
+/// recording can pin the branch without pinning the second it ran in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Incoming {
+    /// How many scenes the transfer module's loop at `MessageTransferModule.cs`
+    /// 402-411 raised on. The loop has no `break`, so a recipient seated in two
+    /// scenes raises twice; zero means the pin raised
+    /// `TriggerUnhandledInstantMessage` instead, which has no subscriber at the
+    /// pin, or stopped before the loop.
+    pub raises: usize,
+    /// The switch at 146-156. False means it returned before either edit, so
+    /// `offline` and `timestamp` are the wire's and nothing reaches a viewer.
+    pub passed: bool,
+    /// `offline` after 158-159. The inbound call passes `client == null`
+    /// (196-204), so that edit does not run and a message that arrived marked
+    /// offline stays marked offline in the packet the viewer hears.
+    pub offline: u8,
+    /// `timestamp` after 162-163.
+    pub timestamp: u32,
+    /// Whether 162-163 filled a zero with the clock.
+    pub stamped: bool,
+}
+
+/// `InstantMessageModule.OnInstantMessage` 141-190 at Pin10
+/// 7dbaf74dd6d4c520d31875b7e37a31fade29323a, applied to the message
+/// `processXMLRPCGridInstantMessage` 386-399 built and raised on the scenes
+/// that hold a non-child recipient.
+///
+/// `raises` is the length of the report's scene list, which is the same count
+/// the pin's loop iterates. `now` is the caller's clock, read once here so a
+/// test can hold it still; `MessageTransferModule`'s own `SendInstantMessage`
+/// is not part of this, and the callback at 165-188 answers immediately on the
+/// null client (168-169), so no `BusyAutoResponse` goes back to the sending region
+/// and [`crate::grid_instant_message`] never reaches
+/// `HandleUndeliverableMessage` 186-205 from this path.
+pub fn on_incoming(raises: usize, message: &mut GridInstantMessage, now: u32) -> Incoming {
+    let mut incoming = Incoming {
+        raises,
+        passed: false,
+        offline: message.offline,
+        timestamp: message.timestamp,
+        stamped: false,
+    };
+    if raises == 0 || !PASSED_DIALOGS.contains(&message.dialog) {
+        return incoming;
+    }
+    incoming.passed = true;
+    // 158-159 is `if (client != null) im.offline = 0;` and the client is null.
+    if message.timestamp == 0 {
+        message.timestamp = now;
+        incoming.timestamp = now;
+        incoming.stamped = true;
+    }
+    incoming
 }
 
 /// XML-RPC caller. `None` is a null endpoint. `script` is the script endpoint.
@@ -358,39 +436,59 @@ impl MessageTransfer {
         Ok(report)
     }
 
-    /// `processXMLRPCGridInstantMessage`.
+    /// `processXMLRPCGridInstantMessage`, down to the report only.
     pub fn accept(
         &self,
         fields: &InboundFields,
         caller: Option<&RemoteCaller>,
     ) -> Result<InboundReport, BoundError> {
+        Ok(self.accept_message(fields, caller)?.0)
+    }
+
+    /// `processXMLRPCGridInstantMessage` 213-434 at Pin10, keeping the
+    /// `GridInstantMessage` the pin builds at 386-399 and that its presence
+    /// loop at 402-411 raises on the scenes that hold a non-child recipient.
+    /// Every path that returns before 386 leaves the object empty, and every
+    /// such path leaves [`Delivery`] other than [`Delivery::Root`], so a caller
+    /// reads the object only where the pin raises it.
+    pub fn accept_message(
+        &self,
+        fields: &InboundFields,
+        caller: Option<&RemoteCaller>,
+    ) -> Result<(InboundReport, GridInstantMessage), BoundError> {
+        let stopped = |stop: InboundStop| {
+            (
+                InboundReport::failed(stop),
+                GridInstantMessage::new(Uuid::nil(), Uuid::nil()),
+            )
+        };
         if !required_present(fields) {
-            return Ok(InboundReport::failed(InboundStop::Missing));
+            return Ok(stopped(InboundStop::Missing));
         }
         check_inbound_text(fields)?;
         if !self.message_key.is_empty() {
             match &fields.message_key {
                 Some(key) if key == &self.message_key => {}
-                _ => return Ok(InboundReport::failed(InboundStop::Key)),
+                _ => return Ok(stopped(InboundStop::Key)),
             }
         }
         let dialog = match one_byte(fields.dialog.as_deref().unwrap_or("")) {
             Ok(value) => value,
             Err(StopOrBound::Bound(error)) => return Err(error),
-            Err(StopOrBound::Parse) => return Ok(InboundReport::failed(InboundStop::Parse)),
+            Err(StopOrBound::Parse) => return Ok(stopped(InboundStop::Parse)),
         };
         if !authorize(dialog, caller, &self.trusted) {
-            return Ok(InboundReport::failed(InboundStop::Privilege));
+            return Ok(stopped(InboundStop::Privilege));
         }
         let offline = match one_byte(fields.offline.as_deref().unwrap_or("")) {
             Ok(value) => value,
             Err(StopOrBound::Bound(error)) => return Err(error),
-            Err(StopOrBound::Parse) => return Ok(InboundReport::failed(InboundStop::Parse)),
+            Err(StopOrBound::Parse) => return Ok(stopped(InboundStop::Parse)),
         };
         let bucket = match decode_bucket(fields.binary_bucket.as_deref().unwrap_or("")) {
             Ok(bytes) => bytes,
             Err(StopOrBound::Bound(error)) => return Err(error),
-            Err(StopOrBound::Parse) => return Ok(InboundReport::failed(InboundStop::Parse)),
+            Err(StopOrBound::Parse) => return Ok(stopped(InboundStop::Parse)),
         };
         let message = if fields.message_is_null {
             String::new()
@@ -399,29 +497,50 @@ impl MessageTransfer {
         };
         let name = fields.from_agent_name.clone().unwrap_or_default();
         check_parsed(&message, &name, &bucket)?;
-        let to_agent_id = parse_uuid(fields.to_agent_id.as_deref().unwrap_or(""));
+        let message_object = GridInstantMessage {
+            from_agent_id: parse_uuid(fields.from_agent_id.as_deref().unwrap_or("")),
+            from_agent_name: name,
+            to_agent_id: parse_uuid(fields.to_agent_id.as_deref().unwrap_or("")),
+            dialog,
+            from_group: fields.from_group.as_deref() == Some("TRUE"),
+            message,
+            im_session_id: parse_uuid(fields.im_session_id.as_deref().unwrap_or("")),
+            offline,
+            position: [
+                inbound_position_value(fields.position_x.as_deref().unwrap_or("")),
+                inbound_position_value(fields.position_y.as_deref().unwrap_or("")),
+                inbound_position_value(fields.position_z.as_deref().unwrap_or("")),
+            ],
+            binary_bucket: bucket,
+            parent_estate_id: convert_to_u32(fields.parent_estate_id.as_deref().unwrap_or("")),
+            region_id: parse_uuid(fields.region_id.as_deref().unwrap_or("")),
+            timestamp: convert_to_u32(fields.timestamp.as_deref().unwrap_or("")),
+        };
         let mut report = InboundReport {
             success: false,
             stop: InboundStop::Done,
             delivery: Delivery::None,
             scenes: Vec::new(),
-            dialog,
-            offline,
-            timestamp: convert_to_u32(fields.timestamp.as_deref().unwrap_or("")),
-            parent_estate_id: convert_to_u32(fields.parent_estate_id.as_deref().unwrap_or("")),
-            from_group: fields.from_group.as_deref() == Some("TRUE"),
-            from_agent_id: parse_uuid(fields.from_agent_id.as_deref().unwrap_or("")),
-            to_agent_id,
+            dialog: message_object.dialog,
+            offline: message_object.offline,
+            timestamp: message_object.timestamp,
+            parent_estate_id: message_object.parent_estate_id,
+            from_group: message_object.from_group,
+            from_agent_id: message_object.from_agent_id,
+            to_agent_id: message_object.to_agent_id,
             position: [
-                inbound_position(fields.position_x.as_deref().unwrap_or("")),
-                inbound_position(fields.position_y.as_deref().unwrap_or("")),
-                inbound_position(fields.position_z.as_deref().unwrap_or("")),
+                format_single(message_object.position[0]),
+                format_single(message_object.position[1]),
+                format_single(message_object.position[2]),
             ],
-            message,
-            bucket_len: bucket.len(),
+            message: message_object.message.clone(),
+            bucket_len: message_object.binary_bucket.len(),
         };
         for (index, scene) in self.scenes.iter().enumerate() {
-            let Some(slot) = scene.iter().find(|slot| slot.agent == to_agent_id) else {
+            let Some(slot) = scene
+                .iter()
+                .find(|slot| slot.agent == message_object.to_agent_id)
+            else {
                 continue;
             };
             if !slot.child {
@@ -431,14 +550,14 @@ impl MessageTransfer {
         }
         if report.success {
             report.delivery = Delivery::Root;
-            return Ok(report);
+            return Ok((report, message_object));
         }
         if self.scenes.is_empty() {
-            return Ok(InboundReport::failed(InboundStop::Parse));
+            return Ok(stopped(InboundStop::Parse));
         }
         report.delivery = Delivery::Unhandled;
         report.scenes.push(0);
-        Ok(report)
+        Ok((report, message_object))
     }
 
     fn deliver_grid(&mut self, im: &GridInstantMessage, report: &mut SendReport) {
@@ -756,12 +875,13 @@ fn convert_to_i32(text: &str) -> Option<i32> {
     i32::try_from(value).ok()
 }
 
-fn inbound_position(text: &str) -> String {
-    let value = match convert_to_i32(text) {
+/// `pos_x`, `pos_y` and `pos_z` at 320-372: `Convert.ToInt32` then a `float`
+/// cast. A failure leaves the component 0.
+fn inbound_position_value(text: &str) -> f32 {
+    match convert_to_i32(text) {
         Some(parsed) => (parsed as u32) as f32,
         None => 0.0,
-    };
-    format_single(value)
+    }
 }
 
 fn check_outbound(im: &GridInstantMessage) -> Result<(), BoundError> {

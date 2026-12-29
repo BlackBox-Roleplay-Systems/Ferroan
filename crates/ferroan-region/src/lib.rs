@@ -37,6 +37,7 @@ pub mod experience_caps;
 pub mod fetch_caps;
 pub mod give_drive;
 pub mod grid;
+pub mod grid_instant_message;
 pub mod group_chat;
 pub mod groups;
 pub mod hg_arrival;

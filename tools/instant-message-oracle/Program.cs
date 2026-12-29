@@ -31,6 +31,23 @@ string dialogs = string.Join(",", new[]
     ((byte)InstantMessageDialog.MessageFromObject).ToString(CultureInfo.InvariantCulture),
     ((byte)InstantMessageDialog.GodLikeRequestTeleport).ToString(CultureInfo.InvariantCulture),
 });
+// The five dialogs `InstantMessageModule.OnInstantMessage` (146-156 at Pin10)
+// passes to the transfer module and the `default: return;` refuses. Q868's
+// inbound handler copies the list, so the bytes it depends on are recorded
+// beside the three the cases exercise, and `Deliver` below reads the same array
+// rather than a second copy of it.
+byte[] passedDialogs =
+{
+    (byte)InstantMessageDialog.MessageFromAgent,
+    (byte)InstantMessageDialog.StartTyping,
+    (byte)InstantMessageDialog.StopTyping,
+    (byte)InstantMessageDialog.BusyAutoResponse,
+    (byte)InstantMessageDialog.MessageFromObject,
+};
+var filterParts = new List<string>();
+foreach (byte value in passedDialogs)
+    filterParts.Add(value.ToString(CultureInfo.InvariantCulture));
+string filter = string.Join(",", filterParts);
 
 JsonDocument document;
 try
@@ -60,6 +77,7 @@ foreach (var item in document.RootElement.EnumerateArray())
         "wire" => Wire(item),
         "route" => Route(item),
         "inbound" => Inbound(item),
+        "deliver" => Deliver(item, passedDialogs),
         _ => null,
     };
     if (line == null)
@@ -80,6 +98,7 @@ var digestJson = new Dictionary<string, object>
     ["culture"] = "en-US",
     ["cases"] = lines.Count,
     ["dialogs"] = dialogs,
+    ["filter"] = filter,
     ["digest"] = digest,
 };
 var literalIds = new HashSet<string>
@@ -88,6 +107,9 @@ var literalIds = new HashSet<string>
     "grid-ok", "grid-retry", "cache-stays", "no-scene", "handler-object",
     "in-local", "in-numbers", "in-god", "in-loopback", "in-mapped", "in-script", "in-unhandled",
     "in-deleted", "in-bad", "in-empty-scenes",
+    "del-agent", "del-object", "del-typing", "del-stop-typing", "del-busy",
+    "del-invitation", "del-session", "del-twice", "del-child-only",
+    "del-god-trusted", "del-teleport-untrusted",
 };
 var literalCases = new List<object>();
 foreach (var row in lines)
@@ -192,6 +214,60 @@ static string Inbound(JsonElement item)
         + " to=" + report.To
         + " message=" + report.MessageLength.ToString(CultureInfo.InvariantCulture)
         + " bucket=" + report.BucketLength.ToString(CultureInfo.InvariantCulture);
+}
+
+// `InstantMessageModule.OnInstantMessage` (141-190 at Pin10) reached the way
+// the grid transport reaches it: `OnGridInstantMessage` (196-204) calls it with
+// a null client, so the `im.offline = 0` edit at 158-161 does not run and the
+// failure callback at 164-188 returns at 166 without sending a
+// `BusyAutoResponse` back. The raise count is the transfer module's loop at
+// 402-411, which carries no `break`.
+//
+// The clock at 162-163 is not recorded: `stamp` says whether that branch ran and
+// otherwise carries the value the message holds, so the digest pins the branch
+// and not the second it ran in.
+static string Deliver(JsonElement item, byte[] passedDialogs)
+{
+    var world = World.Read(item);
+    var report = world.Accept(item);
+    // A stop before the object is built leaves the report a shell: the pin's
+    // catch at 425-429 returns `InstantMessageResponse(false)` and nothing of
+    // the message is observable, so the line says `-` and not a zero that was
+    // never parsed.
+    bool parsed = report.Stop == "done";
+    bool passed = false;
+    string stamp = "-";
+    if (parsed)
+    {
+        stamp = report.Timestamp.ToString(CultureInfo.InvariantCulture);
+        // The switch at 146-156 belongs to `OnInstantMessage`, which the grid
+        // transport reaches only through a scene that raised it (402-411). With
+        // no raise there is no call, so the filter did not run and its answer is
+        // `none` whatever the dialog was.
+        if (report.Raises != 0)
+        {
+            foreach (byte allowed in passedDialogs)
+            {
+                if (allowed == report.Dialog)
+                {
+                    passed = true;
+                    break;
+                }
+            }
+            if (passed && report.Timestamp == 0)
+            {
+                // `Util.UnixTimeSinceEpoch()` at 163. The second is not recorded.
+                stamp = "filled";
+            }
+        }
+    }
+    return "DEL " + item.GetProperty("id").GetString()
+        + " raise=" + report.Raises.ToString(CultureInfo.InvariantCulture)
+        + " filter=" + (passed ? "pass" : "none")
+        + " dialog=" + (parsed ? report.Dialog.ToString(CultureInfo.InvariantCulture) : "-")
+        + " offline=" + (parsed ? report.Offline.ToString(CultureInfo.InvariantCulture) : "-")
+        + " stamp=" + stamp
+        + " to=" + (parsed ? report.To : "-");
 }
 
 static bool Bool(JsonElement item, string name)
@@ -455,6 +531,8 @@ sealed class World
         {
             report.Delivery = "local";
             report.Scenes = string.Join(",", hits);
+            // The loop at 402-411 raises once per hit and carries no `break`.
+            report.Raises = hits.Count;
             return report;
         }
         if (Scenes.Count == 0)
@@ -651,6 +729,7 @@ sealed class InboundReport
     public string PosZ;
     public int MessageLength;
     public int BucketLength;
+    public int Raises;
 
     public static InboundReport Failed(string stop)
     {
