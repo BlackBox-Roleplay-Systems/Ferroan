@@ -140,7 +140,11 @@ impl Scene {
         // 658: `m_scene.LandChannel.GetLandObject(avatar.AbsolutePosition)`. The
         // avatar's own position is the presence's, which is what the pin reads
         // off the `ScenePresence` it was handed.
-        let Some(position) = self.presences.get(&agent).map(|avatar| avatar.pose.position) else {
+        let Some(position) = self
+            .presences
+            .get(&agent)
+            .map(|avatar| avatar.pose.position)
+        else {
             return;
         };
         let allowed = self.experience_allowed_set(agent, position);
@@ -181,7 +185,13 @@ impl Scene {
                         // keeps its grant, and the `else if` at 682 is reached
                         // by neither, which the `continue` below reproduces.
                         if !allowed.contains(&item.experience_id) {
-                            self.end_experience_grant(part.local_id, part.uuid, item, agent, via_agent);
+                            self.end_experience_grant(
+                                part.local_id,
+                                part.uuid,
+                                item,
+                                agent,
+                                via_agent,
+                            );
                         }
                         continue;
                     }
@@ -380,7 +390,10 @@ mod tests {
     #[test]
     fn the_two_access_bits_are_the_pins_numbers() {
         assert_eq!(EXPERIENCE_ALLOW, 8, "649");
-        assert_eq!(EXPERIENCE_BLOCK, 0x10, "the block bit the row names beside it");
+        assert_eq!(
+            EXPERIENCE_BLOCK, 0x10,
+            "the block bit the row names beside it"
+        );
     }
 
     /// 652-654's doc and 704's choice: the block path posts 4 and the parcel

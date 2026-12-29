@@ -375,7 +375,11 @@ fn an_experience_the_cache_does_not_hold_is_revoked_and_an_unseen_agent_loses_ev
         agent_uuid(),
         STILL,
     );
-    estate(&mut unseen, vec![experience_uuid()], vec![experience_uuid()]);
+    estate(
+        &mut unseen,
+        vec![experience_uuid()],
+        vec![experience_uuid()],
+    );
     unseen.update_script_experience_perms(agent_uuid(), false, Uuid::nil());
     assert_eq!(
         grant_of(&unseen),
@@ -606,11 +610,7 @@ fn the_block_branch_is_the_else_of_the_mask_equality_and_never_beside_it() {
 #[test]
 fn a_block_leaves_another_experience_s_grant_alone() {
     let mut scene = revoke_scene(
-        revoke_part(
-            agent_uuid(),
-            EXPERIENCE_GRANT_MASK,
-            experience2_uuid(),
-        ),
+        revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience2_uuid()),
         None,
         StubCache::row(agent_uuid(), vec![experience2_uuid()]),
         agent_uuid(),
@@ -772,11 +772,7 @@ fn the_walk_reads_the_cache_through_the_installed_trait() {
         }
     }
     let mut scene = revoke_scene(
-        revoke_part(
-            agent_uuid(),
-            EXPERIENCE_GRANT_MASK,
-            experience_uuid(),
-        ),
+        revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
         None,
         StubCache::empty(),
         agent_uuid(),

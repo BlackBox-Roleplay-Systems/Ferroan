@@ -3157,9 +3157,7 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
             // whatever its kind (`RuntimeState.cs` 410-423), so a post still
             // queued at a reset leaves with the clear and reports
             // `FERROAN_RAN_EXPERIENCE_PERMISSIONS_DENIED` (35).
-            SessionPost::ExperiencePermissionsDenied(_) => {
-                RanEvent::ExperiencePermissionsDenied
-            }
+            SessionPost::ExperiencePermissionsDenied(_) => RanEvent::ExperiencePermissionsDenied,
         };
         dropped.push((event, false));
     }
@@ -7932,7 +7930,11 @@ impl ScriptThread {
         agent: [u8; 16],
         reason: i32,
     ) -> Result<(), ScheduleError> {
-        self.submit(Command::PostExperiencePermissionsDenied { item, agent, reason })
+        self.submit(Command::PostExperiencePermissionsDenied {
+            item,
+            agent,
+            reason,
+        })
     }
 
     /// Save every held script's thread, the region stop's save half.
@@ -11002,7 +11004,11 @@ fn script_main(
                     }
                 }
             }
-            Command::PostExperiencePermissionsDenied { item, agent, reason } => {
+            Command::PostExperiencePermissionsDenied {
+                item,
+                agent,
+                reason,
+            } => {
                 // The same drop-not-held shape and the same runnable mark as
                 // the run-time-permissions post, with the difference the pin's
                 // own post makes: `EndExperienceGrant` reaches the scheduler
