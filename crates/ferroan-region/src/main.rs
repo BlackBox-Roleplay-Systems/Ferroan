@@ -4337,6 +4337,484 @@ mod tests {
         (expect, socket)
     }
 
+    /// The avatar-properties recording at `fixtures/profiles/botprofile.json`,
+    /// read as JSON.
+    ///
+    /// The client's copy of this shape is a `#[cfg(test)]` module beside the two
+    /// builders it tests and the region cannot reach it, so the two crates read
+    /// the one file with their own eyes. Only what this leg needs is read here:
+    /// the four bots the pinned handler answers, the text and the picture each
+    /// carries, and each packet's plain body.
+    fn botprofile_recording() -> Value {
+        serde_json::from_str(include_str!("../../../fixtures/profiles/botprofile.json"))
+            .expect("fixtures/profiles/botprofile.json parses")
+    }
+
+    fn recorded_hex(text: &str) -> Vec<u8> {
+        assert!(text.len() % 2 == 0, "an odd hex width");
+        (0..text.len() / 2)
+            .map(|index| {
+                u8::from_str_radix(&text[2 * index..2 * index + 2], 16)
+                    .expect("a recorded hex pair")
+            })
+            .collect()
+    }
+
+    /// One recorded packet's plain body: the six-byte wire header and the message
+    /// number removed, and the message number itself checked against the type
+    /// this leg reads.
+    ///
+    /// The plain form is the pin's own un-coded body, held beside the coded one
+    /// because `SendPacketData` codes only while the coded form is not longer.
+    /// Comparing against it needs no encoder on this side: what arrives is
+    /// zero-decoded by [`parse_packet`] and what is compared is bytes the pinned
+    /// assembly wrote.
+    fn recorded_body(packet: &Value, id: MsgId) -> Vec<u8> {
+        use ferroan_protocol::packet::HEADER_SIZE;
+        let whole = recorded_hex(packet["plain_hex"].as_str().expect("the plain form"));
+        let mut number = Vec::new();
+        id.encode(&mut number);
+        let at = whole
+            .get(HEADER_SIZE..HEADER_SIZE + number.len())
+            .expect("the recorded datagram is shorter than its own header and number");
+        assert_eq!(
+            at,
+            &number[..],
+            "the recording's packet number is not the one this leg reads"
+        );
+        whole[HEADER_SIZE + number.len()..].to_vec()
+    }
+
+    /// The span one variable-length field covers inside a body: its length byte,
+    /// the bytes it carries and the NUL that closes them, found by those bytes.
+    ///
+    /// The (171)'s birth field is the one field the production route cannot
+    /// reproduce. The pin stores the formatted string at create
+    /// (`NPCModule.cs` 179 and 232, read back by `NPCAvatar.Born` 631-635);
+    /// Ferroan stores the instant and formats it at read, and stamps the instant
+    /// from the clock, so the reply carries the instant this test ran at and not
+    /// the recording's. The comparison is therefore made on either side of the
+    /// field and the field's own bytes are asserted beside it.
+    ///
+    /// The needle carries the field's length byte, so the same text under a
+    /// different length does not match here, and the body must hold it exactly
+    /// once: a field this route could not tell apart from another byte in the
+    /// body is not evidence of a route. The length must fit one byte, which
+    /// every field read here does — `Variable 1` in the template at 3888-3891.
+    fn field_span(body: &[u8], value: &[u8]) -> (usize, usize) {
+        assert!(
+            value.len() <= u8::MAX as usize,
+            "a field wider than one length byte"
+        );
+        let mut needle = vec![value.len() as u8];
+        needle.extend_from_slice(value);
+        let mut hits = body
+            .windows(needle.len())
+            .enumerate()
+            .filter(|(_, window)| *window == needle)
+            .map(|(start, _)| start);
+        let start = hits
+            .next()
+            .unwrap_or_else(|| panic!("the body holds no field of {} bytes", value.len()));
+        assert!(
+            hits.next().is_none(),
+            "the body holds the field twice, so its span is not evidence of a route"
+        );
+        (start, start + needle.len())
+    }
+
+    /// The two replies of one (169), as the datagrams that arrived, in wire
+    /// order.
+    ///
+    /// `UserProfileModule.cs` 1650 sends the properties and 1653 the interests,
+    /// so the order is part of what the route owes and this reads it off the
+    /// socket rather than off two independent waits: the third element is
+    /// whether the (171) was the first of the two to arrive, and the caller
+    /// asserts it. A datagram that will not parse is passed by, as
+    /// [`only_packet`] passes it by, and the first datagram of each number is
+    /// the one kept: the circuit retransmits a reliable packet this socket never
+    /// acknowledges, so a retransmit must not be read as a second reply and
+    /// must not reorder the pair.
+    async fn reply_pair(socket: &tokio::net::UdpSocket) -> (Vec<u8>, Vec<u8>, bool) {
+        use ferroan_protocol::msgs::{AvatarInterestsReply, AvatarPropertiesReply};
+        let pair = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut properties: Option<Vec<u8>> = None;
+            let mut interests: Option<Vec<u8>> = None;
+            let mut properties_first = false;
+            let mut bytes = vec![0; 65536];
+            while properties.is_none() || interests.is_none() {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let Ok(packet) = parse_packet(&bytes[..len]) else {
+                    continue;
+                };
+                if packet.id == AvatarPropertiesReply::ID && properties.is_none() {
+                    properties = Some(bytes[..len].to_vec());
+                    properties_first = interests.is_none();
+                } else if packet.id == AvatarInterestsReply::ID && interests.is_none() {
+                    interests = Some(bytes[..len].to_vec());
+                }
+            }
+            (properties, interests, properties_first)
+        })
+        .await
+        .expect("the two replies the arm raises leave the region");
+        (
+            pair.0.expect("the (171) arrived"),
+            pair.1.expect("the (172) arrived"),
+            pair.2,
+        )
+    }
+
+    /// How many (171)s and how many (172)s reach a socket in three seconds: the
+    /// negative half of this row's legs, which is the recording's four controls
+    /// sending nothing and the second viewer hearing nothing of the first's
+    /// request. The window is the one [`wait_packet`] and the floater's and the
+    /// alert's stranger rows use, and it is not vacuous here: the same circuit
+    /// answers within ten seconds later in this test, so three seconds of
+    /// silence on a circuit that does answer is the assertion.
+    ///
+    /// A datagram that will not parse is passed by rather than counted, as
+    /// [`only_packet`] passes it by; neither number is a reply the pin's sender
+    /// could have written malformed, so one that arrives is a bug this leg is
+    /// not the one to name.
+    async fn replies_heard(socket: &tokio::net::UdpSocket) -> (usize, usize) {
+        use ferroan_protocol::msgs::{AvatarInterestsReply, AvatarPropertiesReply};
+        let mut properties = 0;
+        let mut interests = 0;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut bytes = [0; 4096];
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => match parse_packet(&bytes[..len]) {
+                    Ok(packet) if packet.id == AvatarPropertiesReply::ID => properties += 1,
+                    Ok(packet) if packet.id == AvatarInterestsReply::ID => interests += 1,
+                    Ok(_) | Err(_) => {}
+                },
+                Ok(Err(error)) => panic!("the region's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        (properties, interests)
+    }
+
+    /// A bot this region holds, owned by `owner`, carrying `about` and `image`.
+    ///
+    /// [`TerrainFrame::create_bot`] is the door that makes both the presence and
+    /// the session record, and [`TerrainFrame::set_bot_profile`] is the only
+    /// writer of the two `INPC` fields the (169) is answered with
+    /// (`NPCAvatar.cs` 101-117, written by `BotManager.cs` 1559-1560 and
+    /// `OSSL_Api.cs` 3251 and 3276). The owner is the asking viewer's own agent
+    /// id, so the record's owner is the same id and the pin's permission
+    /// predicate passes.
+    async fn bot_with(frame: &Arc<TerrainFrame>, owner: Uuid, about: &str, image: Uuid) -> Uuid {
+        let bot = frame
+            .create_bot(ferroan_scene::bot::BotCreate {
+                first_name: "Lane".to_owned(),
+                last_name: "Bot".to_owned(),
+                position: [128.0, 128.0, 25.0],
+                outfit_name: String::new(),
+                script_item: Uuid::nil(),
+                owner,
+                owned: true,
+                sense_as_agent: false,
+                bot_door: false,
+            })
+            .expect("a running frame takes the create")
+            .wait()
+            .await
+            .expect("the frame answered")
+            .expect("the shipped [NPC] section leaves the module on");
+        assert!(
+            frame
+                .set_bot_profile(bot, Some(about), None, Some(image), None, owner)
+                .expect("a running frame takes the write")
+                .wait()
+                .await
+                .expect("the frame answered"),
+            "the bot's own owner passed the pin's permission predicate"
+        );
+        bot
+    }
+
+    /// The (169) for `target` on `expect`'s circuit, carrying the asking
+    /// viewer's own id and session, which is what the circuit's packet check for
+    /// a `NotTrusted` message matches.
+    async fn properties_request(
+        socket: &tokio::net::UdpSocket,
+        expect: &CircuitExpect,
+        target: Uuid,
+        sequence: u32,
+    ) {
+        use ferroan_protocol::msgs::AvatarPropertiesRequest;
+        let mut packet = AvatarPropertiesRequest::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.agent_data.avatar_id = target;
+        send(socket, &packet, sequence).await;
+    }
+
+    /// The (169) for a root bot, through the production route: the viewer's
+    /// `AvatarPropertiesRequest` datagram on a seated circuit, the circuit's
+    /// packet arm for `AvatarPropertiesRequest::ID`, the frame's NPC arm reading
+    /// the bot's three `INPC` fields, the circuit's bridge back on its own
+    /// channel and its own in-flight count, and both replies on the socket that
+    /// asked — the (171) and then the (172), in that order, and to nobody else.
+    ///
+    /// This is the route half of Q885's evidence and
+    /// `the_two_replies_are_the_recorded_bytes_for_every_bot_case` in
+    /// `crates/ferroan-client/src/circuit_avatar_properties.rs` is the packet
+    /// half, and neither alone is enough. The client's test feeds the two
+    /// builders the recording's own field values and never reads a packet, so an
+    /// arm that posted the wrong id, a bridge that answered the wrong circuit or
+    /// a frame that read the wrong bot would leave it green. This test sends real
+    /// datagrams on real circuits and compares the bytes that came back.
+    ///
+    /// The comparison is against the recording's plain body and not against a
+    /// Ferroan re-encode: what arrives is zero-decoded off the socket and what it
+    /// is compared to is bytes the pinned assembly wrote, which is what
+    /// AGENTS.md section 6 asks for. The one field the route cannot reproduce is
+    /// the birth text, because the frame stamps the instant from the clock and
+    /// the pin stores the formatted string at create; that field is compared on
+    /// both its sides and its own bytes are asserted beside them, against the
+    /// frame's own door. The formatter is pinned against all six recorded
+    /// instants in `crates/ferroan-scene/src/npc.rs`, the two widths against the
+    /// recording's cut rows in the client's test, and the (172) below is compared
+    /// whole with no substitution at all: it holds five literals, two masks and
+    /// the two ids, and no field the clock owns.
+    ///
+    /// The four controls are the recording's four, sent first while nothing has
+    /// been answered on either circuit and a quiet socket therefore means
+    /// something: a zero id, a presence that is a viewer and not a bot, a bot
+    /// downgraded to a child and a bot removed. All four record `sent: []`.
+    /// Three of them also record `threw: NullReferenceException`, and that throw
+    /// is the pin's own harness and not a behaviour this leg reproduces —
+    /// `child-presence` and `no-presence` dereference the null `FindPresence`
+    /// answers (`UserProfileModule.cs` 1956-1963, whose `!IsChildAgent` test is
+    /// what makes a child absent) and `presence-not-an-npc` reaches
+    /// `m_userManagementModule.IsLocalGridUser` at 1708 with the module the
+    /// oracle never sets. The zero id is the genuine one, stopped by the early
+    /// return at 1631-1636 with the bot in the graph beside it. What all four owe
+    /// the wire is the same and is all this leg asserts: no (171) and no (172).
+    ///
+    /// The viewer control is the row's requirement three. Main does not answer
+    /// the (169) for any id at all — the packet number has no arm on the
+    /// circuit there — so the bot arm is this row's whole and the user arm, which
+    /// the pin answers from the profile service and which `presence-not-an-npc`
+    /// is where the recording shows that path beginning, is a row of its own.
+    #[tokio::test]
+    async fn a_169_for_a_bot_answers_both_packets_to_the_viewer_that_asked() {
+        use ferroan_protocol::msgs::{AvatarInterestsReply, AvatarPropertiesReply};
+        use ferroan_protocol::{PacketFlags, string_to_bytes};
+
+        let recording = botprofile_recording();
+        assert_eq!(
+            recording["pin"]
+                .as_str()
+                .expect("the recording names its pin"),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording is from the pin this row's header names"
+        );
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            GodAccount::plain(),
+        )
+        .await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        // The second root in the region, who never asked: the "nobody else" leg.
+        // Both sends in the arm go to `remoteClient`, the circuit the (169)
+        // arrived on (`UserProfileModule.cs` 1650 and 1653), so this seat must
+        // hear nothing of any of them.
+        let bystander = harness.admit_other().await;
+        let bystander_socket = open(&harness, bystander).await;
+        movement(&bystander_socket, bystander, 2).await;
+        wait_arrival(&bystander_socket).await;
+
+        // The four controls, first.
+        let child = bot_with(&frame, asker.agent_id, "", Uuid::nil()).await;
+        frame
+            .make_child(child)
+            .expect("a running frame takes the downgrade")
+            .wait()
+            .await
+            .expect("the frame answered");
+        let removed = bot_with(&frame, asker.agent_id, "", Uuid::nil()).await;
+        assert!(
+            frame
+                .delete_npc(removed)
+                .expect("a running frame takes the remove")
+                .wait()
+                .await
+                .expect("the frame answered"),
+            "the region held the bot it was asked to remove"
+        );
+        let mut sequence = 3;
+        for target in [Uuid::nil(), bystander.agent_id, child, removed] {
+            properties_request(&socket, &asker, target, sequence).await;
+            sequence += 1;
+        }
+        for (seat, who) in [(&socket, "the asker"), (&bystander_socket, "the bystander")] {
+            assert_eq!(
+                replies_heard(seat).await,
+                (0, 0),
+                "{who} hears a reply to a control it was never entitled to"
+            );
+        }
+
+        // The four bots the recording answers, in its own order.
+        let scenarios = recording["scenarios"].as_array().expect("the scenarios");
+        let answering: Vec<&Value> = scenarios
+            .iter()
+            .filter(|scenario| {
+                scenario["sent"]
+                    .as_array()
+                    .is_some_and(|sent| sent.iter().any(|name| name == "properties"))
+            })
+            .collect();
+        assert_eq!(answering.len(), 4, "the recording answers four bots");
+        assert_eq!(
+            scenarios.len(),
+            8,
+            "and holds the four controls above beside them"
+        );
+        for scenario in answering {
+            let name = scenario["name"].as_str().expect("the scenario is named");
+            let about = scenario["about_kept"]
+                .as_str()
+                .expect("the text the setter kept");
+            let image = Uuid::parse_str(
+                scenario["image_kept"]
+                    .as_str()
+                    .expect("the picture the setter kept"),
+            )
+            .expect("the recorded picture id");
+            let bot = bot_with(&frame, asker.agent_id, about, image).await;
+            properties_request(&socket, &asker, bot, sequence).await;
+            sequence += 1;
+
+            let (raw_properties, raw_interests, properties_first) = reply_pair(&socket).await;
+            assert!(
+                properties_first,
+                "{name}: the (172) reached the viewer before the (171), which is \
+                 not the pin's order — `UserProfileModule.cs` 1650 sends the \
+                 properties and 1653 the interests"
+            );
+            let properties = parse_packet(&raw_properties).expect("the (171) that arrived");
+            let interests = parse_packet(&raw_interests).expect("the (172) that arrived");
+            for (packet, what) in [(&properties, "the (171)"), (&interests, "the (172)")] {
+                assert_eq!(
+                    packet.flags & (PacketFlags::ZEROCODED | PacketFlags::RELIABLE),
+                    PacketFlags::ZEROCODED | PacketFlags::RELIABLE,
+                    "{name}: {what} is not a reliable zero-coded datagram, which \
+                     is what the pin's sender wrote"
+                );
+                assert!(
+                    packet.extra.is_empty(),
+                    "{name}: {what} carried an extra header the pin did not write"
+                );
+            }
+
+            // The (172), whose every field is a literal, a mask or one of the two
+            // ids: compared whole from its `AgentData` on, with no substitution.
+            let reply: AvatarInterestsReply =
+                interests.decode().expect("the (172) that arrived decodes");
+            assert_eq!(reply.agent_data.agent_id, asker.agent_id, "{name}: 13424");
+            assert_eq!(reply.agent_data.avatar_id, bot, "{name}: 13425");
+            assert_eq!(reply.properties_data.want_to_mask, 0, "{name}: 13426");
+            assert_eq!(reply.properties_data.skills_mask, 0, "{name}: 13428");
+            assert_eq!(
+                field_str(&reply.properties_data.skills_text),
+                "Getting into trouble",
+                "{name}: 13429"
+            );
+            assert_eq!(
+                field_str(&reply.properties_data.languages_text),
+                "Droidspeak",
+                "{name}: 13430"
+            );
+            let recorded = recorded_body(&scenario["interests"], AvatarInterestsReply::ID);
+            assert_eq!(
+                interests.body[32..],
+                recorded[32..],
+                "{name}: the (172) is not the recording's past its `AgentData`"
+            );
+
+            // The (171). The frame's own three fields for this bot, read through
+            // the door the scene's NPC arm calls: two are the recording's and are
+            // compared against it below, and the third is the birth text, whose
+            // expected bytes can only come from here.
+            let profile = frame
+                .avatar_properties(bot)
+                .expect("a running frame takes the read")
+                .wait()
+                .await
+                .expect("the frame answered")
+                .expect("the bot this test just seated is a root NPC");
+            let reply: AvatarPropertiesReply =
+                properties.decode().expect("the (171) that arrived decodes");
+            assert_eq!(reply.agent_data.agent_id, asker.agent_id, "{name}: 3384");
+            assert_eq!(reply.agent_data.avatar_id, bot, "{name}: 3385");
+            assert_eq!(reply.properties_data.image_id, image, "{name}: 3393");
+            assert_eq!(
+                field_str(&reply.properties_data.about_text),
+                about,
+                "{name}: 3387, the text the bot's setter kept"
+            );
+            assert_eq!(
+                field_str(&reply.properties_data.charter_member),
+                "Non Player Character (NPC)",
+                "{name}: 3389"
+            );
+            assert_eq!(reply.properties_data.flags, 0x10, "{name}: 3391");
+            // The birth field the sender cut for this bot: `Util.StringToBytes256`
+            // at 3388 through `Util.cs` 2880, whose cap and terminator the
+            // client's width test binds to the recording's own cut rows.
+            let born_field = string_to_bytes(&profile.born, 255);
+            assert!(
+                !born_field.is_empty() && born_field.last() == Some(&0),
+                "{name}: the birth text the frame formatted is not a terminated field"
+            );
+            let recorded_born = recorded_hex(
+                scenario["properties"]["born_on_hex"]
+                    .as_str()
+                    .expect("the recorded birth field"),
+            );
+            let recorded = recorded_body(&scenario["properties"], AvatarPropertiesReply::ID);
+            let (received_at, received_after) = field_span(&properties.body, &born_field);
+            let (recorded_at, recorded_after) = field_span(&recorded, &recorded_born);
+            assert_eq!(
+                properties.body[32..received_at],
+                recorded[32..recorded_at],
+                "{name}: the (171) from its `AgentData` to its birth field is not \
+                 the recording's — the picture, the two zero ids and the text"
+            );
+            assert_eq!(
+                properties.body[received_after..],
+                recorded[recorded_after..],
+                "{name}: the (171) after its birth field is not the recording's — \
+                 the two empty fields, the membership text and the flags"
+            );
+            assert_eq!(reply.properties_data.born_on, born_field, "{name}: 3388");
+        }
+
+        // Nobody else heard any of the four. The bystander was seated, moved and
+        // waited for before the controls ran, so its circuit has been quiet and
+        // open the whole time, and the three seconds below are the window the
+        // controls were held to.
+        assert_eq!(
+            replies_heard(&bystander_socket).await,
+            (0, 0),
+            "the bystander heard a reply that belonged to the viewer that asked"
+        );
+
+        harness.finish().await.unwrap();
+    }
+
     /// One `SessionGroupStart` for `group`, the packet a viewer's ChatterBox
     /// sends to open a session. `MessageBlock.ID` carries the group and
     /// `ToAgentID` the same: the pin builds `im.imSessionID` from the former

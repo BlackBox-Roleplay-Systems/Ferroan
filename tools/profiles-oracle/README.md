@@ -601,6 +601,40 @@ posts the same three bodies from `10.1.2.3`, and the answers it asserts rest on
 these three steps plus the two lines that produce the value — 1459-1460 read the
 socket's remote endpoint and the shard header, never the body.
 
+```sh
+# What the pinned handler puts on the wire for a bot's profile (Q885).
+dotnet .../ProfilesOracle.dll botprofile > fixtures/profiles/botprofile.json
+```
+
+`botprofile` takes no arguments and writes one object to stdout
+(`BotProfileCases.cs`). It is the only mode here that measures a *packet* rather
+than a reply body, a grammar or a row: it builds the pinned
+`UserProfileModule`, a scene holding the presences the eight cases need, and the
+pinned `LLClientView` whose `SendPacketFinal` the capture collects, then runs
+`RequestAvatarProperties` (1629) once per case and records both datagrams the
+arm raises — `AvatarPropertiesReply` (171) and `AvatarInterestsReply` (172) — in
+the plain and zero-coded forms the sender can write, each field read back out of
+it by name. Four cases are bots the arm answers and four are controls that send
+nothing: a zero id, a child presence, a presence that is not a bot and no
+presence at all. Beside them the run records seven rows of
+`Utils.StringToBytes` at the two widths this route uses and six instants with
+the `en-US` text `DateTime.UtcNow.ToString()` answers for each, because the
+birth field is formatted under the culture the region installs
+(`ProcessSetupService.cs` 31-35) and the recording has to say which.
+
+Unlike `service` and `trust`, `verify` is not a mode: the recording carries no
+wall-clock stamp — `BornMs` is a fixed constant — so a fresh run is compared
+against the committed file as a whole, and both `fixtures/profiles/botprofile.json`
+and `fixtures/profiles/conv.json` were re-run byte-identical after
+`BotProfileCases.cs` joined the project. Three of the four controls record
+`threw: NullReferenceException`, and that throw is the probe's harness rather
+than the pin's behaviour: `presence-not-an-npc` reaches
+`m_userManagementModule.IsLocalGridUser` (`UserProfileModule.cs` 1708) with the
+module the probe never sets, and `child-presence` and `no-presence`
+dereference the null `FindPresence` answers (1956-1963). What the four owe the
+wire is the same — nothing — and that is what is recorded; the zero id is the
+one control stopped by the pin's own early return (1631-1636).
+
 ## What the capture decides
 
 The connector registers eighteen names and the handlers read the request map

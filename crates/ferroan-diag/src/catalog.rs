@@ -241,6 +241,25 @@ pub const CLIENT_ASYNC_ANSWERS: &str = "client.async-answers";
 /// need no bound. The configured count is the bound and the observed count is
 /// the text's length in bytes before the cut.
 pub const CLIENT_PROFILE_TEXT_BYTES: &str = "client.profile-text-bytes";
+/// The bridges one circuit has running for the viewer's (169)
+/// (`client.avatar-properties`, Q885, row P5.47d). `LLClientView.cs` 8542
+/// registers `PacketType.AvatarPropertiesRequest` async
+/// (`new(HandleAvatarPropertiesRequest, true)`) and so runs it on the client's
+/// one `m_asyncPacketProcess` engine (555), bounded at 5000 jobs per client and
+/// dropped past that with a warning (`JobEngine.cs` 66, 182-215). Ferroan
+/// spawns each bridge off the circuit loop and caps the in-flight bridges at 4
+/// per circuit, because every one holds a post to the frame thread and the pin
+/// runs these one at a time at a concurrency of one; a request past the cap is
+/// dropped with a readout and that (169) gets no reply, which is the shape the
+/// pin's 5000-job drop has from the viewer at a far tighter figure. A finished
+/// answer past the channel's 4 slots is dropped with the same readout. This
+/// counts a queue of its own and not `client.group-requests` or
+/// `client.profile-requests`: the pin's one engine carries all three, but each
+/// answers from a different place — the groups connector, the profile service
+/// and the frame — and a cap shared between them would let a flood of one starve
+/// the other two of slots they had not used. The configured count is the bound
+/// and the observed count is the bridges out plus the one refused.
+pub const CLIENT_AVATAR_PROPERTIES: &str = "client.avatar-properties";
 /// The rows one (42) carries (`client.classifieds-rows`, Q860, row P5.107).
 /// `LLClientView.SendAvatarClassifiedReply` builds
 /// `new DataBlock[classifieds.Count]` with no cap (`LLClientView.cs` 4425 at

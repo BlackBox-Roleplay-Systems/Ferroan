@@ -895,6 +895,14 @@ mod scene_god_mode;
 // variant, the public method and the dispatch arm are the whole of its edit
 // here, as Q483's and Q490's rows did.
 mod scene_group_title;
+// Q885's viewer profile row (P5.47d): the frame half of
+// `UserProfileModule.RequestAvatarProperties`'s NPC arm (`UserProfileModule.cs`
+// 1647-1655) — the three `INPC` fields a viewer's (169) gets answered with for a
+// root bot, and the `FindPresence` (1956-1963) in front of them. New methods of
+// this row land there and not in this file, which is busy; the declaration, the
+// `Request` variant, the public method and the dispatch arm are the whole of its
+// edit here, as Q483's, Q490's and Q758's rows did.
+mod scene_avatar_properties;
 // Q464's forces row (P4.G8.1): the seven constant-force, torque and impulse
 // calls. New methods of this row land there and not in this file, which is
 // busy; the declaration and the seven dispatch arms are the whole of its edit
@@ -3313,6 +3321,19 @@ pub(crate) enum Request {
         config: crate::attachments::AttachmentsModuleConfig,
         inventory_access: bool,
         reply: oneshot::Sender<bool>,
+    },
+    /// The viewer's (169) `AvatarPropertiesRequest` for one avatar (Q885, row
+    /// P5.47d): `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064)
+    /// reads the packet's `AgentData.AvatarID` and nothing else and raises
+    /// `OnRequestAvatarProperties`, which `UserProfileModule` answers with
+    /// `RequestAvatarProperties` (1629). `target` is that id. The answer is
+    /// [`crate::npc::NpcAvatarProfile`] for a root NPC this region holds — the
+    /// three `INPC` fields the arm reads at 1650-1652 — and `None` for every
+    /// other id, which is the pin's fall-through past 1655 to the profile
+    /// service and Ferroan's nothing on this route.
+    AvatarProperties {
+        target: Uuid,
+        reply: oneshot::Sender<Option<crate::npc::NpcAvatarProfile>>,
     },
     /// The baked terrain row read back (Q624): what the install above left in
     /// `scene.baked` — the store's `bakedterrain` row when it had one, the
@@ -10691,6 +10712,35 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `UserProfileModule.RequestAvatarProperties`'s NPC arm
+    /// (`UserProfileModule.cs` 1647-1655, Q885): the three `INPC` fields a
+    /// viewer's (169) is answered with for a root bot, or `None` for an id that
+    /// is not one. The body is `frame/scene_avatar_properties.rs` and carries the
+    /// pin's `FindPresence` (1956-1963) and its two tests.
+    ///
+    /// This is a *different* read from [`Self::get_bot_profile`] above and the two
+    /// must not be confused. That door is `BotManager.GetBotProfile`
+    /// (`BotManager.cs` 1565-1588), a region-internal call that reads the
+    /// session's record with the NPC's two fields over it and answers four fields
+    /// including an email and a profile URL no packet carries. This one is the
+    /// pin's viewer-facing handler and reads the presence's controlling client —
+    /// `NPCAvatar`'s `profileAbout`, `Born` and `profileImage` — and nothing else.
+    /// The two agree on `profileAbout` and `profileImage` while a record exists,
+    /// and this one has the birth instant that door has no field for.
+    ///
+    /// The requesting viewer is not an argument: the handler reads nothing off
+    /// `remoteClient` but the two sends, and those go to the circuit that posted
+    /// the request, which is the only place that knows it. This does not take an
+    /// inbound slot.
+    pub fn avatar_properties(
+        &self,
+        target: Uuid,
+    ) -> Result<Pending<Option<crate::npc::NpcAvatarProfile>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AvatarProperties { target, reply })?;
+        Ok(answer)
+    }
+
     /// `BotManager.SaveBotOutfit` (`BotManager.cs` 1628–1650, Q638): the outfit
     /// save. The name is charged here, on the caller's thread, before the frame
     /// runs — `region.bot-outfit-name-bytes` under
@@ -13089,6 +13139,13 @@ fn answer(
             let active = config.enabled && inventory_access;
             scene.attachments = crate::attachments::AttachmentsModule::installed(&config, active);
             let _ = reply.send(active);
+        }
+        Request::AvatarProperties { target, reply } => {
+            // `UserProfileModule.RequestAvatarProperties`'s NPC arm
+            // (`UserProfileModule.cs` 1647-1655) (Q885), with the
+            // `FindPresence` (1956-1963) in front of it. `None` is every id the
+            // arm does not answer here.
+            let _ = reply.send(scene.npc_avatar_profile(target));
         }
         Request::BakedTerrain { reply } => {
             let _ = reply.send(scene.baked.clone());

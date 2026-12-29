@@ -185,6 +185,7 @@
 //! is `script.instant-message-bytes`'s cut, which `instant_message::cap_message`
 //! already runs on character borders.
 
+use chrono::{Datelike, Timelike};
 use ferroan_diag::{Kind, NPC_CAP};
 use uuid::Uuid;
 
@@ -419,10 +420,14 @@ pub struct NpcRecord {
     pub last_name: String,
     pub owner: Uuid,
     pub sense_as_agent: bool,
-    /// `NPCAvatar.Born` (`NPCModule.cs` 232): the pin stores
-    /// `DateTime.UtcNow.ToString()`, a culture-dependent string only the bot
-    /// module reads (P5.45). Ferroan keeps the instant as milliseconds since
-    /// the Unix epoch; no packet carries it.
+    /// `NPCAvatar.Born` (`NPCModule.cs` 179 takes it, 232 assigns it): the pin
+    /// stores `DateTime.UtcNow.ToString()`, a culture-dependent string. P5.45
+    /// read that as a string only the bot module reads; Q885 (row P5.47d) puts it
+    /// on the wire, because `UserProfileModule.RequestAvatarProperties`'s NPC arm
+    /// (1650-1652) hands it to `SendAvatarProperties` as the (171)'s `BornOn`
+    /// field, so [`born_text`] is the format it goes out in. Ferroan keeps the
+    /// instant rather than the text and formats it there, which answers the same
+    /// string the pin's stored one holds for every instant a create can produce.
     pub born_ms: i64,
     /// `npcAvatar.CircuitCode` and `acd.circuitcode` (198, 206): the pin draws
     /// `(uint)Random.Shared.Next(0, int.MaxValue)` (197), whose upper bound is
@@ -457,9 +462,11 @@ pub struct NpcRecord {
     /// client (1650–1652) with the interests reply after it (1653–1654), and
     /// `LLClientView.SendAvatarProperties` (3380–3397) writes those two fields at
     /// 3387 and 3393 into a reply addressed to `m_agentId` (3385) and carrying
-    /// the bot's id as its subject (3386). Ferroan answers no such request for a
-    /// bot, and joining it to the viewer profile requests Q860 builds in
-    /// `ferroan-region` is Q885's.
+    /// the bot's id as its subject (3386). Q885 (row P5.47d) is that request:
+    /// [`NpcAvatarProfile`] is what the frame answers it with, and the two
+    /// packets the arm sends are built in `ferroan-client`'s
+    /// `circuit_avatar_properties`, which is also where the arm's six fixed
+    /// literals live.
     pub profile_image: Uuid,
 }
 
@@ -1054,6 +1061,101 @@ pub(crate) fn cap_profile_about(text: &str) -> String {
     text.to_owned()
 }
 
+// ── Q885 (P5.47d): the three fields the viewer's (169) answers with ──────────
+
+/// The narrow no-break space .NET's `en-US` culture puts between the time and
+/// the `AM`/`PM` designator of a general date and time, and not a plain space.
+/// [`born_text`] is the only writer of it here; the two formatters beside it in
+/// the tree answer something else and neither is this — `ferroan_http::xmlrpc`'s
+/// is private and takes a text rather than an instant, and
+/// `ferroan_services::griduser::wire::en_us_general` is test-only and writes a
+/// plain space, its own comment naming the difference.
+pub(crate) const NARROW_NO_BREAK_SPACE: char = '\u{202F}';
+
+/// The three `INPC` members `UserProfileModule.RequestAvatarProperties`'s NPC
+/// arm reads off the presence it found (Q885, row P5.47d).
+///
+/// `UserProfileModule.cs` 1647-1655: `FindPresence(avatarID)` — 1956-1963, the
+/// scene's own presence and not a child of it — and `p.IsNPC`, then the arm hands
+/// `((INPC)(p.ControllingClient)).profileAbout`, `.Born` and `.profileImage` to
+/// `remoteClient.SendAvatarProperties` (1650-1652) and three fixed literals to
+/// the rest of that call and to `SendAvatarInterestsReply` (1653-1654). The
+/// literals are the circuit's, because they belong to the arm and not to the bot;
+/// these three belong to the bot, and the frame is the only place that holds
+/// them. [`NpcRecord`] is where they are stored and [`frame::TerrainFrame`] is
+/// the door that answers with them.
+///
+/// `about` is the string `NPCAvatar`'s setter (101-111) already cut to the first
+/// 255 UTF-16 code units — [`cap_profile_about`] is that cut — and `image` is
+/// what the setter at 113-117 stored, the zero id when nothing was ever set.
+/// `born` is [`born_text`] of the record's [`NpcRecord::born_ms`], because the
+/// pin stores the formatted string at create (179, 232) and Ferroan stores the
+/// instant.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NpcAvatarProfile {
+    /// `NPCAvatar.profileAbout` (101-111), read at `UserProfileModule.cs` 1650
+    /// and written to the (171)'s `AboutText` at `LLClientView.cs` 3387.
+    pub about: String,
+    /// `NPCAvatar.Born` (631-635), read at 1651, through [`born_text`], and
+    /// written to the `BornOn` field at 3388.
+    pub born: String,
+    /// `NPCAvatar.profileImage` (113-117), read at 1652 and written to the
+    /// `ImageID` field at 3393. The arm passes `UUID.Zero` for `FLImageID`
+    /// (3392) and for `PartnerID` (3396), and neither is a bot field.
+    pub image: Uuid,
+}
+
+/// `NPCModule.cs` 179's `DateTime.UtcNow.ToString()` for one instant, in the
+/// culture the recording was taken under (`fixtures/profiles/botprofile.json`'s
+/// `culture` key: `en-US`, .NET 10.0.15).
+///
+/// That culture's general date and time pattern is `M/d/yyyy h:mm:ss` with a
+/// space between the date and the time and the designator after it: the month and
+/// the day unpadded, the year at least four digits, the hour in twelve without a
+/// leading zero and folding 0 to `12 AM` and 12 to `12 PM`, the minute and the
+/// second padded, and U+202F rather than a plain space before `AM` or `PM`
+/// ([`NARROW_NO_BREAK_SPACE`]). The recording's six `born` rows witness all of it
+/// — the epoch, noon, the next midnight, a leap day, and two instants whose hours
+/// differ only in the designator — and the fixture is the pin's own assembly
+/// answering, not a transcription of a pattern string.
+///
+/// The instant is UTC because the pin formats `UtcNow`, and no zone conversion
+/// runs on either side.
+///
+/// An instant outside the range chrono's `Date` holds answers the epoch's text
+/// rather than panicking: [`NpcRecord::born_ms`] is written from
+/// `SystemTime::now()` and so never is one, but a record a store hands back is
+/// outside input and AGENTS.md section 6 asks for a refusal and not an
+/// `unwrap`.
+pub(crate) fn born_text(born_ms: i64) -> String {
+    let mut instant = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(born_ms);
+    if instant.is_none() {
+        instant = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(0);
+    }
+    let Some(instant) = instant else {
+        // Only reachable if chrono's own epoch is outside its own range, which
+        // it is not, and an empty text is what the sender writes for an empty
+        // one anyway (`LLClientView.cs` 3388 through `Util.StringToBytes256`).
+        return String::new();
+    };
+    let hour = instant.hour();
+    // .NET's `h` folds both ends of the day to 12 and `tt` reads the half from
+    // the hour alone, so 0 is `12 AM` and 12 is `12 PM`.
+    let hour12 = if hour % 12 == 0 { 12 } else { hour % 12 };
+    let designator = if hour < 12 { "AM" } else { "PM" };
+    format!(
+        "{month}/{day}/{year:04} {hour12}:{minute:02}:{second:02}{sep}{designator}",
+        month = instant.month(),
+        day = instant.day(),
+        year = instant.year(),
+        hour12 = hour12,
+        minute = instant.minute(),
+        second = instant.second(),
+        sep = NARROW_NO_BREAK_SPACE,
+        designator = designator,
+    )
+}
+
 /// The money transfer `NPCAvatar.GiveMoney` (`NPCAvatar.cs` 163–166) raises, as
 /// its five arguments carry them (Q637).
 #[derive(Clone, Debug, PartialEq)]
@@ -1585,6 +1687,38 @@ mod tests {
             before + 5,
             "every past-bound field reports"
         );
+    }
+
+    /// Q885: the birth text the (171)'s `BornOn` field carries, against the six
+    /// rows `fixtures/profiles/botprofile.json` records under `born`.
+    ///
+    /// Each row is the pinned assembly's own answer — `NPCModule.cs` 179's
+    /// `DateTime.UtcNow.ToString()` under the culture the fixture names — for one
+    /// instant, and the six together carry every shape the format has: the epoch,
+    /// noon as `12` with `PM`, the midnight after it, a leap day, and two instants
+    /// that differ only in the designator. A formatter that pads the month or the
+    /// day, folds midnight to `00`, puts a plain space before the designator,
+    /// reads the hour in 24-hour form or drops the year's padding answers
+    /// something else here, and the replay test beside the circuit reads the same
+    /// text back out of a whole packet.
+    #[test]
+    fn the_birth_text_is_the_en_us_general_form_of_the_instant() {
+        const ROWS: [(i64, &str); 6] = [
+            (0, "1/1/1970 12:00:00\u{202f}AM"),
+            (43_200_000, "1/1/1970 12:00:00\u{202f}PM"),
+            (86_400_000, "1/2/1970 12:00:00\u{202f}AM"),
+            (1_700_000_000_000, "11/14/2023 10:13:20\u{202f}PM"),
+            (1_709_164_800_000, "2/29/2024 12:00:00\u{202f}AM"),
+            (1_798_521_731_000, "12/29/2026 5:22:11\u{202f}AM"),
+        ];
+        for (instant, text) in ROWS {
+            assert_eq!(born_text(instant), text, "the instant {instant}");
+        }
+        // An instant outside chrono's range answers the epoch's text and not a
+        // panic. A record a store hands back is outside input, and the fallback is
+        // the only thing between such an instant and an `unwrap`.
+        assert_eq!(born_text(i64::MIN), born_text(0));
+        assert_eq!(born_text(i64::MAX), born_text(0));
     }
 
     /// Q637: the about text's cut, in UTF-16 code units, measured on its own and

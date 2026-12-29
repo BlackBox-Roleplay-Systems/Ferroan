@@ -872,6 +872,36 @@ pub(super) fn scene_call_with_address(
         SceneCall::RequestTaskInventory { local_id } => {
             queued(frame.request_task_inventory(agent, local_id))
         }
+        // Q885's viewer profile row (P5.47d): the (169)
+        // `AvatarPropertiesRequest` for one avatar. The login-scene closure does
+        // **not** route this call, unlike Q758's four group requests and Q860's
+        // four profile reads above, which the closure answers from the groups and
+        // profiles connectors: `UserProfileModule.RequestAvatarProperties`'s NPC
+        // arm (`UserProfileModule.cs` 1647-1655) reads three fields off a
+        // presence this region holds and calls no service, so the frame — which
+        // owns the bot — is the place that answers it. `HandleAvatarPropertiesRequest`
+        // (`LLClientView.cs` 9060-9064) reads the packet's `AgentData.AvatarID`
+        // and nothing else, so `target` is the whole of the post and the agent the
+        // circuit received it on is not read here.
+        //
+        // The answer is the three `INPC` fields for a root NPC this region holds
+        // and `Missing` for every other id, which is the pin's fall-through past
+        // 1655 to the profile-service cache and the `AsyncPropsRequest` (1657
+        // onward) — Q860's route and not this row's — and Ferroan's nothing on
+        // this one. Main answers the (169) for no id at all before this row, so
+        // every case that is not a root bot keeps sending nothing.
+        SceneCall::AvatarProperties { target } => {
+            answered(frame.avatar_properties(target), move |profile| {
+                Ok(
+                    profile.map_or(SceneReply::Missing, |profile| SceneReply::NpcProfile {
+                        target,
+                        about: profile.about,
+                        born: profile.born,
+                        image: profile.image,
+                    }),
+                )
+            })
+        }
     }
 }
 

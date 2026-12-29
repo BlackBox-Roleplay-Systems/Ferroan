@@ -431,3 +431,46 @@ directly; the composed policy at `profile_client` to
 `a_secure_redirect_down_to_cleartext_reaches_nothing`, which stands up a secure
 source under a certificate generated at run time with `rcgen` and never
 committed, and requires the cleartext destination to have received nothing.
+
+`botprofile.json` is `ProfilesOracle.dll botprofile` at
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a` (Q885, row P5.47d), and it is the
+first record here of a *packet* rather than of a reply body or a grammar: what
+`UserProfileModule.RequestAvatarProperties` puts on the wire when a viewer asks
+for a bot's profile, read back off a capture of the pinned `LLClientView` rather
+than written by it. Eighteen top-level keys name the provenance — `pin`,
+`culture`, `runtime`, `openmetaverse`, and the six C# sites the run drives
+(`handler`, `npc_arm`, `find_presence`, `senders`, `npc_avatar`,
+`npc_born_taken_at`) with `membership_literal` beside them — and the four ids
+the run drew, `viewer`, `bot`, `picture` and `born_ms`.
+
+Three arrays carry the measurement. `scenarios` holds eight rows, four the NPC
+arm answers and four controls that send nothing: a zero id, a child presence, a
+presence that is not a bot and no presence at all. An answering row carries
+`about_assigned` and `about_kept` beside their UTF-16 unit and byte counts, the
+picture and the birth text assigned and kept, `sent` and `threw`, and then both
+packets. Each packet carries `type`, `zerocoded`, the whole datagram in both
+forms the pin's sender can write — `plain_hex` and `zero_hex`, each with the
+`plain_len` or `zero_len` `SendPacketFinal` reported for it, header included —
+and every field read back out of it by name. `cuts` holds seven rows of
+`Utils.StringToBytes` at the two widths this route uses, each with its fill, the
+units and bytes of the text, the array and its length; the last is the longest
+text the arm can hold, 255 units of a two-byte character, which is over the 255
+width and under the 1024 one. `born` holds six instants and the text
+`DateTime.UtcNow.ToString()` answers for each under the recorded culture, beside
+its units and its cut — the epoch, noon, the next midnight, a leap day and two
+whose hours differ only in the `AM`/`PM` designator, which is what puts U+202F
+in the record rather than a plain space.
+
+The three tests in `crates/ferroan-client/src/circuit_avatar_properties.rs` read
+it through `include_str!` and compare both replies of all four answering
+scenarios whole, in both forms, against what the circuit queues; the
+`crates/ferroan-region/src/main.rs` route test reads the same file and drives
+the (169) through the production route. One caveat belongs with the file: three
+of the four controls record `threw: NullReferenceException`, and that throw is
+the probe's harness and not the pin's behaviour. `presence-not-an-npc` reaches
+`m_userManagementModule.IsLocalGridUser` (`UserProfileModule.cs` 1708) with the
+module the probe never sets, and `child-presence` and `no-presence`
+dereference the null `FindPresence` answers (1956-1963). What the four owe the
+wire is the same — nothing — and that is what is recorded and asserted; the
+zero id is the one control that is stopped by the pin's own early return
+(1631-1636), with the bot in the presence graph beside it.
