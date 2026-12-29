@@ -48,11 +48,20 @@ const WAIT: Duration = Duration::from_secs(15);
 /// exactly 60 s (`SceneObjectPart.cs` 2153-2156) and the sweep runs every 180
 /// frames (`Scene.cs` 391, 1857) at the shipped `FrameTime` 0.0909
 /// (`RegionServerDefaults.ini` 204), which is 16.362 s, so 76.362 s is the last
-/// moment a kill can arrive. Ten seconds of margin covers a slow frame and the
-/// thread-pool hand-off at 1859-1861.
+/// moment a kill can arrive. The 9.638 s left over to 86 covers a slow frame
+/// and the thread-pool hand-off at 1859-1861.
 const SWEEP_WAIT: Duration = Duration::from_secs(86);
-/// How long the second box stays watched after the first one's kill: long
-/// enough for one more sweep to run and pass it.
+/// How long the second box stays watched after the first one's kill. This is a
+/// falsification window, not a sweep count: the box is already known to have
+/// survived the sweep that killed the first one, because that sweep walks every
+/// entity in the region (`Scene.cs` 6013-6014) and passes this box at the root's
+/// `PrimFlags.TemporaryOnRez` test (6022) being off, and the tail's
+/// job is to give `second_survived_on_every_viewer` a chance to be wrong by
+/// keeping `scan` running long enough to record a kill that arrives late.
+/// 12 s is shorter than one 16.362 s sweep interval, so whether a further sweep
+/// falls inside the tail is left to the phase of the region's frame counter and
+/// is not claimed; what the tail always witnesses is that no further kill
+/// arrives while it is watched.
 const AFTER_KILL: Duration = Duration::from_secs(12);
 
 /// One rezzed box, as both circuits see it.
@@ -171,7 +180,8 @@ async fn capture(harness: &Harness, owner: &mut Session, chat: &mut Session) -> 
     }
 
     // The second box answers an object request after the first one's kill, and
-    // then stays watched for one more sweep.
+    // then stays watched long enough that a late kill of it would be recorded
+    // rather than missed.
     let request = world::request_properties(owner.agent(), rezzed[1].full_id);
     owner
         .send(&request, true)
