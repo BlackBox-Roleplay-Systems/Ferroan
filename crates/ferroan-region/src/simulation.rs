@@ -6491,7 +6491,7 @@ mod tests {
 
     /// Attach a viewer for `agent` with `teleport_flags` on its link and seat it
     /// at `body`: the two things an opening circuit leaves. The link is what
-    /// `crates/ferroan-region/src/circuit_dispatch.rs` 852-856 builds and what
+    /// `crates/ferroan-region/src/circuit_dispatch.rs` 875-879 builds and what
     /// `AddNewAgent`'s `sp.TeleportFlags = (TPFlags)aCircuit.teleportFlags;`
     /// (`Scene.cs` 3439) records on a presence the scene creates, and the seat
     /// is what puts a fresh body's camera at the pose it was seated with
