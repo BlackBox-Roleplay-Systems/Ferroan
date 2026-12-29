@@ -3873,7 +3873,13 @@ mod tests {
     /// against the inserter the window actually uses. This drives the check
     /// itself, over both of its arguments: the ids the maps hold and the ids
     /// [`Walk::name`] holds and has not handed out yet. The three tests after it
-    /// drive [`select`], so a call site dropped from any pass goes red.
+    /// drive [`select`]. Two of the three call sites are witnessed by them and
+    /// one is not, measured rather than assumed: dropping [`Walk::name`]'s or
+    /// [`Walk::avatar_locals`]'s `room()` reddens a test, and dropping the
+    /// publishing walk's reddens nothing — all thirty-six stay green, because on
+    /// every capture these build an earlier pass reaches the bound first. That is
+    /// a gap in the witnesses and not in the bound, and the testing entry records
+    /// it rather than leaving it to be discovered.
     #[test]
     fn the_token_maps_refuse_past_their_bound() {
         let mut tokens = Tokens::default();
@@ -3923,8 +3929,11 @@ mod tests {
     /// naming the count the walk had reached — not the file's whole, which the
     /// trailing packets register and the walk never reads past the refusing
     /// datagram. Drop the `room()` call from [`Walk::avatar_locals`] and this
-    /// goes red: the window's own check then refuses with the whole file's
-    /// count instead.
+    /// goes red, measured — but not with another count. Without that pass the
+    /// avatar ids are never registered, the bound is never crossed at all, and
+    /// [`select`] reads to the end and fails on the packet list instead: "the run
+    /// sent 0 of the module's six packets". The refusal this test asserts is the
+    /// first one and not a later one carrying a bigger number.
     #[test]
     fn the_avatar_walk_refuses_past_the_token_bound() {
         // An avatar block is wide, so twenty per datagram stay well under
@@ -3973,12 +3982,15 @@ mod tests {
     ///
     /// The refusal comes from the naming pass, which reads the window first and
     /// holds no candidates here because a kill names no object the window has to
-    /// order. **This test witnesses the bound and not a call site**: the naming
-    /// pass's `room()` and the walk's name this same count, since a kill
-    /// registers no candidate for the pass to hold, so dropping either alone
-    /// leaves the other to refuse it. Drop both and nothing refuses, the file
-    /// reads to the end and the run fails on the packet list instead, naming one
-    /// packet of the six. The pass's own held count has its own witness below.
+    /// order. **This test witnesses the bound and the naming pass's call site
+    /// both**, which the reading written here before the mutation was driven had
+    /// wrong: dropping the pass's `room()` does leave the bound reached, but not
+    /// at the count this test asserts. The pass then reads the whole window and
+    /// registers every kill id, the publishing walk refuses with the file's whole
+    /// — 100471 here against the 100216 asserted — and the test goes red on the
+    /// count rather than on the refusal. Dropping the publishing walk's `room()`
+    /// instead leaves all thirty-six green, the pass having refused this capture
+    /// first. The pass's own held count has its own witness below.
     #[test]
     fn the_window_refuses_past_the_token_bound() {
         // A kill block is four bytes, so a datagram's worth is the encoder's
@@ -4029,14 +4041,18 @@ mod tests {
     /// The refusal here names the registered count, the held count and the two
     /// together, and the held count is past what the maps carry.
     ///
-    /// This is the end-to-end witness and not the one to drop a call site over:
-    /// the argument's own witness is [`the_token_maps_refuse_past_their_bound`],
-    /// because on a capture of this size the pass's count is what keeps the
-    /// refusal early. With it dropped from the call the bound is still reached,
-    /// but only in the walk, after the comparator has published every object the
-    /// pass surveyed, and publishing scans each block against every uuid the maps
-    /// hold — so the test would not go red, it would stop being a test of the
-    /// bound at all.
+    /// This is the end-to-end witness **and** the witness of the pass's own call
+    /// site, which is what driving the mutation settled. The argument's own
+    /// witness is still [`the_token_maps_refuse_past_their_bound`], which drives
+    /// `pending` directly over a room of the bound itself in the maps. With the
+    /// pass's `room()` dropped the bound is still reached, but only in the
+    /// publishing walk, and the count that walk names is the maps' whole rather
+    /// than the held count: 100101 against the 100001 this test asserts, so the
+    /// test goes red at the assertion below. The claim written here before the
+    /// mutation was driven — that it would not go red, and would instead stop
+    /// being a test of the bound — was wrong. The walk refuses before it decodes
+    /// anything, so no body is published and the per-block scan against every
+    /// uuid the maps hold never runs.
     #[test]
     fn the_naming_pass_refuses_past_the_token_bound() {
         // A full block is 340 bytes, so ten per datagram stay under MAX_DATAGRAM
