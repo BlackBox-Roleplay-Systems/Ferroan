@@ -241,6 +241,12 @@ static class Program
             // user's to the five the scene carries — so the two fixtures stand
             // side by side without sharing a stub.
             ["create-user.json"] = Json(CreateUserCases(revision)),
+            // Beside `create-user.json` and after it in ordinal key order: the two
+            // bodies are the create and the modify of one account, and both stop at
+            // `UpdateUserAppearance` (1215 and 1442), which Q695 owns. Recorded
+            // before `messages.json` (Q691), which records the ambient culture, as
+            // this section pins the culture and restores it.
+            ["update-user.json"] = Json(UpdateUserCases(revision)),
             ["messages.json"] = Json(MessageCases(revision)),
             ["reset-land.json"] = Json(ResetLandCases(revision)),
             ["regions.json"] = Json(RegionCases(revision)),
@@ -4464,6 +4470,656 @@ static class Program
         /// <c>CreateUser</c> does not catch.
         /// </summary>
         public bool InventoryThrows;
+    }
+
+    // ---------------------------------------------------------- update user
+
+    /// <summary>
+    /// The scope the update-user scene carries, and the three fixed ids the
+    /// fixture's grid region and the account it already holds carry.
+    /// </summary>
+    /// <remarks>
+    /// Nothing in this section is generated. <c>XmlRpcUpdateUserAccountMethod</c>
+    /// 1404 looks a name up and 1445 writes back the principal the service answered,
+    /// so every case seeds the row it updates and the recording carries the real id:
+    /// no <c>&lt;uuid&gt;</c> placeholder, no substitution in the replay, and the
+    /// reply's bytes are the pin's own. <c>create-user.json</c> needs the placeholder
+    /// because 2573 mints the principal with <c>UUID.Random()</c>; this body mints
+    /// nothing.
+    /// </remarks>
+    const string UpdateUserScope = "00000000-0000-4000-8000-000000000d04";
+
+    /// <summary>The scope the fixture's grid region carries.</summary>
+    const string UpdateUserRegionScope = "00000000-0000-4000-8000-000000000d05";
+
+    /// <summary>The name the fixture scene carries.</summary>
+    const string UpdateUserSceneName = "UpdateUserFixture";
+
+    /// <summary>The fixture scene's own region id.</summary>
+    const string UpdateUserSceneRegion = "44444444-5555-4666-8777-888888888888";
+
+    /// <summary>The region <c>GetRegionByPosition</c> answers for the cases that seed one.</summary>
+    const string UpdateUserHomeRegion = "55555555-6666-4777-8888-999999999999";
+
+    /// <summary>The principal the seeded account carries, and so the reply's <c>avatar_uuid</c>.</summary>
+    const string UpdateUserAvatar = "00000000-0000-4000-8000-000000000f06";
+
+    /// <summary>The name every case updates.</summary>
+    const string UpdateUserFirst = "Alpha";
+    const string UpdateUserLast = "Avatar";
+
+    /// <summary>
+    /// The password one case changes. It reaches <c>SetPassword</c> at 2648 and no
+    /// further: the stub answers without reading it, no line or reply member carries
+    /// it, and the fixture holds none of it.
+    /// </summary>
+    const string UpdateUserPassword = "alpha-avatar-new-pass";
+
+    /// <summary>The one method name the pin registers for this body (147).</summary>
+    const string UpdateUserMethod = "admin_update_user";
+
+    /// <summary>
+    /// The region coordinates the cases that name a position use, in region units.
+    /// <c>Util.RegionToWorldLoc</c> (Util.cs 450-453) is <c>regionCoord &lt;&lt; 8</c>,
+    /// so 1430-1431 asks the grid for 256000 and 256256.
+    /// </summary>
+    const int UpdateUserRegionX = 1000;
+    const int UpdateUserRegionY = 1001;
+
+    /// <summary>The log lines the update-user cases capture.</summary>
+    static readonly CapturingLoggerFactory s_updateUserLogs = new();
+
+    /// <summary>
+    /// `update-user.json`: <c>XmlRpcUpdateUserAccountMethod</c>
+    /// (<c>RemoteAdminPlugin.cs</c> 1345-1459, registered as
+    /// <c>admin_update_user</c> at 147) run through the plugin's own
+    /// <c>InvokeXmlRpcMethod</c> (215-242) against a real pinned <c>Scene</c> whose
+    /// four services are recording stubs or dispatch proxies, so the reply, the
+    /// check order, the password step, the home move and the log lines come from the
+    /// pin and not from a reading of it.
+    ///
+    /// <para>
+    /// The four services are the ones 1402-1435 reads off the scene, and the two the
+    /// <c>ChangeUserPassword</c> helper (2637-2663) re-reads through the same two
+    /// getters at 2640-2641. <c>UserAccountService</c> and <c>GridUserService</c> are
+    /// the recording stubs the create and user-exists cases already carry, with the
+    /// by-name lookup and the home write implemented; <c>GridService</c> and
+    /// <c>AuthenticationService</c> are dispatch proxies over the pinned interfaces
+    /// that answer the one member each reaches and throw on every other, so an
+    /// unnoticed dependency cannot pass silently. All four write into the case's
+    /// single call list, because the body interleaves them — the password step's
+    /// second lookup at 2643 falls between the account lookup at 1404 and the
+    /// position lookup at 1430 — and a per-service list concatenated afterwards would
+    /// report an order the pin never used.
+    /// </para>
+    ///
+    /// <para>
+    /// The password step posts nothing and is recorded as no service call, exactly as
+    /// the create section records it: the region's authentication service is the
+    /// pin's remote <c>AuthenticationServicesConnector</c>, whose <c>SetPassword</c>
+    /// (155-159) is a bare <c>false</c> under the comment "nope, we don't do this" and
+    /// opens no socket. What the step did run is witnessed by the two lines it writes
+    /// and not by a call: the debug at 1411 and the warning at 2652 the connector's
+    /// false draws.
+    /// </para>
+    ///
+    /// <para>
+    /// The two <c>Debug</c> lines <c>UpdateUserAppearance</c> writes on the
+    /// no-gender, no-model path (2710 and 2750) are cut by
+    /// <see cref="UpdateUserLines"/>, for the reason the create section gives and
+    /// with the same two strings: 1442 calls the method 1215 calls, Q695 (P5.76c)
+    /// owns it, and it writes no reply member. The cut is counted over the whole
+    /// capture before anything is removed and asserted against the case, so a change
+    /// to <c>UpdateUserAppearance</c> reddens the recording instead of slipping into a
+    /// reply a port then agrees with. No case here supplies a <c>gender</c> or a
+    /// <c>model</c> member, so none reaches the appearance's later half at
+    /// 2754-2781.
+    /// </para>
+    ///
+    /// <para>
+    /// The culture is fixed to en-US for the run and the previous one restored after
+    /// it, and the log factory is saved and restored as well — the acl section does
+    /// the second and the create section does not, which is why this one can be
+    /// recorded between the two without moving what follows it. The culture matters
+    /// here because five cases carry a conversion or a cast fault whose text is a
+    /// .NET resource string.
+    /// </para>
+    /// </summary>
+    static JsonNode UpdateUserCases(string revision)
+    {
+        var culture = CultureInfo.CurrentCulture;
+        var uiCulture = CultureInfo.CurrentUICulture;
+        var logger = LoggerProvider.LoggerFactory;
+        try
+        {
+            CultureInfo.CurrentCulture = new CultureInfo("en-US");
+            CultureInfo.CurrentUICulture = new CultureInfo("en-US");
+            LoggerProvider.LoggerFactory = s_updateUserLogs;
+
+            var cut = new JsonArray();
+            cut.Add(CreateUserAppearanceEntry);
+            cut.Add(CreateUserAppearanceAbsent);
+
+            var root = new JsonObject
+            {
+                ["revision"] = revision,
+                ["culture"] = "en-US",
+                ["scope_id"] = UpdateUserScope,
+                ["scene"] = new JsonObject
+                {
+                    ["region_name"] = UpdateUserSceneName,
+                    ["region_id"] = UpdateUserSceneRegion,
+                },
+                // The row every case updates, and the principal it carries: what the
+                // reply's `avatar_uuid` (1445) holds and what the home write (1435)
+                // names, recorded so a reader can see that neither is generated.
+                ["avatar"] = new JsonObject
+                {
+                    ["first"] = UpdateUserFirst,
+                    ["last"] = UpdateUserLast,
+                    ["principal"] = UpdateUserAvatar,
+                },
+                // What the `logs` of every case below is missing and why, so a reader
+                // of the fixture does not take the two absent Debug lines for lines
+                // the pin never wrote.
+                ["appearance"] = new JsonObject
+                {
+                    ["owned_by"] = "Q695 (P5.76c) ports UpdateUserAppearance; this row does not",
+                    ["cut"] = cut,
+                    ["cut_asserted"] = true,
+                },
+            };
+            var cases = new JsonArray();
+            foreach (var spec in UpdateUserSeeds())
+                cases.Add(UpdateUserCase(spec));
+            root["cases"] = cases;
+            return root;
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = culture;
+            CultureInfo.CurrentUICulture = uiCulture;
+            LoggerProvider.LoggerFactory = logger;
+        }
+    }
+
+    /// <summary>One case: a fresh scene carrying the case's four services.</summary>
+    static JsonObject UpdateUserCase(UpdateUserSeed spec)
+    {
+        // One list for all four services, so the recorded order is the order the pin
+        // made the calls and not the order the stubs were asked in.
+        var calls = new List<string>();
+
+        var region = new RegionInfo();
+        region.RegionName = UpdateUserSceneName;
+        region.RegionID = new UUID(UpdateUserSceneRegion);
+        region.ScopeID = new UUID(UpdateUserScope);
+        var scene = new Scene(region);
+
+        var accounts = new StubAccountService
+        {
+            Calls = calls,
+            ZeroScopeMisses = spec.ZeroScopeMisses,
+        };
+        if (!spec.AccountMissing)
+            accounts.ByName[(UpdateUserFirst, UpdateUserLast)] = new UUID(UpdateUserAvatar);
+
+        var gridUsers = new StubGridUserService { Calls = calls, HomeResult = spec.HomeResult };
+
+        var gridService = SceneProxy.For<IGridService>((method, args) => method switch
+        {
+            "GetRegionByPosition" => GridRegionAt(calls, spec.Home, args),
+            _ => throw new NotSupportedException(
+                $"IGridService.{method} is not part of the update-user fixture"),
+        });
+        var authentication = SceneProxy.For<IAuthenticationService>((method, args) => method switch
+        {
+            // The region's authentication service is the pin's remote
+            // AuthenticationServicesConnector, whose SetPassword (155-159) is a bare
+            // `false` under the comment "nope, we don't do this" and opens no socket.
+            // So the stub answers false and records no service call: the password
+            // step posts nothing, and the warning at 2652 the false draws is what the
+            // fixture's logs carry. The password itself (args[1]) is never read and
+            // never recorded.
+            "SetPassword" => (object)false,
+            _ => throw new NotSupportedException(
+                $"IAuthenticationService.{method} is not part of the update-user fixture"),
+        });
+
+        // `Scene.GridService` throws when the field is null (Scene.cs 654-670) rather
+        // than answering null, so the grid service and the two stubs are always
+        // seeded. `ChangeUserPassword` 2639-2641 re-reads the scene and its two
+        // services through the same getters, which is what makes the second name
+        // lookup at 2643 the zero-scope one.
+        SetField(scene, "m_UserAccountService", accounts);
+        SetField(scene, "m_GridUserService", gridUsers);
+        SetField(scene, "m_GridService", gridService);
+        // `Scene.AuthenticationService` is the `??=` getter (Scene.cs 713-718), which
+        // answers null on a scene no module registered one rather than throwing, so
+        // the one case whose seed names none leaves the field unset and records the
+        // null `ChangeUserPassword` 2647 guards against. That is the scene Ferroan's
+        // absent `[AuthenticationService] AuthenticationServerURI` is:
+        // `AdminServices::auth` is an `Option` and nothing is built for it.
+        if (!spec.NoAuthService)
+            SetField(scene, "m_AuthenticationService", authentication);
+
+        // `UpdateUserAppearance` reads three keys off `m_config` (2712-2714) before
+        // it decides no appearance was requested, so the plugin carries a
+        // [RemoteAdmin] section that names none of them and the pin's own defaults
+        // answer. The section is empty and no case reads it back.
+        var configSource = new IniConfigSource();
+        var plugin = Plugin(UserExistsPassword, []);
+        InstallSceneApplication(plugin, scene);
+        SetField(plugin, "m_config", configSource.AddConfig("RemoteAdmin"));
+
+        var body = UpdateUserCall(spec.Members, !spec.NoPassword);
+        var request = Parse(body);
+        var caller = new IPEndPoint(IPAddress.Loopback, 50000);
+        // BaseHttpServer.HandleXmlRpcRequests 1220-1233 hands the handler the
+        // caller, the URL and the forwarded-for header as Params 1 to 3.
+        request.Params.Add(caller);
+        request.Params.Add(new Uri("http://192.0.2.1:9000/"));
+        request.Params.Add(null);
+
+        s_updateUserLogs.Lines.Clear();
+        var ran = new[] { false };
+        var reply = InvokeTrackedBody(
+            plugin, request, caller, ran, "XmlRpcUpdateUserAccountMethod");
+        var bytes = Serialize(reply);
+        // The catch at 232-238 writes `e.Message` into the reply's `error` member and
+        // into the log line beside the stack trace, so the reply is what proves the
+        // cut below took the message and not part of the trace. It is also what says
+        // whether the body reached 1442: on this body every throw leaves an `error`
+        // behind and every case that carries none ran all the way, and
+        // `UpdateUserLines` checks the two appearance lines against that reading
+        // rather than trusting it.
+        var error = (reply.Value as Hashtable)?["error"] as string;
+
+        var serviceCalls = new JsonArray();
+        foreach (var line in calls)
+            serviceCalls.Add(line);
+
+        return new JsonObject
+        {
+            ["label"] = spec.Label,
+            ["method"] = UpdateUserMethod,
+            ["request"] = Encoding.UTF8.GetString(body),
+            ["body_ran"] = ran[0],
+            // Whether the scene carried an authentication module at all. False on
+            // the one case whose seed leaves `m_AuthenticationService` unset, which
+            // is the reading the replay needs to build no authentication client:
+            // `ChangeUserPassword` 2641 reads the null and 2647 skips the
+            // `SetPassword`, and `success` stays false at 2646 so the warning at
+            // 2652 is drawn either way.
+            ["auth_module"] = !spec.NoAuthService,
+            // The pin's own bytes: nothing here is generated, so there is nothing to
+            // substitute and `reply_hex` is the hex of `reply` as written.
+            ["reply_hex"] = Convert.ToHexStringLower(bytes),
+            ["reply"] = Encoding.UTF8.GetString(bytes),
+            ["reply_members"] = NormalizeMembers(Members(reply), null, ""),
+            ["logs"] = UpdateUserLines(
+                s_updateUserLogs, UpdateUserMethod, error, error is null),
+            ["service_calls"] = serviceCalls,
+        };
+    }
+
+    /// <summary>
+    /// The captured lines that belong to the method under test, with the two
+    /// <c>UpdateUserAppearance</c> debug lines cut and the failure line's
+    /// stack-trace half cut, exactly as <see cref="CreateUserLines"/> cuts them for
+    /// the create section and for the reason Q688 and Q839 recorded: the trace names
+    /// this file's line numbers and the compiler's closure numbering, moves when code
+    /// above it moves, and is not in a reply.
+    ///
+    /// <para>
+    /// Not folded into <see cref="CreateUserLines"/> although the two bodies are the
+    /// same shape, for the reason this file names at <c>InvokeTrackedBody</c>:
+    /// folding would move the create section's own code and regenerate
+    /// `create-user.json`, and the anchor each reports in its own failure is the
+    /// other's — 1215 against 1442.
+    /// </para>
+    ///
+    /// <para>
+    /// The appearance cut is counted over the whole capture before anything is
+    /// removed, and the count is asserted against the case: a body that reached 1442
+    /// carries both lines once each, and a body that threw before it carries neither.
+    /// An <c>UpdateUserAppearance</c> that starts writing another line, or that stops
+    /// writing one of these, therefore fails the recording instead of leaving a
+    /// fixture whose cut is silently the wrong size.
+    /// </para>
+    ///
+    /// <para>
+    /// No line here is normalized: no principal is generated, no path reaches a
+    /// message, and the culture is pinned, so every text below is the pin's and not
+    /// the host's.
+    /// </para>
+    /// </summary>
+    static JsonArray UpdateUserLines(
+        CapturingLoggerFactory logs, string method, string? error, bool reachesAppearance)
+    {
+        const string prefix = "[RADMIN]: ";
+        // Not a `const`: the prefix is built from the `method` parameter, and a
+        // `const` cannot read one. The two appearance lines are the create section's
+        // consts, so the cut below and the fixture's `appearance.cut` name one pair
+        // of strings and neither section can name a line the other does not cut.
+        var failed = prefix + "Method " + method + " failed.  Exception ";
+
+        var entries = 0;
+        var skipped = 0;
+        foreach (var (_, text) in logs.Lines)
+        {
+            if (text == CreateUserAppearanceEntry)
+                entries++;
+            else if (text == CreateUserAppearanceAbsent)
+                skipped++;
+        }
+        if (entries != (reachesAppearance ? 1 : 0) || skipped != (reachesAppearance ? 1 : 0))
+        {
+            throw new InvalidOperationException(
+                $"a body that {(reachesAppearance ? "reached" : "did not reach")} 1442 owes "
+                + $"{(reachesAppearance ? 1 : 0)} appearance lines and the capture holds "
+                + $"{entries} updateUserAppearance and {skipped} Appearance update not requested");
+        }
+
+        var array = new JsonArray();
+        foreach (var (_, text) in logs.Lines)
+        {
+            if (!text.StartsWith(prefix, StringComparison.Ordinal))
+                continue;
+            if (text == CreateUserAppearanceEntry || text == CreateUserAppearanceAbsent)
+                continue;
+            if (!text.StartsWith(failed, StringComparison.Ordinal))
+            {
+                array.Add(text);
+                continue;
+            }
+            var message = text[failed.Length..];
+            // .NET frames each stack line with three spaces and the word `at`.
+            var trace = message.IndexOf("   at ", StringComparison.Ordinal);
+            if (trace >= 0)
+                message = message[..trace];
+            if (!string.Equals(message, error, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"the catch line's message half is {message.Length} characters "
+                    + $"and the reply's error member is {error?.Length.ToString() ?? "absent"}");
+            }
+            array.Add(failed + message);
+        }
+        return array;
+    }
+
+    /// <summary>One update-user request: the plugin's password first, then the case's members.</summary>
+    static byte[] UpdateUserCall(string members, bool withPassword) => Encoding.UTF8.GetBytes(
+        "<methodCall><methodName>" + UpdateUserMethod + "</methodName><params><param><value><struct>"
+        + (withPassword ? Str("password", UserExistsPassword) : "") + members
+        + "</struct></value></param></params></methodCall>");
+
+    /// <summary>
+    /// The request's base members: the two names 1358-1360 checks, and no more.
+    /// <c>user_password</c> and the two coordinates are presence tests at
+    /// 1378-1382 and not checks, so they are not in the base and a case that omits
+    /// them is not refused.
+    /// </summary>
+    static string UpdateUserBase() =>
+        Str("user_firstname", UpdateUserFirst)
+        + Str("user_lastname", UpdateUserLast);
+
+    /// <summary>
+    /// The region the grid service answers at the default position. Its world
+    /// coordinates are the request's own, which is what makes it the region the
+    /// position lookup at 1430-1431 should have found; the pin never compares them,
+    /// it reads the row's id, so the case is one the stub answers rather than one
+    /// the pin resolves.
+    /// </summary>
+    static GridRegion UpdateUserHome()
+    {
+        var home = new GridRegion();
+        home.RegionID = new UUID(UpdateUserHomeRegion);
+        home.ScopeID = new UUID(UpdateUserRegionScope);
+        home.RegionName = "HomeRegion";
+        home.RegionLocX = UpdateUserRegionX * 256;
+        home.RegionLocY = UpdateUserRegionY * 256;
+        return home;
+    }
+
+    /// <summary>
+    /// The cases, in the order the fixture records them: the two names alone, the
+    /// five faces of the password step and of the member that runs it, the two the
+    /// cast at 1378 refuses, the four shapes of the position, the three the
+    /// conversion at 1379-1382 refuses, the account that is not there, the two names
+    /// the check at 1358-1360 refuses, the plugin's own password check, and the
+    /// <c>SetHome</c> answer the body does not read.
+    /// </summary>
+    static IEnumerable<UpdateUserSeed> UpdateUserSeeds()
+    {
+        var baseMembers = UpdateUserBase();
+        var home = UpdateUserHome();
+        var named = baseMembers
+            + I4("start_region_x", UpdateUserRegionX)
+            + I4("start_region_y", UpdateUserRegionY);
+        var withPassword = baseMembers + Str("user_password", UpdateUserPassword);
+
+        yield return new UpdateUserSeed
+        {
+            Label = "the two names alone answer success and write nothing else",
+            Members = baseMembers,
+        };
+        // 1409-1413 runs the step and 1412 discards what it answers, so the
+        // connector's false draws the warning at 2652 and the reply still says
+        // success at 1444. Q694b recorded this and Q694c's create carries the same
+        // warning; this is the reading of it on the modify body.
+        yield return new UpdateUserSeed
+        {
+            Label = "the password member is set through the authentication service, which refuses it, and the reply still says success",
+            Members = withPassword,
+        };
+        // 2643 asks the second lookup at `UUID.Zero`, and this case is the accounts
+        // service answering the two scopes differently: the row is there at the
+        // scene's scope and not at the zero one. The pin's own local service cannot
+        // be in that state — its zero-scope query is the unfiltered one
+        // (UserAccountService.cs 191-196) and so is broader than a scoped one — but
+        // the connector posts `ScopeID` as a cell (UserAccountServicesConnector.cs
+        // 97) and a service that honours it can. The branch it reaches is the
+        // `LogError` at 2660 and the false it returns into the discard at 1412.
+        yield return new UpdateUserSeed
+        {
+            Label = "the zero-scope lookup ChangeUserPassword makes misses, logs No such user, and the reply still says success",
+            Members = withPassword,
+            ZeroScopeMisses = true,
+        };
+        // The second lookup still runs — 2643 precedes the guard at 2647 — so the
+        // recording carries that one call and the warning the null draws. The
+        // create body's step at 2585-2591 answers this scene with no warning at all,
+        // so the two bodies do not agree and only this one has a case for it.
+        yield return new UpdateUserSeed
+        {
+            Label = "a scene with no authentication service warns of the password it did not set and still answers success",
+            Members = withPassword,
+            NoAuthService = true,
+        };
+        // `String.IsNullOrEmpty(password)` at 1409 is the guard and both faces read
+        // as empty: the member is present, so 1378 casts it, and the cast of a nil
+        // boxes as null. Neither reaches 2637.
+        yield return new UpdateUserSeed
+        {
+            Label = "an empty password member skips the password step",
+            Members = baseMembers + Str("user_password", ""),
+        };
+        yield return new UpdateUserSeed
+        {
+            Label = "a nil password member skips the password step",
+            Members = baseMembers + Raw("user_password", "<nil/>"),
+        };
+        // The `(string)` cast at 1378 casts the boxed member directly, so a member
+        // the deserializer boxes as anything but a string or a null throws the
+        // runtime's own cast fault — before the scene is read at 1402 and the account
+        // looked up at 1404, which is why both cases record no service call. Two
+        // types are recorded and not one because the fault text names the boxed type.
+        yield return new UpdateUserSeed
+        {
+            Label = "a boolean password member is refused by the string cast",
+            Members = baseMembers + Raw("user_password", "<boolean>1</boolean>"),
+        };
+        yield return new UpdateUserSeed
+        {
+            Label = "an integer password member is refused by the string cast",
+            Members = baseMembers + Raw("user_password", "<i4>5</i4>"),
+        };
+        yield return new UpdateUserSeed
+        {
+            Label = "the position the grid holds a region for homes the account on it",
+            Members = named,
+            Home = home,
+        };
+        // 1432-1433 is the whole of the null face here: a warning and no home. The
+        // create body falls back to the grid's default regions and then to the
+        // scene's own (1203-1205, 2596-2604); this body does not, and
+        // `GetDefaultRegions` is never called.
+        yield return new UpdateUserSeed
+        {
+            Label = "no region at the position warns and no home is written",
+            Members = named,
+        };
+        // 1428 asks for both halves, so one alone asks the grid for nothing.
+        yield return new UpdateUserSeed
+        {
+            Label = "the x member alone asks for no position lookup",
+            Members = baseMembers + I4("start_region_x", UpdateUserRegionX),
+        };
+        yield return new UpdateUserSeed
+        {
+            Label = "the y member alone asks for no position lookup",
+            Members = baseMembers + I4("start_region_y", UpdateUserRegionY),
+        };
+        // `Convert.ToUInt32(object)` at 1379-1382 converts a string member and casts
+        // an integer member, so the two spellings reach `GetRegionByPosition` as the
+        // same position.
+        yield return new UpdateUserSeed
+        {
+            Label = "the coordinates as string members convert to the same position",
+            Members = baseMembers
+                + Str("start_region_x", UpdateUserRegionX.ToString(CultureInfo.InvariantCulture))
+                + Str("start_region_y", UpdateUserRegionY.ToString(CultureInfo.InvariantCulture)),
+            Home = home,
+        };
+        // 0, 0 is the one position the create body treats as "no region asked for"
+        // and warns about nothing (1203). This body has no such test: it asks the
+        // grid at the world origin and takes the same warning as any other miss.
+        yield return new UpdateUserSeed
+        {
+            Label = "the zero position is looked up like any other and warns when no region is there",
+            Members = baseMembers + I4("start_region_x", 0) + I4("start_region_y", 0),
+        };
+        // The three faces the conversion refuses. Each is a throw the catch at
+        // 1451-1455 answers with the zero avatar, and each is refused before the
+        // scene is read at 1402, so no case records a service call.
+        yield return new UpdateUserSeed
+        {
+            Label = "a negative coordinate is refused by the uint32 conversion",
+            Members = baseMembers + I4("start_region_x", -1) + I4("start_region_y", UpdateUserRegionY),
+        };
+        yield return new UpdateUserSeed
+        {
+            Label = "a coordinate that is not a number is refused by the uint32 conversion",
+            Members = baseMembers + Str("start_region_x", "north") + I4("start_region_y", UpdateUserRegionY),
+        };
+        yield return new UpdateUserSeed
+        {
+            Label = "a coordinate beyond the uint32 range is refused by the uint32 conversion",
+            Members = baseMembers + Str("start_region_x", "4294967296") + I4("start_region_y", UpdateUserRegionY),
+        };
+        // 1404 answers null for a name no row holds and 1406-1407 throws, so the
+        // modify body has no "the name is taken" face: the create's is the opposite
+        // one. The catch writes the zero avatar and the reply carries it.
+        yield return new UpdateUserSeed
+        {
+            Label = "the account the name lookup does not find throws and the reply carries the zero id",
+            Members = baseMembers,
+            AccountMissing = true,
+        };
+        // 1358-1360 checks the two names and no more. There is no
+        // `CheckIntegerParams` call in this body at all, which is why the four cases
+        // above omit a coordinate or a password instead of being refused for it.
+        yield return new UpdateUserSeed
+        {
+            Label = "the first name is missing",
+            Members = baseMembers.Replace(Str("user_firstname", UpdateUserFirst), ""),
+        };
+        yield return new UpdateUserSeed
+        {
+            Label = "the last name is missing",
+            Members = baseMembers.Replace(Str("user_lastname", UpdateUserLast), ""),
+        };
+        yield return new UpdateUserSeed
+        {
+            Label = "the first name is empty",
+            Members = baseMembers.Replace(
+                Str("user_firstname", UpdateUserFirst), Str("user_firstname", "")),
+        };
+        // The one face 227's check refuses before the body runs, so the request line
+        // at 1347 and the warning at 1348 are both absent and `body_ran` is false.
+        yield return new UpdateUserSeed
+        {
+            Label = "the plugin's own password check refuses before the body runs",
+            Members = baseMembers,
+            NoPassword = true,
+        };
+        // 1435 discards what `SetHome` answers. The create body warns on a false
+        // (2606-2609); this one records the call and its answer and answers success
+        // either way, which is the reading the case carries.
+        yield return new UpdateUserSeed
+        {
+            Label = "the home the grid user service refuses is recorded and the method still answers success",
+            Members = withPassword + I4("start_region_x", UpdateUserRegionX) + I4("start_region_y", UpdateUserRegionY),
+            Home = home,
+            HomeResult = false,
+        };
+    }
+
+    /// <summary>
+    /// One update-user case: the request it posts and the answers the scene's
+    /// services give. <see cref="UpdateUserSeeds"/> builds them.
+    /// </summary>
+    public sealed class UpdateUserSeed
+    {
+        public string Label = "";
+
+        /// <summary>The members beyond the two names.</summary>
+        public string Members = "";
+
+        /// <summary>The region <c>GetRegionByPosition</c> answers, or null for none.</summary>
+        public GridRegion Home;
+
+        /// <summary>The accounts service holds no row for the name at all (1404).</summary>
+        public bool AccountMissing;
+
+        /// <summary>
+        /// The accounts service holds the row at the scene's scope and none at
+        /// <c>UUID.Zero</c>, the scope <c>ChangeUserPassword</c> 2643 asks at. See
+        /// <see cref="StubAccountService.ZeroScopeMisses"/> for what state that is.
+        /// </summary>
+        public bool ZeroScopeMisses;
+
+        /// <summary>
+        /// Leaves <c>m_AuthenticationService</c> unset, so the scene's own getter
+        /// answers null at <c>ChangeUserPassword</c> 2641 and 2647 skips the
+        /// <c>SetPassword</c>. <c>success</c> stays false at 2646 and the warning at
+        /// 2652 is drawn either way, which is the face this seed records: the pin's
+        /// create body guards the same step the other way round (2585-2591 warns only
+        /// inside the null check), so the two bodies do not answer the same scene the
+        /// same way and only this one has a case for it.
+        /// </summary>
+        public bool NoAuthService;
+
+        /// <summary>What <c>SetHome</c> answers (1435), which the body does not read.</summary>
+        public bool HomeResult = true;
+
+        /// <summary>
+        /// Omits the plugin's own password member, the one face 227's check refuses
+        /// before the body runs.
+        /// </summary>
+        public bool NoPassword;
     }
 
     // -------------------------------------------------------------------- acl
@@ -10074,6 +10730,31 @@ sealed class StubAccountService : IUserAccountService
     /// <summary>What the next <c>StoreUserAccount</c> answers.</summary>
     public bool StoreResult { get; set; } = true;
 
+    /// <summary>
+    /// True when the accounts service holds a row at the scene's own scope and none
+    /// at <c>UUID.Zero</c>, the scope <c>ChangeUserPassword</c> 2643 asks the second
+    /// lookup at.
+    ///
+    /// <para>
+    /// This stub keys its rows by name alone, which is what the pin's own
+    /// <c>UserAccountService</c> does for a zero scope: its scoped query is
+    /// <c>ScopeID</c>, <c>FirstName</c>, <c>LastName</c> and falls back to the zero
+    /// scope (UserAccountService.cs 179-190), while its zero-scope query is
+    /// <c>FirstName</c>, <c>LastName</c> with no scope at all (191-196). The second is
+    /// therefore broader than the first and cannot miss a row the first found, so no
+    /// state of the local service reaches the <c>LogError</c> at 2660.
+    /// </para>
+    ///
+    /// <para>
+    /// An accounts service that honours the <c>ScopeID</c> cell
+    /// <c>UserAccountServicesConnector.GetUserAccount</c> posts (97) can answer the
+    /// two lookups differently, and that is the state this flag stands in for.
+    /// Opt-in and false by default, so the two recordings already on disk — which
+    /// never set it — answer what they answer.
+    /// </para>
+    /// </summary>
+    public bool ZeroScopeMisses { get; set; }
+
     /// <summary>The account the last <c>StoreUserAccount</c> received, or null.</summary>
     public UserAccount Stored { get; private set; }
 
@@ -10093,7 +10774,11 @@ sealed class StubAccountService : IUserAccountService
 
     public UserAccount GetUserAccount(UUID scopeID, string FirstName, string LastName)
     {
-        var found = ByName.TryGetValue((FirstName, LastName), out var principal);
+        // `ZeroScopeMisses` is the one state this stub answers that its own
+        // dictionary does not hold; see the property for what it stands in for and
+        // why the pin's local service cannot be in it.
+        var found = ByName.TryGetValue((FirstName, LastName), out var principal)
+            && !(ZeroScopeMisses && scopeID == UUID.Zero);
         Calls.Add(
             $"GetUserAccount name={FirstName} {LastName} scope={scopeID} -> {(found ? "found principal " + principal : "missing")}");
         return found ? new UserAccount(principal) : null;
