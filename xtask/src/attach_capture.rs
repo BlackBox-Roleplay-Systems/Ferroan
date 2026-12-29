@@ -1859,6 +1859,13 @@ fn select(udp: &[Record]) -> Result<(Value, String), String> {
     let mut received: BTreeMap<u32, Vec<Value>> = BTreeMap::new();
     for at in &window {
         let record = &udp[*at];
+        // The naming pass registers every id this walk registers, so the maps
+        // cannot grow here and the count below is the one the pass left. This is
+        // still the bound's fourth call site and not a dead check: [`Walk::name`]
+        // asks it per surveyed datagram and not again after the sort hands out the
+        // ids it held, so the maps can stand at the bound when the pass ends and
+        // the sort's own registrations carry them one datagram's ids past it.
+        // [`the_publishing_walk_refuses_past_the_token_bound`] drives that.
         walk.tokens.room(0)?;
         let Ok(packet) = parse_packet(&record.bytes) else {
             continue;
@@ -4407,14 +4414,22 @@ mod tests {
     /// so the capture's own cap does not size them and the bound is checked
     /// against the inserter the window actually uses. This drives the check
     /// itself, over both of its arguments: the ids the maps hold and the ids
-    /// [`Walk::name`] holds and has not handed out yet. The three tests after it
-    /// drive [`select`]. Two of the three call sites are witnessed by them and
-    /// one is not, measured rather than assumed: dropping [`Walk::name`]'s or
-    /// [`Walk::avatar_locals`]'s `room()` reddens a test, and dropping the
-    /// publishing walk's reddens nothing — all thirty-six stay green, because on
-    /// every capture these build an earlier pass reaches the bound first. That is
-    /// a gap in the witnesses and not in the bound, and the testing entry records
-    /// it rather than leaving it to be discovered.
+    /// [`Walk::name`] holds and has not handed out yet. The four tests after it
+    /// drive [`select`], and the bound has four call sites: one in
+    /// [`Walk::avatar_locals`], two in the naming pass — [`Walk::announce`] before
+    /// it digests and [`Walk::survey`] as it reads — and one in the publishing
+    /// walk. All four are witnessed, measured rather than assumed, by dropping
+    /// each `room()` in turn: the first reddens
+    /// `the_avatar_walk_refuses_past_the_token_bound`, the second
+    /// `the_window_refuses_past_the_token_bound`, the third
+    /// `the_naming_pass_refuses_past_the_token_bound` and the fourth
+    /// `the_publishing_walk_refuses_past_the_token_bound`, one test each and no
+    /// test twice.
+    ///
+    /// The publishing walk's had no witness until that last test existed. Dropping
+    /// it left every other test green, because on the captures those built an
+    /// earlier pass reached the bound first; the review's follow-up named the gap,
+    /// and it was a gap in the witnesses and not in the bound.
     #[test]
     fn the_token_maps_refuse_past_their_bound() {
         let mut tokens = Tokens::default();
@@ -4517,15 +4532,17 @@ mod tests {
     ///
     /// The refusal comes from the naming pass, which reads the window first and
     /// holds no candidates here because a kill names no object the window has to
-    /// order. **This test witnesses the bound and the naming pass's call site
-    /// both**, which the reading written here before the mutation was driven had
-    /// wrong: dropping the pass's `room()` does leave the bound reached, but not
-    /// at the count this test asserts. The pass then reads the whole window and
-    /// registers every kill id, the publishing walk refuses with the file's whole
-    /// — 100471 here against the 100216 asserted — and the test goes red on the
-    /// count rather than on the refusal. Dropping the publishing walk's `room()`
-    /// instead leaves all thirty-six green, the pass having refused this capture
-    /// first. The pass's own held count has its own witness below.
+    /// order — and of the pass's two call sites it is [`Walk::announce`] that
+    /// refuses, [`Walk::survey`] skipping every kill packet it reads. **This test
+    /// witnesses the bound and that call site both**, which the reading written
+    /// here before the mutation was driven had wrong: dropping the `room()` does
+    /// leave the bound reached, but not at the count this test asserts. The pass
+    /// then reads the whole window and registers every kill id, the publishing
+    /// walk refuses with the file's whole — 100471 here against the 100216
+    /// asserted — and the test goes red on the count rather than on the refusal.
+    /// Dropping the publishing walk's `room()` instead leaves every other test
+    /// green, the naming pass having refused this capture first. The survey's own
+    /// call site and the pass's held count have their witness below.
     #[test]
     fn the_window_refuses_past_the_token_bound() {
         // A kill block is four bytes, so a datagram's worth is the encoder's
@@ -4576,18 +4593,20 @@ mod tests {
     /// The refusal here names the registered count, the held count and the two
     /// together, and the held count is past what the maps carry.
     ///
-    /// This is the end-to-end witness **and** the witness of the pass's own call
-    /// site, which is what driving the mutation settled. The argument's own
-    /// witness is still [`the_token_maps_refuse_past_their_bound`], which drives
-    /// `pending` directly over a room of the bound itself in the maps. With the
-    /// pass's `room()` dropped the bound is still reached, but only in the
-    /// publishing walk, and the count that walk names is the maps' whole rather
-    /// than the held count: 100101 against the 100001 this test asserts, so the
-    /// test goes red at the assertion below. The claim written here before the
-    /// mutation was driven — that it would not go red, and would instead stop
-    /// being a test of the bound — was wrong. The walk refuses before it decodes
-    /// anything, so no body is published and the per-block scan against every
-    /// uuid the maps hold never runs.
+    /// This is the end-to-end witness **and** the witness of [`Walk::survey`]'s
+    /// call site, which is what driving the mutation settled: it is the survey's
+    /// `room()` and not [`Walk::announce`]'s that this capture refuses at, since
+    /// every packet it holds is an object block and `announce` skips those. The
+    /// argument's own witness is still [`the_token_maps_refuse_past_their_bound`],
+    /// which drives `pending` directly over a room of the bound itself in the
+    /// maps. With the survey's `room()` dropped the bound is still reached, but
+    /// only in the publishing walk, and the count that walk names is the maps'
+    /// whole rather than the held count: 100101 against the 100001 this test
+    /// asserts, so the test goes red at the assertion below. The claim written
+    /// here before the mutation was driven — that it would not go red, and would
+    /// instead stop being a test of the bound — was wrong. The walk refuses before
+    /// it decodes anything, so no body is published and the per-block scan against
+    /// every uuid the maps hold never runs.
     #[test]
     fn the_naming_pass_refuses_past_the_token_bound() {
         // A full block is 340 bytes, so ten per datagram stay under MAX_DATAGRAM
@@ -4661,6 +4680,16 @@ mod tests {
     /// rather than an id over it. The refusal therefore names the maps' whole with
     /// nothing held, which is what tells the four call sites apart: a refusal
     /// from the survey of the same capture names the same total with two held.
+    ///
+    /// Dropping this call site reddens the test, measured, and not on the count:
+    /// the maps then reach 100002 and nothing refuses, [`select`] reads to the end
+    /// and fails on the packet list — "the run sent 1 of the module's six
+    /// packets, [397]" — because the tape carries no more of the module than the
+    /// `397` that opens the window. That is the same shape
+    /// [`the_avatar_walk_refuses_past_the_token_bound`] records of its own call
+    /// site, and it is a witness of the check all the same: the refusal the test
+    /// asserts is the only thing standing between this capture and a run to
+    /// completion.
     #[test]
     fn the_publishing_walk_refuses_past_the_token_bound() {
         // A kill block is four bytes, so 255 stay under MAX_DATAGRAM, and the
