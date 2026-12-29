@@ -107,6 +107,14 @@ mod presence_bridge;
 mod scene_call;
 mod startup;
 
+// Q860 (row P5.107): the profiles bridge. It did not move out of this file —
+// there was nothing here for it to move from — and is declared beside the four
+// above because it follows their rule: the (261) generic messages' dispatch is
+// its own file, `profile_bridge::HANDLERS` holding one entry per method in name
+// order, so a later method of the row lands there and a merge that changes one
+// of them lands there too rather than in this file.
+mod profile_bridge;
+
 #[cfg(test)]
 use circuit_dispatch::dispatch;
 #[cfg(test)]
@@ -4032,6 +4040,288 @@ mod tests {
                 .is_err(),
             "a refused agent queues nothing"
         );
+        harness.finish().await.unwrap();
+    }
+
+    use ferroan_protocol::msgs::{
+        AvatarClassifiedReply, AvatarNotesReply, AvatarPicksReply, GenericMessage, PickInfoReply,
+        generic_message::ParamList,
+    };
+
+    /// The profile service the production route talks to: one route answering
+    /// all four methods, and every answer built out of the ids the request
+    /// carried and not out of a table the stub chose. A reply that comes back
+    /// therefore names the avatar the (261) asked about, which is what separates
+    /// this from the client's canned-reply tests. `calls` records the method
+    /// names in the order the service saw them, so a leg answered from another's
+    /// cache entry, or from nothing at all, is red rather than merely quiet.
+    /// The handle ends the stub when the test does: `docs/TESTING.md` asks a
+    /// test that opens a service to leave no task behind.
+    async fn profile_stub() -> (
+        std::net::SocketAddr,
+        Arc<Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    let answer = profile_answer(&body, &recorded);
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        answer,
+                    )
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, calls, serve)
+    }
+
+    /// One answer, read out of the envelope the bridge sent. The four shapes are
+    /// the ones the pin's service answers and `fixtures/profiles/service.json`
+    /// records: a `result` array of rows for the two lists and a `result` map
+    /// for the notes and the pick record. Every id is echoed back and every text
+    /// is built from the avatar it belongs to — the target's last two hex digits
+    /// in the names, its number in the position — so a reply carrying another
+    /// avatar's text, or one a table had chosen, fails here.
+    fn profile_answer(body: &str, calls: &Mutex<Vec<String>>) -> String {
+        let request: Value = serde_json::from_str(body).expect("the envelope");
+        let method = request["method"].as_str().unwrap_or_default().to_owned();
+        calls.lock().expect("the calls").push(method.clone());
+        let params = &request["params"];
+        let id = |member: &str| {
+            params[member]
+                .as_str()
+                .and_then(|text| text.parse::<Uuid>().ok())
+                .unwrap_or(Uuid::nil())
+        };
+        let last_two = |target: Uuid| target.to_string()[34..].to_owned();
+        match method.as_str() {
+            "avatarclassifiedsrequest" => {
+                let target = id("creatorId");
+                let tag = last_two(target);
+                json!({
+                    "result": [{"classifieduuid": target.to_string(), "name": format!("ad-{tag}")}]
+                })
+                .to_string()
+            }
+            "avatarnotesrequest" => {
+                let target = id("TargetId");
+                let tag = last_two(target);
+                json!({"result": {"TargetId": target.to_string(), "Notes": format!("notes-{tag}")}})
+                    .to_string()
+            }
+            "avatarpicksrequest" => {
+                let target = id("creatorId");
+                let tag = last_two(target);
+                json!({"result": [{"pickuuid": target.to_string(), "name": format!("pick-{tag}")}]})
+                    .to_string()
+            }
+            "pickinforequest" => {
+                let pick = id("PickId");
+                let creator = id("CreatorId");
+                let tag = last_two(creator);
+                let n = u32::from_str_radix(&tag, 16).unwrap_or(0);
+                json!({
+                    "result": {
+                        "PickId": pick.to_string(),
+                        "CreatorId": creator.to_string(),
+                        "Name": format!("name-{tag}"),
+                        "ParcelName": format!("parcel-{tag}"),
+                        "GlobalPos": format!("<{n},{n},{n}>"),
+                    }
+                })
+                .to_string()
+            }
+            other => {
+                json!({"error": {"message": format!("the stub answers no {other}")}}).to_string()
+            }
+        }
+    }
+
+    /// One (261) with the method name and the parameters a viewer writes, each
+    /// field NUL-terminated the way `Utils.StringToBytes` leaves it, and the
+    /// asking viewer's own id and session the circuit's packet check matches.
+    fn profile_packet(expect: &CircuitExpect, method: &str, args: &[Uuid]) -> GenericMessage {
+        let mut message = GenericMessage::default();
+        message.agent_data.agent_id = expect.agent_id;
+        message.agent_data.session_id = expect.session_id;
+        let mut name = method.as_bytes().to_vec();
+        name.push(0);
+        message.method_data.method = name;
+        for arg in args {
+            let mut field = arg.to_string().into_bytes();
+            field.push(0);
+            message.param_list.push(ParamList { parameter: field });
+        }
+        message
+    }
+
+    /// The first packet of `id` on `socket` and nothing else: the arrival left
+    /// other datagrams on the wire and the circuit resends a reliable packet
+    /// this socket never acks, so a leg reads forward to the one its method
+    /// names rather than taking whatever comes next. A datagram that will not
+    /// parse is not the one being waited for either, so the read passes it by
+    /// and carries on; the wait itself ends with a message naming what never
+    /// came.
+    async fn only_packet<M: Msg>(socket: &tokio::net::UdpSocket, id: MsgId) -> M {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut bytes = vec![0; 65536];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let Ok(packet) = parse_packet(&bytes[..len]) else {
+                    continue;
+                };
+                if packet.id == id {
+                    return packet.decode::<M>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the reply the method names leaves the region")
+    }
+
+    /// The four profile methods on the production route, end to end: a (261)
+    /// datagram on a seated viewer's circuit, the login-scene closure
+    /// `dispatch_circuits` installs, `profile_bridge` holding the packet's own
+    /// arguments, the service `[UserProfiles] ProfileServiceURL` names, and the
+    /// packet each method's answer names coming back with the text the service
+    /// answered for the avatar that request named.
+    ///
+    /// Nothing else in the repository covers that chain. The client's test
+    /// installs canned replies and never reads the request arguments, and the
+    /// bridge's tests enter the bridge directly, so an arm that passed an empty
+    /// argument list would leave both green while every production handler
+    /// answered `SceneReply::Missing` and sent nothing. This sends four requests
+    /// for four different avatars and requires each reply's text to be the one
+    /// built from that avatar's id, so the arguments have to have travelled from
+    /// the packet into the service call and the answer back into the packet; the
+    /// service's own call log is asserted beside them, which is what says the
+    /// configured connector was reached and not a bridge that answered itself.
+    ///
+    /// The mappings are the pin's. `SendAvatarClassifiedReply`
+    /// (`LLClientView.cs` 4411-4435) carries the asking viewer at 4418 and the
+    /// avatar asked about at 4419 with one `Data` block per row (4425-4432); the
+    /// (176)'s target is the one the service deserialized and not the one the
+    /// request named (`UserProfileModule.cs` 1424-1425); `SendAvatarPicksReply`
+    /// (4374-4409) sorts, cuts and widens what the module read; and
+    /// `SendPickInfoReply` (4520-4544) takes thirteen arguments in its own order
+    /// with both call sites passing `ParcelName` as the eighth
+    /// (`UserProfileModule.cs` 1041-1043 and 1122-1124), so the (184)'s `User`
+    /// field carries the parcel's name. The request side is the module's:
+    /// `creatorId` is `OSD.FromUUID(targetID)` (559 and 921), the two list
+    /// method strings are 563 and 924, the notes carry the asker's own id
+    /// (1409) and the pick record two arguments (1026-1030).
+    #[tokio::test]
+    async fn a_261_profile_packet_travels_the_production_route_to_the_service_and_back() {
+        let (addr, calls, serve) = profile_stub().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserProfiles]\nProfileServiceURL=http://{addr}/\n"),
+        )
+        .await;
+        let (owner, socket) = seated_viewer(&harness).await;
+
+        // One avatar per method, so no leg can be answered from another's cache
+        // entry and the text each reply carries names the leg it belongs to.
+        let classifieds = Uuid::from_u128(0xa1);
+        let notes = Uuid::from_u128(0xb2);
+        let picks = Uuid::from_u128(0xc3);
+        let creator = Uuid::from_u128(0xd4);
+        let pick = Uuid::from_u128(0xe5);
+
+        // The (42), the four in the table's own name order.
+        send(
+            &socket,
+            &profile_packet(&owner, "avatarclassifiedsrequest", &[classifieds]),
+            3,
+        )
+        .await;
+        let reply: AvatarClassifiedReply = only_packet(&socket, AvatarClassifiedReply::ID).await;
+        assert_eq!(
+            reply.agent_data.agent_id, owner.agent_id,
+            "LLClientView.cs 4418"
+        );
+        assert_eq!(reply.agent_data.target_id, classifieds, "4419");
+        assert_eq!(reply.data.len(), 1, "4425-4432, one block per row");
+        assert_eq!(reply.data[0].classified_id, classifieds);
+        assert_eq!(field_str(&reply.data[0].name), "ad-a1");
+
+        // The (176).
+        send(
+            &socket,
+            &profile_packet(&owner, "avatarnotesrequest", &[notes]),
+            4,
+        )
+        .await;
+        let reply: AvatarNotesReply = only_packet(&socket, AvatarNotesReply::ID).await;
+        assert_eq!(
+            reply.data.target_id, notes,
+            "UserProfileModule.cs 1424-1425"
+        );
+        assert_eq!(field_str(&reply.data.notes), "notes-b2");
+
+        // The (178).
+        send(
+            &socket,
+            &profile_packet(&owner, "avatarpicksrequest", &[picks]),
+            5,
+        )
+        .await;
+        let reply: AvatarPicksReply = only_packet(&socket, AvatarPicksReply::ID).await;
+        assert_eq!(
+            reply.agent_data.agent_id, owner.agent_id,
+            "4418's own sender"
+        );
+        assert_eq!(reply.agent_data.target_id, picks);
+        assert_eq!(reply.data.len(), 1);
+        assert_eq!(reply.data[0].pick_id, picks);
+        assert_eq!(field_str(&reply.data[0].pick_name), "pick-c3");
+
+        // The (184): two arguments, and the eighth carrying the parcel's name.
+        send(
+            &socket,
+            &profile_packet(&owner, "pickinforequest", &[creator, pick]),
+            6,
+        )
+        .await;
+        let reply: PickInfoReply = only_packet(&socket, PickInfoReply::ID).await;
+        assert_eq!(reply.agent_data.agent_id, owner.agent_id);
+        assert_eq!(reply.data.pick_id, pick);
+        assert_eq!(reply.data.creator_id, creator);
+        assert_eq!(field_str(&reply.data.name), "name-d4");
+        assert_eq!(field_str(&reply.data.user), "parcel-d4", "1041-1043");
+        assert_eq!(
+            reply.data.pos_global.to_array(),
+            [212.0, 212.0, 212.0],
+            "the position the service answered"
+        );
+
+        let seen: Vec<String> = calls.lock().expect("the calls").clone();
+        assert_eq!(
+            seen,
+            vec![
+                "avatarclassifiedsrequest".to_owned(),
+                "avatarnotesrequest".to_owned(),
+                "avatarpicksrequest".to_owned(),
+                "pickinforequest".to_owned(),
+            ],
+            "the service saw one call per method, in the order the packets went"
+        );
+        serve.abort();
         harness.finish().await.unwrap();
     }
 
@@ -13114,7 +13404,7 @@ mod tests {
         DisableSimulator, KickUser, LogoutReply, LogoutRequest, RegionHandshake, SetAlwaysRun,
         StartPingCheck, UseCircuitCode,
     };
-    use ferroan_protocol::{Msg, MsgId, build_packet, parse_packet};
+    use ferroan_protocol::{Msg, MsgId, build_packet, field_str, parse_packet};
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
     use uuid::Uuid;
@@ -16259,6 +16549,179 @@ mod tests {
             !lifts.contains(&agent.to_string()),
             "nor an appearance lift for an avatar the frame no longer holds: {lifts}"
         );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q855's closing check, and the one the review's mutation reddens: a valid
+    /// packet 284 over a real circuit, through the dispatch `circuit_dispatch`
+    /// installs and the frame's own admission, is spent by a **running** inventory
+    /// worker as the two requests the pin's handler raises.
+    ///
+    /// Every other removal check stops short of one of the legs this walks, and
+    /// Q855's independent review showed what that costs. Changing only
+    /// `inventory_ops_drive.rs`'s `run` — the `OpJob::Remove` arm that discards
+    /// the removal future — left every test of the worker module green, the
+    /// five-case replay among them, `cargo test -p ferroan-region --lib
+    /// inventory_ops_drive` reading 24 passed and 0 failed with the mutation in
+    /// and this test alone reddening at its 20 s deadline. `circuit_tests.rs`'s
+    /// `the_three_removal_packets_post_the_circuits_agent_and_the_packet_ids`
+    /// replaces the login scene, so it witnesses the post and not the dispatch;
+    /// `scene_call.rs`'s arm test takes the job out of the queue itself; and
+    /// `inventory_ops_drive.rs`'s `every_recorded_removal_replays` calls
+    /// `perform_remove` directly. This one holds the whole chain at once: the
+    /// circuit's own id gate, the production `scene_call`, the frame's bound and
+    /// its one receiver, and the worker `ferroan_region::startup` spawns from the
+    /// config's inventory URI.
+    ///
+    /// What it witnesses is the pin's order and the pin's principal. A 284 with
+    /// two folders and two items produces `DELETEFOLDERS` and then `DELETEITEMS`
+    /// — `HandleRemoveInventoryObjects` raises `OnRemoveInventoryFolder` at
+    /// `LLClientView.cs` 10584 and `OnRemoveInventoryItem` at 10589, and
+    /// `Scene.RemoveInventoryFolder` (`Scene.Inventory.cs` 1874) and
+    /// `Scene.RemoveInventoryItem` (1862) make the one call each, folders first —
+    /// each naming the circuit's agent and not any id the packet carried, and
+    /// each carrying the packet's own ids in packet order as one `KEY[]=` term
+    /// per item (`ServerUtils.BuildQueryString`'s `List<string>` arm,
+    /// `Source/OpenSim.Server.Base/ServerUtils.cs` 365-376, the append at 373).
+    /// The service answers `True` to both, which the pin discards
+    /// (`Scene.Inventory.cs` 1862, 1874), so the second request is made whatever
+    /// the first said. The answer is the pinned fake's own
+    /// (`tools/give-oracle/Program.cs` 1257-1264, 1274-1282), and the two bodies
+    /// are compared term for term against what that encoding writes rather than
+    /// against a Ferroan round trip.
+    #[tokio::test]
+    async fn a_packet_284_over_a_real_circuit_is_spent_by_a_running_inventory_worker() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The inventory service the worker posts to. It records every body and
+        // answers the `RESULT True` the pin's own recording fake answers, so
+        // neither request is stopped and the order witnessed is the packet's and
+        // not a refusal's.
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body);
+                        (
+                            axum::http::StatusCode::OK,
+                            "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>"
+                                .to_owned(),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        // The worker `startup.rs` spawns, on the frame's own receiver and with a
+        // client of the test's own, so the chain below is the production one and
+        // only the service's address differs.
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+
+        let first_folder = Uuid::from_u128(0x855_0020);
+        let second_folder = Uuid::from_u128(0x855_0021);
+        let first_item = Uuid::from_u128(0x855_0030);
+        let second_item = Uuid::from_u128(0x855_0031);
+        let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.folder_data = vec![
+            ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+                folder_id: first_folder,
+            },
+            ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+                folder_id: second_folder,
+            },
+        ];
+        packet.item_data = vec![
+            ferroan_protocol::msgs::remove_inventory_objects::ItemData {
+                item_id: first_item,
+            },
+            ferroan_protocol::msgs::remove_inventory_objects::ItemData {
+                item_id: second_item,
+            },
+        ];
+        send(&socket, &packet, 3).await;
+
+        // A deadline and not a bare wait, so a worker that drops the job leaves
+        // an assertion behind and not a test the run has to be interrupted.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let seen = {
+                    let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+                    recorded.clone()
+                };
+                if seen.len() >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a running worker spent both of packet 284's requests within 20 s");
+        // A settle, because the worker is done when the second body is on the
+        // wire and a third request would be a bug this test has to name rather
+        // than miss by reading the record one poll early.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let bodies = {
+            let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+            recorded.clone()
+        };
+
+        assert_eq!(
+            bodies.len(),
+            2,
+            "one folder request and one item request, and no third: {bodies:?}"
+        );
+        assert_eq!(
+            bodies[0],
+            format!(
+                "METHOD=DELETEFOLDERS&PRINCIPAL={}&FOLDERS[]={}&FOLDERS[]={}",
+                expect.agent_id, first_folder, second_folder
+            ),
+            "folders first, as 10584 raises them before 10589, under the circuit's principal"
+        );
+        assert_eq!(
+            bodies[1],
+            format!(
+                "METHOD=DELETEITEMS&PRINCIPAL={}&ITEMS[]={}&ITEMS[]={}",
+                expect.agent_id, first_item, second_item
+            ),
+            "then the items in packet order, and the packet named no agent of its own"
+        );
+
+        worker.abort();
         harness.finish().await.unwrap();
     }
 

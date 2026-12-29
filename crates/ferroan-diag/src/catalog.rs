@@ -69,6 +69,11 @@ pub const INVENTORY_REPLY_ROWS: &str = "inventory.reply-rows";
 pub const INVENTORY_CONTENT_ROWS: &str = "inventory.content-rows";
 pub const INVENTORY_PARENT_WALK: &str = "inventory.parent-walk";
 pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
+/// The nil folder ids a viewer removal packet carried, checked before the
+/// delete (Q855). A rule and not a capacity: no nil id is admissible, so the
+/// configured value is 0 and the observed one is the count that broke it, under
+/// the convention `parcel.divide-walk` records. The pin has no such check.
+pub const INVENTORY_REMOVE_NIL_FOLDER: &str = "inventory.remove-nil-folder";
 /// A given copy's name or description in the bulk-update element's text
 /// (`inventory.give-element-text`).
 pub const INVENTORY_GIVE_ELEMENT_TEXT: &str = "inventory.give-element-text";
@@ -176,6 +181,83 @@ pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
 /// cap is dropped with a readout and that message gets no reply, which is what
 /// the pin's 5000-job drop looks like from the viewer.
 pub const CLIENT_GENERIC_REQUESTS: &str = "client.generic-requests";
+/// The profile requests one circuit may have out at once (Q860, row
+/// P5.107): the four generic-message methods `UserProfileModule` registers
+/// (`UserProfileModule.cs` 433, 439, 440 and 445 at Pin10) — `avatarclassifiedsrequest`,
+/// `avatarpicksrequest`, `pickinforequest` and `avatarnotesrequest`. C# runs them
+/// on the client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per
+/// client and dropped past that (`JobEngine.cs` 66, 182-215), and runs them **one
+/// at a time**: the packet is registered async (`LLClientView.cs` 8536, queued at
+/// 786) and `new JobEngine(name, name, 5000)` (555) passes the idle timeout and
+/// leaves `m_concurrency` at its default of 1 (71, 75-81), so one JSON-RPC call
+/// with its ten-second timeout (`WebUtil.PostToService(uri, request, 10000, true)`,
+/// `JsonRpcRequestManager.cs` 90) holds that single worker while every later
+/// message waits. The jobs of this row are not the whole of the queue they
+/// travel on: since Q860's review fix the four methods and Q862's presence method
+/// are **one queue and one worker**, because the pin's one engine carries both
+/// halves of the one dictionary, so a flood of either does occupy the worker the
+/// other needs — which is what happens at the pin too — and the two counts stay
+/// their own. `client.group-requests` is a queue of the same shape beside them
+/// and a third one, because the group bridges answer from another service; unlike
+/// that one, which spawns a task per request, this has a worker and so its eight
+/// are one running and seven queued.
+/// The configured count is the bound and the observed count is the requests out
+/// plus the one refused.
+pub const CLIENT_PROFILE_REQUESTS: &str = "client.profile-requests";
+/// The finished answers one circuit's serve loop has not yet written
+/// (`client.async-answers`, Q860's review fix). Q860's fix put the two halves of
+/// the pin's generic-message dictionary on one queue and one worker, because
+/// `m_asyncPacketProcess` is one per client (`LLClientView.cs` 555) at a
+/// concurrency of one (`JobEngine.cs` 71 and 75-81) and `HandleGenericMessage`
+/// invokes whichever handler the one dictionary named inline (9006) inside the one
+/// job `ProcessPacketMethod` queued (786); the answers those jobs finish come back
+/// on one channel for the same reason, and its depth is the two admission caps
+/// added, `client.generic-requests` and `client.profile-requests`, 8 and 8.
+///
+/// This is a bound of its own and not a restatement of those two, because the
+/// worker lowers a row's count when it **sends** an answer and not when the serve
+/// loop **drains** it. A loop that is slow or stopped lets finished answers pile
+/// up while the counts fall back, and a later job's answer then finds the channel
+/// full and is dropped: the viewer never gets a reply the region already sent,
+/// which is the shape the pin's 5000-job drop has from the viewer at a far tighter
+/// figure. The two bridges' own full arms are unreachable by contrast, an admitted
+/// job occupying a slot of the same depth until the worker finishes it, and both
+/// stay reported rather than swallowed so a cap that moves without its queue
+/// leaves a readout behind.
+/// The configured count is the bound and the observed count is the bound plus the
+/// one answer dropped.
+pub const CLIENT_ASYNC_ANSWERS: &str = "client.async-answers";
+/// The text one profile reply field carries (`client.profile-text-bytes`, Q860,
+/// row P5.107). Two of the four replies write a string through the one-argument
+/// `Utils.StringToBytes` overload, which has no cap of its own:
+/// `SendAvatarClassifiedReply`'s `Name` (`LLClientView.cs` 4430) and
+/// `SendPickInfoReply`'s `SimName` (4537). Both fields are `Variable 1` in the
+/// template, so the pin writes a one-byte length over text that can be longer
+/// and the reader takes the rest of the packet for the next field — the capture
+/// `fixtures/parcel-info/observations.json` records for `RegionInfo.SimName`
+/// (TB354). Ferroan cuts both to the width the template gives, 254 text bytes
+/// and the NUL on a character boundary, and reports the cut. The other six
+/// fields go through the two-argument overload at the width the pin passes and
+/// need no bound. The configured count is the bound and the observed count is
+/// the text's length in bytes before the cut.
+pub const CLIENT_PROFILE_TEXT_BYTES: &str = "client.profile-text-bytes";
+/// The rows one (42) carries (`client.classifieds-rows`, Q860, row P5.107).
+/// `LLClientView.SendAvatarClassifiedReply` builds
+/// `new DataBlock[classifieds.Count]` with no cap (`LLClientView.cs` 4425 at
+/// Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), and the count is one byte
+/// on the wire, so a list of 256 or more cannot be named truthfully. The pinned
+/// writer does not notice: `UtopiaSkye.OpenMetaverse` 1.2.9 serialises every row
+/// and writes `count % 256`, measured at 256 rows under a count of 0, 257 under
+/// 1 and 300 under 44, so a viewer reads a short list of the wrong rows. The
+/// (178) beside it cuts to `Constants.MaxProfilePicks` (4389) and the pin gives
+/// this one nothing to cut to. Ferroan cuts the list to the count byte's reach —
+/// 255 rows, which is also every row the generated encoder would write — and
+/// reports the cut, because a count that lies is worse than a list that is short.
+/// A list longer than the datagram carries is refused by `udp.datagram` as every
+/// variable-block packet in this crate is, so the two bounds compose and neither
+/// is silent. The configured count is the bound and the observed count is the
+/// list's length before the cut.
+pub const CLIENT_CLASSIFIEDS_ROWS: &str = "client.classifieds-rows";
 /// A server-initiated teleport command dropped for an agent whose circuit
 /// seat queue is full (Q482c). The pin's `EntityTransferModule.Teleport` and
 /// `TeleportHome` run synchronously and have no queue; Ferroan's frame-to-
@@ -1539,6 +1621,17 @@ pub const LIVE_HG_DUMP_BYTES: &str = "live.hg-dump-bytes";
 pub const LIVE_SDK_BYTES: &str = "live.sdk-bytes";
 pub const LIVE_MEMORY_STATUS_BYTES: &str = "live.memory-status-bytes";
 pub const LIVE_MEMORY_POINTS: &str = "live.memory-points";
+/// The bytes one pose-samples recording may hold while Q834's two-server motion
+/// comparator reads it: the file `cargo xtask live run physics-course` writes per
+/// side, read whole and then parsed row by row. Hard, and charged before the
+/// read allocates more than one byte past the bound, so an oversized file costs
+/// that byte and a refusal rather than an allocation of the whole file. The
+/// sample count is bounded with it rather than given a limit of its own, because
+/// every row the parser accepts costs at least the width of four decimal numbers
+/// plus a 32-character plane column and a file inside the bound therefore cannot
+/// build a list of consequence; a count that disagrees with the rows the file
+/// carries is refused by name instead.
+pub const LIVE_COURSE_SAMPLES_BYTES: &str = "live.course-samples-bytes";
 pub const GATE_MANIFEST: &str = "gate.manifest";
 pub const GATE_EVIDENCE: &str = "gate.evidence";
 pub const GATE_FIXTURE: &str = "gate.fixture";
@@ -2968,3 +3061,67 @@ pub const MAPUPLOAD_BUSY: &str = "mapupload.busy";
 /// range instead of reproducing either answer. The configured count is the
 /// bound and the observed count is the minutes the configuration asked for.
 pub const MAPUPLOAD_REFRESH_MINUTES: &str = "mapupload.refresh-minutes";
+
+/// The entries one region's profile cache holds (`region.profile-cache`, Q860,
+/// row P5.107). `UserProfileModule.m_profilesCache`
+/// (`UserProfileModule.cs` 59 at Pin10) is an
+/// `ExpiringCacheOS<UUID, UserProfileCacheEntry>(60000)`, and that constructor's
+/// argument is the purge interval in milliseconds and not a capacity
+/// (`ExpiringCacheOS.cs` 55-62): the dictionary is unbounded and keyed by the
+/// avatar ids that asked, so a viewer that asks for a thousand avatars'
+/// classifieds holds a thousand entries until the five-minute expiry sweeps
+/// them. Ferroan caps the entries at 1024 and the text they charge at sixteen
+/// mebibytes (`crates/ferroan-region/src/profiles.rs`), and a refused insert
+/// caches nothing while the reply still goes out — the pin's cache never gates a
+/// reply either, and `ParcelInfoCache` in `crates/ferroan-scene` set the same
+/// shape. The configured count is the bound and the observed count is the entry
+/// the insert would have added.
+pub const REGION_PROFILE_CACHE: &str = "region.profile-cache";
+
+/// The largest one profile service reply Ferroan reads
+/// (`region.profile-reply-bytes`, Q860, row P5.107).
+/// `WebUtil.ServiceOSDRequest` (`WebUtil.cs` 654-664 at Pin10) reads the whole
+/// body through a thirty-second cancellation source and caps nothing, so a
+/// service that answers a megabyte costs the region a megabyte per request. The
+/// bound is the one the profiles service itself puts on a request body
+/// (`ferroan_services::profiles::wire::MAX_RPC_BODY_BYTES`), which is the size a
+/// well-formed answer to one of its own methods can reach; a body past it is
+/// refused and the caller answers the pin's empty reply for a failed call. The
+/// configured count is the bound, and the observed count is the running total at
+/// the chunk that crossed it — the read stops there, so that total is the body's
+/// length up to that point and not necessarily its whole length.
+pub const REGION_PROFILE_REPLY_BYTES: &str = "region.profile-reply-bytes";
+
+/// The redirects one profile service call may follow
+/// (`region.profile-redirects`, Q860, row P5.107).
+/// `WebUtil`'s shared handler sets `AllowAutoRedirect = true` and
+/// `MaxAutomaticRedirections = 10` (`WebUtil.cs` 213-214 at Pin10), and that is
+/// the handler `PostToService`'s client runs on (601 into 278-285), so a
+/// configured `ProfileServiceURL` that answers a redirect to the profile route is
+/// followed there with the POST and its body. Ferroan runs the same ceiling
+/// (`PROFILE_REDIRECTS` in `crates/ferroan-region/src/profiles.rs`); a chain past
+/// it is refused, reported here and answered with the pin's empty reply for a
+/// failed call. The configured count is the ceiling and the observed count is the
+/// hop the ceiling refused.
+pub const REGION_PROFILE_REDIRECTS: &str = "region.profile-redirects";
+
+/// The hop of a profile service redirect chain that leaves TLS
+/// (`region.profile-redirect-scheme`, Q860, row P5.107).
+/// `WebUtil`'s shared handler sets `AllowAutoRedirect = true` and
+/// `MaxAutomaticRedirections = 10` (`WebUtil.cs` 213-214 at Pin10), and the
+/// runtime behind it refuses a hop whose `Location` leaves HTTPS for a scheme
+/// that is not HTTPS. `tools/profiles-oracle redirects` drives
+/// `WebUtil.PostToService` against a secure source answering a 307 to a cleartext
+/// destination at Pin10 on .NET 10.0.15 and records the cleartext destination
+/// receiving nothing while the caller is handed the 307 back, whose
+/// `EnsureSuccessStatusCode` (652) then throws into the `catch` at 659; the same
+/// run records an ordinary hop, an upgrade and a same-scheme hop all followed, so
+/// the rule is the change of scheme and not the start. Ferroan runs the rule
+/// (`profile_redirects` in `crates/ferroan-region/src/profiles.rs`) and reports
+/// here under the convention `docs/LIMITS.md` names for a rule rather than a
+/// capacity: the hops measured and the one that broke it. A refused hop is
+/// stopped, so the caller is handed the 3xx exactly as the pin hands it back and
+/// the call answers the pin's empty reply for a failed call; without the rule the
+/// POST — which for a (176) or a (178) read carries the requester's and the
+/// target's ids — would reach the cleartext destination.
+pub const REGION_PROFILE_REDIRECT_SCHEME: &str = "region.profile-redirect-scheme";
