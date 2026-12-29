@@ -190,6 +190,32 @@ pub(super) enum Endpoint {
     Blank,
 }
 
+/// `GridInfo.cs` 228 and 245's `Uri.CheckHostName`, the gate the pin's
+/// `OSHHTPHost` runs on the host text it cut out of the URI, read off
+/// `ferroan-services`'s port of it. `None` is `Unknown`, the answer 229-230 and
+/// 246-247 refuse, and the port has no `Basic` variant because the runtime
+/// never answers one, so `is_some` is the constructor keeping the host.
+///
+/// [`HostUri::parse`]'s own gate is the narrowing `ferroan-config` applies, a
+/// second copy of which `names.rs`'s `host_name` carries behind `HttpHost::parse`,
+/// and that narrowing refuses two forms the runtime
+/// answers `Dns`: an absolute DNS name's empty final label and a label outside
+/// ASCII. Both are recorded in `fixtures/grid/host-names.txt`, the first as
+/// `name-osgrid-dot` (`osgrid.org.`) and the second as `iri-e9-domain`
+/// (`é.example`), and both are hostnames a home grid can really carry — so a
+/// stranger whose arriving `ProfileServerURI` spelled one either way lost the
+/// three writes at 1464, 1362 and 1501 and 836's modal to 1924's blank, which is
+/// the silence this gate removes. The port answers those rows and every other
+/// from the recording itself (`the_accept_set_is_the_pins`), and
+/// [`HostUri::parse_with_host_gate`] is the seam that lets this crate, which
+/// depends on `ferroan-services` and not the other way round, hand the pin's own
+/// verdict to a parse that lives below it.
+fn pin_host_gate(host: &str) -> bool {
+    // `CheckHostName` counts UTF-16 code units, as .NET does, so an astral code
+    // point is two of them; the port takes the units and not the bytes.
+    ferroan_services::grid::check_host_name(&host.encode_utf16().collect::<Vec<u16>>()).is_some()
+}
+
 /// What the four handlers read before the service call, built once per region in
 /// `dispatch_circuits` the way [`GodMarkServices`] is and cloned into each write:
 /// `profiles` is the connector `profile_bridge` shares, the pin's one `rpc`
@@ -295,12 +321,12 @@ impl Services {
     /// this half.
     ///
     /// The text runs through the same grammar the pin runs it through at 915-917
-    /// and 952-954: [`HostUri::parse`] is `new OSHHTPHost(turl)` and its `Valid`
-    /// arm is `IsValidHost`, so what comes out is `.URI` — the scheme, the lower-case
-    /// host and the port, with the trailing `/` `SetServiceURLs` appended dropped
-    /// and no path, query or credentials left to carry. A refusal answers the empty
-    /// string 919 and 958 return, which is 1924's blank and the silence all four
-    /// test for.
+    /// and 952-954: [`HostUri::parse_with_host_gate`] under [`pin_host_gate`] is
+    /// `new OSHHTPHost(turl)` and its `Valid` arm is `IsValidHost`, so what comes
+    /// out is `.URI` — the scheme, the lower-case host and the port, with the
+    /// trailing `/` `SetServiceURLs` appended dropped and no path, query or
+    /// credentials left to carry. A refusal answers the empty string 919 and 958
+    /// return, which is 1924's blank and the silence all four test for.
     fn foreign_endpoint(&self, agent: Uuid) -> Endpoint {
         let Some(text) = (self.arrivals)(agent) else {
             // No retained identity, or a circuit that carried no such key: 1922's
@@ -308,7 +334,7 @@ impl Services {
             // empty string.
             return Endpoint::Blank;
         };
-        match HostUri::parse(&text) {
+        match HostUri::parse_with_host_gate(&text, pin_host_gate) {
             Parsed::Valid(host) => Endpoint::Foreign(host.uri()),
             // `Empty` is the constructor's 197-198 return with `URI` left empty and
             // `Invalid` is any of its refusals — 230 and 246's `CheckHostName`, 235's
@@ -1307,20 +1333,85 @@ mod tests {
         );
     }
 
+    /// 836's modal behind the two home-grid hostnames the review's FIX admitted:
+    /// an absolute DNS name's empty final label and a label outside ASCII, each
+    /// recorded `Dns` in `fixtures/grid/host-names.txt` as `name-osgrid-dot` and
+    /// `iri-e9-domain`, and each one `ferroan-config`'s default narrowing turned
+    /// away — so 1922 answered 1924's blank and the viewer was told nothing, which
+    /// is the silence this row removes.
+    ///
+    /// The modal makes no service call at all, 834-838 returning before 843's, so
+    /// the host need not resolve and no stub stands in for the home grid. What is
+    /// witnessed is the modal, this region's stub empty and one `getaccount` post:
+    /// the last being 1920's locality read, which is what told the region the
+    /// sender was a stranger's and therefore that 831-832's test passed.
+    /// `the_arriving_uri_is_resolved_through_the_pin_s_grammar` witnesses the same
+    /// two texts at the endpoint and
+    /// `a_visitor_s_three_writes_land_at_its_home_grid` the three posts a resolved
+    /// foreign URI draws, the two legs this test does not repeat.
+    #[tokio::test]
+    async fn a_home_grid_hostname_the_narrowing_refused_still_raises_the_modal() {
+        for text in [
+            "https://profiles.example.org.:8443/",
+            "https://b\u{fc}cher.example:8443/",
+        ] {
+            let (local_addr, local_calls, _local) = stub(SUCCESS).await;
+            let (account, account_calls, _account) = account_stub(ACCOUNT_UNKNOWN).await;
+            let agent = Uuid::from_u128(0x861f_0001);
+            let gone = Uuid::from_u128(0x861f_0002);
+            let services = Services::new(
+                registered(local_addr),
+                account,
+                Uuid::from_u128(0x861f_0003),
+                empty_frame(),
+                arrivals(vec![(agent, text.to_owned())]),
+            );
+
+            assert!(
+                matches!(
+                    classified_delete(services, agent, gone).reply().await,
+                    Ok(SceneReply::Alert { message, modal: true })
+                        if message == "Please change classifieds on your home grid"
+                ),
+                "836 raises the modal for {text}, which 1922 resolved instead of \
+                 blanking"
+            );
+            assert!(
+                local_calls.lock().expect("the calls").is_empty(),
+                "834-838 returns before 844's call, so this region's service is \
+                 asked nothing for {text}"
+            );
+            assert_eq!(
+                account_calls.lock().expect("the calls").len(),
+                1,
+                "1920 ran once for {text}: 836 is behind 831-832's endpoint read, \
+                 so the locality read is what told the region the sender was a \
+                 stranger's"
+            );
+        }
+    }
+
     /// 1923-1924's blanking reached from a seated arrival rather than from an empty
     /// book: the circuit carried text and `new OSHHTPHost(turl)` refused it, so
     /// 916-917's `IsValidHost` is clear, 919 answers the empty string, and all four
-    /// return exactly as they do for a stranger. The three texts are three of the
+    /// return exactly as they do for a stranger. The five texts are five of the
     /// constructor's refusals — a host `Uri.CheckHostName` will not answer, a port
-    /// outside [0, 65535], and a path the port parse cannot read — each a leg of
-    /// `GridInfo.cs` 187-279 that [`HostUri`] already carries and that
-    /// `fixtures/grid-port/measurements.txt` measures.
+    /// outside [0, 65535], a path the port parse cannot read, an empty label that
+    /// is not the last one, and the same out-of-range port behind a host the
+    /// review's FIX admitted — each a leg of `GridInfo.cs` 187-279 that
+    /// [`HostUri`] carries and that `fixtures/grid-port/measurements.txt` measures.
+    /// The last two are here because admitting the two hostname forms must not
+    /// admit anything else: the port is still tested before the host, and an empty
+    /// label still refuses unless it is the absolute name's final one, which
+    /// `label-a-dot2-b` in `fixtures/grid/host-names.txt` records as `Unknown`.
     #[tokio::test]
     async fn a_home_grid_uri_the_pin_s_grammar_refuses_is_still_silent() {
         for text in [
             "http://ho st:8001/",
             "http://home.invalid:99999/",
             "http://home.invalid:8001/grid/rpc",
+            "http://a..b:8001/",
+            "https://profiles.example.org.:99999/",
         ] {
             let (local_addr, local_calls, _local) = stub(SUCCESS).await;
             let (account, _account_calls, _account) = account_stub(ACCOUNT_UNKNOWN).await;
@@ -1375,7 +1466,11 @@ mod tests {
     /// lower-case, never a path. The trailing `/` `LLLoginService.cs` 1109-1110
     /// appended is gone and the port is back, which is the round trip 915-917 and
     /// 952-954 make; the two scheme-less and out-of-range texts answer the empty
-    /// string 919 and 958 return.
+    /// string 919 and 958 return. The last two are the review's FIX: an absolute
+    /// DNS name and an internationalised label, each a hostname the pin's
+    /// `OSHHTPHost` keeps and `ferroan-config`'s default narrowing refused, so each
+    /// used to answer 1924's blank and take the three writes and 836's modal with
+    /// it.
     #[tokio::test]
     async fn the_arriving_uri_is_resolved_through_the_pin_s_grammar() {
         let (addr, _calls, _server) = stub(SUCCESS).await;
@@ -1391,6 +1486,14 @@ mod tests {
             (id(7), "http://home.invalid:99999/".to_owned()),
             (id(8), "http://home.invalid:8001/grid/rpc".to_owned()),
             (id(9), "http".to_owned()),
+            // The two host forms the review's FIX named. Both answer `Dns` to
+            // `Uri.CheckHostName` — `osgrid.org.` is recorded as
+            // `name-osgrid-dot` and `é.example` as `iri-e9-domain` in
+            // `fixtures/grid/host-names.txt` — and the narrowing
+            // `ferroan-config` gates on by default turns each away, which is
+            // what [`pin_host_gate`] replaces.
+            (id(10), "https://profiles.example.org.:8443/".to_owned()),
+            (id(11), "https://b\u{fc}cher.example:8443/".to_owned()),
         ];
         let services = Services::new(
             registered(addr),
@@ -1418,12 +1521,62 @@ mod tests {
             (8, Endpoint::Blank),
             // The four-letter "http" throws at `url[4]` and the constructor catches.
             (9, Endpoint::Blank),
+            // An absolute DNS name's empty final label, kept as the cut left it.
+            (
+                10,
+                Endpoint::Foreign("https://profiles.example.org.:8443".to_owned()),
+            ),
+            // A label outside ASCII, kept as written and lower-cased with the
+            // rest of the string, which `ToLowerInvariant` leaves this alone.
+            (
+                11,
+                Endpoint::Foreign("https://b\u{fc}cher.example:8443".to_owned()),
+            ),
         ];
         for (n, want) in expected {
             assert_eq!(
                 services.endpoint(id(n)).await,
                 want,
                 "1922-1926's answer for the text seated at {n}"
+            );
+        }
+    }
+
+    /// The two host strings the review's FIX named, read straight off the gate
+    /// rather than through a seated arrival. The wiring test above shows what the
+    /// lookup answers for them; this shows the gate's own verdict on the exact
+    /// text, and that the narrowing below `ferroan-config` is what refused it.
+    ///
+    /// The witness is `Uri.CheckHostName` at the pin, read through
+    /// `ferroan-services`'s port of it. That port is not asserted here against a
+    /// second implementation: `the_accept_set_is_the_pins` in
+    /// `crates/ferroan-services/src/grid/host_name.rs` compares it against every
+    /// row of `fixtures/grid/host-names.txt`, all 457 of them run through
+    /// `Uri.CheckHostName` on .NET 10.0.15, and `cargo xtask grid host-names-verify`
+    /// re-runs that recording against this machine's runtime. Two of those rows are
+    /// the forms in question — `name-osgrid-dot` (`osgrid.org.`, the empty final
+    /// label) and `iri-e9-domain` (`é.example`, the label outside ASCII) — so the
+    /// verdict on these two strings rests on the same measured answer as the whole
+    /// gate does, and not on a rule invented here.
+    #[test]
+    fn the_two_host_forms_the_review_named_are_dns_to_the_port() {
+        for host in ["profiles.example.org.", "b\u{fc}cher.example"] {
+            assert_eq!(
+                ferroan_services::grid::check_host_name(&host.encode_utf16().collect::<Vec<u16>>()),
+                Some(ferroan_services::grid::HostNameType::Dns),
+                "the recording's {host} form is a DNS name, not an unknown or basic one"
+            );
+            assert!(
+                pin_host_gate(host),
+                "the gate the FIX asks for keeps {host}"
+            );
+            // The narrowing `HostUri::parse` gates on by default refuses both, which
+            // is the divergence `pin_host_gate` exists to replace and the reason
+            // this is not a test of the default parse.
+            assert_eq!(
+                ferroan_config::grid_info::HostUri::parse(&format!("https://{host}:8443/")),
+                ferroan_config::grid_info::Parsed::Invalid,
+                "the default narrowing still refuses {host}, so the seam is what fixes it"
             );
         }
     }

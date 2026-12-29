@@ -242,7 +242,38 @@ impl HostUri {
     /// — and keeping the scheme. `names.rs`'s `HttpHost::parse` diverges
     /// from this parse's port rule (its full-Unicode `trim()`), as
     /// `docs/found/Q544.md` records.
+    ///
+    /// Its host gate is [`host_name`], the narrowing this crate has always
+    /// applied. A caller that has to agree with the pin on the two host forms
+    /// that narrowing refuses calls [`HostUri::parse_with_host_gate`] and
+    /// supplies the pin's own verdict.
     pub fn parse(url: &str) -> Parsed {
+        Self::parse_with_host_gate(url, &host_name)
+    }
+
+    /// [`HostUri::parse`] with the host gate a caller supplies.
+    ///
+    /// Nothing but the gate changes: the lower-casing, the one trailing slash,
+    /// the scheme and its default port, the `int.TryParse` port rule and the
+    /// three states are this parse's. The gate answers whether the host text
+    /// the cut left is one the pin's constructor keeps, and stands where
+    /// `GridInfo.cs` 228 and 245 at Pin10 `7dbaf74dd6` put
+    /// `Uri.CheckHostName`, refusing what it answers `Unknown` or `Basic`.
+    ///
+    /// [`host_name`] is narrower than that verdict in two forms, and a caller
+    /// that has to agree with the pin on them supplies the pin's own port
+    /// instead: an absolute DNS name's empty final label — `osgrid.org.`,
+    /// recorded `Dns` as `name-osgrid-dot` in `fixtures/grid/host-names.txt` —
+    /// and a label outside ASCII — `é.example`, `iri-e9-domain` in the same
+    /// recording. That port lives in `ferroan-services`, which depends on this
+    /// crate and so cannot be called from here, and the one caller that needs
+    /// it is the foreign profile-write endpoint in
+    /// `crates/ferroan-region/src/profile_writes.rs`, whose text is
+    /// `OSHHTPHost`'s own input at `UserManagementModule.cs` 915-917 and
+    /// 952-954. Every other caller keeps [`HostUri::parse`] and the narrowing
+    /// `names.rs` applies to the same rule for the same reason; the divergence
+    /// is recorded in `docs/found/Q861.md`.
+    pub fn parse_with_host_gate(url: &str, host_gate: impl Fn(&str) -> bool) -> Parsed {
         if url.is_empty() {
             return Parsed::Empty;
         }
@@ -286,7 +317,7 @@ impl HostUri {
             }
             None => (text, if secure { 443 } else { 80 }),
         };
-        if !host_name(host) {
+        if !host_gate(host) {
             return Parsed::Invalid;
         }
         Parsed::Valid(HostUri {
@@ -349,6 +380,13 @@ fn try_parse_port(text: &str) -> Option<i64> {
 /// carries, and the constructor refuses `Unknown` and `Basic`: a dotted name
 /// of letters, digits, hyphens and underscores, or an address. The same rule
 /// `names.rs`'s `host_name` applies, for the same reason.
+///
+/// This is the narrowing [`HostUri::parse`] gates on by default, and it is
+/// narrower than the runtime's answer in two forms: the empty final label of an
+/// absolute DNS name and a label outside ASCII, both of which
+/// `Uri.CheckHostName` answers `Dns` and `fixtures/grid/host-names.txt`
+/// records. [`HostUri::parse_with_host_gate`] is where a caller that has to
+/// agree with the pin on them supplies the pin's own port instead.
 fn host_name(host: &str) -> bool {
     if host.is_empty() || host.len() > 255 {
         return false;
@@ -636,6 +674,52 @@ mod tests {
         assert_eq!(HostUri::parse("http://127.0.0.1:99999"), Parsed::Invalid);
         assert_eq!(HostUri::parse("http://127.0.0.1:-1"), Parsed::Invalid);
         assert_eq!(HostUri::parse("http://127.0.0.1:abc"), Parsed::Invalid);
+    }
+
+    /// The seam [`HostUri::parse_with_host_gate`] is, and the part of the parse it
+    /// does not move. This crate cannot call `ferroan-services`'s port of
+    /// `Uri.CheckHostName` — that crate depends on this one — so the test stands
+    /// in the two answers the recording gives for the forms [`host_name`]
+    /// refuses, `name-osgrid-dot` (`osgrid.org.`) and `iri-e9-domain`
+    /// (`é.example`) in `fixtures/grid/host-names.txt`, and requires three things:
+    /// the default gate still refuses both, which is the divergence
+    /// `docs/found/Q861.md` records; a gate answering what the runtime answers
+    /// keeps both, host and port as [`HostUri::parse`] would have cut them; and
+    /// the gate replaces the host test and nothing else, the port still being
+    /// tested before it and the empty string still answering [`Parsed::Empty`].
+    #[test]
+    fn the_host_gate_is_the_only_part_a_caller_replaces() {
+        for host in ["osgrid.org.", "\u{e9}.example"] {
+            let url = format!("http://{host}:8080/");
+            assert_eq!(
+                HostUri::parse(&url),
+                Parsed::Invalid,
+                "the narrowing refuses {host}, which is the divergence the foreign \
+                 profile-write endpoint hands a gate to replace"
+            );
+            assert_eq!(
+                HostUri::parse_with_host_gate(&url, |_| true),
+                Parsed::Valid(HostUri {
+                    secure: false,
+                    host: host.to_owned(),
+                    port: 8080,
+                }),
+                "a gate answering what the runtime answers keeps {host}"
+            );
+        }
+        // The port is tested before the host, so a gate that answers everything
+        // still cannot admit a port the pin refuses.
+        assert_eq!(
+            HostUri::parse_with_host_gate("http://osgrid.org.:99999/", |_| true),
+            Parsed::Invalid
+        );
+        // And a gate that answers nothing refuses a host the narrowing keeps, so
+        // the seam widens and narrows on the caller's answer and not on the parse.
+        assert_eq!(
+            HostUri::parse_with_host_gate("http://localhost:8080/", |_| false),
+            Parsed::Invalid
+        );
+        assert_eq!(HostUri::parse_with_host_gate("", |_| true), Parsed::Empty);
     }
 
     /// The port's own grammar, measured at the pin and committed as
