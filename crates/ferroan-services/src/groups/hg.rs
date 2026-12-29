@@ -345,14 +345,14 @@ fn default_port(scheme: &str) -> Option<u16> {
 /// is decoded to units before it is measured and sliced; a name outside the BMP
 /// is one unit pair to `Length` and one character to `chars()`.
 ///
-/// `uuid` is the one of the five that leaves this file.
-/// `ForeignImporter.ConvertGroupMembersData` (`ForeignImporter.cs` 40-57) calls
-/// the same C# for every member row's `AgentID` and keeps only that output, and
-/// Q762's (366) narrowing reads it from `crates/ferroan-region/src/group_bridge.rs`.
-/// The two callers read different halves, which is why the 3965-3972 branch
-/// below went unwitnessed until Q762 needed the id: this file's own caller reads
-/// the name and the url and never the uuid, so a wrong uuid there changed nothing
-/// it does.
+/// `uuid` is the one of the five this crate did not read until Q762.
+/// `ForeignImporter.ConvertGroupMembersData` (`ForeignImporter.cs` 40-57, the
+/// parse at 52) calls the same C# for every member row's `AgentID` and keeps
+/// only that output, and the region narrows a principal through it in
+/// `crates/ferroan-region/src/groups.rs`'s `member_agent_id`. The two callers
+/// read different halves, which is why the 3965-3972 branch below went
+/// unwitnessed until Q762 needed the id: this file's own caller reads the name
+/// and the url and never the uuid, so a wrong uuid there changed nothing it does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UniversalUserIdentifier {
     pub uuid: Uuid,
@@ -380,7 +380,10 @@ pub fn parse_universal_user_identifier(value: &str) -> UniversalUserIdentifier {
     // leaves it empty and the id-bearing `out` values whatever they were.
     let units: Vec<u16> = value.encode_utf16().collect();
 
-    // 3932-3939: a bare id, dashed or not, is the whole text.
+    // 3932-3938: a bare id, dashed or not, is the whole text. The pin's other
+    // half of this branch, `value == null`, has no Rust spelling: a `&str` is
+    // never null, so the branch tests the length alone and what the pin answers
+    // a null identifier is not measured here.
     if units.len() == 36 {
         out.uuid = model::omv_uuid_parsed(value).unwrap_or(Uuid::nil());
         return out;
@@ -419,9 +422,10 @@ pub fn parse_universal_user_identifier(value: &str) -> UniversalUserIdentifier {
         // so a text with a readable head and fewer than two separators answers
         // the nil and not the head. Q762 found this while porting the (366)'s
         // narrowing, which reads `uuid` and so could not inherit the head;
-        // `ConvertGroupMembersData` (51-54) takes the nil and keeps the row, so
-        // a member stored under such a text appears with a zero id rather than
-        // with the id its head carries. This file's own caller reads no uuid.
+        // `ConvertGroupMembersData` (40-57, the parse at 52) takes the nil and
+        // keeps the row, so a member stored under such a text appears with a
+        // zero id rather than with the id its head carries. This file's own
+        // caller reads no uuid.
         out.uuid = Uuid::nil();
         return out;
     }
@@ -2169,9 +2173,9 @@ mod tests {
     /// that made it read one is `one_separator`: a valid 36-unit head with a
     /// single `;` after it. The C# clears `uuid` to `UUID.Zero` at 3970 on that
     /// branch, so the row keeps its place in the list — `ConvertGroupMembersData`
-    /// (`ForeignImporter.cs` 51-54) never drops one — and answers a zero id,
-    /// not the head. This port kept the head until Q762, when its only caller
-    /// read the name and the url and never the id.
+    /// (`ForeignImporter.cs` 40-57, the parse at 52) never drops one — and
+    /// answers a zero id, not the head. This port kept the head until Q762, when
+    /// its only caller read the name and the url and never the id.
     ///
     /// The lengths are UTF-16 code units, which is why `compact` answers the nil
     /// and not the id: 32 units is neither 36 nor 38 or more, so 3940-3947 fires.
