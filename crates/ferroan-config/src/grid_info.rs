@@ -487,7 +487,7 @@ const INVARIANT_TABLE_GAPS: &[char] = &[
 /// `xn---grid-i9d7d5ab4b.example`, and the region returned `https://βολος-grid.example:8443`,
 /// whose is `xn---grid-i9d7d5ab4a.example`. Notes, pick deletions and preferences
 /// are then posted to whichever name the parse answered
-/// (`crates/ferroan-region/src/profiles.rs` 856), so the last code point of the
+/// (`crates/ferroan-region/src/profiles.rs` 861), so the last code point of the
 /// sigma decided where an avatar's writes went. `docs/found/Q861.md` carries the
 /// measurement and the fixture the twenty-one rows are in.
 ///

@@ -58,10 +58,21 @@ checkout.
 `to_lower_invariant` in `crates/ferroan-config/src/grid_info.rs` is
 `GridInfo.cs` 202's `url.ToLowerInvariant()`, and the twenty-one code points
 `INVARIANT_TABLE_GAPS` names are the whole of the difference between it and
-Rust's `str::to_lowercase`. That is a measurement and not a reading of a chart,
-so it is recorded here: a sweep of every code point from U+0000 to U+10FFFF
-through both mappings, skipping the surrogates, on the runtime
-`fixtures/grid/host-names.txt` names (10.0.15) and on rustc 1.100.0.
+Rust's `char::to_lowercase`, the per-character mapping the sweep below runs
+against it. That is a measurement and not a reading of a chart, so it is
+recorded here: a sweep of every code point from U+0000 to U+10FFFF through both
+mappings, skipping the surrogates, on the runtime `fixtures/grid/host-names.txt`
+names (10.0.15) and on rustc 1.100.0.
+
+The twenty-one are **not** the whole of the difference between the pin and
+Rust's `str::to_lowercase`, and that gap is the defect Q861's fix closed.
+`str::to_lowercase` carries Unicode's Greek final-sigma contextual rule on top
+of the tables, so a capital sigma answers U+03C2 there and U+03C3 from the pin
+in every context, while a sweep that compares one code point at a time cannot
+see a rule that reads the characters beside it. `to_lower_invariant`'s own doc
+in `crates/ferroan-config/src/grid_info.rs` names both differences, and the
+nine agreeing sigma rows `the_two_casings_differ_on_these_rows` names are the
+witness to the first.
 
 The .NET half writes one `<cp> <hex of each UTF-16 unit of the answer>` line per
 code point. It has to decode the answer back to code points, because .NET

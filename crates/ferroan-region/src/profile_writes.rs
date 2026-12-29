@@ -1713,7 +1713,7 @@ mod tests {
     /// agreements, so the twenty-three is a measurement here and not a count
     /// carried between documents. The row the review named is
     /// `reviewer-final-sigma`, whose `URI` is where the three writes are posted at
-    /// `crates/ferroan-region/src/profiles.rs` 856.
+    /// `crates/ferroan-region/src/profiles.rs` 861.
     ///
     /// The gate itself is not asserted here against a second implementation: it is
     /// [`pin_host_gate`]'s port of `Uri.CheckHostName`, and
@@ -1815,7 +1815,7 @@ mod tests {
         let frame = empty_frame();
         seat_npc(&frame, root).await;
         seat_npc(&frame, child).await;
-        // `MakeChildAgent` (`ScenePresence.cs` 1787-1790), the door that turns the
+        // `MakeChildAgent` (`ScenePresence.cs` 1789-1791), the door that turns the
         // second NPC's root row into the child `FindPresence` answers null from:
         // the same kind and the same owner, `child` true and the actor gone.
         frame

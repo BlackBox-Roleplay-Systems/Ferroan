@@ -16574,7 +16574,7 @@ mod tests {
         ///
         /// Only the map moves and not the legacy `service_urls` list the fixture
         /// carries beside it: `AgentFields::parse`'s `circuit_service_urls`
-        /// (`simulation.rs` 3088-3106) prefers the map and falls back to the list
+        /// (`simulation.rs` 3137-3156) prefers the map and falls back to the list
         /// only when the map is absent, so a second copy here would be a value no
         /// reader reaches. The shape follows [`Harness::admit_hypergrid`], which is
         /// the same fixture with one word of the teleport flags changed.
