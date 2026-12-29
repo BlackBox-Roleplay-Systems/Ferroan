@@ -1969,13 +1969,20 @@ fn the_worn_child_section_matches_the_phlox_recording() {
 /// carried rather than the zero a removed actor leaves (`VelocityMass.cs`
 /// 145-158).
 ///
-/// The rig here cannot take the actor away: every door that removes one in
-/// Ferroan also makes the wearer a child agent, and a child answers `0.01` to
-/// `llGetObjectMass` (2397) where the recording's second run answers the mass.
-/// So the rig's wearer arrives and holds its actor through both runs, and the
-/// two answer the same six lines — which is what the recording says of the pin's
-/// own two runs, whose difference is in the two field notes each states. What
-/// the transition itself answers is
+/// The rig here cannot take the actor away, and not because no door does. Two
+/// do. `Request::MakeChild` (`frame.rs` 13547) marks the wearer a child with it,
+/// and a child answers `0.01` to `llGetObjectMass` (2397) where the recording's
+/// second run answers the mass, so that door hides the section whatever the flag
+/// does. `hold_for_arrival` (`frame.rs` 15559) is the other, and the one whose
+/// state would answer the mass — it takes the actor with the flag **cleared**
+/// (`set_child(false)` at 15562), so `get_mass` answers what `remove_actor`
+/// lifted at 1934 — but it is reached only from `Request::Complete` (12832), the
+/// door `TerrainFrame::complete_hop` (10656) sends, and that door lands a hop
+/// rather than seating a wearer. This rig arrives through `Request::Arrive` and
+/// never hops. So the rig's wearer arrives and holds its actor through both
+/// runs, and the two answer the same six lines — which is what the recording says
+/// of the pin's own two runs, whose difference is in the two field notes each
+/// states. What the transition itself answers is
 /// [`the_non_default_actor_mass_survives_the_removal`], on a scene built by hand
 /// where the door exists, and with a mass that is not the default so a handler
 /// answering a constant fails.
@@ -2209,10 +2216,15 @@ fn worn_gone_the_presence_absent_state() {
 /// Seventy is the number that tells a read apart from a constant.
 ///
 /// The scene is built by hand for the reason `worn-gone` is and one of its own:
-/// the frame's doors either arrive a wearer, which installs the default mass
-/// through [`Avatar::add_actor`], or take its actor away **and** make it a child
-/// (`Request::MakeChild`), and a child answers `0.01` to `llGetObjectMass`
-/// (2397) — the arm beside the one under test, which would hide it.
+/// neither frame door that takes a wearer's actor away sets up what this test
+/// reads. `Request::MakeChild` (`frame.rs` 13547) marks the wearer a child with
+/// it, and a child answers `0.01` to `llGetObjectMass` (2397) — the arm beside
+/// the one under test, which would hide it. `hold_for_arrival` (`frame.rs`
+/// 15559) takes the actor with the flag cleared, so it does answer the mass
+/// [`Avatar::add_actor`] installed, but it is reached only from
+/// `Request::Complete` (12832) and that door lands a hop rather than seating a
+/// wearer. The wearer here is set to the stage directly, which is also how its
+/// mass is made non-default.
 #[test]
 fn the_non_default_actor_mass_survives_the_removal() {
     /// `MassScopeTests.cs` 29's `AvatarMass`: the number the pin's own harness
