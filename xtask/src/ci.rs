@@ -1061,6 +1061,65 @@ mod tests {
         "cargo xtask xmlrpc verify",
         "cargo xtask offlineim parsers-verify",
     ];
+    /// The 39 verify commands `scenarios_parcel` ran before Q901 cut it in
+    /// two, in that job's own order, read off the workflow at `328e2cf0fc^`.
+    /// The region baseline above is the *old region job's* 53 and names only
+    /// 27 of these 39: the other 12 — `object-owners`, `temp-objects`,
+    /// `set-home`, `parcel-ownership`, `parcel-freeze-eject`, `landmark`,
+    /// `physics-sit`, `stand-pose`, `local-teleport`, `land-restriction`,
+    /// `lure-acceptance` and `console-prompt` — were named by no list, so a
+    /// merge resolution or an edit that dropped one of them from the parcel or
+    /// the scene half passed both the presence check below and the gate that
+    /// reads the jobs. Deleting any one of the 39 now fails this test; the
+    /// mutation for each of them is what the commit message and
+    /// `docs/found/Q901.md` record. Coverage and not equality, as the region
+    /// baseline is: a new command adds its own line to its own job and edits
+    /// neither list, and only retiring one edits them. The haystack is the
+    /// region family's four jobs and not the split's two, so a command a later
+    /// item deliberately moves to another region job stays green here — what
+    /// this names is the check still running exactly once somewhere, which is
+    /// what a dropped line loses.
+    const PARCEL_PRE_SPLIT_BASELINE: [&str; 39] = [
+        "cargo xtask sound verify",
+        "cargo xtask jolt substeps-verify",
+        "cargo xtask jolt config-verify",
+        "cargo xtask jolt file-verify",
+        "cargo xtask jolt record-verify",
+        "cargo xtask access verify",
+        "cargo xtask permissions verify",
+        "cargo xtask creator-name verify",
+        "cargo xtask skywater verify",
+        "cargo xtask linkset-data verify",
+        "cargo xtask parcel-props verify",
+        "cargo xtask object-owners verify",
+        "cargo xtask parcel-props-cap verify",
+        "cargo xtask dwell verify",
+        "cargo xtask parcel-divide verify",
+        "cargo xtask parcel-join verify",
+        "cargo xtask prim-count verify",
+        "cargo xtask return verify",
+        "cargo xtask autoreturn verify",
+        "cargo xtask temp-objects verify",
+        "cargo xtask set-home verify",
+        "cargo xtask parcel-info verify",
+        "cargo xtask parcel-select verify",
+        "cargo xtask parcel-ownership verify",
+        "cargo xtask parcel-freeze-eject verify",
+        "cargo xtask object-media verify",
+        "cargo xtask wind verify",
+        "cargo xtask landmark verify",
+        "cargo xtask sit-oracle verify",
+        "cargo xtask sit-height verify",
+        "cargo xtask sit-pose verify",
+        "cargo xtask physics-sit verify",
+        "cargo xtask stand-pose verify",
+        "cargo xtask local-teleport verify",
+        "cargo xtask land-restriction verify",
+        "cargo xtask lure-acceptance verify",
+        "cargo xtask remote-admin verify",
+        "cargo xtask console-prompt verify",
+        "cargo xtask dynamic-texture verify",
+    ];
 
     /// Q591c split the old single `scenarios` job into `scenarios_region`,
     /// `scenarios_services` and `scenarios_harness`, Q591d split
@@ -1068,8 +1127,10 @@ mod tests {
     /// `scenarios_parcel`, and Q901 split `scenarios_parcel` into itself and
     /// `scenarios_scene`. The splits must keep every check of the old job:
     /// each area job still covers the verify commands delivered to it (the
-    /// two baselines above — the region baseline is the 53 commands the old
-    /// region job ran, so no command can be dropped by the three-way split),
+    /// three baselines above — the region baseline is the 53 commands the old
+    /// region job ran, so no command can be dropped by the three-way split,
+    /// and the pre-split parcel baseline is the 39 Q901's cut divided between
+    /// its two halves, so no command can be dropped by that cut either),
     /// no `cargo xtask` command runs twice across the family, the two
     /// live-run steps and the CAPS polls stay together in the harness job in
     /// their original order, and each job keeps the scope dependency, the
@@ -1252,6 +1313,17 @@ mod tests {
             assert!(
                 region_cmds.contains(&want),
                 "the region jobs lost their baseline verify {want}"
+            );
+        }
+        // The region baseline names 27 of the 39 commands the pre-split parcel
+        // job ran, so the other 12 — `land-restriction` among them — were
+        // covered by no list at all: a resolution that dropped one left its
+        // check unrun with this test and the gate both green. Each is checked
+        // against the same region union here.
+        for want in PARCEL_PRE_SPLIT_BASELINE {
+            assert!(
+                region_cmds.contains(&want),
+                "the split lost one of the 39 verify commands the pre-split parcel job ran: {want}"
             );
         }
         for want in SERVICES_VERIFY_BASELINE {
