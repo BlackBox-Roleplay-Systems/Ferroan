@@ -1780,7 +1780,7 @@ mod tests {
         // And the URL it would have written is unchanged.
         assert_eq!(
             part.shape.media_entries.as_ref().and_then(|list| list
-                .get(0)
+                .first()
                 .and_then(|entry| entry.as_ref()))
                 .and_then(|entry| entry.current_url.as_deref()),
             None
