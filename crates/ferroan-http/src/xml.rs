@@ -32,11 +32,24 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! `ServerUtils.BuildXmlResponse` and `ParseXmlResponse`.
+//! `ServerUtils.BuildXmlResponse` and both of its `ParseXmlResponse`
+//! overloads.
 //!
-//! A document Tranquillity cannot read becomes an empty map: `ParseXmlResponse`
-//! swallows the exception. A document past the character cap or the depth cap
-//! is an error. Tranquillity's cap is the character count; it has no depth cap.
+//! The pin has two readers of a reply and they do not answer the same.
+//! `ParseXmlResponse(string)` (509-526) wraps the reader in a `try`, logs the
+//! failure and falls through to `return []` (525), so a document Tranquillity
+//! cannot read is indistinguishable from a document with nothing in it.
+//! `ParseXmlResponse(Stream)` (537-545) has no `catch`: the same document is
+//! an exception. Which one a reply goes through is a fact about the call site
+//! and not about the bytes — the service connectors read through the second,
+//! `XInventoryServicesConnector.MakePostDicRequest` (791) calling it at 841 and
+//! rethrowing at 847, from both of `MakeRequest`'s two forms (700 and 708) — so
+//! [`parse_xml_response`] and [`parse_xml_response_stream`] are two ports and
+//! not one port twice.
+//!
+//! A document past the character cap or the depth cap is an error in both, and
+//! neither overload catches it. Tranquillity's cap is the character count; it
+//! has no depth cap.
 
 use ferroan_diag::{self, HTTP_XML_CHARS, HTTP_XML_DEPTH, Kind};
 
@@ -47,6 +60,18 @@ use crate::{MAX_XML_CHARS, MAX_XML_DEPTH};
 enum Fail {
     Bad,
     Limit,
+}
+
+/// What one read of a reply produced, before either overload decides what a
+/// document it cannot parse is worth. The two overloads differ only in the
+/// middle of these three.
+enum Decoded {
+    Map(FieldMap),
+    /// The reader threw. `ParseXmlResponse(string)` catches it at 520; the
+    /// stream overload has nothing to catch it with.
+    Bad,
+    /// Past a cap. Both overloads return an error and neither catches it.
+    Limit(HttpError),
 }
 
 pub fn build_xml_response(fields: &FieldMap) -> Result<String, HttpError> {
@@ -64,6 +89,40 @@ pub fn parse_xml_response_limited(
     max_chars: usize,
     max_depth: usize,
 ) -> Result<FieldMap, HttpError> {
+    match parse_reply(data, max_chars, max_depth) {
+        Decoded::Map(map) => Ok(map),
+        // 520-525: the `catch` logs and falls through to `return []`, so an
+        // undecodable document answers the same empty map an empty one does.
+        Decoded::Bad => Ok(FieldMap::new()),
+        Decoded::Limit(error) => Err(error),
+    }
+}
+
+/// `ServerUtils.ParseXmlResponse(Stream)` (537-545), the overload the service
+/// connectors read their reply through and the one with no `catch`.
+///
+/// Ferroan takes a reply as already decoded text, so the name keeps the pin's
+/// overload rather than describing the argument: what separates the two is not
+/// where the bytes come from but that this one lets a document the reader
+/// cannot parse be an [`HttpError::Xml`]. A caller whose pin site catches the
+/// throw — `XInventoryServicesConnector.GetItem` (536-561) answers null for
+/// one — wants [`parse_xml_response`], and reaches the same null either way;
+/// the move is the call site that does not catch, and for it the decoding
+/// failure has to arrive as a failure.
+pub fn parse_xml_response_stream(data: &str) -> Result<FieldMap, HttpError> {
+    match parse_reply(data, MAX_XML_CHARS, MAX_XML_DEPTH) {
+        Decoded::Map(map) => Ok(map),
+        Decoded::Bad => Err(HttpError::Xml("undecodable reply")),
+        Decoded::Limit(error) => Err(error),
+    }
+}
+
+/// The caps and the read, shared by both overloads. The character count is
+/// checked first, as `MaxCharactersInDocument` is at 501 and 534, and an empty
+/// document answers an empty map without reaching the reader, as 511's
+/// `IsNullOrEmpty` does and as the stream overload's `ReadToFollowing` does at
+/// 541 when there is nothing to follow.
+fn parse_reply(data: &str, max_chars: usize, max_depth: usize) -> Decoded {
     let chars = data.chars().count();
     if chars > max_chars {
         ferroan_diag::refuse(
@@ -73,18 +132,18 @@ pub fn parse_xml_response_limited(
             chars as u64,
             "xml",
         );
-        return Err(HttpError::Limit {
+        return Decoded::Limit(HttpError::Limit {
             what: "xml",
             limit: max_chars,
             got: chars,
         });
     }
     if data.is_empty() {
-        return Ok(FieldMap::new());
+        return Decoded::Map(FieldMap::new());
     }
     match parse_document(data, max_depth) {
-        Ok(map) => Ok(map),
-        Err(Fail::Bad) => Ok(FieldMap::new()),
+        Ok(map) => Decoded::Map(map),
+        Err(Fail::Bad) => Decoded::Bad,
         Err(Fail::Limit) => {
             ferroan_diag::refuse(
                 HTTP_XML_DEPTH,
@@ -93,7 +152,7 @@ pub fn parse_xml_response_limited(
                 (max_depth + 1) as u64,
                 "xml",
             );
-            Err(HttpError::Limit {
+            Decoded::Limit(HttpError::Limit {
                 what: "xml depth",
                 limit: max_depth,
                 got: max_depth + 1,
@@ -188,6 +247,37 @@ fn is_xml_char(ch: char) -> bool {
         || ('\u{20}'..='\u{D7FF}').contains(&ch)
         || ('\u{E000}'..='\u{FFFD}').contains(&ch)
         || ('\u{10000}'..='\u{10FFFF}').contains(&ch)
+}
+
+/// The digits of a numeric character reference, parsed only once they are known
+/// to be digits of the radix they claim.
+///
+/// The grammar allows one or more of them and nothing else between the `&#x` or
+/// `&#` and the `;`, so an empty body, a sign and a letter are each a refusal
+/// here rather than something left to the parse. The parse this replaces took a
+/// leading `+` on both branches — `u32::from_str_radix` on the hexadecimal one
+/// and `str::parse` on the decimal one — and neither tolerance is the
+/// grammar's: .NET raises "Invalid syntax for a hexadecimal numeric entity
+/// reference" for `&#x+41;` and "Invalid syntax for a decimal numeric entity
+/// reference" for `&#+41;`, both measured at .NET 10.0.15 over the pin's own
+/// reader settings. A body that is all digits still fails here when it does not
+/// fit a `char`, which is what the reader raises as an invalid value rather
+/// than as a syntax error, and both are one refusal to a caller that keeps or
+/// swallows the failure.
+fn numeric_reference(body: &str, hex: bool) -> Result<u32, Fail> {
+    let radix = if hex { 16 } else { 10 };
+    if body.is_empty()
+        || !body.bytes().all(|byte| {
+            if hex {
+                byte.is_ascii_hexdigit()
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+    {
+        return Err(Fail::Bad);
+    }
+    u32::from_str_radix(body, radix).map_err(|_| Fail::Bad)
 }
 
 /// One character of character data or of an attribute value.
@@ -432,6 +522,48 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    /// Read past character data up to the next `<`, or to the end.
+    ///
+    /// `ReadToFollowing` (`ServerUtils.cs` 541) moves the reader node by node
+    /// and does not stop at character data, and the reader is built with
+    /// `ConformanceLevel.Fragment` (532), which allows text at the top level;
+    /// `ScanXmlResponse`'s child reads move the same way, so text before the
+    /// first child and between two is read past there too. A scan that refused
+    /// it would answer a document the pin answers, and — for a caller that
+    /// keeps a decode failure instead of swallowing it — would fail a move the
+    /// pin refuses. Only markup that does not parse is a failure here, and
+    /// `read_start`, `read_text` and `expect_end` are what report it.
+    ///
+    /// Reading past text is not reading past anything, and the two strings XML
+    /// forbids inside character data are failures like the markup ones. An `&`
+    /// opens an entity reference or a character reference and nothing else is
+    /// character data, and `]]>` outside a CDATA section ends the data, so the
+    /// reader raises on both where it reaches them and `ReadToFollowing` throws
+    /// instead of finding a root after them. `fixtures/http` records the pin's
+    /// answer for each: `xml-stream-bare-ampersand`,
+    /// `xml-stream-ampersand-before-root`,
+    /// `xml-stream-ampersand-between-children` and `xml-stream-close-bracket`
+    /// throw, while `xml-stream-entity-in-skipped-text` and
+    /// `xml-stream-character-reference-in-skipped-text` — a reference the reader
+    /// resolves — read past to the root exactly as `xml-stream-leading-text`
+    /// does. [`Cursor::read_entity`] is the test for the first, and it is the
+    /// same one [`Cursor::read_text`] and [`Cursor::read_attr`] already make, so
+    /// the three reads of character data refuse the same bytes.
+    fn skip_text(&mut self) -> Result<(), Fail> {
+        while !self.eof() && !self.starts_with("<") {
+            if self.starts_with("]]>") {
+                return Err(Fail::Bad);
+            }
+            if self.bump().ok_or(Fail::Bad)? == '&' {
+                // The character a resolved reference answers is text this scan
+                // is throwing away, so it is dropped here; what is kept is the
+                // refusal of one it cannot resolve.
+                self.read_entity()?;
+            }
+        }
+        Ok(())
+    }
+
     fn skip_comment(&mut self) -> Result<(), Fail> {
         if !self.starts_with("<!--") {
             return Err(Fail::Bad);
@@ -469,7 +601,12 @@ impl<'a> Cursor<'a> {
                 return Ok(FieldMap::new());
             }
             if !self.starts_with("<") {
-                return Err(Fail::Bad);
+                // Character data before the root, which the scan reads past
+                // rather than refuses; see [`Cursor::skip_text`]. The `continue`
+                // puts the next `<` back through `skip_misc`, so a comment or a
+                // processing instruction after the text is still skipped.
+                self.skip_text()?;
+                continue;
             }
             let saved = self.byte;
             let (name, _, empty) = self.read_start()?;
@@ -515,8 +652,17 @@ impl<'a> Cursor<'a> {
                 self.expect_end(&name)?;
                 return Ok(());
             }
-            if self.eof() || !self.starts_with("<") {
+            if self.eof() {
                 return Err(Fail::Bad);
+            }
+            if !self.starts_with("<") {
+                // Character data inside the element being skipped, which the
+                // scan reads past as it reads past text before the root: an
+                // element that is not the response does not end the search for
+                // it whatever text it carries, and only markup that does not
+                // parse does. See [`Cursor::skip_text`].
+                self.skip_text()?;
+                continue;
             }
             self.skip_element(depth + 1)?;
         }
@@ -526,8 +672,16 @@ impl<'a> Cursor<'a> {
         let mut map = FieldMap::new();
         loop {
             self.skip_misc()?;
-            if self.starts_with("</") || self.eof() {
+            if self.eof() || self.starts_with("</") {
                 break;
+            }
+            if !self.starts_with("<") {
+                // Character data before the first child or between two, which
+                // `ScanXmlResponse`'s reads move past as `ReadToFollowing` does
+                // before the root, so a child list carrying text still answers
+                // its children. See [`Cursor::skip_text`].
+                self.skip_text()?;
+                continue;
             }
             let (name, is_list, empty) = self.read_start()?;
             let value = if empty {
@@ -653,6 +807,40 @@ impl<'a> Cursor<'a> {
         Err(Fail::Bad)
     }
 
+    /// One entity or character reference, read at the `&` and closed by its `;`.
+    ///
+    /// The grammar is the reader's and not the widest reading of XML 1.0's
+    /// `CharRef` production. .NET answers a numeric reference two ways and only
+    /// two — `&#` with decimal digits, and `&#x` with hexadecimal ones — and an
+    /// upper-case `&#X` is not the second of them: the reader takes the `&#`,
+    /// looks for a decimal digit, finds the `X` and raises "Invalid syntax for a
+    /// decimal numeric entity reference", where `&#xZZ;` and `&#x;` raise the same
+    /// sentence with "hexadecimal" in it. Measured at .NET 10.0.15 over the pin's
+    /// own settings (`ParseXmlStreamResponseXmlReaderSettings`,
+    /// `ServerUtils.cs` 528-535) and recorded form by form in
+    /// [fixtures/http](../../../fixtures/http):
+    /// `xml-stream-uppercase-hex-ref-before-root` and
+    /// `xml-stream-uppercase-hex-ref-in-element-text` for the upper case in the
+    /// two places the pin reads a reference, `xml-stream-signed-hex-ref` and
+    /// `xml-stream-signed-decimal-ref` for the sign both radices refuse,
+    /// `xml-stream-lowercase-hex-ref-in-skipped-text` for the lower case the
+    /// finding keeps valid, and `xml-stream-hex-ref-leading-zeros` as the control
+    /// that says the tightening stops at the grammar — leading zeros are digits,
+    /// so that one resolves to `A` — beside the older
+    /// `xml-stream-character-reference-in-skipped-text`.
+    ///
+    /// The refusal belongs to the reference and not to any one read of
+    /// character data: the same bytes raise in an attribute value
+    /// ([`Cursor::read_attr`]) and in the element the pin reads
+    /// ([`Cursor::read_text`]), where `ScanXmlResponse`'s
+    /// `ReadElementContentAsString` (477) meets them. The repository's other
+    /// readers of a character reference accept an upper-case `&#X` where this one
+    /// now refuses it — `crates/ferroan-llsd/src/xml.rs`, the two under
+    /// `crates/ferroan-services/src/asset/` and
+    /// `crates/ferroan-region/src/experience_caps.rs` — except
+    /// `crates/ferroan-scene/src/oar/assets.rs`, which does not. None of the five
+    /// is a port of those two overloads, and what C# each stands against was not
+    /// read, so no divergence there is claimed.
     fn read_entity(&mut self) -> Result<char, Fail> {
         let start = self.rest();
         let Some(end) = start.find(';') else {
@@ -660,10 +848,10 @@ impl<'a> Cursor<'a> {
         };
         let body = &start[..end];
         self.byte += end + 1;
-        let ch = if let Some(hex) = body.strip_prefix("#x").or_else(|| body.strip_prefix("#X")) {
-            char::from_u32(u32::from_str_radix(hex, 16).map_err(|_| Fail::Bad)?).ok_or(Fail::Bad)?
+        let ch = if let Some(hex) = body.strip_prefix("#x") {
+            char::from_u32(numeric_reference(hex, true)?).ok_or(Fail::Bad)?
         } else if let Some(dec) = body.strip_prefix('#') {
-            char::from_u32(dec.parse().map_err(|_| Fail::Bad)?).ok_or(Fail::Bad)?
+            char::from_u32(numeric_reference(dec, false)?).ok_or(Fail::Bad)?
         } else {
             match body {
                 "amp" => '&',

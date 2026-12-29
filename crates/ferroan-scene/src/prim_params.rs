@@ -76,6 +76,8 @@
 //! numbers and no script-writable sitter pose. docs/found/Q501.md records the
 //! gap and what closing it would take.
 
+use std::collections::HashSet;
+
 use ferroan_scripting::{ListValue, charge_answer_items, float_text, try_parse_double};
 use uuid::Uuid;
 
@@ -294,6 +296,24 @@ impl SetWalkStop {
 /// reaches (docs/found/Q501.md records the review round that set it).
 pub(crate) const SET_WALK_APPLY_CAP: u64 = 1_048_576;
 
+/// The rule-body misses one setter walk collects into the answer it carries
+/// (docs/LIMITS.md, `script.prim-params-set-shouts`). The pin speaks each miss
+/// inside the rule that raised it and keeps none (`ShoutError`, 658-663; the
+/// two rules that raise one, 7701 and 9895-9899), while Ferroan carries every
+/// line the pin spoke on the one answer the call gives so the shim can speak
+/// them inside the call in the order it spoke them — so the answer's block is
+/// a size the caller's rule list and the selection drive together. A miss past
+/// the cap is counted and not collected: the cap bounds the answer and not the
+/// walk, and the rules after it still run as the pin runs them. The value is
+/// the count at which the pin's own cut makes the block exactly 1,048,576
+/// bytes — `ShoutError` cuts every line to `MaxChatBytes` (1024), and
+/// [`crate::notecard::script_error_shout`] carries the cut line rather than
+/// the rule's own text, so 1,024 lines are 1 MiB, the bound the other
+/// script-supplied-text limits reuse. One miss cannot exceed one application,
+/// so [`SET_WALK_APPLY_CAP`] still bounds the walk's work and this bounds the
+/// memory one answer holds.
+pub(crate) const PRIM_PARAMS_SET_SHOUT_CAP: u64 = 1_024;
+
 /// Where the setter walk ended: at the end of the list, with one of the
 /// pin's two shouts, on a rule the pin's own case threw out of the syscall, or
 /// on the application cap.
@@ -323,11 +343,49 @@ pub(crate) enum SetWalkEnd {
     Capped { observed: u64 },
 }
 
+/// What one rule's applications share, rebuilt for every rule of the walk.
+///
+/// The three group-wide flag rules — `PRIM_PHYSICS`, `PRIM_PHANTOM` and
+/// `PRIM_TEMP_ON_REZ` — each write the whole group from one prim
+/// (`SetObjectPhysics`, `ScriptSetPhantomStatus` and `ScriptSetTemporaryStatus`,
+/// `LSLSystemAPI.cs` 8017-8031), so a selection holding 128 members of one
+/// group charges 128 applications here and does work for at most one of them:
+/// the rest reach `UpdatePrimFlags`'s early return (`SceneObjectPart.cs`
+/// 4937-4941) only after the frame's guard has rebuilt the group's id list and
+/// visited every member to learn that, and a runtime visit clones the full part
+/// and its inventory to do it. The pass lets a rule settle a group once and
+/// skip the rest of that group's applications without entering the guard.
+///
+/// The charge and the cap are untouched. The walk still counts every
+/// application it makes and still refuses on [`SET_WALK_APPLY_CAP`], because
+/// the cap bounds the scene work one scene call may carry and the pin's own
+/// walk visits every selected prim however little it does to them.
+#[derive(Default)]
+pub(crate) struct RulePass {
+    settled: HashSet<u32>,
+}
+
+impl RulePass {
+    /// Whether this rule has already settled `root`'s group — written it, or
+    /// found it already standing at the bits the write would give every part.
+    pub(crate) fn is_settled(&self, root: u32) -> bool {
+        self.settled.contains(&root)
+    }
+
+    /// Settle `root`'s group for the rest of this rule.
+    pub(crate) fn settle(&mut self, root: u32) {
+        self.settled.insert(root);
+    }
+}
+
 /// One prim's application of one rule, under a name because the type carries
-/// the rule's three arguments beside the exception text: the writing half of
+/// the rule's arguments beside the exception text: the writing half of
 /// [`PartReader`], which answers a rule's values for one part instead of
-/// applying one to it.
-pub(crate) type PartWriter<'a> = &'a mut (dyn FnMut(u32, i32, &[ListValue]) -> Option<String> + 'a);
+/// applying one to it. The last argument is the [`RulePass`] the walk rebuilds
+/// for every rule, so a group-wide rule settles its group once and skips the
+/// rest of that rule's applications.
+pub(crate) type PartWriter<'a> =
+    &'a mut (dyn FnMut(u32, i32, &[ListValue], &mut RulePass) -> Option<String> + 'a);
 
 /// The setter walk: each rule in turn, on every prim the caller's list holds.
 ///
@@ -347,7 +405,10 @@ pub(crate) type PartWriter<'a> = &'a mut (dyn FnMut(u32, i32, &[ListValue]) -> O
 ///
 /// `parts` is the caller's resolved selection and the walk re-points it at
 /// every `PRIM_LINK_TARGET`; `apply` runs per rule per prim, in the pin's
-/// order, over the list's remainder from the rule's first value.
+/// order, over the list's remainder from the rule's first value. Its
+/// [`PartWriter`] also takes the [`RulePass`] that rule's applications share,
+/// rebuilt per rule, so a rule that writes a whole group from one prim can skip
+/// the group's other prims without the walk knowing which rules do.
 ///
 /// `apply` answers `None` for a rule that ran or that the pin's own `break`
 /// skipped, and `Some(text)` for a rule the pin's case threw on: the text is
@@ -409,9 +470,14 @@ pub(crate) fn set_walk(
                 observed: applies.saturating_add(need),
             };
         }
+        // One pass per rule, not per call: a rule that writes the whole group
+        // from one prim settles it here and skips the rest of this rule's
+        // applications, and the next rule starts with an empty set so a list
+        // that repeats a rule writes it again.
+        let mut pass = RulePass::default();
         for &part in parts.iter() {
             applies += 1;
-            if let Some(message) = apply(part, code, &rules[values..]) {
+            if let Some(message) = apply(part, code, &rules[values..], &mut pass) {
                 // The rule threw: the exception left the syscall and stopped
                 // the script, so the walk ends at this prim. The applications
                 // already charged stay charged, and the rules after this one
@@ -611,6 +677,30 @@ pub(crate) fn element_to_string(value: &ListValue) -> Option<String> {
     }
 }
 
+/// The pin's `data[idx] is not string` over one rule value, for the rules that
+/// test the type instead of stringifying it: `PRIM_COLLISION_SOUND` (8291) and
+/// the `PRIM_GLTF_*` family's `GltfTexture` (20057) at Pin10 7dbaf74dd6.
+///
+/// The two text-shaped tags are the one string, and the pin says so outright:
+/// `llGetListEntryType`'s comment at `LSLSystemAPI.cs` 16127-16129 reads "Keys
+/// are strings in Phlox's lists: a string that parses as a UUID reports
+/// TYPE_KEY", and its own test at 16129 `UUID.TryParse`es the string rather
+/// than finding a key box. `GltfTexture` (20052-20062) agrees from the other
+/// side, trying the name as an inventory item name and only then parsing it,
+/// which no key literal could reach had the engine refused it as a non-string.
+/// So Ferroan's `Key` tag is the pin's `string` too, rendered here through
+/// [`key_to_string`], and its `Text` tag crosses as the engine's own text. An
+/// integer, a float, a vector, a rotation, a nested list and a null all refuse,
+/// and [`element_to_string`] is the lenient reading the rules that call
+/// `.ToString()` first take.
+pub(crate) fn rule_text(value: &ListValue) -> Option<String> {
+    match value {
+        ListValue::Text(bytes) => Some(crate::dialog::strict_text(bytes)),
+        ListValue::Key(bytes) => Some(key_to_string(bytes)),
+        _ => None,
+    }
+}
+
 /// A key element's `ToString()`: the dashed lower-case UUID the pin's box
 /// carries, or the lossy bytes for a shape the engine's marshalling does not
 /// produce.
@@ -639,6 +729,30 @@ pub(crate) fn alpha_to_f64(value: &ListValue) -> Option<f64> {
         ListValue::Text(bytes) => Some(try_parse_double(&String::from_utf8_lossy(bytes))?),
         ListValue::Key(bytes) => try_parse_double(&key_to_string(bytes)),
         ListValue::Null => Some(0.0),
+        ListValue::Vector(_) | ListValue::Rotation(_) | ListValue::List(_) => None,
+    }
+}
+
+/// The pin's `PrimFloat` (7324-7333 at Pin10 7dbaf74dd6), the float a rule
+/// value must be for `PRIM_DAMAGE`, `PRIM_COLLISION_SOUND` and
+/// `PRIM_PHYSICS_MATERIAL` to read it.
+///
+/// This conversion is **strict**, and the difference from
+/// [`alpha_to_f64`]'s `Convert.ToDouble` is the whole of its behaviour: the
+/// switch names `float`, `double` and `int` and answers `false` for
+/// everything else, so a string that parses, a null and a key all refuse where
+/// `Convert.ToDouble` would have taken them, and the rule the value belongs to
+/// is skipped rather than stopped — the walk's `break` at 8024 and its
+/// neighbours run after the failed pattern, and the rules before it stand.
+///
+/// The integer narrows with C#'s `f = i`, a `float` carries and a `double`
+/// rounds to the nearest `float`; [`ListValue::Float`] already holds one of
+/// those two, so the three arms are one.
+pub(crate) fn prim_float(value: &ListValue) -> Option<f32> {
+    match value {
+        ListValue::Int(i) => Some(f64::from(*i) as f32),
+        ListValue::Float(f) => Some(*f),
+        ListValue::Text(_) | ListValue::Key(_) | ListValue::Null => None,
         ListValue::Vector(_) | ListValue::Rotation(_) | ListValue::List(_) => None,
     }
 }
@@ -779,8 +893,10 @@ mod tests {
     // ── The setter walk ─────────────────────────────────────────────────────
 
     /// Records every `(part, code)` the walk applied, in order. No rule throws.
-    fn recorder(log: &mut Vec<(u32, i32)>) -> impl FnMut(u32, i32, &[ListValue]) -> Option<String> {
-        move |part: u32, code: i32, _values: &[ListValue]| {
+    fn recorder(
+        log: &mut Vec<(u32, i32)>,
+    ) -> impl FnMut(u32, i32, &[ListValue], &mut RulePass) -> Option<String> {
+        move |part: u32, code: i32, _values: &[ListValue], _pass: &mut RulePass| {
             log.push((part, code));
             None
         }
@@ -808,6 +924,36 @@ mod tests {
                 (8, PRIM_NAME)
             ]
         );
+    }
+
+    /// The pass one rule's applications share is rebuilt for every rule, so a
+    /// group-wide rule settles a group once inside the rule and settles it
+    /// again in the next.
+    ///
+    /// Both halves matter. Within a rule the second prim of a group sees the
+    /// group settled and skips the guard's scan of every member; across rules
+    /// the set is empty again, so a list that repeats a group-wide rule writes
+    /// it again rather than answering the repeat with the first write's verdict.
+    /// The charge is untouched either way — the walk still counts every
+    /// application it makes, settled or not — which is what keeps
+    /// `docs/limits/script.prim-params-set-applies.md` counting applications.
+    #[test]
+    fn the_rule_pass_is_shared_within_a_rule_and_rebuilt_for_the_next() {
+        let rules = [int(PRIM_PHYSICS), int(1), int(PRIM_PHYSICS), int(1)];
+        let mut parts = vec![7u32, 8];
+        let mut seen = Vec::new();
+        let stop = set_walk(
+            &rules,
+            &mut parts,
+            &|_| Vec::new(),
+            &mut |part, _, _, pass| {
+                seen.push((part, pass.is_settled(7)));
+                pass.settle(7);
+                None
+            },
+        );
+        assert_eq!(stop, SetWalkEnd::Done);
+        assert_eq!(seen, vec![(7, false), (8, true), (7, false), (8, true)]);
     }
 
     #[test]
@@ -917,14 +1063,17 @@ mod tests {
 
     #[test]
     fn an_unimplemented_rule_is_skipped_whole_and_the_rules_after_it_apply() {
-        // PRIM_OMEGA: three values the frame does not act on; the name rule
-        // after it still runs, the way the pin's table reads the rule by its
-        // count.
+        // PRIM_PROJECTOR: four values the frame does not act on, so the walk
+        // steps over all four by the rule's own count and the name rule after it
+        // still runs. PRIM_OMEGA was this test's example until Q504's second
+        // pass gave the rule an arm of its own, and a rule with an arm is no
+        // longer the skip the test is about.
         let rules = [
-            int(PRIM_OMEGA),
+            int(PRIM_PROJECTOR),
             ListValue::Vector([0.0, 1.0, 0.0]),
             ListValue::Float(1.0),
-            ListValue::Float(0.0),
+            ListValue::Int(0),
+            ListValue::Float(0.5),
             int(PRIM_NAME),
             text("After"),
         ];
@@ -932,7 +1081,7 @@ mod tests {
         let mut log = Vec::new();
         let stop = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut recorder(&mut log));
         assert_eq!(stop, SetWalkEnd::Done);
-        assert_eq!(log, vec![(7, PRIM_OMEGA), (7, PRIM_NAME)]);
+        assert_eq!(log, vec![(7, PRIM_PROJECTOR), (7, PRIM_NAME)]);
     }
 
     #[test]
@@ -955,14 +1104,19 @@ mod tests {
         let mut log = Vec::new();
         let thrown = "The input string 'abc' was not in a correct format.".to_owned();
         let mut once = Some(thrown.clone());
-        let stop = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut |part, code, _| {
-            log.push((part, code));
-            if code == PRIM_TYPE {
-                // Thrown on the first prim, so the walk must not reach 8.
-                return once.take();
-            }
-            None
-        });
+        let stop = set_walk(
+            &rules,
+            &mut parts,
+            &|_| Vec::new(),
+            &mut |part, code, _, _| {
+                log.push((part, code));
+                if code == PRIM_TYPE {
+                    // Thrown on the first prim, so the walk must not reach 8.
+                    return once.take();
+                }
+                None
+            },
+        );
         assert_eq!(stop, SetWalkEnd::Threw(thrown));
         assert_eq!(
             log,
@@ -1099,7 +1253,7 @@ mod tests {
         ];
         let mut parts = vec![0u32; (SET_WALK_APPLY_CAP / 2) as usize];
         let mut applied: u64 = 0;
-        let end = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut |_, _, _| {
+        let end = set_walk(&rules, &mut parts, &|_| Vec::new(), &mut |_, _, _, _| {
             applied += 1;
             None
         });
@@ -1373,5 +1527,44 @@ mod tests {
         // added.
         let exact = format!("{}😀", "a".repeat(61));
         assert_eq!(cap_prim_name(&exact), exact);
+    }
+
+    // ── The two text-shaped readers ────────────────────────────────────────
+
+    #[test]
+    fn rule_text_takes_both_text_shaped_tags_and_refuses_the_other_five() {
+        // The pin's `is not string` over one rule value (8291 and 20057 at
+        // Pin10). Phlox boxes an LSL key as the string it carries, so the
+        // `Key` tag answers the dashed text and is not a refusal — which is
+        // the whole reason `PRIM_COLLISION_SOUND`'s read answers type 4 and
+        // not type 3.
+        let key = Uuid::parse_str("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35").unwrap();
+        assert_eq!(rule_text(&text("box")).as_deref(), Some("box"));
+        assert_eq!(
+            rule_text(&ListValue::Key(key.as_bytes().to_vec())).as_deref(),
+            Some("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35")
+        );
+        // The empty string is a string: `PRIM_COLLISION_SOUND`'s suppress, and
+        // the refusals below are the type test and not a length test.
+        assert_eq!(rule_text(&text("")).as_deref(), Some(""));
+        // The five the pin's pattern test refuses, each of which the rule
+        // skips and leaves the stored value standing.
+        assert_eq!(rule_text(&int(1)), None);
+        assert_eq!(rule_text(&ListValue::Float(1.0)), None);
+        assert_eq!(rule_text(&ListValue::Vector([0.0; 3])), None);
+        assert_eq!(rule_text(&ListValue::Rotation([0.0, 0.0, 0.0, 1.0])), None);
+        assert_eq!(rule_text(&ListValue::List(vec![int(1)])), None);
+        assert_eq!(rule_text(&ListValue::Null), None);
+    }
+
+    #[test]
+    fn rule_text_carries_a_key_the_engine_would_never_box_as_its_own_bytes() {
+        // A `Key` whose bytes are not a UUID has no box the pin's engine
+        // produces; `key_to_string` crosses it as its own lossy bytes rather
+        // than refusing, so the strict reader stays the type test alone.
+        assert_eq!(
+            rule_text(&ListValue::Key(b"not-a-key".to_vec())).as_deref(),
+            Some("not-a-key")
+        );
     }
 }

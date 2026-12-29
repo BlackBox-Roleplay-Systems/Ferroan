@@ -261,6 +261,13 @@ struct CapsState {
     /// `CapsFlags.AdvEnv`, set by the `ExtEnvironment` seed name
     /// (`BunchOfCaps.cs` 403-405), read the same way (Q569d).
     adv_env: Arc<AtomicBool>,
+    /// `CapsFlags.ScriptEngineChoice` (`Caps.cs` 129-130), set by the
+    /// `SetScriptEngine` seed name through `FlagForRequestedCap`
+    /// (`BunchOfCaps.cs` 322-323), which the seed loop's `default:` arm applies
+    /// (410). `LLClientView.WantsScriptEngines` (3719-3724) reads it off the
+    /// viewer's caps and the `ScriptRunningReply` element carries the script's
+    /// two engine fields only for a viewer that set it (Q846).
+    script_engine_choice: Arc<AtomicBool>,
     /// `ViewerFlags.SentTPBR` (`IClientAPI.cs` 611): the bit
     /// `SendRegionHandshake` sets when it sends the PBR terrain detail
     /// (`LLClientView.cs` 972-982) and `GetViewerCaps` preserves across
@@ -288,7 +295,14 @@ struct RegisteredCaps {
 /// the light-share push: `CapsFlags.WLEnv` from `EnvironmentSettings` and
 /// `CapsFlags.AdvEnv` from `ExtEnvironment` (`BunchOfCaps.cs` 400-405), read
 /// by `GetViewerCaps` (13767-13770) in the environment module's refresh
-/// branches (Q569d). `sent_tpbr` is not a cap bit: it is the stored
+/// branches (Q569d). `script_engine_choice` is the same mapping for a third
+/// reader that is not a light-share push: `CapsFlags.ScriptEngineChoice` from
+/// the `SetScriptEngine` seed name (`BunchOfCaps.cs` 322-323, 410), read by
+/// `WantsScriptEngines` (`LLClientView.cs` 3719-3724) to decide whether a
+/// `ScriptRunningReply` element carries the script's engines (Q846). It is not
+/// folded into the viewer's word — `GetViewerCaps` (13760-13786) lists no such
+/// `ViewerFlags` bit — so `light_share.rs`'s caps word does not carry it.
+/// `sent_tpbr` is not a cap bit: it is the stored
 /// `ViewerFlags.SentTPBR` bit `GetViewerCaps` preserves (13783), noted when
 /// a handshake fan-out sends the PBR terrain set (`LLClientView.cs`
 /// 972-982).
@@ -306,6 +320,8 @@ pub struct SeedFlags {
     pub wl_env: Arc<AtomicBool>,
     /// `CapsFlags.AdvEnv`, the `ExtEnvironment` seed name (Q569d).
     pub adv_env: Arc<AtomicBool>,
+    /// `CapsFlags.ScriptEngineChoice`, the `SetScriptEngine` seed name (Q846).
+    pub script_engine_choice: Arc<AtomicBool>,
     /// `ViewerFlags.SentTPBR`, the stored bit `GetViewerCaps` preserves
     /// (Q569d).
     pub sent_tpbr: Arc<AtomicBool>,
@@ -421,6 +437,7 @@ impl CapsRegistry {
                 supports_terrain_pbr: Arc::default(),
                 wl_env: Arc::default(),
                 adv_env: Arc::default(),
+                script_engine_choice: Arc::default(),
                 sent_tpbr: Arc::default(),
             },
             events_path,
@@ -458,6 +475,7 @@ impl CapsRegistry {
                 supports_terrain_pbr: Arc::clone(&registered.state.supports_terrain_pbr),
                 wl_env: Arc::clone(&registered.state.wl_env),
                 adv_env: Arc::clone(&registered.state.adv_env),
+                script_engine_choice: Arc::clone(&registered.state.script_engine_choice),
                 sent_tpbr: Arc::clone(&registered.state.sent_tpbr),
             })
     }
@@ -883,6 +901,7 @@ impl CapsServer {
             supports_terrain_pbr: Arc::default(),
             wl_env: Arc::default(),
             adv_env: Arc::default(),
+            script_engine_choice: Arc::default(),
             sent_tpbr: Arc::default(),
         };
         let queue = state.queue.clone();
@@ -996,6 +1015,19 @@ async fn seed(State(state): State<CapsState>, request: Request) -> Response {
         }
         if matches!(text.as_str(), "VTPBR" | "VETPBR") {
             state.supports_terrain_pbr.store(true, Ordering::Release);
+        }
+        // The pin's `default:` arm (`BunchOfCaps.cs` 410) reaches
+        // `FlagForRequestedCap` (322-323), which answers
+        // `Caps.CapsFlags.ScriptEngineChoice` for one name and no other:
+        // `SetScriptEngine`. `LLClientView.WantsScriptEngines` (3719-3724)
+        // reads that bit and the script reply then carries the script's two
+        // engine fields (`EventQueueGetHandlers.cs` 427-430), which is what
+        // `ferroan-scene`'s `get_script_running` asks this registry through the
+        // probe the region installs (Q846). The name's own handler is not
+        // registered here and needs no URL: the bit is set from the name the
+        // viewer asked for, as the three above are.
+        if text == "SetScriptEngine" {
+            state.script_engine_choice.store(true, Ordering::Release);
         }
         if text == "EventQueueGet" {
             continue;
@@ -1247,6 +1279,7 @@ mod tests {
             supports_terrain_pbr: Arc::default(),
             wl_env: Arc::default(),
             adv_env: Arc::default(),
+            script_engine_choice: Arc::default(),
             sent_tpbr: Arc::default(),
         };
         // C# treats even OPTIONS and malformed bodies as polls on an EQ route.
@@ -1383,6 +1416,7 @@ mod tests {
                 supports_terrain_pbr: Arc::default(),
                 wl_env: Arc::default(),
                 adv_env: Arc::default(),
+                script_engine_choice: Arc::default(),
                 sent_tpbr: Arc::default(),
             };
             let pbr = Arc::clone(&state.supports_pbr);
@@ -1415,6 +1449,7 @@ mod tests {
             supports_terrain_pbr: Arc::default(),
             wl_env: Arc::default(),
             adv_env: Arc::default(),
+            script_engine_choice: Arc::default(),
             sent_tpbr: Arc::default(),
         };
         let pbr = Arc::clone(&state.supports_pbr);
@@ -1454,6 +1489,7 @@ mod tests {
                 supports_terrain_pbr: Arc::default(),
                 wl_env: Arc::default(),
                 adv_env: Arc::default(),
+                script_engine_choice: Arc::default(),
                 sent_tpbr: Arc::default(),
             };
             let wl = Arc::clone(&state.wl_env);
@@ -1487,6 +1523,7 @@ mod tests {
             supports_terrain_pbr: Arc::default(),
             wl_env: Arc::default(),
             adv_env: Arc::default(),
+            script_engine_choice: Arc::default(),
             sent_tpbr: Arc::default(),
         };
         let wl = Arc::clone(&state.wl_env);
@@ -1503,6 +1540,125 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         assert!(!wl.load(Ordering::Acquire));
         assert!(!adv.load(Ordering::Acquire));
+    }
+
+    /// Q846: `SetScriptEngine` sets `CapsFlags.ScriptEngineChoice`, which
+    /// `LLClientView.WantsScriptEngines` (3719-3724 at Pin10) reads and the
+    /// `ScriptRunningReply` element's two engine fields ride on. The pin applies
+    /// it from the seed loop's `default:` arm (`BunchOfCaps.cs` 410) through
+    /// `FlagForRequestedCap` (322-323), which compares the name with `==` and so
+    /// is case-sensitive and trims nothing — unlike the `Enum.Parse` a
+    /// configuration value goes through. The name's own handler is not registered
+    /// here and the answer carries no URL for it, as it does for the two
+    /// environment names above.
+    #[tokio::test]
+    async fn the_set_script_engine_seed_name_sets_the_engine_choice_bit() {
+        for (name, want) in [
+            ("SetScriptEngine", true),
+            ("setscriptengine", false),
+            ("SETSCRIPTENGINE", false),
+            ("SetScriptEngines", false),
+            ("SetScriptEngine ", false),
+            (" GetScriptEngine", false),
+        ] {
+            let state = CapsState {
+                event_queue_url: "http://example.invalid/CE/test".into(),
+                queue: EventQueue::new(),
+                agent_id: Uuid::nil(),
+                granted: Vec::new(),
+                seeds_sent: Arc::new(AtomicBool::new(false)),
+                object_animations: Arc::default(),
+                supports_pbr: Arc::default(),
+                supports_terrain_pbr: Arc::default(),
+                wl_env: Arc::default(),
+                adv_env: Arc::default(),
+                script_engine_choice: Arc::default(),
+                sent_tpbr: Arc::default(),
+            };
+            let engines = Arc::clone(&state.script_engine_choice);
+            let sent = Arc::clone(&state.seeds_sent);
+            let request = Request::builder()
+                .method(Method::POST)
+                .header(header::CONTENT_TYPE, "application/llsd+xml")
+                .body(axum::body::Body::from(name_list(["EventQueueGet", name])))
+                .unwrap();
+            let response = seed(State(state), request).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(engines.load(Ordering::Acquire), want, "{name:?}");
+            assert!(sent.load(Ordering::Acquire));
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let map = from_xml(&body).unwrap();
+            assert!(map.get(name).is_undef(), "{name}");
+        }
+        // A seed that does not name it leaves the bit clear, so the viewer's
+        // reply stays on the five-argument form the pin's `else` builds.
+        let state = CapsState {
+            event_queue_url: "http://example.invalid/CE/test".into(),
+            queue: EventQueue::new(),
+            agent_id: Uuid::nil(),
+            granted: Vec::new(),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            supports_terrain_pbr: Arc::default(),
+            wl_env: Arc::default(),
+            adv_env: Arc::default(),
+            script_engine_choice: Arc::default(),
+            sent_tpbr: Arc::default(),
+        };
+        let engines = Arc::clone(&state.script_engine_choice);
+        let request = Request::builder()
+            .method(Method::POST)
+            .header(header::CONTENT_TYPE, "application/llsd+xml")
+            .body(axum::body::Body::from(name_list([
+                "EventQueueGet",
+                "GetTexture",
+            ])))
+            .unwrap();
+        assert_eq!(seed(State(state), request).await.status(), StatusCode::OK);
+        assert!(!engines.load(Ordering::Acquire));
+    }
+
+    /// The bit reaches the region through `CapsRegistry::seed_flags`, which is
+    /// the door the region's probe reads (`ferroan-region`'s
+    /// `set_script_engines_wanted` install). The other seven fields are mapped
+    /// the same way and the light-share push witnesses them; this one witnesses
+    /// the mapping's own arm, over a real registration and a real seed.
+    #[tokio::test]
+    async fn the_engine_choice_bit_reaches_the_region_through_seed_flags() {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let registry = CapsRegistry::new(&base).unwrap();
+        let app = registry.router();
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let path = format!("/CAPS/{}0000/", Uuid::from_u128(21));
+        let agent = Uuid::from_u128(21);
+        registry.register_agent(&path, agent).unwrap();
+        let flags = registry.seed_flags(agent).unwrap();
+        assert!(!flags.script_engine_choice.load(Ordering::Acquire));
+        let (status, _, _) = post(
+            &format!("{}{}", base.trim_end_matches('/'), path),
+            "application/llsd+xml",
+            name_list(["EventQueueGet", "SetScriptEngine"]),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert!(flags.script_engine_choice.load(Ordering::Acquire));
+        assert!(flags.seeds_sent.load(Ordering::Acquire));
+        // The other seven are untouched by that seed, so the assertion above is
+        // not one field of a word every seed sets.
+        assert!(!flags.object_animations.load(Ordering::Acquire));
+        assert!(!flags.supports_pbr.load(Ordering::Acquire));
+        assert!(!flags.wl_env.load(Ordering::Acquire));
+        assert!(!flags.adv_env.load(Ordering::Acquire));
+        // An agent the registry holds no seed for answers none, which is the
+        // pin's `CapsModule?` null and the probe's `false`.
+        assert!(registry.seed_flags(Uuid::from_u128(999)).is_none());
+        serving.abort();
     }
 
     fn seed_body_refuses() -> u64 {
@@ -1533,6 +1689,7 @@ mod tests {
             supports_terrain_pbr: Arc::default(),
             wl_env: Arc::default(),
             adv_env: Arc::default(),
+            script_engine_choice: Arc::default(),
             sent_tpbr: Arc::default(),
         };
         let before = seed_body_refuses();
