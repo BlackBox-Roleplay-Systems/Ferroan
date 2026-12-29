@@ -32,19 +32,23 @@
 // unlike Rust's f64::NAN) is told from a quiet zero and from the other
 // infinity, and how an overflow to infinity is told from a large finite number.
 //
-// The case list is the row's. Every one of the twenty-five code points
-// `char.IsWhiteSpace` takes — the six ASCII and the nineteen beyond them,
-// U+0085, U+00A0, U+1680, U+2000 through U+200A, U+2028, U+2029, U+202F,
-// U+205F and U+3000 — before and after digits, before and after the words,
-// with the sign of NaN and of the two infinities, between a sign and a symbol,
-// inside a word, doubled at one end, and beside a NUL; then the near misses
-// (U+001C through U+001F, U+00AD, U+180E, U+200B and U+202E, which no white
-// rule takes, and the full-width and Arabic-Indic digits, which are not the
-// ASCII digits the grammar reads); then the grammar's own edges — the
+// The case list is the row's. Every one of the thirty-three borders — the
+// twenty-five code points `char.IsWhiteSpace` takes, the six ASCII and the
+// nineteen beyond them, U+0085, U+00A0, U+1680, U+2000 through U+200A,
+// U+2028, U+2029, U+202F, U+205F and U+3000, and the eight that look like
+// white and are not, U+001C through U+001F, U+00AD, U+180E, U+200B and
+// U+202E, which no white rule takes — is put in the fifteen shapes: before a
+// digit, after one and on each side of one, before and after NaN, before and
+// after the infinity symbol and before and after the word Infinity, with the
+// sign of NaN and of each of the two signed infinities, and beside 1e3 and
+// beside 1,000. The twenty-five whites alone then carry the thirteen edge
+// shapes: a sign under a white, a white between a sign and a symbol, a white
+// inside a word, a text of nothing but whites, two whites at one end, and the
+// five places a NUL meets a white. Then the grammar's own edges — the
 // exponents and their signs, the group separators and their misplacements, the
 // overflow to infinity and the underflow to zero, the signed zero, the
-// prefixes and suffixes a radix or a type character would wear, and the inner
-// whites and NULs.
+// prefixes and suffixes a radix or a type character would wear, the
+// full-width and Arabic-Indic digits, and the inner whites and NULs.
 //
 // The third section is the row's case end to end: `llUnescapeURL` builds
 // U+202F before the en-US infinity symbol (`Uri.UnescapeDataString`, 16026,
