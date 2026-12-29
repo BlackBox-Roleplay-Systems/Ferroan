@@ -536,22 +536,6 @@ pub struct AdminServices {
 /// has no cap, so this bound is the pin's HTTP-layer one and nothing tighter.
 pub const MAX_REQUEST_BODY: usize = 250 * 1024 * 1024;
 
-/// Bytes of a request body the first stage of [`RemoteAdmin::handle_caller`]'s
-/// read takes, in order to name the method and so choose the bound the second
-/// stage runs under.
-///
-/// This is not a limit and carries no id of its own, for the reason
-/// [`ferroan_diag`]'s excerpt and error caps are not limits either: it refuses
-/// nothing. It only bounds how much of a body is read and inflated before the
-/// name in it is known. The element it has to hold is
-/// [`GRID_METHOD_ELEMENT`], 43 bytes, and the opening of a document carries
-/// nothing ahead of the root element but a declaration and whitespace, so 8 KiB
-/// is the margin over that; a wider window costs an allocation per request rather
-/// than a bound. A name buried past it is not seen here, and [`RemoteAdmin::dispatch`]'s
-/// parse finds it and reaches the same handler — only after this row's wider
-/// bound has been spent on the body.
-const IDENTIFY_WINDOW: usize = 8 * 1024;
-
 /// The element an XML-RPC document carries the grid method's name in, verbatim:
 /// [`crate::grid_instant_message::METHOD`] inside `<methodName>`.
 const GRID_METHOD_ELEMENT: &[u8] = b"<methodName>grid_instant_message</methodName>";
@@ -917,21 +901,30 @@ impl RemoteAdmin {
             return Reply::NotFound;
         }
         // The read is staged, because the bound that applies to the rest of a body
-        // is chosen by the name in its opening. Stage one takes
-        // [`IDENTIFY_WINDOW`] bytes of it and, for a gzip one, that many bytes of
-        // the stream once inflated — which is why the inflate is staged rather than
-        // run whole, and why a body that is not gzip fails below rather than here.
+        // is chosen by the name in its opening. Stage one takes the handler's own
+        // cap of it and, for a gzip one, that many bytes of the stream once
+        // inflated — which is why the inflate is staged rather than run whole, and
+        // why a body that is not gzip fails below rather than here.
+        //
+        // The window is [`crate::grid_instant_message::MAX_REQUEST_BODY`] and not a
+        // figure of its own, so the staging adds no second bound to report: it looks
+        // at exactly as much of a body as the handler would take, and a name it does
+        // not see is a name in a body the handler would refuse anyway. The element
+        // it has to hold is [`GRID_METHOD_ELEMENT`], 43 bytes, and the opening of a
+        // document carries nothing ahead of the root element but a declaration and
+        // whitespace, so the window is never the thing that decides.
         let mut decoder = gzip.then(|| GzDecoder::new(body));
+        let window = crate::grid_instant_message::MAX_REQUEST_BODY;
         let opening: Cow<[u8]> = match decoder.as_mut() {
             Some(stream) => {
-                let mut window = Vec::new();
+                let mut looked = Vec::new();
                 // `take` stops at the window and reads no further, and a stream
                 // shorter than the window ends here. A decode failure inside the
                 // window is left to the stage below, which reports it as 1176–1189's.
-                let _ = stream.take(IDENTIFY_WINDOW as u64).read_to_end(&mut window);
-                Cow::Owned(window)
+                let _ = stream.take(window as u64).read_to_end(&mut looked);
+                Cow::Owned(looked)
             }
-            None => Cow::Borrowed(&body[..body.len().min(IDENTIFY_WINDOW)]),
+            None => Cow::Borrowed(&body[..body.len().min(window)]),
         };
         // 1209-1213: the dictionary lookup runs before `InvokeXmlRpcMethod`, so a
         // name a region-wide module registered is answered by that module and by no
