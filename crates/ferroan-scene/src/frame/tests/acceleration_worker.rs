@@ -65,9 +65,20 @@
 //!   leaves all four green; that arm is the pin's, it is kept, and the body it
 //!   serves — one put to sleep while still moving — is no test's here.
 //! - `a_non_physical_prim_has_no_acceleration`: the `IsPhysical` arm of the
-//!   actor's getter (`JoltPrim.cs` 1989-1991) and the zero its setter writes on
-//!   the way out (1387). A drain that walked every body, dynamic or not, answers
-//!   a static body's retained motion and reddens.
+//!   actor's getter (`JoltPrim.cs` 1989-1991) and the zero its setter writes
+//!   on the way out (1387) — a part with no body answers the zero its field
+//!   starts at. **It does not witness the drain's own filter.** A static
+//!   body's velocity is the zero this same test asserts, so its difference is
+//!   zero and both of the pin's snaps take it there: a drain that walked
+//!   every body answers the same `[0.0; 3]`, and dropping
+//!   `drain_accelerations`'s `held.weld.is_none()` leaves all four green.
+//!   What that filter is for is a **kinematic** body: a part with no
+//!   `dynamics` and the physics flag set gets one (`kinematic: prim.physical`,
+//!   and "Without `dynamics` the body is kinematic" in `native.rs`), Jolt
+//!   moves it (`StepKinematics`, `JoltScene.cs` 260-273), and the pin skips
+//!   it the same way at `ApplyStepState`'s guards (682-683 and 706-707,
+//!   Pin10). No test here drives a moving kinematic body, so that half is
+//!   the design's and not a test's.
 //! - `a_toggle_to_non_physical_zeroes_what_the_body_had_drained`: the same zero
 //!   reached by the toggle rather than by placement, which is the recreate site
 //!   carrying the actor's velocity across and restarting the acceleration. A
