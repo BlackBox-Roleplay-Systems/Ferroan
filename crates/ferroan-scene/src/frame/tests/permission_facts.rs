@@ -2222,26 +2222,24 @@ fn a_live_god_toggle_reaches_the_presence_gates() {
 
     // The recorded JSON, compared whole: the two `input` rows are equal but for
     // their names, and the two `settings` rows but for `automatic_gods`.
-    let raw: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../../fixtures/permissions/objects.json"))
-            .expect("the recorded fixture parses");
+    let raw: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/permissions/objects.json"
+    ))
+    .expect("the recorded fixture parses");
     let row = |name: &str, key: &str| {
         raw["cases"]
             .as_array()
             .expect("cases")
             .iter()
             .find(|case| case["input"]["name"].as_str() == Some(name))
-            .unwrap_or_else(|| panic!("the fixture carries {name}"))
-            [key]
+            .unwrap_or_else(|| panic!("the fixture carries {name}"))[key]
             .as_object()
             .expect("an object")
             .clone()
     };
     let mut off_input = row("grid-god-mode-off", "input");
     let mut on_input = row("grid-god-mode-on", "input");
-    off_input
-        .remove("name")
-        .expect("the row carries a name");
+    off_input.remove("name").expect("the row carries a name");
     on_input.remove("name").expect("the row carries a name");
     assert_eq!(
         off_input, on_input,

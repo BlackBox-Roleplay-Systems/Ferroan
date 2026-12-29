@@ -428,12 +428,10 @@ impl Scene {
         if copy.asked.swap(true, Ordering::AcqRel) {
             return;
         }
-        match self
-            .group_powers_tx
-            .try_send(GroupPowersJob {
-                agent,
-                generation: copy.generation,
-            }) {
+        match self.group_powers_tx.try_send(GroupPowersJob {
+            agent,
+            generation: copy.generation,
+        }) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {
                 copy.asked.store(false, Ordering::Release);
