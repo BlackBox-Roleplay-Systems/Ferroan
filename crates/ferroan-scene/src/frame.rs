@@ -86,7 +86,7 @@ use ferroan_diag::{
     REGION_TEMP_CLEANING_FRAMES, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
     SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
     SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS, SCRIPT_REGION_SAY_CHARACTERS,
-    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -22959,26 +22959,19 @@ impl Scene {
         // frame's wall-clock reads take (Q510's seam).
         let now = unix_seconds(self.wall_now());
         for reply in crate::parcels::access::list_replies(parcel, now) {
-            if reply.overflow {
-                // Ferroan's guard, not the pin's (Q651): the bucket holds more
-                // unexpired rows than one datagram carries, so the walk above
-                // stopped copying it and this reply is refused before the
-                // message is built — a request must not be able to spend the
-                // parcel's whole stored list on a packet that cannot leave.
-                // The pin splits the packet instead (`LLUDPServer.cs` 691-701)
-                // and this crate does not split messages (`docs/PROTOCOL.md`),
-                // the divergence `docs/found/Q651.md` records; the circuit's
-                // own `udp.datagram` refusal stays behind this one for every
-                // other avatar packet.
-                refuse(
-                    UDP_DATAGRAM,
-                    Kind::Hard,
-                    ferroan_protocol::packet::MAX_DATAGRAM as u64,
-                    crate::parcels::access::reply_datagram_bytes(reply.rows) as u64,
-                    "udp",
-                );
-                continue;
-            }
+            // The whole bucket, whatever it holds (Q884). The pin places no
+            // bound on this path — `SendAccessList` (1083-1112) copies every
+            // unexpired row and `SendLandAccessListData` assigns the complete
+            // list at 6915 — and the packet leaves through the shared split
+            // path (`LLUDPServer.cs` 691-701), which the circuit splits the
+            // same way now. Q651 refused a bucket past 169 rows here against
+            // `udp.datagram`, on the reading that a request must not spend the
+            // parcel's whole stored list on a packet that cannot leave; the
+            // encoder splits now, so that refusal cost a valid list and is
+            // gone. What bounds the bucket is the stored list's own cap,
+            // `MAX_PARCEL_ACCESS`, and on the send side the circuit's reliable
+            // window: one whose datagrams outnumber it is refused whole with
+            // `udp.unacked` and leaves nothing queued.
             let mut message = ferroan_protocol::msgs::ParcelAccessListReply::default();
             message.data.agent_id = agent;
             message.data.sequence_id = 0;
@@ -42499,6 +42492,10 @@ mod tests {
     use crate::stored_scene::ASSET_TYPE_LSL_TEXT;
     use crate::terse::ViewerUpdate;
     use crate::walk::AVATAR_SIZE_Z;
+    // The access-list reply refusal Q884 removed was the last production reader
+    // of this id in the file, so the test module names it itself rather than
+    // leaving the library import unused in a build without `cfg(test)`.
+    use ferroan_diag::UDP_DATAGRAM;
     use uuid::Uuid;
 
     fn z_is_written_or_snapped(z: f32, written: f32) -> bool {
@@ -75010,16 +75007,18 @@ mod tests {
         );
     }
 
-    /// Q651's reply guard through the real dispatcher: a parcel whose access
-    /// bucket holds more unexpired rows than one datagram carries sends no
-    /// access reply and reports `udp.datagram`, so a request cannot spend the
-    /// parcel's whole stored list on a packet that cannot leave. The guard is
-    /// per bucket, so the ban bucket — empty here, so the one zero entry
-    /// (1098-1112) — still answers. The pin splits the packet instead
-    /// (`LLUDPServer.cs` 691-701) and this crate does not split messages
-    /// (`docs/PROTOCOL.md`, `docs/found/Q651.md`).
+    /// Q651's reply through the real dispatcher, at the bucket the old bound
+    /// dropped: a parcel whose access bucket holds 170 unexpired rows answers
+    /// with the whole bucket in stored order and refuses nothing. The pin places
+    /// no bound on this path — `SendAccessList` (`LandObject.cs` 1083-1112)
+    /// copies every unexpired row and `SendLandAccessListData`
+    /// (`LLClientView.cs` 6895-6920) assigns the complete list at 6915 — and the
+    /// packet leaves through the shared split path (`LLUDPServer.cs` 691-701),
+    /// which the circuit splits the same way now (Q884). The guard was per
+    /// bucket, so the ban bucket — empty here, so the one zero entry
+    /// (1098-1112) — answers beside it, in the pin's order.
     #[tokio::test]
-    async fn the_access_request_answers_nothing_for_a_bucket_past_the_budget() {
+    async fn the_access_request_answers_the_whole_bucket_past_the_old_budget() {
         let parcels = loaded_region_parcels().await;
         let mut scene = scene_with(&parcels);
         let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
@@ -75027,11 +75026,13 @@ mod tests {
         let (feed, _) = open_viewer_flags(&mut scene, viewer, true, 1 << 7);
         // Whatever the attach queued, the request's own packets come after.
         feed.take_avatar_packets(usize::MAX);
-        let budget = crate::parcels::access::MAX_REPLY_ENTRIES;
-        let mut seeded = parcels.by_local_id(local_id).cloned().unwrap();
+        // 170 rows, one past the 169 `udp.datagram` left in a datagram before
+        // Q884 removed the bound: this is the bucket that used to vanish.
         // Never-expiring rows, so the bucket's size does not depend on the
-        // frame's wall clock: one row past the budget.
-        seeded.access = (0..budget + 1)
+        // frame's wall clock.
+        let rows = 170;
+        let mut seeded = parcels.by_local_id(local_id).cloned().unwrap();
+        seeded.access = (0..rows)
             .map(|index| LandAccess {
                 agent: Uuid::from_u128(index as u128 + 1),
                 flags: 1,
@@ -75055,6 +75056,7 @@ mod tests {
             no_physics(),
             None,
         ));
+        let access_flag = crate::parcels::access::ACCESS;
         let ban_flag = crate::parcels::access::BAN;
         let packets = feed.take_avatar_packets(usize::MAX);
         let flags: Vec<u32> = packets
@@ -75066,12 +75068,31 @@ mod tests {
             .collect();
         assert_eq!(
             flags,
-            vec![ban_flag],
-            "the bucket past the budget answers with nothing and the ban bucket \
-             still answers"
+            vec![access_flag, ban_flag],
+            "the pin's order, the access bucket then the ban (1098-1112)"
         );
-        let AvatarPacket::AccessListReply(ban) = &packets[0] else {
-            panic!("the ban reply is the one packet");
+        let AvatarPacket::AccessListReply(access) = &packets[0] else {
+            panic!("the access reply is the first packet");
+        };
+        let blocks: Vec<(Uuid, i32, u32)> = access
+            .list
+            .iter()
+            .map(|block| (block.id, block.time, block.flags))
+            .collect();
+        assert_eq!(
+            blocks.len(),
+            rows,
+            "the whole bucket left, and not the 169 rows the old bound copied"
+        );
+        assert_eq!(
+            blocks,
+            (1..=rows)
+                .map(|index| (Uuid::from_u128(index as u128), 0, access_flag))
+                .collect::<Vec<_>>(),
+            "stored order, and the bucket's flag on every block (6907-6917)"
+        );
+        let AvatarPacket::AccessListReply(ban) = &packets[1] else {
+            panic!("the ban reply is the second packet");
         };
         assert_eq!(
             ban.list
@@ -75083,8 +75104,8 @@ mod tests {
         );
         assert_eq!(
             refuse_count(&ferroan_diag::metrics(), UDP_DATAGRAM) - before,
-            1,
-            "the guard reported udp.datagram once"
+            0,
+            "the request refused nothing: the bucket leaves through the splitter"
         );
     }
 

@@ -1881,7 +1881,8 @@ mod tests {
                         };
                         let reply = reply_packet(&inp);
                         let mut bytes = Vec::new();
-                        ferroan_protocol::build_packet(&reply, 1, true, false, &[], &mut bytes);
+                        ferroan_protocol::build_packet(&reply, 1, true, false, &[], &mut bytes)
+                            .unwrap();
                         if the_sim_name_leaves_the_field(&sim_name) {
                             the_cut_sim_name_field(&bytes, datagram, &sim_name, &row.input.id);
                         } else {
