@@ -715,6 +715,17 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::AsyncWriteExt;
     use tokio::net::{TcpListener, UdpSocket};
+    use tokio::sync::mpsc;
+
+    /// The bound on a wait that ends on a report rather than on the clock. It
+    /// is a failure detector and never the wait itself: a runner that is slow
+    /// only takes longer, and a test that ends here really never saw the thing
+    /// it was waiting for. Longer than the fake region's own life, so the
+    /// region ending cannot be the reason.
+    const REPORT_WAIT: Duration = Duration::from_secs(20);
+    /// The packet names an exchange test waits for the region to report.
+    const REGION_HANDSHAKE_REPLY: &str = "RegionHandshakeReply";
+    const COMPLETE_AGENT_MOVEMENT: &str = "CompleteAgentMovement";
 
     fn agent() -> Agent {
         Agent {
@@ -744,7 +755,56 @@ mod tests {
         packet
     }
 
-    async fn fake_region(sock: UdpSocket, send_arrival: bool, flags: u32) -> Vec<String> {
+    /// Drive the circuit until the fake region has reported that it received
+    /// the handshake reply and the movement.
+    ///
+    /// Each turn makes the two calls `run_until_ready` makes: pump the
+    /// circuit, then send the movement once its circuit code is acked.
+    /// `run_until_ready` spends one budget on the seed request, the circuit
+    /// acknowledgement, the handshake and the movement, and only then on the
+    /// arrival. A budget that is a slice of the clock can end inside the
+    /// exchange on a slow runner, and the timeout then names another stage.
+    /// Waiting on the region's own report finishes the exchange first, so the
+    /// budget a test passes afterwards buys the arrival alone.
+    async fn drive_until_the_region_has_seen(
+        session: &mut Session,
+        received: &mut mpsc::UnboundedReceiver<String>,
+    ) {
+        let mut handshake_reply = false;
+        let mut movement = false;
+        let waited = tokio::time::timeout(REPORT_WAIT, async {
+            while !handshake_reply || !movement {
+                session.send_movement_if_acked().await.unwrap();
+                tokio::select! {
+                    notice = received.recv() => match notice {
+                        Some(name) => {
+                            handshake_reply |= name == REGION_HANDSHAKE_REPLY;
+                            movement |= name == COMPLETE_AGENT_MOVEMENT;
+                        }
+                        // The region ended without reporting both.
+                        None => break,
+                    },
+                    pumped = session.pump_once(Duration::from_millis(50)) => pumped.unwrap(),
+                }
+            }
+        })
+        .await;
+        assert!(
+            waited.is_ok() && handshake_reply && movement,
+            "the region never reported the handshake reply ({handshake_reply}) \
+             and the movement ({movement})"
+        );
+    }
+
+    /// `notice` carries the name of every packet the region receives, so a
+    /// test can wait on what the region has seen instead of on a slice of the
+    /// clock. `None` leaves a test that reads the returned list.
+    async fn fake_region(
+        sock: UdpSocket,
+        send_arrival: bool,
+        flags: u32,
+        notice: Option<mpsc::UnboundedSender<String>>,
+    ) -> Vec<String> {
         let mut seen = Vec::new();
         let mut buf = [0u8; 4096];
         let mut seq = 1u32;
@@ -761,6 +821,9 @@ mod tests {
             };
             let name = message_info(packet.id).map(|info| info.name).unwrap_or("");
             seen.push(name.to_owned());
+            if let Some(notice) = &notice {
+                let _ = notice.send(name.to_owned());
+            }
             if packet.reliable() {
                 let mut ack = PacketAck::default();
                 ack.packets.push(msgs::packet_ack::Packets {
@@ -781,7 +844,7 @@ mod tests {
                 send_msg(&sock, from, &mut seq, &handshake, true).await;
                 handshake_sent = true;
             }
-            if name == "RegionHandshakeReply" {
+            if name == REGION_HANDSHAKE_REPLY {
                 let reply = packet.decode::<RegionHandshakeReply>().unwrap();
                 assert_eq!(reply.region_info.flags, flags);
                 assert_eq!(reply.agent_data.agent_id, Uuid::from_u128(1));
@@ -800,7 +863,7 @@ mod tests {
                 assert_eq!(window.height_width_block.height, WINDOW_HEIGHT);
                 assert_eq!(window.height_width_block.width, WINDOW_WIDTH);
             }
-            if name == "CompleteAgentMovement" {
+            if name == COMPLETE_AGENT_MOVEMENT {
                 let movement = packet.decode::<CompleteAgentMovement>().unwrap();
                 assert_eq!(movement.agent_data.circuit_code, 42);
                 if send_arrival {
@@ -818,9 +881,17 @@ mod tests {
         seen
     }
 
-    async fn serve_seed(hit: std::sync::Arc<AtomicBool>) -> String {
+    /// A seed server for one request, and the receiver that resolves once the
+    /// request has been read and checked.
+    ///
+    /// The checks below run in a spawned task nobody joins, so a truncated
+    /// request would leave `hit` false with no reason. A test that waits on
+    /// the receiver gets a failure that says the request never arrived, and
+    /// does not depend on a budget being long enough to have covered it.
+    async fn serve_seed(hit: std::sync::Arc<AtomicBool>) -> (String, mpsc::UnboundedReceiver<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let (served, reported) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             let (mut sock, _) = listener.accept().await.unwrap();
             let request = crate::body::read_http_request(&mut sock).await;
@@ -829,6 +900,7 @@ mod tests {
             assert!(text.contains("GetTexture"));
             assert!(text.contains("EventQueueGet"));
             hit.store(true, Ordering::SeqCst);
+            let _ = served.send(());
             let body = b"<?xml version=\"1.0\"?><llsd><map><key>GetTexture</key><string>http://127.0.0.1/texture</string><key>EventQueueGet</key><string>http://127.0.0.1/events</string></map></llsd>";
             let header = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/llsd+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -837,7 +909,20 @@ mod tests {
             sock.write_all(header.as_bytes()).await.unwrap();
             sock.write_all(body).await.unwrap();
         });
-        format!("http://127.0.0.1:{port}/seed")
+        (format!("http://127.0.0.1:{port}/seed"), reported)
+    }
+
+    /// Wait for the seed server to report its request.
+    ///
+    /// The request is a precondition of the wait under test, not part of what
+    /// that wait's budget buys, so a test that needs it waits here rather than
+    /// reading the flag after a budget has run out.
+    async fn seed_was_served(reported: &mut mpsc::UnboundedReceiver<()>) {
+        let waited = tokio::time::timeout(REPORT_WAIT, reported.recv()).await;
+        assert!(
+            matches!(waited, Ok(Some(()))),
+            "the seed request never reached the server"
+        );
     }
 
     #[tokio::test]
@@ -926,17 +1011,21 @@ mod tests {
         let mut session = Session::connect(sim.local_addr().unwrap(), agent())
             .await
             .unwrap();
-        let region = tokio::spawn(fake_region(sim, false, HANDSHAKE_FLAGS));
+        let (notice, mut received) = mpsc::unbounded_channel();
+        let region = tokio::spawn(fake_region(sim, false, HANDSHAKE_FLAGS, Some(notice)));
         let hit = std::sync::Arc::new(AtomicBool::new(false));
-        let seed = serve_seed(hit.clone()).await;
+        let (seed, _reported) = serve_seed(hit.clone()).await;
         let http = crate::login::http_client().unwrap();
+        // The exchange is over before the budget below starts, so that budget
+        // buys the arrival that never comes and nothing else.
+        drive_until_the_region_has_seen(&mut session, &mut received).await;
         let result = session
             .run_until_ready(&http, &seed, Duration::from_millis(200))
             .await;
-        assert!(matches!(
-            result,
-            Err(SessionError::Timeout("AgentMovementComplete"))
-        ));
+        assert!(
+            matches!(result, Err(SessionError::Timeout("AgentMovementComplete"))),
+            "the wait for the arrival ended in {result:?}"
+        );
         assert!(hit.load(Ordering::SeqCst));
         assert!(session.handshake_sent && session.movement_sent);
         assert_eq!(session.arrived_generation, None);
@@ -950,17 +1039,21 @@ mod tests {
             .await
             .unwrap();
         session.set_handshake_flags(PROBE_HANDSHAKE_FLAGS);
-        let region = tokio::spawn(fake_region(sim, false, PROBE_HANDSHAKE_FLAGS));
+        let (notice, mut received) = mpsc::unbounded_channel();
+        let region = tokio::spawn(fake_region(sim, false, PROBE_HANDSHAKE_FLAGS, Some(notice)));
         let hit = std::sync::Arc::new(AtomicBool::new(false));
-        let seed = serve_seed(hit.clone()).await;
+        let (seed, _reported) = serve_seed(hit.clone()).await;
         let http = crate::login::http_client().unwrap();
+        // As above: the region's report ends the exchange, and the budget
+        // below is the wait for the arrival that never comes.
+        drive_until_the_region_has_seen(&mut session, &mut received).await;
         let result = session
             .run_until_ready(&http, &seed, Duration::from_millis(200))
             .await;
-        assert!(matches!(
-            result,
-            Err(SessionError::Timeout("AgentMovementComplete"))
-        ));
+        assert!(
+            matches!(result, Err(SessionError::Timeout("AgentMovementComplete"))),
+            "the wait for the arrival ended in {result:?}"
+        );
         assert_eq!(session.handshake_flags, PROBE_HANDSHAKE_FLAGS);
         assert_eq!(PROBE_HANDSHAKE_FLAGS, HANDSHAKE_FLAGS & !0x2);
         let row = crate::register::get("prim-probes").unwrap();
@@ -1070,6 +1163,18 @@ mod tests {
                 .await
                 .is_err()
         );
+        // The return visit's wait is bounded and its error does not depend on
+        // the bound being long enough, but the handshake the region answered
+        // with can reach the session after it has run out. Wait for the state
+        // the assertions below read, so that they do not ride on that budget.
+        let deadline = Instant::now() + REPORT_WAIT;
+        while session.region_id() != Some(Uuid::from_u128(10)) {
+            assert!(
+                Instant::now() < deadline,
+                "the session never took the region's handshake"
+            );
+            session.pump_once(Duration::from_millis(50)).await.unwrap();
+        }
         assert_eq!(session.region_id(), Some(Uuid::from_u128(10)));
         assert_eq!(session.arrived_generation, None);
         assert!(session.poll_inbox().is_none());
@@ -1117,8 +1222,8 @@ mod tests {
         let sim = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let sim_addr = sim.local_addr().unwrap();
         let hit = std::sync::Arc::new(AtomicBool::new(false));
-        let seed = serve_seed(hit.clone()).await;
-        let region = tokio::spawn(fake_region(sim, true, HANDSHAKE_FLAGS));
+        let (seed, _reported) = serve_seed(hit.clone()).await;
+        let region = tokio::spawn(fake_region(sim, true, HANDSHAKE_FLAGS, None));
         let http = crate::login::http_client().unwrap();
         let mut session = Session::connect(sim_addr, agent()).await.unwrap();
         session
@@ -1164,13 +1269,17 @@ mod tests {
         build_packet(&arrival(), 42, false, false, &[], &mut stale);
         session.inbox.push_back(parse_packet(&stale).unwrap());
         let hit = std::sync::Arc::new(AtomicBool::new(false));
-        let seed = serve_seed(hit.clone()).await;
+        let (seed, mut reported) = serve_seed(hit.clone()).await;
         let http = crate::login::http_client().unwrap();
         let result = session
             .resume_as_root(&http, &seed, Duration::from_millis(300))
             .await;
-        assert!(hit.load(Ordering::SeqCst), "the seed request completed");
         assert!(matches!(result, Err(SessionError::Timeout("handshake"))));
+        // The seed request is a precondition of that stage, not part of what
+        // the 300 ms buys, so the test waits for the server's own report of
+        // it instead of reading the flag once the budget has run out.
+        seed_was_served(&mut reported).await;
+        assert!(hit.load(Ordering::SeqCst), "the seed request completed");
         assert_eq!(session.region_id(), None);
         assert!(session.poll_inbox().is_none());
     }
@@ -1180,7 +1289,7 @@ mod tests {
         let sim = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let sim_addr = sim.local_addr().unwrap();
         let hit = std::sync::Arc::new(AtomicBool::new(false));
-        let seed = serve_seed(hit).await;
+        let (seed, _reported) = serve_seed(hit).await;
         let region = tokio::spawn(async move {
             let mut seen = Vec::new();
             let mut buf = [0u8; 4096];
@@ -1241,7 +1350,7 @@ mod tests {
             .unwrap();
         assert!(session.movement_sent());
         let again = std::sync::Arc::new(AtomicBool::new(false));
-        let seed_again = serve_seed(again.clone()).await;
+        let (seed_again, _reported_again) = serve_seed(again.clone()).await;
         session
             .resume_as_root(&http, &seed_again, Duration::from_secs(8))
             .await
@@ -1268,8 +1377,8 @@ mod tests {
         let sim = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let sim_addr = sim.local_addr().unwrap();
         let hit = std::sync::Arc::new(AtomicBool::new(false));
-        let seed = serve_seed(hit).await;
-        let region = tokio::spawn(fake_region(sim, true, HANDSHAKE_FLAGS));
+        let (seed, _reported) = serve_seed(hit).await;
+        let region = tokio::spawn(fake_region(sim, true, HANDSHAKE_FLAGS, None));
         let http = crate::login::http_client().unwrap();
         let mut session = Session::connect(sim_addr, agent()).await.unwrap();
         session
@@ -1278,7 +1387,7 @@ mod tests {
             .unwrap();
         assert_eq!(session.region_id(), Some(Uuid::from_u128(9)));
         let again = std::sync::Arc::new(AtomicBool::new(false));
-        let seed_again = serve_seed(again.clone()).await;
+        let (seed_again, _reported_again) = serve_seed(again.clone()).await;
         session
             .complete_border_cross(&http, &seed_again, Duration::from_secs(8))
             .await
