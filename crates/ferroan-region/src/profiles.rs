@@ -749,8 +749,8 @@ impl ProfilesClient {
     /// `UserProfileModule.cs` 844 and 1362 both pass the URI 1918-1934
     /// answered — 1930's `ProfileServerUri` for a local sender and 1922's
     /// `GetUserServerURL` for a foreign one — but only 1362 is reached with a
-    /// foreign one. `ClassifiedDelete` 834-838 raises the module's modal and
-    /// returns before 844, so 844 runs only on the local answer and the port
+    /// foreign one. `ClassifiedDelete` 834-838 raises the four writes' one modal
+    /// and returns before 844, so 844 runs only on the local answer and the port
     /// reaches it through [`Self::request_osd`]'s `None`. A foreign sender's
     /// pick delete therefore reaches **their** home grid's profile service and
     /// not this region's, and a foreign sender's classified delete reaches no

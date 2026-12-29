@@ -462,8 +462,9 @@ pub(super) fn avatar_notes_update(
 /// blank test covers both halves of 1918-1934: for a local sender the URI is the
 /// module's configured one, which [`ProfilesClient::registered`] answers for ahead
 /// of this method, and for a foreign one it is 1922's empty answer. 834-838's
-/// foreign branch is the module's one modal, so it is the one of the four a
-/// foreign sender is not silent in.
+/// foreign branch is the four writes' one modal, so it is the one of the four a
+/// foreign sender is not silent in. (`ClassifiedInfoUpdate` 744 raises the same
+/// text modally too, and is not one of the four.)
 ///
 /// 851-859 flushes the sender's cached classifieds so the next
 /// `avatarclassifiedsrequest` reads the service again; the pin's `uce.classifieds`

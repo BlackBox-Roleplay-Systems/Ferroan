@@ -4717,11 +4717,11 @@ mod tests {
         let alerts = alert_datagrams(&socket, 1).await;
         assert_eq!(alerts.len(), 1, "844-848 raises one alert");
         assert_eq!(alerts[0].agent_data.agent_id, owner.agent_id, "3233-3243");
-        assert!(!alerts[0].alert_data.modal, "846 passes false");
+        assert!(!alerts[0].alert_data.modal, "847 passes false");
         assert_eq!(
             field_str(&alerts[0].alert_data.message),
             "/Error deleting classified",
-            "845's text under 3237-3238's slash on a non-modal message"
+            "847's text under 3237-3238's slash on a non-modal message"
         );
 
         // What the service saw, one call per packet and in the order they went.
