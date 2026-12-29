@@ -50,11 +50,21 @@
 //!   claim the load removes. The two bits and their names are Ferroan's own
 //!   decode table at `crates/ferroan-scene/src/xml.rs` 1126-1157, which is the
 //!   same `PrimFlags` the pin reads at 1757.
-//! * `PhysicsShapeType` is 1, `PhysShapeType.prim`, for every object. `0` is
-//!   `none`, which makes `PhysicsCost` return 0 and `UsesComplexCost` return
-//!   true (`SceneObjectPart.cs` 1875 and 1886-1887); the pin's own default for
-//!   a non-mesh shape is `prim` (`SceneObjectPart.cs` 1857-1867), and a root is
-//!   not allowed to be `none` at all (`SceneObjectGroup.cs` 4738-4739).
+//! * `PhysicsShapeType` is 0, `PhysShapeType.prim`, for every object, which is
+//!   [`PHYS_SHAPE_PRIM`] and the pin's own default for a non-mesh shape
+//!   (`DefaultPhysicsShapeType`, `SceneObjectPart.cs` 1857-1867, `prim` at
+//!   1864). The enum is `prim = 0`, `none = 1`, `convex = 2`, `invalid = 255`
+//!   (`ExtraPhysicsData.cs` 30-37 at Pin10, `prim` at 32 and `none` at 33), so
+//!   1 is `none`: it makes `PhysicsCost` return 0 and `UsesComplexCost` return
+//!   true (`SceneObjectPart.cs` 1874 and 1886). C# never shows a stored `none`
+//!   on a root, because `buildPrim` assigns the column through the
+//!   `PhysicsShapeType` property (`SQLiteSimulationData.cs` 1898) and that
+//!   setter replaces `none` with `DefaultPhysicsShapeType()` while the part is
+//!   the root (`SceneObjectPart.cs` 1943-1944); `ApplyPhysics` repairs it again
+//!   at 2342-2345 and `SceneObjectGroup.cs` 4739 says outright that root prims
+//!   cannot have type `none`. Ferroan reads the column as stored, so a stored 1
+//!   is what a script on the Ferroan arm reports and a stored 0 is what both
+//!   arms report.
 //! * `Shape` 0, `PCode` 9, `PathScaleX/Y` 100, `PathCurve` 16 and `ProfileCurve`
 //!   1 are the values the committed prim store's own box root carries
 //!   (`fixtures/prim-updates/scene.db`'s
@@ -171,6 +181,12 @@ const INVENTORY_TYPE_LSL: i64 = 10;
 /// `SQLiteSimulationData.cs` 1757 and Ferroan decodes at
 /// `crates/ferroan-scene/src/xml.rs` 1128.
 const FLAG_PHYSICS: i64 = 0x1;
+/// `PhysShapeType.prim`, `ExtraPhysicsData.cs` 32 at Pin10, and what
+/// `DefaultPhysicsShapeType()` (`SceneObjectPart.cs` 1857-1867, `prim` at 1864)
+/// returns for a shape that is not a mesh. `none` is 1, so storing 1 would store
+/// the pin's "no physics shape", and C# would only ever show 0 because its own
+/// loader repairs a root's `none` (`SceneObjectPart.cs` 1943-1944).
+const PHYS_SHAPE_PRIM: i64 = 0;
 /// `PrimFlags.Temporary`, the same table's 0x40000000 row,
 /// `crates/ferroan-scene/src/xml.rs` 1158.
 const FLAG_TEMPORARY: i64 = 0x4000_0000;
@@ -734,8 +750,9 @@ fn prim_row(object: &Object, region: &Uuid) -> Row {
     row.int("VolumeDetect", 0);
     row.null("MediaURL");
     row.null("DynAttrs");
-    // 1 is `PhysShapeType.prim`, the pin's own default for a box root.
-    row.int("PhysicsShapeType", 1);
+    // 0 is `PhysShapeType.prim`, the pin's own default for a box root; 1 is
+    // `none`. Both names are `ExtraPhysicsData.cs` 32-33 at Pin10.
+    row.int("PhysicsShapeType", PHYS_SHAPE_PRIM);
     row.float("Density", 1000.0);
     row.float("GravityModifier", 1.0);
     row.float("Friction", 0.6);
@@ -1780,10 +1797,15 @@ mod tests {
         assert_eq!(row.try_get::<f64, _>(2).unwrap(), 128.0);
         assert_eq!(row.try_get::<f64, _>(3).unwrap(), 128.0);
         assert_eq!(row.try_get::<f64, _>(4).unwrap(), 26.0);
+        // The literal, not [`PHYS_SHAPE_PRIM`]: a constant that moved would move
+        // this with it and prove nothing. 0 is `PhysShapeType.prim`
+        // (`ExtraPhysicsData.cs` 32 at Pin10) and 1 is `none` (33), the one
+        // value C# repairs away on a root while loading
+        // (`SceneObjectPart.cs` 1943-1944) and Ferroan reads as stored.
         assert_eq!(
             row.try_get::<i64, _>(5).unwrap(),
-            1,
-            "a box root is PhysShapeType.prim, not none"
+            0,
+            "a box root stores PhysShapeType.prim (0), not none (1)"
         );
         assert_eq!(row.try_get::<i64, _>(6).unwrap(), 1);
         assert_eq!(row.try_get::<String, _>(7).unwrap(), id);
