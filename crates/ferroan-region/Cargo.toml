@@ -70,6 +70,19 @@ futures-core = "0.3"
 # The monitor figures fixture's recorded types (Q700). `serde` is already in
 # the lock through `serde_json`; this adds no package to the graph.
 serde = { version = "1", features = ["derive"] }
+# The self-signed certificate the secure-redirect test stands up (Q860's third
+# review). The workspace carries no certificate generator and no committed key,
+# and a key committed for one test is a key in the history, so the certificate is
+# generated at run time and never leaves the process. 0.13 and not 0.14: 0.14's
+# `ring` feature activates `x509-parser`, whose tree is twelve more packages a
+# generator does not need, and 0.13.2 with `default-features` off and `pem` and
+# `ring` on brings eight — `rcgen`, `yasna`, `pem`, `time`, `deranged`,
+# `num-conv`, `powerfmt` and `time-core` — all MIT or Apache-2.0. `ring` is its
+# provider and is already in the graph through `reqwest`'s `rustls-tls`, and
+# `rustls-pki-types` through `rustls`, so neither is added; the eight are the
+# whole cost and none of them is linked into the region binary, this being a
+# dev-dependency.
+rcgen = { version = "0.13", default-features = false, features = ["pem", "ring"] }
 sha2 = "0.10.9"
 tokio = { version = "1", features = ["test-util"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "registry", "std"] }

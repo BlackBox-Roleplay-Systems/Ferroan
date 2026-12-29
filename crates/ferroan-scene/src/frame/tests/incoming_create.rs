@@ -116,12 +116,16 @@ fn an_arriving_linkset_lands_over_the_runtime_layer() {
     }
 
     // One linkset, the child under the root — the structure a viewer's
-    // selection and movement read.
-    let (part, group_root, children) = frame.objects.link_children(root_id).expect("linkset");
-    assert_eq!(part.uuid, root.uuid);
+    // selection and movement read. `group_parts` is the walk that answers it,
+    // root first: the two members the crossing committed and nothing else.
+    let (group_root, members) = frame.objects.group_parts(root_id).expect("linkset");
     assert_eq!(group_root.uuid, root.uuid);
-    assert_eq!(children.len(), 1);
-    assert_eq!(children[0].uuid, child.uuid);
+    assert_eq!(members.len(), 2, "the group carries the root and its child");
+    assert_eq!(
+        members[0].uuid, root.uuid,
+        "the walk answers the root first"
+    );
+    assert_eq!(members[1].uuid, child.uuid, "the child sits under the root");
 
     // The crossing's inventory metadata rides the commit.
     assert_eq!(
