@@ -365,8 +365,15 @@ pub enum Outcome {
     /// 685-724 ran to its end: the group record answered at 705-710, `MayChat`
     /// answered at 713-718, 721 invited the sender, and 723's
     /// `SendMessageToGroup` (289-427) ran the fan-out — the sender first at
-    /// 341-344, then the loop at 350-421 over the online members. Nothing is
-    /// queued for anyone here: the line is delivered, not enqueued.
+    /// 341-344, then the loop at 350-421 over the online members. Both of those
+    /// sites, 344 and 418, reach [`GroupChat::process_line`], which carries the
+    /// stamp into the port of `ProcessMessageFromGroupSession` (550-597), so what
+    /// each member gets is 579's answer: one already in the session takes 584 and
+    /// the line leaves as an [`OutboundMessage`], and one who has not opened it
+    /// takes 582 and gets [`Outcome::Taken`]'s two elements — the invitation that
+    /// carries the line at 623 and the list update at 637-639 — and no packet,
+    /// 582 and 584 being an `if` and an `else`. The loop drops that answer at
+    /// 418, so the queue can be written and the caller still reads `Line`.
     Line,
     /// The agent is in the dropped list — and only when the group was already
     /// tracked (841), so a drop for a group nobody was ever invited to is
