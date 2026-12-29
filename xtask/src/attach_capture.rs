@@ -2277,7 +2277,14 @@ mod tests {
                 Vec::new()
             };
             let mut bytes = Vec::new();
-            build_packet(message, self.sequence, true, resent, &acks, &mut bytes);
+            // Q884, which the merge of 29 December brought in, made this answer
+            // `Result<usize, SplitError>`: a variable block list past the count byte is
+            // refused and `out` is left as it was, so an ignored Result here would push
+            // a `Record` whose `bytes` are empty and have the comparator compare an
+            // empty datagram instead of failing. The tape takes the refusal loudly, as
+            // `xtask/src/twice.rs`'s own record builder does, and the message is one the
+            // tape built itself and not one read from outside.
+            build_packet(message, self.sequence, true, resent, &acks, &mut bytes).unwrap();
             self.records.push(Record {
                 kind,
                 time_ms: self.time,
