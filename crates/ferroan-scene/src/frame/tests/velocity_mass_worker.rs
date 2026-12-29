@@ -115,10 +115,13 @@
 //!   to different vectors first, so the velocity field cannot stand in for the
 //!   spin field on the omega half.
 //!
-//! The last six are Q889's, the spin of a physical root reaching its body.
+//! The last eleven are Q889's, the spin of a physical root reaching its body.
 //! They sit here rather than in a file of their own because the rig above is
 //! the whole of what they need: a placed body, a settled worker, and the one
-//! scene call the pin's `PrimTargetOmega` reaches from.
+//! scene call the pin's `PrimTargetOmega` reaches from. The last five are the
+//! review's FIX 2, the spin written in the same call as the physics rule that
+//! makes the body, and they are the only ones here that read a body **after** a
+//! synchronization — [`VelocityMassRig::resync`] is that pass.
 //!
 //! - `a_physical_root_spin_reaches_its_body_and_its_part`: the physical branch
 //!   (11220-11222) and the setter's actor write (1115-1119) on one call. A
@@ -143,6 +146,31 @@
 //!   pin's module-less region, which holds no `PhysActor` and so takes 11223.
 //!   That is the figure `fixtures/script-oracle/lookat.txt`'s `ph-om`
 //!   records, and the one `lookat_replay.rs` names as its single divergence.
+//! - `enabling_physics_and_spinning_in_one_call_lands_on_the_new_body`: FIX 2's
+//!   own case, the review's probe made real. The pin's flag rule turns the actor
+//!   physical inside the rule, so 1118 writes onto a dynamic body; Ferroan's
+//!   placement replaces the static one and takes the spin with it. A rule that
+//!   wrote the static body, or a frame that never sent what the rule owed,
+//!   leaves this body at rest.
+//! - `a_spin_written_before_physics_is_on_does_not_reach_the_new_body`: the
+//!   reverse order and the pin's answer to it — 1115-1119's second test fails at
+//!   the spin, so `_rotationalVelocity` is never written and the recreate's
+//!   `desc.AngularVelocity` (574) is the zero it already held. A frame that
+//!   owed a spin whatever the actor answered turns this body.
+//! - `a_linksets_root_is_owed_the_spin_and_its_compound_takes_it`: the same
+//!   carry on a group edit, where the body the spin reaches is the compound the
+//!   whole linkset was welded into and the value is keyed by the root, as 1116's
+//!   `ParentGroup.RootPart == this` keys the pin's write.
+//! - `physics_off_again_before_the_synchronization_drops_the_owed_spin`: FIX 2's
+//!   third drop, and the figure that decides it — the pin's setter zeroes
+//!   `_rotationalVelocity` (1386) turning physics off and the recreate builds the
+//!   next body from that zero. A owed value that survived the off would turn the
+//!   body the physics-on placement makes.
+//! - `a_second_synchronization_sends_no_owed_spin_again`: the value leaves the
+//!   store with the placement that sends it, so a root placed as dynamic again —
+//!   here through a phantom flip, which is none of the three keep branches — is
+//!   placed at the worker's own zero. A frame that peeked instead of taking
+//!   turns this body.
 
 use super::*;
 
@@ -227,6 +255,17 @@ impl VelocityMassRig {
     /// One scene call, answered on this rig's worker.
     fn ask(&mut self, call: &SceneCall) -> SceneAnswer {
         self.scene.scene_call(call, None, Some(&self.physics))
+    }
+
+    /// The frame's whole-scene placement pass, as [`velocity_mass_rig`] runs it
+    /// at construction and as the region runs it every frame
+    /// (`frame/run.rs`'s `hand_to_physics`): a body a rule's flag change asks
+    /// for is placed here, so a test that reads a body **after** a
+    /// synchronization reads it here and not at the write. This is the pass
+    /// Q889's review FIX 2 sends the owed spin from, so a test of that fix
+    /// reads the body only after one of these.
+    fn resync(&mut self) {
+        sync_prim_bodies(&self.physics, &mut self.scene, true);
     }
 
     /// One write's scene call: the vector and the local flag the binding's
@@ -459,6 +498,25 @@ fn velocity_mass_linkset_child_bit_clear() -> crate::ObjectGroup {
     let mut group = velocity_mass_linkset([0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
     group.parts[1].flags &= !crate::prim_flags::PHYSICS;
     group.parts[1].velocity = VELOCITY_MASS_STALE;
+    group
+}
+
+/// The same two-part linkset with the `Physics` bit clear on **both** parts,
+/// which is the state a static linkset is placed in and the state Q889's review
+/// FIX 2 turns on: the root's body is static, the placement holds it, and a spin
+/// the omega rule writes to the root in the same call as a `PRIM_PHYSICS` rule
+/// is owed to the body the next synchronization places rather than written into
+/// the one it replaces.
+///
+/// The child's bit goes with the root's because a flag edit is a group edit:
+/// `apply_flag_edit` runs `prim_flags::apply_group` over every member
+/// (`stored_scene.rs` 8276), and the pin's `UpdatePrimFlags` turns the whole
+/// linkset's actors the same way, so a rig that cleared one bit and not the
+/// other would be a state no rule produces.
+fn velocity_mass_linkset_static() -> crate::ObjectGroup {
+    let mut group = velocity_mass_linkset([0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]);
+    group.parts[0].flags &= !crate::prim_flags::PHYSICS;
+    group.parts[1].flags &= !crate::prim_flags::PHYSICS;
     group
 }
 
@@ -1837,6 +1895,29 @@ fn a_region_with_no_worker_takes_the_else_branch_and_writes_no_body() {
     );
 }
 
+/// One `llSetPrimitiveParams` call over a flat rule list, the shape
+/// [`physics_then_omega`] carries and the shape a script's own list has: the
+/// walk slices the rules by their counts (`prim_params::set_walk`), so the
+/// values arrive as LSL names them and not as one list per rule. The FIX 2
+/// tests below need lists this builder does not name — a rule on its own, and
+/// the same rule twice around a spin — so they build them here.
+fn params(host: u32, list: Vec<ListValue>) -> SceneCall {
+    SceneCall {
+        func: SCENE_SET_PRIMITIVE_PARAMS,
+        owner: SceneOwner::Local(u64::from(host)),
+        session: SessionId::Item(Uuid::nil()),
+        item: None,
+        args: SceneArgs {
+            texts: Vec::new(),
+            ints: Vec::new(),
+            floats: Vec::new(),
+            vectors: Vec::new(),
+            rotations: Vec::new(),
+            lists: vec![list],
+        },
+    }
+}
+
 /// One `llSetPrimitiveParams` call carrying the flat rule list the review's
 /// probe sent: `PRIM_PHYSICS` and then `PRIM_OMEGA`, in that order, as one list.
 /// The walk slices the rules itself (`prim_params::set_walk`), so the two rules
@@ -2021,5 +2102,346 @@ fn a_gain_of_zero_stop_refreshes_the_cache_and_stops_the_body_on_the_second() {
         rig.stored(rig.root).1,
         [0.0, 0.0, 0.0],
         "the second stop did not store the zero the pin's setter assigns"
+    );
+}
+
+/// Q889's review FIX 2: enabling physics and setting spin in one call must land
+/// the spin on the body the flag rule made, and the body must still hold it
+/// after the frame's synchronization.
+///
+/// Pin10 updates the existing actor **during** the flag rule
+/// (`SceneObjectPart.cs` 5004 over 2541, `JoltPrim.IsPhysical` 1368-1400 and
+/// its `RecreateBody` at 1399), before the omega rule runs at
+/// `LSLSystemAPI.cs` 8068, so the write at 1118 reaches a dynamic body.
+/// Ferroan's flag rule stores the flags and leaves the worker's body static, so
+/// the write reached the static one and the next `sync_prim_bodies` replaced it
+/// — the record's dynamics differ, which is neither a material, a shape nor a
+/// buoyancy change, so the body is removed and placed again at the worker's own
+/// zero (`frame/run.rs` 175).
+///
+/// The fix is the owed spin: the rule stores the value in the scene when the
+/// body the frame's record holds is still the static one, and the placement
+/// sends it for the roots it placed as dynamic, in the same synchronization and
+/// before the step. The expectation is the pin's order and the figure the
+/// review's Pin9 run took: the actor took Z=1.
+#[test]
+fn enabling_physics_and_spinning_in_one_call_lands_on_the_new_body() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(false, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+    assert!(
+        rig.scene.objects.holds_actor(rig.root),
+        "the box holds no actor, so the flag rule's recreate has nothing to \
+         update and this proves nothing"
+    );
+    // The body the record holds is the static one, which is what makes the spin
+    // below owed rather than written: the rig placed this box before any rule
+    // ran, and nothing but a synchronization replaces it.
+    assert_turned(
+        "the body before the one call",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+
+    let call = physics_then_omega(rig.root, 0.5);
+    assert_void(
+        "llSetPrimitiveParams with PRIM_PHYSICS and PRIM_OMEGA in a physical region",
+        &rig.ask(&call),
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 1.0],
+        "the part did not take 11222's branch, so the body below has nothing to \
+         hold"
+    );
+
+    // The frame's own placement pass, which is where the review's probe found
+    // the body replaced.
+    rig.resync();
+    assert_turned(
+        "the body after the frame's synchronization",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 1.0],
+    );
+}
+
+/// The reverse order, and the pin's answer to it: a spin written **before**
+/// physics is turned on does not reach the body the placement makes.
+///
+/// At `llTargetOmega` the addressed actor is not physical yet, so
+/// `PrimTargetOmega` takes 11223's else branch and the setter stores the cache
+/// and writes no actor — 1115-1119's second test fails. The `PRIM_PHYSICS` rule
+/// that follows turns the actor physical (`SceneObjectPart.cs` 5004 over 2541)
+/// and `JoltPrim.IsPhysical`'s `RecreateBody` (1399) builds the new body with
+/// `desc.AngularVelocity = ToS(_rotationalVelocity)` (574), and
+/// `_rotationalVelocity` is the zero it has always been, because nothing ever
+/// wrote it. So the part holds `<0,0,2>` — 11223's `axis * spinrate`, the gain
+/// playing no part in it — and the body stands at rest.
+///
+/// Ferroan agrees by owing nothing: the rule's `physical` test is
+/// `actor_is_physical`, false here, so neither the body write nor the owed store
+/// runs, and the placement places a body at the worker's own zero. A handler
+/// that owed a spin whatever the actor's state answered would turn this body and
+/// redden.
+#[test]
+fn a_spin_written_before_physics_is_on_does_not_reach_the_new_body() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(false, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+    assert!(
+        !rig.scene.objects.actor_is_physical(rig.root),
+        "the box's actor is already physical, so 11220's first test would pass \
+         and this is not the reverse order"
+    );
+
+    let call = rig.target_omega(rig.root, [0.0, 0.0, 1.0], 2.0, 0.5);
+    assert_void("llTargetOmega before physics is on", &rig.ask(&call));
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 2.0],
+        "11223's else branch did not store `axis * spinrate`, which is the \
+         figure the part holds while the body stands still"
+    );
+    assert_turned(
+        "the static body before the flag rule",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+
+    // The flag rule alone, in a call of its own, and the placement after it.
+    let call = params(
+        rig.root,
+        vec![
+            ListValue::Int(crate::prim_params::PRIM_PHYSICS),
+            ListValue::Int(1),
+        ],
+    );
+    assert_void(
+        "llSetPrimitiveParams with PRIM_PHYSICS alone",
+        &rig.ask(&call),
+    );
+    rig.resync();
+
+    assert_turned(
+        "the body the placement made, after a spin written before it",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 2.0],
+        "the placement disturbed the part's cache, which the pin's recreate does \
+         not: `_rotationalVelocity` is the actor's and `m_angularVelocity` is \
+         the part's"
+    );
+}
+
+/// Q889's review FIX 2 on a linkset's root: the owed spin is sent for the root
+/// the placement made dynamic, and the body it reaches is the compound the whole
+/// linkset was welded into.
+///
+/// The pin's shape here is a group edit, which is why the owed value is keyed by
+/// the root and sent for the root: `UpdatePrimFlags` turns every member's actor
+/// and recreates the root's compound (`JoltPrim.RebuildCompoundNow`,
+/// 2070-2131), and the omega rule's 1118 write has no member of its own to
+/// carry — `SceneObjectPart.cs` 1116's `ParentGroup.RootPart == this`. The rig
+/// is a linkset with the `Physics` bit clear on both parts, so the placement the
+/// flag rule asks for is the one that makes the compound.
+#[test]
+fn a_linksets_root_is_owed_the_spin_and_its_compound_takes_it() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_linkset_static()]);
+    settle(&rig);
+    let child = rig.child();
+    assert!(
+        rig.scene.objects.holds_actor(rig.root),
+        "the linkset's root holds no actor, so the flag rule's recreate has \
+         nothing to update and this proves nothing"
+    );
+    assert_turned(
+        "the static compound's root before the one call",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+
+    let call = physics_then_omega(rig.root, 0.5);
+    assert_void(
+        "llSetPrimitiveParams with PRIM_PHYSICS and PRIM_OMEGA on a static linkset",
+        &rig.ask(&call),
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 1.0],
+        "the part did not take 11222's branch, so the body below has nothing to \
+         hold"
+    );
+
+    rig.resync();
+    // Read at the placement, before any step: the compound's damping has not
+    // touched the spin the owed value reached.
+    assert_turned(
+        "the root's body the placement made",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 1.0],
+    );
+    // The weld is the drain's and not the placement's (`native.rs`'s `rebuild`,
+    // reached through `dirty_roots`), so the compound exists after a step and
+    // not at the placement above. That step's damping is why the figure above is
+    // read before it and this one is bounded and not compared: a body turning
+    // under the worker's own damping answers a little under what it was given.
+    settle(&rig);
+    assert!(
+        rig.state(child).welded,
+        "the child was not welded into its root's compound, so the root's body \
+         is a lone body and the owed spin reached that and not the linkset's"
+    );
+    let spun = rig.motion(rig.root).1;
+    assert!(
+        spun[2] > 0.99,
+        "the compound does not hold the spin the placement sent: it answers \
+         {spun:?} one step after the weld"
+    );
+}
+
+/// Q889's review FIX 2's third drop: physics turned off again **before** the
+/// synchronization drops the owed spin, and the figure the pin's actor holds in
+/// that case is zero, which is what the drop keeps.
+///
+/// `JoltPrim.IsPhysical`'s setter returns while the state does not change
+/// (1373) and, turning it off, zeroes `_rotationalVelocity` (1386) inside its
+/// `if (!value)` arm (1377) under `_awayLock`; the `RecreateBody` that follows
+/// (1399) then builds the static body with
+/// `desc.AngularVelocity = ToS(_rotationalVelocity)` (574). An owed spin carried
+/// into the body a later placement makes would therefore be a spin the pin does
+/// not give it. The part's own cache is untouched by all of this — the setter
+/// assigned it at 1113 before the actor write at 1118, and the getter's refresh
+/// at 1104 needs a physical actor — so the part keeps `<0,0,1>` while every body
+/// stands still.
+///
+/// The second half is what makes the drop observable rather than a read of the
+/// store: turning physics back on places a body, and that body must be at rest
+/// under a part that still holds the spin.
+#[test]
+fn physics_off_again_before_the_synchronization_drops_the_owed_spin() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(false, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+
+    // One call, the three rules in the order a script that changed its mind
+    // would send them: physics on, the spin, physics off again.
+    let call = params(
+        rig.root,
+        vec![
+            ListValue::Int(crate::prim_params::PRIM_PHYSICS),
+            ListValue::Int(1),
+            ListValue::Int(crate::prim_params::PRIM_OMEGA),
+            ListValue::Vector([0.0, 0.0, 1.0]),
+            ListValue::Float(2.0),
+            ListValue::Float(0.5),
+            ListValue::Int(crate::prim_params::PRIM_PHYSICS),
+            ListValue::Int(0),
+        ],
+    );
+    assert_void(
+        "llSetPrimitiveParams with PRIM_PHYSICS, PRIM_OMEGA and PRIM_PHYSICS off \
+         in one call",
+        &rig.ask(&call),
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 1.0],
+        "the part did not take 11222's branch, so there was no spin to owe and \
+         no spin to drop"
+    );
+    assert!(
+        !rig.scene
+            .objects
+            .root_uses_physics(rig.root)
+            .unwrap_or(false),
+        "the last rule did not clear the physics bit, so the actor was never \
+         turned off and nothing was owed to drop"
+    );
+
+    // The placement this call's own state asks for: the record is the static one
+    // it started as, so the keep branch takes it and no body is placed.
+    rig.resync();
+    assert_turned(
+        "the body after the synchronization the off state asks for",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+
+    // Physics back on, alone, and the placement after it.
+    let call = params(
+        rig.root,
+        vec![
+            ListValue::Int(crate::prim_params::PRIM_PHYSICS),
+            ListValue::Int(1),
+        ],
+    );
+    assert_void(
+        "llSetPrimitiveParams with PRIM_PHYSICS on, after the off",
+        &rig.ask(&call),
+    );
+    rig.resync();
+    assert_turned(
+        "the body the physics-on placement made, after a spin owed and dropped",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 1.0],
+        "the placement disturbed the part's cache, which the pin's recreate does \
+         not touch"
+    );
+}
+
+/// A second synchronization sends nothing: the owed spin leaves the store with
+/// the placement that sends it, and a root placed as dynamic again after that is
+/// placed at the worker's own zero.
+///
+/// The witness is the `PRIM_PHANTOM` rule between the two synchronizations. A
+/// phantom flip is not a material, a shape or a buoyancy change, so the record
+/// differs and the placement removes the body and places it again — the keep
+/// branches are the only ones that do not — which puts the root back among the
+/// roots this call placed with a dynamic body, the one place an owed value could
+/// be sent a second time. A frame that peeked at the store instead of taking
+/// from it would turn this body and redden here.
+#[test]
+fn a_second_synchronization_sends_no_owed_spin_again() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(false, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+
+    let call = physics_then_omega(rig.root, 0.5);
+    assert_void(
+        "llSetPrimitiveParams with PRIM_PHYSICS and PRIM_OMEGA in a physical region",
+        &rig.ask(&call),
+    );
+    rig.resync();
+    assert_turned(
+        "the body the first synchronization placed",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 1.0],
+    );
+
+    let call = params(
+        rig.root,
+        vec![
+            ListValue::Int(crate::prim_params::PRIM_PHANTOM),
+            ListValue::Int(1),
+        ],
+    );
+    assert_void(
+        "llSetPrimitiveParams with PRIM_PHANTOM alone",
+        &rig.ask(&call),
+    );
+    rig.resync();
+    assert_turned(
+        "the body the second synchronization placed",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 1.0],
+        "the second placement disturbed the part's cache, which the pin's \
+         recreate does not: the owed spin is the body's and the body is gone"
     );
 }

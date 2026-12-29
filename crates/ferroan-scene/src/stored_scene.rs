@@ -1456,6 +1456,29 @@ struct RuntimeObjects {
     /// ids come from one region-wide allocator and a reused id would otherwise
     /// read a spin the new prim never took.
     omega: HashMap<u32, OmegaSet>,
+    /// The spin a physical root is **owed** (Q889's review FIX 2): the omega a
+    /// script wrote to a root whose actor is physical while the body the frame
+    /// has placed for it is still the static one, held until the next
+    /// `sync_prim_bodies` places a dynamic body for that root and hands it over.
+    ///
+    /// The pin needs no such store, and this one covers only the gap its own
+    /// order does not leave. `UpdatePrimFlags` turns the actor physical **inside**
+    /// the flag rule (`SceneObjectPart.cs` 5004 over 2541, `JoltPrim.IsPhysical`
+    /// 1368-1400 and the `RecreateBody` at 1399), so the omega rule that runs
+    /// after it at `LSLSystemAPI.cs` 8068 writes `actor.RotationalVelocity`
+    /// (`SceneObjectPart.cs` 1118) onto a body that is already dynamic.
+    /// Ferroan's flag rule records the change and marks it dirty, and the body is
+    /// placed at the next synchronization — which **replaces** it, the retained
+    /// motion going with the entry `sync_prims` removes — so a spin written to the
+    /// static body is lost. A root whose placed body is already dynamic takes its
+    /// spin directly, as this map's absence says.
+    ///
+    /// Keyed by the root's local id — the pin's 1116 test is `ParentGroup.RootPart
+    /// == this`, so only a root is ever owed one — and retired with it at every
+    /// site that drops a part's runtime state, beside `omega`. One value per root
+    /// and only an admitted root can hold one, so the region's own prim bound is
+    /// this map's bound and it needs no limit id of its own.
+    owed_spin: HashMap<u32, [f32; 3]>,
     /// A part's vehicle parameter store, written by its own script (Q472): the
     /// pin's `SceneObjectPart.m_vehicleParams`, an `SOPVehicle` that exists
     /// only once `SetVehicleType` runs a type other than `TYPE_NONE`
@@ -3507,6 +3530,23 @@ impl StoredScene {
                 _ => Actor::Nonphysical,
             };
             overrides.record(part, next, after_root.flags);
+            // Q889's review FIX 2: physics turned off on the root **before** the
+            // synchronization drops the spin that root was owed, and the figure
+            // the pin's actor holds in that case is zero — which is why nothing
+            // carrying the owed spin into the body the next placement makes is
+            // faithful. `JoltPrim.IsPhysical`'s setter returns while the state
+            // does not change (1373) and, turning it off, zeroes
+            // `_rotationalVelocity` (1386) inside its `if (!value)` arm (1377)
+            // under `_awayLock`; the `RecreateBody` that follows (1399) then
+            // builds the static body with `desc.AngularVelocity =
+            // ToS(_rotationalVelocity)` (574). Turning it on takes no branch here:
+            // the owed spin is exactly what that placement is owed.
+            if is_root
+                && matches!(actor, Actor::Physical { .. })
+                && !matches!(next, Actor::Physical { .. })
+            {
+                self.runtime().owed_spin.remove(&id);
+            }
         }
     }
 
@@ -4790,6 +4830,43 @@ impl StoredScene {
             rate,
             if rate > 0.0 { 1.0 } else { 0.0 },
         ))
+    }
+
+    // ── Q889's review FIX 2: the spin a physical root is owed ────────────
+    //
+    // The store behind [`RuntimeObjects::owed_spin`]. The pin's counterpart of
+    // all three is a write that lands where it lands: `SceneObjectPart.cs` 1118
+    // hands the actor the value the setter just wrote, and the actor is already
+    // the body the flag rule made. Ferroan's is not, so the value waits here for
+    // the synchronization that places the body, and the frame's
+    // `sync_prim_bodies` is its one reader.
+
+    /// Note the spin a script wrote to a physical root whose placed body is
+    /// still the static one. The rule reaches this from
+    /// [`StoredScene`]'s caller in `frame/scene_prim_params_physics_sit.rs`,
+    /// which holds the record and the placed state both; this takes the value
+    /// past the `AngularVelocity` setter's NaN and infinity guard
+    /// (`SceneObjectPart.cs` 1110-1113), because that is what 1118 would have
+    /// handed the actor.
+    ///
+    /// The **last** value wins: a root owed two spins before one synchronization
+    /// takes the second, as the pin's two writes to one actor leave the actor
+    /// holding the second. A hidden part takes nothing, as every live-state
+    /// writer here does.
+    pub(crate) fn note_owed_spin(&self, local_id: u32, omega: [f32; 3]) {
+        if self.hidden(local_id) {
+            return;
+        }
+        self.runtime().owed_spin.insert(local_id, omega);
+    }
+
+    /// Take the spin owed to `local_id`, or `None` when nothing is owed. The
+    /// frame's `sync_prim_bodies` calls this for the roots it has just placed as
+    /// dynamic and sends what comes back; taking is also how the flag rule drops
+    /// it when physics turns off again before that synchronization, and the part
+    /// going away drops it at the retirement sites beside `omega`.
+    pub(crate) fn take_owed_spin(&self, local_id: u32) -> Option<[f32; 3]> {
+        self.runtime().owed_spin.remove(&local_id)
     }
 
     // ── The Q467 look-at and spin writes ─────────────────────────────────
@@ -6181,6 +6258,11 @@ impl StoredScene {
             // into a runtime linkset loses its entry the way the pin's weak
             // table loses a prim it no longer holds.
             runtime.omega.remove(id);
+            // Q889 FIX 2: the owed spin with it, on the same argument — a part
+            // absorbed into a runtime linkset is no longer the root a body is
+            // placed for, and a reused local id must not carry the spin into the
+            // next body that takes it.
+            runtime.owed_spin.remove(id);
             runtime.sound_flags.remove(id);
             runtime.sound_queueing.remove(id);
             runtime.selected.remove(id);
@@ -6279,6 +6361,8 @@ impl StoredScene {
         runtime.damage.remove(&id);
         // Q504: the spin overlay with it.
         runtime.omega.remove(&id);
+        // Q889 FIX 2: the owed spin with it, as above.
+        runtime.owed_spin.remove(&id);
         runtime.sound_flags.remove(&id);
         runtime.sound_queueing.remove(&id);
         runtime.selected.remove(&id);
@@ -10960,6 +11044,10 @@ impl StoredScene {
                     runtime.damage.remove(id);
                     // Q504: the spin overlay with it.
                     runtime.omega.remove(id);
+                    // Q889 FIX 2: the owed spin with it, for the same reason the
+                    // overlays above retire here — the part is gone and the local
+                    // ids come from one region-wide allocator.
+                    runtime.owed_spin.remove(id);
                     runtime.sound_flags.remove(id);
                     runtime.sound_queueing.remove(id);
                     runtime.selected.remove(id);
@@ -11082,6 +11170,11 @@ impl StoredScene {
             // reason — a reused local id must not read a spin the new part
             // never took, and the pin's weak table drops the entry with the prim.
             runtime.omega.remove(&id);
+            // Q889 FIX 2: the owed spin on the same argument as the two above —
+            // this path drops no runtime part, so an entry left here would answer
+            // for the next part to take the id, and a spin owed to a body this
+            // group never placed must not reach one placed later.
+            runtime.owed_spin.remove(&id);
             runtime.collision_parts.remove(&id);
             // Q849: the deadline retires here on the same argument the damage
             // overlay above is retired on. This path drops no runtime part, so a

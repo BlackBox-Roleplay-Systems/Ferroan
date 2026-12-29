@@ -573,6 +573,27 @@ impl Scene {
         self.prim_omega_write(local_id, &facts, *axis, spinrate, gain, physics);
     }
 
+    /// Whether the frame's placement record holds a **dynamic** body for this
+    /// root, which is the question Q889's review FIX 2 puts to the omega rule:
+    /// the pin's actor is already the body the flag rule made when an omega rule
+    /// runs after it in one call, and Ferroan's is not until the next
+    /// `sync_prim_bodies`.
+    ///
+    /// The record is [`Scene::physics_placed`], the frame's own vouching for what
+    /// the worker holds (its note at `scene_state.rs`), read at the root's own
+    /// prim and not at the linkset's: `ScenePrim::physical` is the group's
+    /// Dynamic layer flag, carried on every part of it, and the re-push loop
+    /// reads the same field for the same question (`run.rs` 314). A root the
+    /// record holds no entry for is not
+    /// dynamic — the worker holds no body to write, which is the pin's `pa == null`
+    /// arm — and the spin it is owed waits with the rest.
+    fn placed_body_is_dynamic(&self, root: u32) -> bool {
+        self.physics_placed
+            .get(&root)
+            .and_then(|prims| prims.iter().find(|prim| prim.local == root))
+            .is_some_and(|prim| prim.physical)
+    }
+
     /// `PrimTargetOmega` 11218-11226 over one resolved write. The pin reaches
     /// this one body from three entry points — `llTargetOmega` (11204-11208),
     /// this row's PRIM_OMEGA rule (8057-8070) and `iwLinkTargetOmega`
@@ -672,6 +693,19 @@ impl Scene {
             return;
         };
         let physical = physics.is_some() && self.objects.actor_is_physical(local_id);
+        // Q889's review FIX 2: which of the pin's two shapes this write is. The
+        // pin's flag rule has already turned the actor physical and recreated the
+        // body when an omega rule runs after it in the same call
+        // (`SceneObjectPart.cs` 5004 over 2541, `JoltPrim.RecreateBody` 1399), so
+        // 1118 writes onto a dynamic body. Ferroan's flag rule records and marks,
+        // and the body is placed at the next synchronization, so the record here
+        // still holds the **static** one and a spin written into it is lost with
+        // the entry `sync_prims` removes. The placed state is the frame's own
+        // record (`physics_placed`), read here rather than asked of the worker:
+        // the worker's body is the one the record vouches for, and the two cannot
+        // disagree inside one scene call because only `sync_prim_bodies` writes
+        // the record and it runs on this thread.
+        let body_dynamic = physical && facts.is_root && self.placed_body_is_dynamic(local_id);
         let omega = crate::look_at::target_omega(axis, spinrate, gain, physical);
         let stored = if crate::look_at::is_nan_or_infinity(omega) {
             [0.0, 0.0, 0.0]
@@ -684,26 +718,41 @@ impl Scene {
             // 1115-1119, and its third test: the group's root. A child of a
             // physical group stores above and writes no body here, and a part
             // whose actor is not physical stores and writes nothing either.
-            if physical
-                && facts.is_root
-                && let Some(physics) = physics
-            {
-                // The three arms of `Physics::set_scene_prim_angular`, as
-                // `scene_velocity_mass.rs` answers its two writes: the body took
-                // the spin, or the worker holds no body for the local and
-                // answers the pin's `pa == null` arm, and neither changes what
-                // is stored. An `Err` is a Ferroan failure with no C# equivalent,
-                // reported here because neither caller of this body answers a
-                // failure the pin does not answer.
-                match physics.set_scene_prim_angular(local_id, stored) {
-                    Ok(_) => {}
-                    Err(error) => {
-                        tracing::warn!(
-                            local_id,
-                            %error,
-                            "the spin reached the part and not its body: the worker did not answer"
-                        );
+            if physical && facts.is_root {
+                if body_dynamic {
+                    if let Some(physics) = physics {
+                        // The three arms of `Physics::set_scene_prim_angular`, as
+                        // `scene_velocity_mass.rs` answers its two writes: the body
+                        // took the spin, or the worker holds no body for the local
+                        // and answers the pin's `pa == null` arm, and neither
+                        // changes what is stored. An `Err` is a Ferroan failure
+                        // with no C# equivalent, reported here because neither
+                        // caller of this body answers a failure the pin does not
+                        // answer.
+                        match physics.set_scene_prim_angular(local_id, stored) {
+                            Ok(_) => {}
+                            Err(error) => {
+                                tracing::warn!(
+                                    local_id,
+                                    %error,
+                                    "the spin reached the part and not its body: the worker did not answer"
+                                );
+                            }
+                        }
                     }
+                } else {
+                    // The body the record holds is the static one this root's
+                    // next placement replaces, so the spin waits in the scene
+                    // instead of going into it. Nothing is written to the body:
+                    // the pin writes the actor and not a body that is about to be
+                    // thrown away, and `sync_prims` takes the retained motion with
+                    // the entry (native.rs's `set_prim_angular` keeps it for a
+                    // static body precisely so a later placement can read it, and
+                    // `run.rs`'s replacement removes the entry and with it that
+                    // copy). The frame's `sync_prim_bodies` sends what it took
+                    // back for the roots it placed as dynamic, which is the pin's
+                    // order — the body holds the spin before the step runs.
+                    self.objects.note_owed_spin(local_id, stored);
                 }
             }
             let offer = if facts.attachment {
@@ -723,10 +772,16 @@ impl Scene {
         // the write above, reported rather than answered because neither caller
         // of this body answers a failure the pin does not answer.
         let mut recorded = stored;
-        if physical
-            && facts.is_root
-            && let Some(physics) = physics
-        {
+        // The read-back waits for the body that will hold the spin. A root whose
+        // placed body is still the static one reads **zero** back from it, where
+        // the pin's getter (1104) would refresh the cache from the dynamic actor
+        // that 1118 just wrote, so an owed spin records the branch's own product —
+        // which is the figure the actor will hold once the synchronization places
+        // the body and hands it the owed value. The window this leaves is the lag
+        // itself: a `PRIM_OMEGA` read between the rule and the placement answers
+        // the spin the body is owed and not yet turning under, where the pin's
+        // in-place update has no such window.
+        if body_dynamic && let Some(physics) = physics {
             match physics.scene_prim_state(local_id) {
                 Ok(Some(state)) => {
                     recorded = state.angular;
