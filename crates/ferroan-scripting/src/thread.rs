@@ -3224,6 +3224,24 @@ fn apply_reset(
     }
 }
 
+/// Publish one held session's lifecycle into the runtime (Q509a), where the
+/// figures behind [`ScriptLifecycle`] have just moved and the frame's
+/// `llGetScriptState` and `llResetOtherScript` handlers may read them.
+///
+/// What the frame reads is the read the pin makes on the calling thread
+/// (`GetScriptRunning` `PhloxExecutionScheduler.cs` 924-939): a start or stop
+/// asked for and not yet applied first, then the owner's flag, conjoined with
+/// the parcel-masked hold. [`RegionHeld::lifecycle`] is that read over that
+/// session, so this publishes the whole record rather than the one figure that
+/// moved, and a session the map no longer holds publishes nothing — the frame
+/// answers the item's stored `ScriptRunning` flag there, as the pin's
+/// no-engine arm answers (`LSLSystemAPI.cs` 2934-2938).
+fn publish_lifecycle(started: &HashMap<Uuid, RegionHeld>, runtime: &SharedRuntime, item: Uuid) {
+    if let Some(held) = started.get(&item) {
+        runtime.publish_lifecycle(SessionId::Item(item), held.lifecycle());
+    }
+}
+
 /// The outside reset's thread half (Q850): reset the held session `item`
 /// between two drives, on the script thread that owns it, and answer whether
 /// the script was there. This is the pin's queued route — `ProcessResets`
@@ -3335,6 +3353,14 @@ fn reset_held(
     held.pending_damage = None;
     apply_reset(held, host, runtime, item, now);
     held.state = state;
+    // Q509a: the reset cleared the reason and rewrote the owner's flag, so the
+    // record the frame answers `llGetScriptState` from and gates
+    // `llResetOtherScript` on moves with it. A restart out of a crash is the
+    // case the pin's own test holds (`StoppedScriptResetTests.cs` 234-259):
+    // by then the reason is gone and `running` is the flag this call turned on,
+    // which is what lets the next `llResetOtherScript` of the same script pass
+    // its own gate.
+    publish_lifecycle(started, runtime, item);
     Ok(true)
 }
 
@@ -3403,6 +3429,11 @@ fn process_enable_disable(
             continue;
         };
         apply_enable_disable(held, host, now, enable, bridge, item);
+        // Q509a: the request is applied, so the pending figure the frame's
+        // handler reads is now the applied one — the pin's `finally` retiring
+        // `m_PendingEnable` for this request's `Seq` (2030-2034), and the
+        // republish that retires the value the frame wrote when it queued.
+        publish_lifecycle(started, runtime, item);
     }
 }
 
@@ -4434,6 +4465,12 @@ fn close_faulted(
         gone.general_enable = false;
         gone.terminated = Some(message);
         started.insert(item, gone);
+        // Q509a: the fault left the session held with its reason standing and
+        // its flag off, which is the pair `llResetOtherScript`'s gate reads —
+        // the SL wiki's crash-monitor restart, which `llSetScriptState` cannot
+        // perform (`LSLSystemAPI.cs` 2847-2852, `StoppedScriptResetTests.cs`
+        // 234-259). The mark is kept above for the same reason, and so is this.
+        publish_lifecycle(started, runtime, item);
         // The lane keeps the session's service bodies with it (Q799), because
         // the session is kept: the pin's `TerminateWithError`
         // (`PhloxExecutionScheduler.cs` 3452-3478) leaves the interpreter in
@@ -8865,6 +8902,12 @@ fn script_main(
                                             );
                                         }
                                         started.insert(item, held);
+                                        // Q509a: the admitted session's lifecycle
+                                        // goes out with its mark, so a
+                                        // `llGetScriptState` of it inside the
+                                        // first drive answers the flag this start
+                                        // ran under rather than the stored one.
+                                        publish_lifecycle(&started, &runtime, item);
                                         Ok(state)
                                     }
                                 }
@@ -9342,6 +9385,11 @@ fn script_main(
                                                 );
                                             }
                                             started.insert(item, held);
+                                            // Q509a: as the region start's
+                                            // admission above, the second
+                                            // admission's lifecycle goes out with
+                                            // its mark.
+                                            publish_lifecycle(&started, &runtime, item);
                                             Ok(state)
                                         }
                                     }
@@ -9494,6 +9542,20 @@ fn script_main(
                     }
                     None => false,
                 };
+                if asked {
+                    // Q509a: `ChangeEnabledStatus` records the request under
+                    // the same lock as the enqueue (`PhloxExecutionScheduler.cs`
+                    // 774-783, `m_PendingEnable[itemId] = (enable, seq)`), so a
+                    // read made by the caller that asked sees the state it
+                    // asked for. This thread holds the request in its own
+                    // channel until `ProcessEnableDisable` takes it up, so the
+                    // published copy is what the frame's `llGetScriptState`
+                    // answers and what `llResetOtherScript`'s gate reads until
+                    // the apply republishes the applied figure. An item with no
+                    // session publishes nothing, as the `asked` false above
+                    // says.
+                    publish_lifecycle(&started, &runtime, item);
+                }
                 // The queued door (Q846's review FIX) answers nothing: the
                 // pin's `ChangeEnabledStatus` returns void, and an item this
                 // thread holds no session for passes the way its dropped
@@ -9787,10 +9849,16 @@ fn script_main(
                                             // half of the read is
                                             // `SetItemRunningFlag(false)` (483),
                                             // which pushes the viewer's checkbox
-                                            // off to agree: Ferroan's script
-                                            // thread has no door to the item's
-                                            // flag, so the checkbox still reads
-                                            // running until that door exists.
+                                            // off to agree. Ferroan's script
+                                            // thread still has no door to the
+                                            // item's flag — Q509a's is the
+                                            // frame's, reached from
+                                            // `llSetScriptState` and not from a
+                                            // restore — so the checkbox still
+                                            // reads running after a restore of a
+                                            // stopped row, which is the
+                                            // divergence docs/found/Q509a.md
+                                            // records.
                                             general_enable: enabled,
                                             terminated: lifecycle.terminated,
                                             pending_enable: None,
@@ -9862,6 +9930,15 @@ fn script_main(
                                             throttle: ResetThrottle::default(),
                                         },
                                     );
+                                    // Q509a: the restored session's lifecycle
+                                    // goes out with its mark, carrying the row's
+                                    // own enable and termination figures. A
+                                    // restored script's `llGetScriptState` then
+                                    // answers the row rather than the item's
+                                    // stored flag, which is the pin's own order
+                                    // (`PhloxEngine.cs` 2185-2192 reads the
+                                    // scheduler before it reads the item).
+                                    publish_lifecycle(&started, &runtime, item);
                                     Ok(state)
                                 }
                                 Err(fault) => {

@@ -1,0 +1,307 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q509a's three name-taking script calls (P4.G12.12b, `TASKS.md` 739): the
+//! three that name a script in the calling script's own prim instead of taking
+//! the engine's item id, which is how a script stops, starts and restarts
+//! another one. Every body here is `Source/Phlox.ScriptEngine/LSLSystemAPI.cs`
+//! at Pin10 `7dbaf74dd6` — `llResetOtherScript` 2837-2853,
+//! `ResetScriptOfAnyEngine` 2863-2886, `llGetScriptState` 2922-2939 and
+//! `llSetScriptState` 2941-2960 — over `FindInventoryItem` 19519-19527, the
+//! shout pair `ScriptShoutError` 269-273 and `ShoutError` 658-663 with its
+//! `ChatSleep` 258-261, and the engine's own `PhloxEngine.cs` 999-1008
+//! (`SetItemRunningFlag`), 2185-2192 (`HasScript`), 2383-2393 (the other
+//! engine's `SetScriptState`) and 2401-2405 (`ApiResetScript`). The three
+//! signatures are the pinned engine's own `builtins.txt` at secondlife/slua
+//! `a02d459aa0cb64a4c2b3dd4d841e67ba4a01d9b1` — 375 `void
+//! llResetOtherScript( string script )`, 207 `integer llGetScriptState( string
+//! script )`, 457 `void llSetScriptState( string script, integer running )` —
+//! and the grammar carries the same (`funcs.txt` 250, 251 and 149,
+//! `Defaults.cs` 1763-1769, 1770-1776 and 1063-1069).
+//!
+//! The frame thread answers all three (D39), and two of them need a figure the
+//! script thread holds. `llGetScriptState` answers what the engine's scheduler
+//! says about the item — `GetScriptRunning`
+//! (`PhloxExecutionScheduler.cs` 924-939), a pending start or stop answering
+//! ahead of the owner's flag — and `llResetOtherScript` gates on that same
+//! answer, because the SL wiki's caveat "If the script is not running, this
+//! call has no effect, even after the script is set running again" is a gate on
+//! `llGetScriptState` and not on anything else (`LSLSystemAPI.cs` 2847-2852,
+//! held by `StoppedScriptResetTests.cs` 181-206). The thread is blocked inside
+//! the call and cannot be asked, so the thread publishes the four figures into
+//! `SharedRuntime` (D181, the route Q510's run-time marks and Q494's detect
+//! arrays take) and this module reads them; where it publishes none, the
+//! pin's own no-engine arm answers the item's stored `ScriptRunning`
+//! (`LSLSystemAPI.cs` 2936-2938).
+//!
+//! The immediacy is the pin's `m_PendingEnable`
+//! (`PhloxExecutionScheduler.cs` 134-138), whose comment states the window:
+//! "Once llSetScriptState returns, the script is in the state it set
+//! (llGetScriptState answers it, and llResetOtherScript ignores a script it
+//! just stopped), though this thread applies the request later." Ferroan's
+//! queued door cannot open that window on the thread's side, so
+//! [`Scene::script_enabled`] publishes the requested figure when the queue
+//! takes the request and the thread's apply republishes the applied one, which
+//! is the pin's `finally` retiring the entry on its own `Seq` (2030-2034).
+//! `StoppedScriptResetTests.cs` 291-323, 325-345 and 347-368 are the three
+//! tests that window carries at the pin, and the oracle's recording of this row
+//! is its deterministic witness here: `tests/script_state_replay.rs` fails
+//! `ss_pending_stop` in five runs of five with the publication cut, because one
+//! drive on a frozen clock leaves no gap for the thread to apply the request in,
+//! where the hand-built case in `tests/script_state.rs` settles between the two
+//! calls and was caught in one run of five.
+//!
+//! The name scan is the pin's own and already ported:
+//! [`crate::remote_load::src_script_item`] is the `FindInventoryItem` walk over
+//! the task inventory, matching the name and `AssetType.LSLText` (10), and
+//! Q452's `llRemoteLoadScriptPin` already reaches it from a scene handler.
+//! Ferroan runs one engine, so `ResetScriptOfAnyEngine`'s three arms collapse
+//! to the first: [`ScriptThread::queue_region_reset`] is
+//! `ApiResetScript` → `ResetNow` (`PhloxEngine.cs` 2401-2405,
+//! `PhloxExecutionScheduler.cs` 841-903), and an item the thread holds no
+//! session for is the pin's "an engine ignores an item it does not know".
+//!
+//! None of the three carries a gate, a permission test or a throttle at the
+//! pin — each body opens with the null-host test and nothing else — so no arm
+//! here runs `scene_gate` and every marker carries no `gate` key. The `ll`
+//! table carries no master-switch test either, so the generated arms run none.
+//!
+//! `frame.rs` holds the declaration, the three dispatch arms in name order and
+//! no body: the row's scene methods live here and nowhere else. The stored
+//! flag's writer is `StoredScene::set_item_running`
+//! (`crates/ferroan-scene/src/stored_scene.rs`), the door
+//! `crates/ferroan-scene/src/objects.rs` 352-376 says nothing reached before
+//! this row; the pin's other three writers of that flag — the reset reviving a
+//! crash (866), `TerminateWithError` (3463) and the restore's push-off (483-489)
+//! — all run on the script thread, which has no door to the stored scene, and
+//! `docs/found/Q509a.md` records what that leaves.
+
+use super::*;
+
+/// The three bodies' name scan (`LSLSystemAPI.cs` 19519-19527): the first task
+/// inventory row of the calling script's own part whose name matches and whose
+/// type is `AssetType.LSLText`.
+///
+/// `None` is the miss the three bodies shout for, and it carries two shapes the
+/// pin does not separate — a name the UTF-8 boundary cannot carry, which the
+/// pin's C# string never holds and which matches no row here either, and a name
+/// no row answers. The scan is the item's own and not its id: the pin reads
+/// `item.ItemID` off the row it found, and so does every arm below.
+fn script_state_item<'a>(items: &'a [InventoryItem], name: &[u8]) -> Option<&'a InventoryItem> {
+    std::str::from_utf8(name)
+        .ok()
+        .and_then(|name| crate::remote_load::src_script_item(items, name))
+}
+
+/// The shout's text for a name the scan missed: the pin's
+/// `"<call>: script '<name>' not found"` at 2845, 2931 and 2949, cut and
+/// prefixed by [`script_error_shout`] the way `ShoutError` (658-663) cuts it.
+fn script_not_found_body(call: &str, name: &[u8]) -> String {
+    format!(
+        "{call}: script '{}' not found",
+        String::from_utf8_lossy(name)
+    )
+}
+
+/// The pause the shout rides: the pin's `ChatSleep` (258-261),
+/// `if (m_ScriptEngine != null && m_ScriptEngine.ChatThrottle) ScriptSleep(15)`,
+/// which is `Scene::chat_throttle` — the same key the notecard misses take,
+/// reached through the same [`script_error_shout`] family.
+fn script_state_miss_sleep(chat_throttle: bool) -> u32 {
+    if chat_throttle { 15 } else { 0 }
+}
+
+impl Scene {
+    /// `llResetOtherScript` (`LSLSystemAPI.cs` 2837-2853 at Pin10), the row's
+    /// reset: name a script in the caller's own prim and restart it, whatever
+    /// state it is in — with one exception the SL wiki's caveat draws and the
+    /// pin's body carries at 2852.
+    ///
+    /// The gate is `llGetScriptState(name) == 0 && !IsScriptTerminated(item)`:
+    /// a script its owner stopped is left alone, and a script the engine ended
+    /// with an error is restarted, because `llResetOtherScript` is how the SL
+    /// wiki's crash monitor restarts one while `llSetScriptState` "Cannot be
+    /// used to restart a script that has encountered a run-time error"
+    /// (2951-2953). Ferroan reads the same two figures from the published
+    /// lifecycle, and falls back to the stored flag for an item the thread
+    /// holds no session for, which answers `IsScriptTerminated` false
+    /// (`PhloxExecutionScheduler.cs` 942-946, the scheduler's own no-entry
+    /// arm) and leaves the gate on the flag alone.
+    ///
+    /// This gate is the pin's first line and `ResetNow`'s own `wasStopped` arm
+    /// (860-868, ported at `crates/ferroan-scripting/src/thread.rs` 3307-3308
+    /// and 3345) is its second, and in Ferroan the second is the one that holds:
+    /// a stop and any reset that follows ride one FIFO command channel
+    /// (`ScriptThread::submit`, 5790-5801), so the thread has applied the stop
+    /// by the time the reset reaches it. Cutting the first line changes no
+    /// answer — eight tests pass with it cut, the rig's seven cases and the
+    /// oracle recording's replay, the latter measured over the same five runs —
+    /// so no test holds it. It stays because the pin carries it and because it
+    /// spares the queue a command the thread would decline.
+    ///
+    /// The reset itself rides [`ScriptThread::queue_region_reset`], the queued
+    /// door Q846's reset packet rides, and not the answering
+    /// [`ScriptThread::region_reset`]: a reset runs the engine's listen release
+    /// and permission end back through this same bridge (`LSLSystemAPI.cs`
+    /// 691-697), and a frame that waited for it would wait behind its own
+    /// answer. A refusal is a warning and nothing else, as Q846's is and as the
+    /// pin's enqueue-then-wake is.
+    pub(super) fn scene_reset_other_script(&self, call: &SceneCall) -> SceneAnswer {
+        // The generated arm admitted the block's counts against the marker's
+        // `s`, so a missing slot is the internal mismatch the tests hold out.
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Failed(
+                "llResetOtherScript arrived without its source part".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "llResetOtherScript arrived without its script name".into(),
+            );
+        };
+        let Some(source) = self.objects.script_part(local_id) else {
+            return SceneAnswer::Failed(
+                "llResetOtherScript arrived without its source part".into(),
+            );
+        };
+        let Some(item) = script_state_item(&source.items, name) else {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: script_state_miss_sleep(self.chat_throttle),
+                shout: Some(script_error_shout(&script_not_found_body(
+                    "llResetOtherScript",
+                    name,
+                ))),
+            };
+        };
+        let item_id = item.item_id;
+        let published = self
+            .script_runtime
+            .as_ref()
+            .and_then(|runtime| runtime.lifecycle(SessionId::Item(item_id)));
+        // The gate (2852): a stopped script is not restarted, and a crashed one
+        // is. A script running needs neither figure.
+        let running = published
+            .as_ref()
+            .map_or(item.running, |lifecycle| lifecycle.running);
+        if !running && !published.is_some_and(|lifecycle| lifecycle.terminated) {
+            return SceneAnswer::Value(SceneValue::Void);
+        }
+        let Some(thread) = self.script_thread() else {
+            return SceneAnswer::Value(SceneValue::Void);
+        };
+        if let Err(error) = thread.queue_region_reset(item_id) {
+            tracing::warn!("[PHLOX ENGINE]: ResetScript({item_id}) refused: {error:?}");
+        }
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llGetScriptState` (`LSLSystemAPI.cs` 2922-2939 at Pin10), the row's
+    /// read: name a script in the caller's own prim and answer whether it is
+    /// running, the figure the SL wiki's crash monitor polls.
+    ///
+    /// The pin's three arms are the engine's reading of the item
+    /// (`HasScript` → `GetScriptRunning`, `PhloxEngine.cs` 2185-2192 over
+    /// `PhloxExecutionScheduler.cs` 924-939), another engine's reading of it,
+    /// and the stored `ScriptRunning` where no engine holds it. Ferroan runs one
+    /// engine, so the second arm has no counterpart and the third is the
+    /// fallback for an item the script thread publishes no lifecycle for.
+    ///
+    /// A miss is the pin's: `0` with `llGetScriptState: script '<name>' not
+    /// found` spoken on DEBUG_CHANNEL inside the call and the 15 ms chat
+    /// throttle behind it, which [`SceneAnswer::ValueDelayed`] carries and the
+    /// generated shim speaks before it pushes the value.
+    pub(super) fn scene_get_script_state(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Failed("llGetScriptState arrived without its source part".into());
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llGetScriptState arrived without its script name".into());
+        };
+        let Some(source) = self.objects.script_part(local_id) else {
+            return SceneAnswer::Failed("llGetScriptState arrived without its source part".into());
+        };
+        let Some(item) = script_state_item(&source.items, name) else {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Int(0),
+                sleep_ms: script_state_miss_sleep(self.chat_throttle),
+                shout: Some(script_error_shout(&script_not_found_body(
+                    "llGetScriptState",
+                    name,
+                ))),
+            };
+        };
+        // The engine's own reading (2934-2935), or the stored flag where the
+        // thread holds no session for the item (2938).
+        let running = self
+            .script_runtime
+            .as_ref()
+            .and_then(|runtime| runtime.lifecycle(SessionId::Item(item.item_id)))
+            .map_or(item.running, |lifecycle| lifecycle.running);
+        SceneAnswer::Value(SceneValue::Int(i32::from(running)))
+    }
+
+    /// `llSetScriptState` (`LSLSystemAPI.cs` 2941-2960 at Pin10), the row's
+    /// write: name a script in the caller's own prim and start or stop it.
+    ///
+    /// A hit takes the two routes the pin takes in the pin's order. The trigger
+    /// is `World.EventManager.TriggerStartScript` or `TriggerStopScript`
+    /// (2954-2957), which is [`Scene::script_started`] and
+    /// [`Scene::script_stopped`] — the same two Q846's viewer packet raises,
+    /// and the doc on [`Scene::script_started`] already names this call as the
+    /// region's own route to them. The stored flag is
+    /// `SetItemRunningFlag` (2959, `PhloxEngine.cs` 999-1008), which the pin's
+    /// other-engine route reaches beside its `ChangeEnabledStatus`
+    /// (`PhloxEngine.cs` 2391-2392) and which the viewer's checkbox does not
+    /// write; `StoredScene::set_item_running` is its port, short-circuit
+    /// included.
+    ///
+    /// The start of a script the engine ended does nothing at all — no trigger
+    /// and no flag — which is the SL wiki's caveat the pin carries at 2951-2953
+    /// and `StoppedScriptResetTests.cs` 261-283 holds, asserting the script says
+    /// `"start sent 0"` and stays killed. A stop of a crashed script is not
+    /// gated: the pin's test at 291-323 stops one and then resets it in the same
+    /// event, and the reset is what the stop leaves nothing to do to.
+    pub(super) fn scene_set_script_state(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Failed("llSetScriptState arrived without its source part".into());
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llSetScriptState arrived without its script name".into());
+        };
+        let Some(&run) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetScriptState arrived without its running flag".into());
+        };
+        let Some(source) = self.objects.script_part(local_id) else {
+            return SceneAnswer::Failed("llSetScriptState arrived without its source part".into());
+        };
+        let Some(item) = script_state_item(&source.items, name) else {
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Void,
+                sleep_ms: script_state_miss_sleep(self.chat_throttle),
+                shout: Some(script_error_shout(&script_not_found_body(
+                    "llSetScriptState",
+                    name,
+                ))),
+            };
+        };
+        let item_id = item.item_id;
+        let running = run != 0;
+        if running
+            && self
+                .script_runtime
+                .as_ref()
+                .and_then(|runtime| runtime.lifecycle(SessionId::Item(item_id)))
+                .is_some_and(|lifecycle| lifecycle.terminated)
+        {
+            return SceneAnswer::Value(SceneValue::Void);
+        }
+        if running {
+            self.script_started(local_id, item_id);
+        } else {
+            self.script_stopped(local_id, item_id);
+        }
+        self.objects.set_item_running(local_id, item_id, running);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+}

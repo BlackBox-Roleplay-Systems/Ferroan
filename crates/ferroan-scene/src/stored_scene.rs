@@ -8531,6 +8531,67 @@ impl StoredScene {
         Some(())
     }
 
+    /// `SetItemRunningFlag` (`PhloxEngine.cs` 999-1008 at Pin10, Q509a): the
+    /// stored item's `ScriptRunning`, the flag the viewer's Running checkbox
+    /// shows and the region saves, which `llSetScriptState` writes after it
+    /// raises the start or stop trigger (`LSLSystemAPI.cs` 2959) and the pin's
+    /// other-engine route writes beside its `ChangeEnabledStatus`
+    /// (`PhloxEngine.cs` 2391-2392). `objects.rs` 352-377 is the field's own
+    /// statement of why nothing wrote it before this: the pin's doc calls the
+    /// flag "used ONLY during copy. It can't be relied on at other times!", no
+    /// store keeps it, and the viewer's checkbox does not write it under Phlox.
+    ///
+    /// The pin's shape is followed exactly, short-circuit included. A null item
+    /// and an item already in the state asked for both write nothing at all —
+    /// 1003's `item.ScriptRunning == running` return is ahead of the write, so
+    /// neither `ForceInventoryPersistence` nor `HasGroupChanged = true` runs for
+    /// a request that changes nothing. Ferroan's counterpart of the persistence
+    /// call is the change stamp, as [`Self::set_item_grant`]'s is, and the group
+    /// flag has no aggregate here to flip. `None` is the gone, hidden or
+    /// itemless part and the unchanged item alike: the pin writes nothing for
+    /// both and its callers read nothing from either.
+    pub(crate) fn set_item_running(
+        &self,
+        local_id: u32,
+        item_id: Uuid,
+        running: bool,
+    ) -> Option<()> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let &root = self.group_local_ids(local_id)?.first()?;
+        let view = self.view(local_id)?;
+        let mut owned = (*self.with_edits(Arc::clone(&view.part))).clone();
+        let item = owned
+            .items
+            .iter_mut()
+            .find(|item| item.item_id == item_id)?;
+        if item.running == running {
+            return None;
+        }
+        item.running = running;
+        // The runtime guard drops before `stamp_changed` re-locks, for the
+        // reason [`Self::set_item_grant`] scopes its own: the mutex is not
+        // reentrant.
+        {
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&local_id) {
+                prim.part = owned;
+            } else if self.by_local_id.contains_key(&local_id) {
+                runtime.posed.insert(
+                    local_id,
+                    PosedPart {
+                        part: Arc::new(owned),
+                        update: Arc::clone(&view.update),
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(())
+    }
+
     // ── The script field writes (Q506) ────────────────────────────────────
     //
     // The eight P4.G12.9 functions write part fields the pin's

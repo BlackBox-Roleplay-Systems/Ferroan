@@ -118,6 +118,7 @@ use crate::detect::DetectVars;
 #[cfg(test)]
 use crate::detect::DetectRecord;
 use crate::scene::SessionId;
+use crate::thread::ScriptLifecycle;
 
 /// The frozen clock's "not frozen" value. [`SharedClock::now_ms`] reads
 /// the cell's `u64::MAX` as no freeze; a freeze reading of exactly
@@ -312,6 +313,18 @@ pub struct SharedRuntime {
     /// published where a drive hands an `on_damage` or `final_damage` head to
     /// its handler and read by the handler's `llAdjustDamage`.
     damage: Mutex<HashMap<SessionId, DamageHandoff>>,
+    /// The held sessions' lifecycles (Q509a), published by the script thread
+    /// wherever the four figures behind [`ScriptLifecycle`] change and read by
+    /// the frame's `llGetScriptState` and `llResetOtherScript` handlers inside
+    /// the call a *second* script's drive is running. The other three maps
+    /// here are keyed by the calling session and read by the call that session
+    /// is making; this one is keyed by the session a scene call *names*, which
+    /// is another script's, and the pin reads all four of its figures under one
+    /// lock on the calling thread (`GetScriptRunning`
+    /// `PhloxExecutionScheduler.cs` 924-939, `IsTerminated` 942-946 at Pin10
+    /// `7dbaf74dd6`). The frame cannot ask the blocked thread for them, so the
+    /// thread publishes them the way it publishes the marks (D181).
+    lifecycles: Mutex<HashMap<SessionId, ScriptLifecycle>>,
 }
 
 /// The handoff a running damage event publishes (Q474): which of the two
@@ -340,6 +353,7 @@ impl SharedRuntime {
             detects: Mutex::new(HashMap::new()),
             http_release: Mutex::new(None),
             damage: Mutex::new(HashMap::new()),
+            lifecycles: Mutex::new(HashMap::new()),
         })
     }
 
@@ -393,6 +407,12 @@ impl SharedRuntime {
         // the same reason: the three hold the same session ids.
         self.lock_detects().remove(&id);
         self.lock_damage().remove(&id);
+        // Q509a's published lifecycle goes with them for the same reason and
+        // for the one of its own that matters here: `llGetScriptState` falls
+        // back to the stored `ScriptRunning` flag where the thread holds no
+        // session, so a lifecycle left standing past a retire would answer for
+        // an item the engine no longer runs.
+        self.lock_lifecycles().remove(&id);
     }
 
     /// Publish the detect array the session's running event carries (Q494):
@@ -472,6 +492,65 @@ impl SharedRuntime {
         self.lock_damage().get(&id).cloned()
     }
 
+    /// Publish a session's lifecycle (Q509a): the thread calls this wherever
+    /// one of the four figures [`ScriptLifecycle`] carries moves, and the
+    /// frame's `llGetScriptState` and `llResetOtherScript` handlers read the
+    /// item they name from it inside the call a *second* script's drive is
+    /// running. The thread is blocked in that call and cannot be asked, so the
+    /// thread publishes here the way it publishes the marks and the depths.
+    ///
+    /// The kinds of site are the ones that move a figure and no more: an
+    /// admission inserts a fresh lifecycle, a reset clears the termination and
+    /// rewrites the owner's flag, an applied enable or disable rewrites it, a
+    /// faulted script is terminated, and a queued start or stop is recorded
+    /// before the thread takes it up ([`Self::publish_pending_running`]).
+    /// `RegionHeld::paused` is written only where a session is constructed, so
+    /// no per-drive publication is needed for it and the map holds one entry
+    /// per held session however long that session runs. Bounded by
+    /// `script.region-held`, the bound the held-session maps mirror.
+    pub fn publish_lifecycle(&self, id: SessionId, lifecycle: ScriptLifecycle) {
+        let mut lifecycles = self.lock_lifecycles();
+        lifecycles.insert(id, lifecycle);
+    }
+
+    /// The lifecycle the thread published for `id`, or `None` when it holds no
+    /// session for the item. That absence is the pin's own `HasScript`
+    /// (`PhloxEngine.cs` 2185-2192, over `m_AllScripts.TryGetValue` at
+    /// `PhloxExecutionScheduler.cs` 928-930), and `llGetScriptState` answers
+    /// the item's stored `ScriptRunning` flag where it is false
+    /// (`LSLSystemAPI.cs` 2934-2938), which is the fallback the frame's handler
+    /// takes.
+    pub fn lifecycle(&self, id: SessionId) -> Option<ScriptLifecycle> {
+        self.lock_lifecycles().get(&id).cloned()
+    }
+
+    /// Record a start or stop the frame has queued for `id` and the thread has
+    /// not applied yet (Q509a) — the pin's `m_PendingEnable`
+    /// (`PhloxExecutionScheduler.cs` 134-138), whose own comment states the
+    /// window this closes: "The latest start or stop asked for each script and
+    /// not yet applied, under the m_EnableDisableQueue lock. Once
+    /// llSetScriptState returns, the script is in the state it set
+    /// (llGetScriptState answers it, and llResetOtherScript ignores a script it
+    /// just stopped), though this thread applies the request later."
+    /// `GetScriptRunning` reads it ahead of the owner's flag (931-936) and
+    /// `ProcessEnableDisable` retires it in the request's `finally` once that
+    /// request's own `Seq` has been applied (2030-2034).
+    ///
+    /// Ferroan's queued door cannot open the window on the thread's side — the
+    /// command is already in the channel when the frame answers the call that
+    /// queued it — so the frame writes the requested value here and the
+    /// thread's apply republishes the same one, which is what retires it as the
+    /// pin's `finally` does. A refusal writes nothing, so a stop the queue
+    /// dropped leaves no pending value standing behind it. An id with no
+    /// published lifecycle writes nothing either: the frame's stored-flag
+    /// fallback answers there, as the pin's no-engine arm does.
+    pub fn publish_pending_running(&self, id: SessionId, running: bool) {
+        let mut lifecycles = self.lock_lifecycles();
+        if let Some(lifecycle) = lifecycles.get_mut(&id) {
+            lifecycle.running = running;
+        }
+    }
+
     /// Drop every mark. The thread runs it twice: on `Command::Stop`, and
     /// past the loop's closing brace, which covers every other route the loop
     /// leaves by breaking — the three breaks in the command select where the
@@ -485,6 +564,7 @@ impl SharedRuntime {
         depths.clear();
         self.lock_detects().clear();
         self.lock_damage().clear();
+        self.lock_lifecycles().clear();
     }
 
     /// The session's run time in seconds at the clock's reading now, or
@@ -734,6 +814,12 @@ impl SharedRuntime {
 
     fn lock_damage(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, DamageHandoff>> {
         self.damage
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_lifecycles(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, ScriptLifecycle>> {
+        self.lifecycles
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
