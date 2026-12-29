@@ -31,6 +31,24 @@ if (args.Length == 5 && args[0] is ("service" or "service-mysql") && args[1] is 
     }
 }
 
+// The hypergrid linker's console surface and its XML link file, over the Null
+// provider and a loopback stub gatekeeper: the five registrations, the four
+// commands they resolve to, every argument form and refusal, the raw
+// `link_region` request bodies, and what Nini answers for each link file.
+if (args.Length == 5 && args[0] == "linker" && args[1] is ("generate" or "verify")
+    && ushort.TryParse(args[3], out var linkerPort) && linkerPort != 0)
+{
+    try
+    {
+        return LinkerMode.Run(args[1], args[2], linkerPort, args[4]);
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+}
+
 if (args.Length == 4 && args[0] is ("generate" or "verify") && args[2] == "--revision")
     return NullCases.Run(args[0], args[1], args[3]);
 
@@ -38,6 +56,7 @@ Console.Error.WriteLine(
     "usage: GridOracle mysql <phase> <prefix> <realm>\n" +
     "       GridOracle postgres <phase> <prefix> <realm>\n" +
     "       GridOracle service|service-mysql generate|verify <pin> <port> <fixture>\n" +
+    "       GridOracle linker generate|verify <pin> <port> <fixture>\n" +
     "       GridOracle generate|verify <directory> --revision <pin>");
 return 2;
 

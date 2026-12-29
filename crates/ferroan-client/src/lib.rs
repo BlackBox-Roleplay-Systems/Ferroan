@@ -57,8 +57,8 @@ pub use circuit::{
     LoginReservation, LoginScene, MAX_NAME_REPLIES, MovementComplete, ObjectEdit, ObjectSurface,
     PENDING_LOGINS, ParcelQuery, PermissionUpdate, RootArrival, SceneAgentData, SceneAnswer,
     SceneCall, SceneDeparture, SceneGroupMembership, SceneGroupProfile, SceneGroupTitle,
-    SceneGroupUpdate, SceneMove, ScenePresenceNotifications, SceneRefused, SceneReply, SceneResult,
-    ShapeUpdate, TeleportRequest, UdpCounters, ViewerAddresses,
+    SceneGroupUpdate, SceneMove, ScenePickInfo, ScenePresenceNotifications, SceneRefused,
+    SceneReply, SceneResult, ShapeUpdate, TeleportRequest, UdpCounters, ViewerAddresses,
 };
 pub use cross_attachment::CrossAttachment;
 pub use entity_feed::{
@@ -68,9 +68,9 @@ pub use entity_feed::{
     triggered_sound,
 };
 pub use estate_owner_message::{
-    EstateAccessDeltaMessage, EstateBlueBoxMessage, EstateChangeInfoMessage, RegionDebugMessage,
-    RegionTerrainMessage, SetRegionInfoMessage, SimulatorBlueBoxMessage, TelehubMessage,
-    TerrainHeightsMessage, TerrainTextureMessage,
+    EstateAccessDeltaMessage, EstateBlueBoxMessage, EstateChangeInfoMessage,
+    EstateExperienceDeltaMessage, RegionDebugMessage, RegionTerrainMessage, SetRegionInfoMessage,
+    SimulatorBlueBoxMessage, TelehubMessage, TerrainHeightsMessage, TerrainTextureMessage,
 };
 pub use event_queue::{EventQueueError, windlight_refresh_event};
 pub use group_chat::{

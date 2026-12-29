@@ -470,6 +470,18 @@ pub enum RanEvent {
     /// (`PhloxExecutionScheduler.cs` 3142) and records it by its own name
     /// (`SupportedEventList.cs` 35, whose value is 12).
     HttpRequest,
+    /// A posted `sensor` event ran to completion (Q845, P4.8a): the script
+    /// whose repeater came due took the sweep's detected count and its detect
+    /// records, which the `llDetected*` reads answer from
+    /// (`SensorRepeat.cs` 243-246 at Pin10 `7dbaf74dd6`). A dropped post — the
+    /// state has no `sensor()` handler — leaves no ran entry, as the pin's
+    /// trace never runs a dropped event.
+    Sensor,
+    /// A posted `no_sensor` event ran to completion (Q845): the script whose
+    /// repeater came due took the sweep that found nothing. It carries no
+    /// arguments and no detect records but the bot's
+    /// (`SensorRepeat.cs` 207-208 and 238-239, `NoSensorDetect` 253-256).
+    NoSensor,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -518,7 +530,9 @@ impl RanEvent {
             | Self::NotAtTarget
             | Self::AtRotTarget
             | Self::NotAtRotTarget
-            | Self::HttpRequest => return None,
+            | Self::HttpRequest
+            | Self::Sensor
+            | Self::NoSensor => return None,
         })
     }
 
@@ -536,11 +550,12 @@ impl RanEvent {
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these thirty-one: the
+    /// (the drive's own completion list only carries these thirty-four: the
     /// twenty of Q245, Q372's `http_response`, Q450c's `object_rez`, Q440's
     /// `linkset_data`, the two damage events Q474 adds, Q809's
-    /// `run_time_permissions`, the four target events Q466 adds and Q478's
-    /// `attach`). The codes are `ferroan_executor.h`'s ran-event codes.
+    /// `run_time_permissions`, the four target events Q466 adds, Q478's
+    /// `attach`, Q844a's `http_request` and the two sensor events Q845 adds).
+    /// The codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
             1 => Some(Self::StateEntry),
@@ -575,6 +590,8 @@ impl RanEvent {
             30 => Some(Self::NotAtRotTarget),
             31 => Some(Self::Attach),
             32 => Some(Self::HttpRequest),
+            33 => Some(Self::Sensor),
+            34 => Some(Self::NoSensor),
             _ => None,
         }
     }
@@ -628,6 +645,8 @@ impl fmt::Display for RanEvent {
             Self::AtRotTarget => "AT_ROT_TARGET",
             Self::NotAtRotTarget => "NOT_AT_ROT_TARGET",
             Self::HttpRequest => "HTTP_REQUEST",
+            Self::Sensor => "SENSOR",
+            Self::NoSensor => "NO_SENSOR",
         })
     }
 }
@@ -675,12 +694,14 @@ pub struct RegionStart {
     /// non-zero `change`) and the state has `changed()`. A region start's
     /// change is `CHANGED_REGION_START`; a rez's is 0 (`ArrivalChange`'s
     /// default for a rez's state source), so a rez posts no changed even
-    /// when the state has the handler.
+    /// when the state has the handler. A held load posts none either
+    /// (Q878): the pin's load branch returns at 405 before the arrival post.
     pub queued_changed: bool,
     /// The load posted `on_rez` (Q450b): the request's `PostOnRez`, which
     /// the pin posts whether or not the state has the handler
     /// (`PhloxExecutionScheduler.cs` 542-549 at Pin10). A region start
-    /// never posts one.
+    /// never posts one, and a held load posts none whatever it asked for
+    /// (Q878, the 405 return before 542-549).
     pub queued_on_rez: bool,
     /// `state_entry` ran to completion.
     pub ran_state_entry: bool,
@@ -1124,14 +1145,17 @@ pub(crate) fn run_snapshot_script(
 /// number; a post past it is dropped and reported as `script.url-events`.
 pub(crate) const URL_EVENTS: u64 = 64;
 
-/// The region's URL module as the engine's four URL calls reach it
-/// (`llGetFreeURLs`, `llRequestURL`, `llRequestSecureURL`, `llReleaseURL` —
-/// `LSLSystemAPI.cs` 15393-15422, the inline shims of `SyscallShim.cs`
-/// 4397-4428). The pin's calls are inline: every entry runs on the script
-/// thread inside one call, and the module's `http_request` post rides the
-/// engine's event queue, not the service lane (P4.21 is not a dependency).
-/// A missing module is a missing bridge — the calls answer the pin's
-/// no-module returns without reaching the host.
+/// The region's URL module as the engine's URL calls reach it: the four of
+/// P4.F3.9 (`llGetFreeURLs`, `llRequestURL`, `llRequestSecureURL`,
+/// `llReleaseURL` — `LSLSystemAPI.cs` 15393-15422, the inline shims of
+/// `SyscallShim.cs` 4397-4428) and the three of P4.33b that answer and read a
+/// request (`llHTTPResponse`, `llGetHTTPHeader`, `llSetContentType` with
+/// `osSetContentType` beside them — 15337-15374 and 12681-12686). The pin's
+/// calls are inline: every entry runs on the script thread inside one call,
+/// and the module's `http_request` post rides the engine's event queue, not
+/// the service lane (P4.21 is not a dependency). A missing module is a
+/// missing bridge — the calls answer the pin's no-module returns without
+/// reaching the host.
 pub trait UrlHost: Send + Sync {
     /// `llRequestURL` / `llRequestSecureURL` (`UrlModule.cs` 223-284 and
     /// 286-352): the module draws the key, registers it or denies, and the
@@ -1146,6 +1170,26 @@ pub trait UrlHost: Send + Sync {
     /// for the call. A bound refusal is the module's own no-op with its
     /// readout, not an error.
     fn release(&self, url: &str);
+    /// `llHTTPResponse` (Q844b): the module stores the answer against the
+    /// request (`UrlModule.HttpResponse`, `UrlModule.cs` 393-434) — the code,
+    /// the body under the stored content type's wrapping rule, and the
+    /// `responseSent` flag a second call reads to refuse itself. The pin's
+    /// body is void and so is this: a request the map does not hold, and one
+    /// whose body is past the module's bound, both leave the script with
+    /// nothing to see and the module's own readout with the refusal.
+    fn respond(&self, request: Uuid, status: i32, body: &str);
+    /// `llGetHTTPHeader` (Q844b): one header of the request under the name's
+    /// lowercase form (`UrlModule.GetHttpHeader`, `UrlModule.cs` 436-451).
+    /// The empty text is both the pin's miss and its `?? string.Empty`, and a
+    /// name past the module's bound answers it too.
+    fn header(&self, request: Uuid, name: &str) -> String;
+    /// `llSetContentType` and `osSetContentType` (Q844b): the mime string the
+    /// module stores against the request (`UrlModule.HttpContentType`,
+    /// `UrlModule.cs` 378-391). The call carries no mapping of its own — the
+    /// constant table and the HTML override are the callers' — and a type past
+    /// the module's bound leaves nothing stored, as a request the map does not
+    /// hold does.
+    fn content_type(&self, request: Uuid, type_name: &str);
 }
 
 /// One request's answer: the key the call returns, and the status word and
@@ -1554,6 +1598,50 @@ pub(crate) fn session_subscription_mask(session: &RegionSession) -> u64 {
 pub(crate) fn session_handles_target(
     session: &RegionSession,
     event: crate::events::TargetEvent,
+) -> bool {
+    session_event_handlers(session) & (1 << (event.index() as u64 - 1)) != 0
+}
+
+/// Whether the session's script declares the handler one of the two sweep
+/// events raises (Q845), for the same admission the target four take and for
+/// the reason [`session_handles_target`] states.
+///
+/// The pin's repeater posts both events whatever the script declares
+/// (`SensorRepeat.cs` 207-208 and 238-239 for the `no_sensor` pair, 243-246 for
+/// the `sensor` one, all at Pin10 `7dbaf74dd6`) and the scheduler drops the one
+/// the script's current state has no handler for — `FindEventHandler` null,
+/// `PhloxExecutionScheduler.cs` 1811-1813 — *before* it reaches the depth cap at
+/// 1828. So an unhandled sweep costs the pin nothing and costs Ferroan a slot
+/// unless the same question is asked here.
+///
+/// The harm is the one Q466 named for the target four and in a sharper form,
+/// because a sweep is not one post per frame but one per repeater interval and
+/// its misses outnumber its hits by whatever the agent filter leaves: a script
+/// that declares `sensor` and not `no_sensor` sitting in a crowd of agents takes
+/// 64 misses, fills every one of [`crate::events::EVENT_QUEUE_DEPTH`]'s 64 slots
+/// with events it cannot run, and has the hit behind them refused at 1828 — the
+/// pin queues the hit and runs it. The two events are indices 15 and 16 in the
+/// engine's registry, so their bits are `1 << 14` and `1 << 15`, the same
+/// `1 << (index - 1)` [`session_handles_target`] takes for `Touch`.
+///
+/// As there, Ferroan asks the session's own mask and not an object aggregate,
+/// and here the pin offers no aggregate to stand in for either: the four listen
+/// flags are the target four and no more (`SceneObjectGroup.cs` 578-581, built
+/// by `aggregateScriptEvents` 3076-3129), and although that file's own
+/// `scriptEvents` enum names `no_sensor` and `sensor` (83 and 85, their ulong
+/// bits at 139 and 141) nothing aggregates or gates them. A sweep is subscribed
+/// by the script's own call instead — `SetSenseRepeatEvent` 104-113 registers a
+/// record carrying the calling item's id, `SenseOnce` 171-175 the one-shot's —
+/// and posts to that one item through the scheduler. So there is nothing one
+/// level up to copy, and the session's mask is the only question the pin itself
+/// asks.
+///
+/// It is the same test at the same point in the observable behaviour — the
+/// delivery point drops an event the state has no handler for either way
+/// (`executor.cpp` 14080) — and asking it here is what keeps the queue honest.
+pub(crate) fn session_handles_sensor(
+    session: &RegionSession,
+    event: crate::events::SensorEvent,
 ) -> bool {
     session_event_handlers(session) & (1 << (event.index() as u64 - 1)) != 0
 }
@@ -1984,6 +2072,18 @@ pub(crate) fn set_format_clock(clock: Option<Arc<dyn Fn() -> u64>>) {
 /// rez door passes `0` and true (`InventoryAccessModule.cs` 1114); a region
 /// start passes false and 0. `run` false is the parcel-paused start: the
 /// source is compiled and the queued events reported, and nothing runs.
+/// `held_fresh` is the loaded-and-held start (Q878, P4.G12.12a1): the item's
+/// stored Running flag was off, and the pin's load branch returns at
+/// `PhloxExecutionScheduler.cs` 405 — before the `on_rez` post (542-549), the
+/// attach post (556-560) and the arrival changed (563-583) — so the script is
+/// owed its `state_entry` alone, which the held-fresh arm posts when the owner
+/// ticks the box (2051-2056). A true `held_fresh` keeps `start_parameter`,
+/// `change` and `post_on_rez` on the session as the load's own facts and
+/// clears the two arrival debts, so [`RegionStart::queued_changed`] and
+/// [`RegionStart::queued_on_rez`] leave false and the first drive after the
+/// tick reports no work left behind the `state_entry`. A parcel-paused start
+/// (`run` false, `held_fresh` false) keeps every post, as the pin posts all of
+/// them before it evaluates the parcel rule (594).
 /// `url` is the region's URL module for the session's four URL calls
 /// (P4.F3.9, Q373); `None` is the missing module, and the calls answer the
 /// pin's no-module returns (`LSLSystemAPI.cs` 15393-15422). The script thread
@@ -2004,6 +2104,7 @@ pub(crate) fn region_open(
     post_on_rez: bool,
     start_parameter: i32,
     run: bool,
+    held_fresh: bool,
     clock: crate::stats::RegionClock,
     facts: Option<GateFacts>,
     url: Option<Arc<dyn UrlHost>>,
@@ -2015,6 +2116,7 @@ pub(crate) fn region_open(
         post_on_rez,
         start_parameter,
         run,
+        held_fresh,
         clock,
         url,
     );
@@ -2022,12 +2124,14 @@ pub(crate) fn region_open(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn region_open_inner(
     source: &[u8],
     change: i32,
     post_on_rez: bool,
     start_parameter: i32,
     run: bool,
+    held_fresh: bool,
     clock: crate::stats::RegionClock,
     url: Option<Arc<dyn UrlHost>>,
 ) -> Result<(RegionSession, RegionStart, RegionDrive), RegionFault> {
@@ -2124,6 +2228,7 @@ fn region_open_inner(
             start_parameter,
             c_int::from(post_on_rez),
             c_int::from(run),
+            c_int::from(held_fresh),
             clock.sim_fps,
             clock.time_dilation,
             says.as_mut_ptr(),
@@ -3512,6 +3617,60 @@ fn region_continue_inner(
             // this arm, which origin/main wrote; a target head carries no
             // permission mask, so it takes the default the `None` arm gives
             // it, like the http_response fields above.
+            head_rtp_mask = 0;
+        }
+        // A sensor head (Q845, P4.8a) carries the engine's event index
+        // (`sensor` 15, `no_sensor` 16) and the detected count, the one
+        // integer argument `sensor` posts with (`SensorRepeat.cs` 243-246 at
+        // Pin10 `7dbaf74dd6`, `new object[] { detected.Count }`). The detect
+        // records stay on the Rust side, published per post through
+        // `SharedRuntime::publish_detect` the way an object post's are, so the
+        // head carries no array and the `llDetected*` reads answer from the
+        // published one; `no_sensor` carries the count of the array it holds,
+        // which is empty but for a bot's own record, and the drive pushes no
+        // argument for it at all. Kind 18 — `FERROAN_HEAD_SENSOR`, one past
+        // Q844a's inbound-request kind's 17, the rows behind it having
+        // published 1 through 17 first, Q478's attach 16 and Q844a's
+        // http_request the two the last merge left behind it.
+        Some(crate::events::PostRef::Sensor(sensor)) => {
+            head_kind = 18;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = sensor.event.index();
+            head_count = sensor.count();
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+            head_lm_key_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+            head_hr_key = core::ptr::null();
+            head_hr_key_len = 0;
+            head_hr_status = 0;
+            head_hr_body = core::ptr::null();
+            head_hr_body_len = 0;
             head_rtp_mask = 0;
         }
         None => {
@@ -6329,6 +6488,7 @@ unsafe extern "C" {
         start_parameter: i32,
         post_on_rez: c_int,
         run: c_int,
+        held_fresh: c_int,
         sim_fps: f32,
         time_dilation: f32,
         says: *mut u8,
@@ -7533,6 +7693,65 @@ fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
 /// per-byte reading crosses included.
 fn bridge_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(bytes)
+}
+
+// ── The statistics element's conversion (Q877) ──────────────────────────────
+//
+// The one entry `executor.cpp`'s `llListStatistics` collection pass calls, for
+// a string-shaped element and for a key-shaped element alike. The pin converts
+// every element with `Convert.ToDouble` inside a `try` whose `catch` drops the
+// failure (`LSLSystemAPI.cs` 16405-16406) and returns `nums.Count` for
+// `LIST_STAT_NUM_COUNT` (16425), so the entry answers that conversion — the
+// same body the prim rules read through `convert_to_double` — and the digit
+// count the `script.stat-digits` bound reads. The bound itself stays on the
+// shim's side of the boundary, with the reporter the shim installs.
+
+/// `Convert.ToDouble` over one `llListStatistics` element's text, with the
+/// digit count the grammar collected.
+///
+/// The status is 1 with `value` and `digits` written when the text converts,
+/// and 0 with neither written when the pin's `catch` drops it: a `FormatException`
+/// from either arm of the conversion, which is the only thing the pin's empty
+/// `catch` turns into a dropped element. `digits` is the mantissa's collected
+/// digit count, the grouping commas and the exponent's digits aside and before
+/// any zero trim, which `script.stat-digits` bounds and the shim reports.
+///
+/// The text is the element's own bytes, decoded as [`bridge_text`] decodes
+/// every text this boundary takes; a key element arrives as the text the
+/// engine's list cast produced, so the arm reads the same conversion a string
+/// does. The work is linear in the element's length and the parse allocates in
+/// memory of its own, which it frees before answering: no Lua allocation runs
+/// here, so no memory raise can land inside the call.
+///
+/// # Safety
+/// `text` points at `text_len` bytes per [`list_text_arg`]'s contract, and
+/// `value` and `digits` are valid for writing when the return is 1. The shim
+/// calls this on the script thread; the function holds no shared state, so the
+/// call is reentrant and thread-safe regardless.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_stat_convert(
+    text: *const u8,
+    text_len: usize,
+    value: *mut f64,
+    digits: *mut usize,
+) -> c_int {
+    use crate::functions::convert_to_double_counted;
+    if text.is_null() || value.is_null() || digits.is_null() {
+        return 0;
+    }
+    // SAFETY: `text` points at `text_len` bytes per this function's contract,
+    // live across the call; the slice the helper borrows is in bounds.
+    let bytes = unsafe { list_text_arg(text, text_len) };
+    let Some((converted, collected)) = convert_to_double_counted(&bridge_text(bytes)) else {
+        return 0;
+    };
+    // SAFETY: the caller passes both pointers for writing when the return is
+    // 1, and each is written exactly once, here, before the return.
+    unsafe {
+        *value = converted;
+        *digits = collected;
+    }
+    1
 }
 
 // ── The P4.F2.1 list accessors' value conversions (Q354) ───────────────────

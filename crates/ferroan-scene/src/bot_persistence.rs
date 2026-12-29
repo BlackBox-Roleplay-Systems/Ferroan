@@ -43,11 +43,15 @@
 //! stay on P4.S26 (Q550), and wiring this store into the running frame — the
 //! `RegionLoaded` sequence and the timers the frame loop drives at the four
 //! intervals of `BotPersistenceManager.cs` 140–144 — is the integration these
-//! methods are ready for, not a behaviour this row leaves unport. The outfit and
-//! tag maps are P5.47c (Q638), so this row's insert stores SQL NULL in `tags`
-//! and `custom_data`: the pin fills `custom_data` with `DBNull.Value` on every
-//! insert (357) and takes `tags` from `BotManager.GetBotTags` (313), and
-//! Ferroan's bot session holds no tags until Q638.
+//! methods are ready for, not a behaviour this row leaves unport. This row's
+//! insert stores SQL NULL in `custom_data`, which the pin fills with
+//! `DBNull.Value` on every insert (357). It stored SQL NULL in `tags` too until
+//! Q638 gave the bot session the tag set the pin reads at 313: the insert now
+//! binds [`tags_cell`]'s text for [`PersistentBotWrite::tags`] and SQL NULL for an
+//! empty list. The text half is what `row-columns-tagged`, `tags-json-escape` and
+//! `tags-cell-bound` in `fixtures/bot-persistence/store.txt` record from the pin,
+//! and the NULL half is what `row-columns` in the same file records — `column_tags`
+//! and `column_custom_data` both NULL there.
 //!
 //! The three reads bound every stored cell the file holds. The pin reads them
 //! with no cap — `UUID.Parse(reader.GetString(...))` for the six ids (940–945),
@@ -151,19 +155,24 @@ pub const APPEARANCE_BYTES: u64 = 1024 * 1024;
 /// (Q633), under the route of the read.
 pub const NAME_BYTES: u64 = 255;
 
-/// Bytes one other stored cell of `persistent_bots` may carry on a read (Q633):
-/// the six uuid cells, the three timestamps and `tags`/`custom_data`. The pin
+/// Bytes one other stored cell of `persistent_bots` may carry on a read (Q633)
+/// and, since Q638, on the write that produces the `tags` one: the six uuid cells,
+/// the three timestamps and `tags`/`custom_data`. The pin
 /// reads all of them with no cap — the six id columns are `UUID.Parse` of
 /// `reader.GetString` (940–945, 1310–1311, 1316), the three timestamps are
 /// `DateTime.Parse` (965–968), and `tags`/`custom_data` are `GetString` behind an
 /// `IsDBNull` test (953–954) — and none of the three declarations bounds a
 /// length SQLite enforces (188–215), so a file seeded elsewhere with a wide cell
-/// would materialise it in full. 64 KiB is far past the widest cell the pin's own
-/// writers produce — 36 characters for a `UUID.ToString()`, the round-trip
-/// timestamp's 28, and `NULL` for `custom_data` on every insert (357) with `tags`
-/// a JSON array of the bot's tag strings (313–316) — and is the same 64 KiB
+/// would materialise it in full. 64 KiB is past every cell the pin's own writers
+/// produce but one: 36 characters for a `UUID.ToString()`, the round-trip
+/// timestamp's 28, `NULL` for `custom_data` on every insert (357), and for `tags`
+/// a JSON array of the bot's tag strings (313–316), which `GetBotTags` answers
+/// from an uncapped `HashSet<string>` (`BotManager.cs` 67, 1729–1734) and so has
+/// no widest case. It is the same 64 KiB
 /// `extra.bytes` puts on a stored per-object payload. Charged per cell, under the
-/// route of the read that fetched it.
+/// route of the read that fetched it, and against the `tags` text [`tags_cell`]
+/// builds under the write's own route — the narrower of the two on purpose, so a
+/// row Ferroan wrote is a row Ferroan can read back.
 pub const CELL_BYTES: u64 = 64 * 1024;
 
 /// The route the store reports a persistence refusal under.
@@ -508,6 +517,19 @@ pub struct PersistentBotWrite {
     /// (294–310). `None` stores SQL NULL, which is what the pin stores when the
     /// presence has no appearance (295–296) or when packing throws (305–309).
     pub appearance: Option<Vec<u8>>,
+    /// `tags` (207), the bot's own tag list in the order `GetBotTags` returns it:
+    /// `BotData.Tags` is a `HashSet<string>` (`BotManager.cs` 67) and 313 takes
+    /// `data.Tags.ToList()`, so the order is that set's enumeration order — its
+    /// slot array walked from index 0 skipping holes, which is the order the tags
+    /// were added in except that a removal frees its slot for the next add to take
+    /// again rather than moving the last entry into it — and not an alphabetical
+    /// one. [`crate::bot::TagSet`] answers that order and carries the measurement
+    /// behind it; the column therefore holds the same sequence `GetBotTags` would
+    /// have answered. An empty list binds SQL NULL (314–315,
+    /// 355–356), which is what every scenario in `fixtures/bot-persistence/store.txt`
+    /// recorded before Q638 and what `row-columns-tagged` and `tags-json-escape`
+    /// are the two that disagree with.
+    pub tags: Vec<String>,
     /// The `ttlSeconds` argument (251). Zero or negative falls back to
     /// [`BotPersistenceConfig::default_ttl_seconds`] (290).
     pub ttl_seconds: i32,
@@ -827,17 +849,18 @@ WHERE owner_id = ? AND region_id = ? AND active = 1",
 
     /// `SetPersistent` (250–380) for the store's own half: the disabled and
     /// already-persistent tests (253–260), the capacity test (282–285), the TTL
-    /// arithmetic (287–292), the two bounds and the insert (318–364).
+    /// arithmetic (287–292), the two bounds, the `tags` cell and the insert
+    /// (318–364).
     ///
     /// The pin's permission, presence and parcel reads (262–280) are the
     /// caller's; this row does not reach the scene. The insert is the pin's
     /// `INSERT OR REPLACE` with the same column list and the same value order,
     /// so a row written here and a row written by the pin occupy the same
-    /// columns. `active` is 1 (336), `tags` and `custom_data` are SQL NULL
-    /// (355–357 — the pin writes `DBNull` for `custom_data` on every insert and
-    /// takes `tags` from a map Ferroan does not have until Q638), and the three
-    /// timestamps are the round-trip text `DateTime.UtcNow.ToString("o")`
-    /// produces (358–361).
+    /// columns. `active` is 1 (336), `custom_data` is SQL NULL on every insert
+    /// (357), `tags` is [`tags_cell`]'s text for [`PersistentBotWrite::tags`] or
+    /// SQL NULL for an empty list (313–316, 355–356 — Q638 fills the column Q632
+    /// left NULL), and the three timestamps are the round-trip text
+    /// `DateTime.UtcNow.ToString("o")` produces (358–361).
     ///
     /// An insert that throws answers `NotFound` as the pin does (374–379) and
     /// logs the cause, so this never answers an error.
@@ -860,6 +883,12 @@ WHERE owner_id = ? AND region_id = ? AND active = 1",
         if !within_bounds(write, SET_ROUTE) {
             return BotPersistError::NotFound;
         }
+        // 313–316's cell, and the bound Ferroan puts on it: the encoder is charged
+        // as it builds, so the refusal costs nothing the insert would have bound.
+        let tags = match tags_cell(&write.tags, SET_ROUTE) {
+            Ok(cell) => cell,
+            Err(()) => return BotPersistError::NotFound,
+        };
         let Some(pool) = self.pool.as_ref() else {
             return BotPersistError::Disabled;
         };
@@ -896,7 +925,7 @@ VALUES
      ?, ?,
      ?, ?, ?,
      ?, ?, ?, ?,
-     ?, NULL, NULL,
+     ?, ?, NULL,
      1, ?, ?, ?)",
             )
             .bind(write.bot_id.to_string())
@@ -915,6 +944,7 @@ VALUES
             .bind(write.rotation.z)
             .bind(write.rotation.w)
             .bind(appearance)
+            .bind(tags.as_deref())
             .bind(&created)
             .bind(&created)
             .bind(expires_at.as_ref().map(round_trip))
@@ -2047,6 +2077,136 @@ fn bounded_expiry(row: &sqlx::sqlite::SqliteRow, route: &str) -> Option<Option<D
     }
 }
 
+/// Room for `piece` more bytes of the `tags` cell in progress, refusing past
+/// [`CELL_BYTES`] **before** the append rather than after it, so a list wider than
+/// the bound never grows a buffer wider than the bound plus one piece. The report
+/// carries the bytes the cell would have reached, the shape every other charge in
+/// this file carries.
+fn room_for(text: &str, piece: u64, route: &str) -> Result<(), ()> {
+    let grown = u64::try_from(text.len())
+        .unwrap_or(u64::MAX)
+        .saturating_add(piece);
+    if grown > CELL_BYTES {
+        ferroan_diag::refuse(
+            ferroan_diag::BOT_PERSISTENT_CELL_BYTES,
+            ferroan_diag::Kind::Hard,
+            CELL_BYTES,
+            grown,
+            route,
+        );
+        return Err(());
+    }
+    Ok(())
+}
+
+/// The `tags` cell [`PersistentBotWrite::tags`] becomes on the write.
+///
+/// 313–316 is `GetBotTags` and then `tags.Count > 0 ? JsonSerializer.Serialize(tags)
+/// : null`, and 355–356 binds that text or `DBNull.Value`. An empty list therefore
+/// stores SQL NULL — which is what every scenario in
+/// `fixtures/bot-persistence/store.txt` recorded before Q638 — and a non-empty one
+/// stores the encoder's own text, which `row-columns-tagged`, `tags-json-escape`
+/// and `tags-cell-bound` record from the pin.
+///
+/// The encoder is written here and not taken from `serde_json`, because the two
+/// disagree on the recorded lists: the pin escapes a quote as a six-character
+/// unicode escape and not as a backslash-quote, and escapes the three HTML-sensitive
+/// marks, the apostrophe and the plus as unicode escapes where `serde_json` writes
+/// all five through. The twelve awkward tags of `tags-json-escape` are the witness
+/// and `the_tags_column_matches_the_persistence_oracle` holds the pair; the shape
+/// itself — upper-case `X` hex, UTF-16 units so an astral tag becomes a surrogate
+/// pair, the five control short escapes — is the one
+/// `crates/ferroan-region/src/simulation_client.rs`'s `csharp_json_string` already
+/// writes for `OSDJson.appendJsonString`, at the four escapes where the two
+/// encoders differ.
+///
+/// The bound is [`CELL_BYTES`] under `region.bot-persistent-cell-bytes`, the same
+/// bound and id the reads charge `tags` under, so a row this function accepted is a
+/// row the reads can fetch. That sentence is exact only because the charge below is
+/// the width each unit really becomes and not the widest width any unit can take:
+/// at six bytes for every unit the buffer stopped five short of the bound over a
+/// list of ASCII tags the pin stores *at* the bound, so the row the pin writes was
+/// the row this function refused. `tags-cell-bound` records both sides of it — the
+/// cell at 65,536 bytes and the next one at 65,537. The tag doors in
+/// `crates/ferroan-scene/src/bot.rs`
+/// allow 1024 tags of 255 bytes in aggregate, whose serialized form passes 64 KiB,
+/// and such a bot is refused here rather than written and then unreadable on the
+/// load; [docs/found/Q638.md](../../../docs/found/Q638.md) records the asymmetry.
+///
+/// `Err(())` is that refusal, already reported under `route`. The caller answers
+/// the pin's own code for a write that did not happen.
+fn tags_cell(tags: &[String], route: &str) -> Result<Option<String>, ()> {
+    if tags.is_empty() {
+        return Ok(None);
+    }
+    // 313's `List<string>` serializes as a JSON array, so the text is `[`, the
+    // quoted tags comma-separated and `]`. Every charge below is the piece the
+    // append that follows can produce and no more, so the buffer never passes
+    // the bound: the check runs first and the append is exact.
+    let mut text = String::new();
+    room_for(&text, 1, route)?;
+    text.push('[');
+    for (index, tag) in tags.iter().enumerate() {
+        if index > 0 {
+            room_for(&text, 1, route)?;
+            text.push(',');
+        }
+        room_for(&text, 1, route)?;
+        text.push('"');
+        for unit in tag.encode_utf16() {
+            // Charged at the width this one unit really becomes and
+            // not at the widest form any unit can take. Six for every
+            // unit is the review's first finding: the charge compares
+            // `text.len() + 6` against the bound, so over an ASCII tag it
+            // refuses as soon as 65,531 bytes are in the buffer, five
+            // short of the 65,536 the pin stores for the same 256-tag
+            // list — `tags-cell-bound` records that cell at the bound and
+            // the next one a byte above. The fixed forms come from the
+            // table below so the charge is `piece.len()` and cannot drift
+            // from what the append produces.
+            let fixed: Option<&'static str> = match unit {
+                0x08 => Some("\\b"),
+                0x09 => Some("\\t"),
+                0x0a => Some("\\n"),
+                0x0c => Some("\\f"),
+                0x0d => Some("\\r"),
+                0x22 => Some("\\u0022"),
+                0x26 => Some("\\u0026"),
+                0x27 => Some("\\u0027"),
+                0x2b => Some("\\u002B"),
+                0x3c => Some("\\u003C"),
+                0x3e => Some("\\u003E"),
+                0x5c => Some("\\\\"),
+                // U+0060 is the one character of the printable-ASCII range
+                // the pin escapes and a literal walk of that range leaves
+                // alone; the recorded `tags-json-escape` column is the
+                // witness, and it is the review's second finding.
+                0x60 => Some("\\u0060"),
+                _ => None,
+            };
+            if let Some(piece) = fixed {
+                room_for(&text, piece.len() as u64, route)?;
+                text.push_str(piece);
+                continue;
+            }
+            if (32..=126).contains(&unit) {
+                // No escape and no conversion that can fail: the range
+                // guard makes the cast exact.
+                room_for(&text, 1, route)?;
+                text.push(unit as u8 as char);
+                continue;
+            }
+            room_for(&text, 6, route)?;
+            text.push_str(&format!("\\u{unit:04X}"));
+        }
+        room_for(&text, 1, route)?;
+        text.push('"');
+    }
+    room_for(&text, 1, route)?;
+    text.push(']');
+    Ok(Some(text))
+}
+
 /// Charge the two bounds this row adds before any of `write` is bound into a
 /// statement: the appearance bytes against [`APPEARANCE_BYTES`] and each name
 /// against [`NAME_BYTES`], each reporting its own id under `route` and answering
@@ -2178,9 +2338,12 @@ pub struct PersistentBotRecord {
     pub rotation: Quat,
     /// `appearance_data` (958–962), the BLOB or `None`.
     pub appearance: Option<Vec<u8>>,
-    /// `tags` (953). Q632 stores SQL NULL and Q638 fills it, so this is `None`
-    /// for every row Ferroan wrote and `SpawnBot`'s tag restore (1119–1132) has
-    /// nothing to restore from one.
+    /// `tags` (953), the JSON text [`tags_cell`] writes or `None` for the SQL NULL
+    /// 314–315 stores for a bot with no tags. Q632 stored SQL NULL on every row it
+    /// wrote and `SpawnBot`'s tag restore (1119–1132) had nothing to restore from
+    /// one; Q638 fills the column, so a row Ferroan writes now carries the list
+    /// that restore hands to `AddTagToBot` tag by tag, and a row written before
+    /// Q638 still carries NULL and restores nothing.
     pub tags_json: Option<String>,
     /// `custom_data` (954), SQL NULL on every row Ferroan wrote (Q632's note).
     pub custom_data_json: Option<String>,
@@ -2352,6 +2515,7 @@ mod tests {
             position: Vec3::new(128.0, 256.0, 300.0),
             rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
             appearance: Some(b"<osd/>".to_vec()),
+            tags: Vec::new(),
             ttl_seconds: 0,
         }
     }
@@ -2365,8 +2529,11 @@ mod tests {
         }
     }
 
-    /// The counter reading every limit-counter test takes, so a process-global
-    /// counter is read across the lock (`crate::parcels::limits_lock`).
+    /// The counter reading every limit-counter test takes. The counter is
+    /// process-global, so an exact delta is exact only while nothing else moves it:
+    /// `crates/ferroan-scene/src/bot.rs`'s counter tests read theirs across
+    /// `crate::parcels::limits_lock`, and the asynchronous tests here that measure
+    /// an id more than one test refuses take [`cell_counter_lock`] instead.
     fn limit_hits(limit: &str) -> u64 {
         let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
         for line in ferroan_diag::metrics().lines() {
@@ -2375,6 +2542,30 @@ mod tests {
             }
         }
         0
+    }
+
+    /// The lock the three tests that measure `region.bot-persistent-cell-bytes`
+    /// take. That id's counter is process-global and every refusal of it moves it,
+    /// so an exact delta is exact only while nothing else refuses the same id:
+    /// `an_over_length_cell_is_bounded_on_every_read_and_reported` takes ten exact
+    /// readings across the load, the sweep and the list and
+    /// `a_tag_cell_at_the_bound_writes_and_a_byte_above_refuses` takes one, while
+    /// `a_tag_list_wider_than_the_cell_bound_refuses_the_write` refuses without
+    /// reading and so lands its increment inside whichever window is open. libtest
+    /// runs the `#[tokio::test]`s on parallel threads, and a refusal landing inside
+    /// a `before`/`after` pair moves that pair's number: the run that added the
+    /// third test answered `left: 4, right: 3` where a pair expected two. The three
+    /// now run one at a time and every exact reading stays exact. The overlap is
+    /// older than the third test — the read side and the wider-list test were
+    /// already two refusers of one counter — and the green runs between were luck
+    /// and not safety. `tokio::sync::Mutex` and not
+    /// `crate::parcels::limits_lock`, which `bot.rs`'s counter tests take, because
+    /// that one hands back a `std` guard, which is not `Send`, and these three hold
+    /// theirs across an await; the lint that would catch the pairing,
+    /// `clippy::await_holding_lock`, is not in this workspace's lint set.
+    fn cell_counter_lock() -> &'static tokio::sync::Mutex<()> {
+        static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
     }
 
     /// How many error lines the diagnostic ring carries for one route. The ring
@@ -3842,6 +4033,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_over_length_cell_is_bounded_on_every_read_and_reported() {
+        let _lock = cell_counter_lock().lock().await;
         // Ferroan's bound, not the pin's: the pin reads every cell of these three
         // reads with nothing in front of it — `UUID.Parse(reader.GetString(...))`
         // for the six ids (940–945, 1310–1311, 1316), `DateTime.Parse` for the three
@@ -4631,6 +4823,7 @@ mod tests {
                 number("column_rotation_w"),
             ),
             appearance: Some(b"<osd/>".to_vec()),
+            tags: Vec::new(),
             ttl_seconds: 0,
         };
         assert_eq!(store.set_persistent(&written).await, BotPersistError::Ok);
@@ -4712,6 +4905,373 @@ mod tests {
         }
         store.close().await;
         dir.assert_removed();
+    }
+
+    /// The `tags` column of a bot that carries tags, against the pin's own text for
+    /// the same list (Q638).
+    ///
+    /// This is the tagged half of the pair the review asked for. The untagged half
+    /// is `the_row_columns_match_the_persistence_oracle`, which writes
+    /// `row-columns`' bot with no tags and holds `column_tags` at the recorded
+    /// `<null>` — what 314–315 produces for an empty list, and what a writer that
+    /// emitted `[]` instead would fail there rather than here.
+    ///
+    /// Two lists and two rows in one store: the three tags `RowColumnsTagged` seeds
+    /// and the twelve `TagsJsonEscape` seeds. Both are literals here and literals in
+    /// the oracle's `Program.cs`, the way `RowFirst` and `RowOffsetX` are, and what
+    /// makes the comparison a witness and not a round trip is that the expected text
+    /// is read off `fixtures/bot-persistence/store.txt` and not produced by this
+    /// crate. Each list's `tag_count` is compared first, so a list edited on one
+    /// side and not the other fails on the count rather than on a byte of text.
+    ///
+    /// The expectation's source is the fixture's `row-columns-tagged` and
+    /// `tags-json-escape` scenarios, recorded from the pinned
+    /// `BotPersistenceManager.cs` at Pin10.
+    #[tokio::test]
+    async fn the_tags_column_matches_the_persistence_oracle() {
+        let table = oracle();
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-tags");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        let pool = store.pool.as_ref().expect("open");
+
+        let three: Vec<String> = ["patrol", "quick", "alpha"]
+            .iter()
+            .map(|tag| (*tag).to_owned())
+            .collect();
+        assert_eq!(
+            three.len(),
+            recorded(&table, "row-columns-tagged", "tag_count")
+                .parse::<usize>()
+                .expect("a number"),
+            "the three-tag list and the fixture's count disagree"
+        );
+        // The twelve `TagsJsonEscape` seeds, character for character: a quote, a
+        // backslash, the three HTML-sensitive marks, an apostrophe, a plus, a grave
+        // accent, a non-ASCII letter, a newline, a tab, a control byte, the DEL
+        // byte and an astral pair. The escape set is the whole point of the list —
+        // the pin escapes the quote as a unicode escape and not as a backslash-quote,
+        // and escapes the five HTML-sensitive marks, which is not what `serde_json`
+        // writes for the same twelve. The grave accent is the review's second
+        // finding and the one the first recording missed: U+0060 sits inside the
+        // printable-ASCII range this encoder walks literally and the pin escapes it
+        // all the same, so the two texts decode to one tag and only the stored
+        // column tells them apart.
+        let escaped: Vec<String> = [
+            "quote\"inside",
+            "back\\slash",
+            "lt<amp&",
+            "apos'",
+            "plus+",
+            "crew\u{60}east",
+            "acute\u{e9}",
+            "nl\nline",
+            "tab\there",
+            "ctl\u{1}byte",
+            "del\u{7f}byte",
+            "emoji\u{1f600}",
+        ]
+        .iter()
+        .map(|tag| (*tag).to_owned())
+        .collect();
+        assert_eq!(
+            escaped.len(),
+            recorded(&table, "tags-json-escape", "tag_count")
+                .parse::<usize>()
+                .expect("a number"),
+            "the twelve-tag list and the fixture's count disagree"
+        );
+
+        let mut plain = write(id(0xA1), id(0xB1), id(0xC1));
+        plain.tags = three;
+        assert_eq!(store.set_persistent(&plain).await, BotPersistError::Ok);
+        let mut awkward = write(id(0xA2), id(0xB2), id(0xC2));
+        awkward.tags = escaped;
+        assert_eq!(store.set_persistent(&awkward).await, BotPersistError::Ok);
+
+        for (bot, scenario) in [
+            (plain.bot_id, "row-columns-tagged"),
+            (awkward.bot_id, "tags-json-escape"),
+        ] {
+            let tags: Option<String> =
+                sqlx::query_scalar("SELECT tags FROM persistent_bots WHERE bot_id = ?")
+                    .bind(bot.to_string())
+                    .fetch_one(pool)
+                    .await
+                    .expect("the column reads");
+            assert_eq!(
+                tags.as_deref(),
+                Some(recorded(&table, scenario, "column_tags").as_str()),
+                "{scenario}'s tags column is not the text the pin wrote"
+            );
+            // 357 binds `DBNull` for `custom_data` on every insert, tagged or not.
+            let custom: Option<String> =
+                sqlx::query_scalar("SELECT custom_data FROM persistent_bots WHERE bot_id = ?")
+                    .bind(bot.to_string())
+                    .fetch_one(pool)
+                    .await
+                    .expect("the column reads");
+            assert_eq!(
+                custom, None,
+                "{scenario}'s custom_data is not the SQL NULL 357 binds"
+            );
+        }
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// A tag list whose serialized form passes [`CELL_BYTES`] refuses the write and
+    /// reports the bound, and one inside it writes (Q638).
+    ///
+    /// 313–316 reads no cap — `GetBotTags` answers whatever the bot's
+    /// `HashSet<string>` holds (`BotManager.cs` 67, 1729–1734) — so the bound is
+    /// Ferroan's, and it is the read side's: `region.bot-persistent-cell-bytes`
+    /// charges `tags` against 64 KiB on every read that fetches the cell, so a row
+    /// the write accepted is a row the load can fetch.
+    ///
+    /// The list past the bound is the one the script doors' own maxima reach: 1024
+    /// tags — `region.bot-tags-per-bot` — of 255 bytes each, `region.bot-tag-bytes`,
+    /// which serialize to 258·1024 + 1 = 264,193 bytes, four times [`CELL_BYTES`].
+    /// Such a bot is refused here rather than written and then unreadable on the
+    /// load, and the asymmetry is recorded in
+    /// [docs/found/Q638.md](../../../../docs/found/Q638.md).
+    ///
+    /// The expectation's source is [`CELL_BYTES`] and this module's own bound; the
+    /// fixture's `row-columns-tagged` is the inside-the-bound shape
+    /// `the_tags_column_matches_the_persistence_oracle` holds.
+    #[tokio::test]
+    async fn a_tag_list_wider_than_the_cell_bound_refuses_the_write() {
+        let _lock = cell_counter_lock().lock().await;
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-tag-bound");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        let pool = store.pool.as_ref().expect("open");
+
+        // 1024 tags of 255 bytes: the two doors' maxima, which the cell bound is
+        // narrower than. Each tag is distinct and printable ASCII, so the serialized
+        // form is the text plus two quotes, a comma between neighbours and the
+        // brackets, and no escape.
+        let wide: Vec<String> = (0..crate::bot::BOT_TAGS_PER_BOT)
+            .map(|index| {
+                let mut tag = index.to_string();
+                tag.push_str(&"a".repeat(crate::bot::BOT_TAG_BYTES.saturating_sub(tag.len())));
+                tag
+            })
+            .collect();
+        // An eighth of that list, which is inside the bound and writes. 128 tags
+        // of 255 bytes serialize to 258·128 + 1 = 33,025 bytes — the tags plus two
+        // quotes each, 127 commas and the two brackets — which is half of
+        // [`CELL_BYTES`] and leaves the arithmetic nowhere near its edge. The most
+        // that fits is 254 tags at 65,533 bytes, so a quarter of the list would
+        // have been refused too and proved nothing about the inside. Built before
+        // `wide` is moved into the refused write below.
+        let kept: Vec<String> = wide.iter().take(128).cloned().collect();
+        let want = format!(
+            "[{}]",
+            kept.iter()
+                .map(|tag| format!("\"{tag}\""))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let mut bot = write(id(0xD1), id(0xE1), id(0xF1));
+        bot.tags = wide;
+        assert_eq!(
+            store.set_persistent(&bot).await,
+            BotPersistError::NotFound,
+            "a tag list past the cell bound was written"
+        );
+        // `fetch_optional`, not `fetch_one`: the refusal is supposed to leave no
+        // row at all, and `fetch_one` answers `RowNotFound` for that state rather
+        // than a `None` column, so the assertion below would be unreachable.
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT tags FROM persistent_bots WHERE bot_id = ?")
+                .bind(bot.bot_id.to_string())
+                .fetch_optional(pool)
+                .await
+                .expect("the query reads");
+        assert_eq!(stored, None, "the refused write left a row");
+
+        let mut narrow = write(id(0xD2), id(0xE2), id(0xF2));
+        narrow.tags = kept.clone();
+        assert_eq!(store.set_persistent(&narrow).await, BotPersistError::Ok);
+        let read_back: Option<String> =
+            sqlx::query_scalar("SELECT tags FROM persistent_bots WHERE bot_id = ?")
+                .bind(narrow.bot_id.to_string())
+                .fetch_one(pool)
+                .await
+                .expect("the column reads");
+        assert_eq!(read_back.as_deref(), Some(want.as_str()));
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// The `tags` cell at the bound writes and a byte above it refuses, against the
+    /// two widths the pin's own row records (Q638, the review's first finding).
+    ///
+    /// `tags-cell-bound` drives the pinned `SetPersistent` over two 256-tag lists
+    /// that differ in one tag's length and records what each cell came to: 65,536
+    /// bytes at the bound and 65,537 a byte above, each with `BotPersistError.OK`
+    /// beside it, because 313–316 reads no cap. Those recorded numbers are this
+    /// test's expectation and not arithmetic of its own, and they are what makes
+    /// the encoder's charge a witness rather than a restatement: charging six bytes
+    /// for every UTF-16 unit instead of the piece each unit becomes refuses the
+    /// 65,536-byte cell five bytes before it is complete, so a bot the pin stores
+    /// is left unpersisted here. The first assertion is the cross-check that the
+    /// two recorded widths still are the bound and the byte above it, so a change
+    /// to [`CELL_BYTES`] fails here and points at
+    /// `docs/limits/region.bot-persistent-cell-bytes.md` rather than moving
+    /// silently.
+    ///
+    /// The lists are the shape the oracle builds — 256 distinct printable ASCII
+    /// tags, the first `first_bytes` long and the other 255 exactly 253 — and the
+    /// stored text is compared against the plain composition an all-ASCII list
+    /// has, the expectation `a_tag_list_wider_than_the_cell_bound_refuses_the_write`
+    /// already uses for its inside-the-bound list. An ASCII tag takes no escape, so
+    /// that composition is exact here and the escape set is
+    /// `the_tags_column_matches_the_persistence_oracle`'s witness and not this
+    /// one's. What only this test can say is the width, and the width comes from
+    /// the pin.
+    #[tokio::test]
+    async fn a_tag_cell_at_the_bound_writes_and_a_byte_above_refuses() {
+        let _lock = cell_counter_lock().lock().await;
+        let table = oracle();
+        let at_bound = recorded(&table, "tags-cell-bound", "at_bound_cell_bytes")
+            .parse::<usize>()
+            .expect("a number");
+        let one_above = recorded(&table, "tags-cell-bound", "one_above_cell_bytes")
+            .parse::<usize>()
+            .expect("a number");
+        assert_eq!(
+            (at_bound, one_above),
+            (CELL_BYTES as usize, CELL_BYTES as usize + 1),
+            "the pin's recorded cell widths are not the bound and the byte above it"
+        );
+        // 313–316 reads no cap, so the pin answered OK for both rows and stored
+        // both cells. The refusal below is Ferroan's, and the asymmetry it costs is
+        // recorded in `docs/limits/region.bot-persistent-cell-bytes.md`.
+        for key in ["at_bound_code", "one_above_code"] {
+            assert_eq!(
+                recorded(&table, "tags-cell-bound", key).as_str(),
+                "0",
+                "{key} is not the pin's OK"
+            );
+        }
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-tag-cell-bound");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        let pool = store.pool.as_ref().expect("open");
+
+        let kept = cell_bound_tags(252);
+        assert_eq!(
+            kept.len(),
+            recorded(&table, "tags-cell-bound", "at_bound_tag_count")
+                .parse::<usize>()
+                .expect("a number"),
+            "the at-bound list and the fixture's count disagree"
+        );
+        // A double quote as a char, so this composition carries no escape of its own.
+        let quote = '"';
+        let want = format!(
+            "[{}]",
+            kept.iter()
+                .map(|tag| format!("{quote}{tag}{quote}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert_eq!(
+            want.len(),
+            at_bound,
+            "the list built here is not the list the pin measured"
+        );
+        let mut bot = write(id(0xE1), id(0xF1), id(0xA1));
+        bot.tags = kept;
+        assert_eq!(
+            store.set_persistent(&bot).await,
+            BotPersistError::Ok,
+            "a tag cell at the bound was refused"
+        );
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT tags FROM persistent_bots WHERE bot_id = ?")
+                .bind(bot.bot_id.to_string())
+                .fetch_one(pool)
+                .await
+                .expect("the column reads");
+        assert_eq!(
+            stored.as_deref().map(str::len),
+            Some(at_bound),
+            "the stored cell is not the width the pin recorded"
+        );
+        assert_eq!(
+            stored.as_deref(),
+            Some(want.as_str()),
+            "the stored cell is not the tags in order"
+        );
+
+        let over = cell_bound_tags(253);
+        assert_eq!(
+            over.len(),
+            recorded(&table, "tags-cell-bound", "one_above_tag_count")
+                .parse::<usize>()
+                .expect("a number"),
+            "the one-above list and the fixture's count disagree"
+        );
+        let before = limit_hits(ferroan_diag::BOT_PERSISTENT_CELL_BYTES);
+        let mut refused = write(id(0xE2), id(0xF2), id(0xA2));
+        refused.tags = over;
+        assert_eq!(
+            store.set_persistent(&refused).await,
+            BotPersistError::NotFound,
+            "a tag cell a byte above the bound was written"
+        );
+        // Exactly one, because the refusal reports once and the guard this test
+        // holds is the only thing that makes "once" a whole number: the counter is
+        // process-global and two other tests refuse the same id.
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_PERSISTENT_CELL_BYTES),
+            before + 1,
+            "the refusal reported other than once under region.bot-persistent-cell-bytes"
+        );
+        // `fetch_optional`, not `fetch_one`: the refusal leaves no row at all, and
+        // `fetch_one` answers `RowNotFound` for that state rather than a `None`.
+        let none: Option<String> =
+            sqlx::query_scalar("SELECT tags FROM persistent_bots WHERE bot_id = ?")
+                .bind(refused.bot_id.to_string())
+                .fetch_optional(pool)
+                .await
+                .expect("the query reads");
+        assert_eq!(none, None, "the refused write left a row");
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// 256 distinct printable ASCII tags, the first `first_bytes` long and the
+    /// other 255 exactly 253 bytes: the shape `tags-cell-bound` records. Both the
+    /// count and the widths are inside the two script doors — 256 of
+    /// `region.bot-tags-per-bot`'s 1024 and 253 of `region.bot-tag-bytes`'s 255 —
+    /// so a list this test writes is one the doors admit and the cell bound alone
+    /// refuses, which is the asymmetry the limit's file records.
+    fn cell_bound_tags(first_bytes: usize) -> Vec<String> {
+        let mut tags = vec![padded_tag("bound-first", first_bytes)];
+        for index in 0..255 {
+            tags.push(padded_tag(&format!("bound-{index:03}"), 253));
+        }
+        tags
+    }
+
+    /// One tag of exactly `width` ASCII bytes, distinct from every other the same
+    /// call builds by the prefix it carries.
+    fn padded_tag(prefix: &str, width: usize) -> String {
+        assert!(
+            width >= prefix.len(),
+            "the tag width is below its own prefix"
+        );
+        let mut tag = prefix.to_owned();
+        tag.push_str(&"a".repeat(width - prefix.len()));
+        tag
     }
 
     /// The three database-failure paths this module documents and the pin has:
@@ -5489,6 +6049,7 @@ mod tests {
             position: Vec3::new(0.5, 0.0, 0.0),
             rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
             appearance: Some(b"<osd/>".to_vec()),
+            tags: Vec::new(),
             ttl_seconds: 600,
         }
     }

@@ -360,6 +360,32 @@ extern "C" {
  * target and attach kinds having taken 0 through 16 before it, so this row
  * takes the next free code, 17. */
 #define FERROAN_HEAD_HTTP_REQUEST 17
+/* The sensor kind (Q845, P4.8a): the two sweep events one posted repeat
+ * raises, carrying the engine's event index in head_event — 15 `sensor` and 16
+ * `no_sensor`, `LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1, the
+ * 15th and 16th `X(...)` rows — and the detected count in head_count, the one
+ * integer argument `sensor` posts with
+ * (`new object[] { detected.Count }`, `SensorRepeat.cs` 243-246 at Pin10
+ * `7dbaf74dd6`), while `no_sensor` posts an empty argument array
+ * (`new object[0]`, 208 and 239) and the drive pushes no argument for it. The
+ * detect records stay on the Rust side: `SensorSweep` builds them into a
+ * `List<DetectParams>` and hands it to `PostScriptEvent`, but the engine's
+ * handler takes only the count (`sensor(integer count)`), and the
+ * `llDetected*` reads answer from a scan's records rather than from the post,
+ * so the frame publishes them per post through `SharedRuntime::publish_detect`
+ * the way the object-event kind's do (191-253 `DetectParams.Populate`).
+ * Code 18 — the chase that left main's Q844a http_request kind 17 on the merge
+ * this round lands on, main's published code winning as always, the timer,
+ * listen and remote-data kinds having taken 1 through 3, Q272's object-event 4,
+ * Q375's dataserver 5, Q273a's email 6, Q243's link-message 7, Q507's changed
+ * 8, Q475's control 9, Q372's http_response 10, Q450c's object_rez 11, Q440's
+ * linkset_data 12, Q474's damage 13, Q809's run_time_permissions 14, Q466's
+ * target 15, Q478's attach 16 and Q844a's http_request 17 before it. Unlike
+ * the target and object-event kinds, whose indices the head carries for
+ * several events, and unlike the attach and http_request kinds, which name one
+ * event and carry no index, this kind's head does carry the index because two
+ * event numbers share it. */
+#define FERROAN_HEAD_SENSOR 18
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -527,6 +553,19 @@ extern "C" {
  * handler start whatever the event (`PhloxExecutionScheduler.cs` 3142) and
  * records what ran by name. */
 #define FERROAN_RAN_HTTP_REQUEST 32
+/* The two sensor events (Q845) take the codes after the http_request one, for
+ * the same reason: main's is the published one each time — the merge this round
+ * lands on carries origin/main's Q844a at 32 for `HTTP_REQUEST` — so the chase
+ * leaves them 33 `SENSOR` and 34 `NO_SENSOR`, spelled as the pin's
+ * `SupportedEventList.cs` enum members (`NO_SENSOR` 44 and `SENSOR` 51 at Pin10
+ * `7dbaf74dd6`, the table index being the enum's own value and not these
+ * codes). The rows behind them published 4 through 32 first: main's Q272 object
+ * event, Q375 dataserver, Q273a email, Q243 link message, Q507 changed, Q475
+ * control, Q372 http response, Q450c object_rez, Q440 linkset_data, Q474's two
+ * damage events, Q809's run_time_permissions, Q466's four target events, Q478's
+ * attach and Q844a's http_request. */
+#define FERROAN_RAN_SENSOR 33
+#define FERROAN_RAN_NO_SENSOR 34
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -683,7 +722,20 @@ typedef struct FerroanTargetHead {
  * state change dropped it. A script the engine holds asleep is parked:
  * *sleep reports the seconds and *finished is 0; the host serves the sleep
  * and calls ferroan_executor_region_continue. run == 0 leaves the script
- * unrun, a parcel-paused start with its events queued. Copies out the
+ * unrun, a parcel-paused start with its events queued.
+ *
+ * held_fresh is the loaded-and-held start (Q878, P4.G12.12a1): the item's
+ * stored Running flag was off, and the pin's load branch returns at
+ * PhloxExecutionScheduler.cs 405 — before the on_rez post (542-549), the
+ * attach post (556-560) and the arrival changed (563-583) — so the script is
+ * owed its state_entry alone, which the held-fresh arm posts when the owner
+ * ticks the box (2051-2056). A non-zero held_fresh keeps `start_parameter`,
+ * `change` and `post_on_rez` on the session as the load's own facts and
+ * clears the two owed arrival posts, so *queued_changed and *queued_on_rez
+ * leave 0 while *queued_state_entry leaves 1, and the first drive after the
+ * tick reports no work left behind the state_entry. A parcel-paused start
+ * (run 0, held_fresh 0) keeps every post, as the pin posts all of them
+ * before it evaluates the parcel rule (594). Copies out the
  * drive's llSay messages (its outbox, emptied when the next drive begins, so
  * every say is copied out once) packed as [int32 channel][uint32
  * length][bytes], at most FERROAN_EXECUTOR_START_SAYS of them and
@@ -748,7 +800,7 @@ typedef struct FerroanTargetHead {
  */
 FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
                                             int32_t start_parameter, int post_on_rez, int run,
-                                            float sim_fps, float time_dilation,
+                                            int held_fresh, float sim_fps, float time_dilation,
                                             uint8_t *says, size_t says_cap, size_t *says_len,
                                             int *truncated, int *trunc_says, int *trunc_bytes,
                                             size_t *trunc_observed, int *queued_state_entry,
@@ -857,10 +909,11 @@ FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size
  * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER,
  * _LISTEN, _REMOTE_DATA, _DATASERVER, _OBJECT_EVENT, _CHANGED, _CONTROL
  * (Q432d), _EMAIL (Q273a), _LINK_MESSAGE (Q243), _HTTP_RESPONSE (Q372),
- * _OBJECT_REZ (Q450c), _LINKSET_DATA (Q440), _ATTACH (Q478) or
- * _HTTP_REQUEST (Q844a); a listen head carries its four arguments
- * (head_channel, the name bytes, the 16-byte key, the message bytes), each
- * pointer valid for the call and its length at most
+ * _OBJECT_REZ (Q450c), _LINKSET_DATA (Q440), _DAMAGE (Q474),
+ * _RUN_TIME_PERMISSIONS (Q809), _TARGET_EVENT (Q466), _ATTACH (Q478),
+ * _HTTP_REQUEST (Q844a) or _SENSOR (Q845); a listen head carries its four
+ * arguments (head_channel, the name bytes, the 16-byte key, the message
+ * bytes), each pointer valid for the call and its length at most
  * FERROAN_EXECUTOR_POST_NAME_BYTES /
  * FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
  * remote-data head carries the event's arguments but the sender, which every
@@ -908,6 +961,17 @@ FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size
  * 16 bytes valid for the call, and nothing else: a head of that kind whose
  * key is null is refused, as the object_rez head's is, and every other kind
  * passes null and the call ignores it.
+ * A sensor head (Q845) carries the engine's event index in head_event (15
+ * `sensor` or 16 `no_sensor`, the two rows the pinned engine declares at
+ * LSLBuiltins.h 71-72) and the integer argument the handler reads in
+ * head_count: the detected count for a `sensor` (`new object[] {
+ * detected.Count }`, SensorRepeat.cs 245 at Pin10) and zero for a
+ * `no_sensor`, whose post carries an empty `object[]` (208 and 239) whatever the
+ * detect array the post rides holds. It carries no pointer of its own, so
+ * the shim passes null for every text and key slot and this kind refuses no
+ * pointer, the two refusals below naming the event index and the count alone;
+ * the detect records stay on the Rust side, where the session's posted queue
+ * holds them and the frame's `llDetected*` handler reads them.
  * A linkset_data head (Q440) carries the store's action code
  * (head_ld_action) and the entry's name and value (head_ld_name,
  * head_ld_value), each pointer valid for the call and its length at most

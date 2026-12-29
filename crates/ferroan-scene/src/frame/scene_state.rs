@@ -344,6 +344,31 @@ pub(super) struct Scene {
     /// `OnRegionHeartbeatEnd` (79). It starts uninitialised, as the pin's two
     /// clock fields start at 0, until [`TerrainFrame::xfer_initialise`] runs.
     pub(super) xfer: crate::xfer::XferModule,
+    /// The task-inventory file cache (Q856, P5.103): the five fields
+    /// `SceneObjectPartInventory` keeps per prim — `m_inventoryFileData`,
+    /// `m_inventoryFileName`, `m_inventoryFileNameBytes`,
+    /// `m_inventoryFileNameSerial` and `m_inventoryPrivileged` (44-48 and 62) — as
+    /// one entry per part that has built a file, keyed by the part's UUID. The
+    /// frame thread owns it, like `xfer` itself, so a second request for an
+    /// unchanged prim answers from it the way 1572-1578 does. The serial the
+    /// cache shadows is `ObjectPart::inventory_serial`, which the load and the
+    /// edits already keep.
+    ///
+    /// An entry leaves with its part. The pin's five fields live on the
+    /// `SceneObjectPart`, so they die at the delete and the map is never larger
+    /// than the parts the region holds; Ferroan's is keyed by UUID and outlives
+    /// the part on every path that removes a group without retiring it, so
+    /// `Scene::retire_task_inventory_files` runs at all eight — the derez and the
+    /// delete without the trash, the four attachment departures and the two
+    /// crossings.
+    pub(super) task_inventory_files:
+        HashMap<Uuid, crate::frame::scene_task_inventory_file::InventoryFileCache>,
+    /// The bytes [`Self::task_inventory_files`] holds across every part: the
+    /// running total `Scene::task_inventory_fits` charges a built file against
+    /// before the file is registered or the entry replaced. Kept beside the map
+    /// and not summed from it because the bound asks for the sum on every request
+    /// and the map runs to the region's part count. `task-inventory.files-bytes`.
+    pub(super) task_inventory_bytes: u64,
     /// The `ParcelInfoRequest` reply cache (`LandManagementModule.cs` 99,
     /// Q701b). The frame thread owns it: no lock and no timer thread, the
     /// purge riding the frame tick the way `appearance_due` stands in for
@@ -761,6 +786,30 @@ pub(super) struct Scene {
     /// row mounts a region-wide transfer module (Q331 left both pending, and
     /// `docs/found/Q666.md` records the gap).
     pub(super) off_region_send: Option<Arc<dyn OffRegionSendDoor>>,
+    /// The region's door over one queued estate Experience request (Q720),
+    /// asked when the frame **consumes** the request and not when the circuit
+    /// posted it. The pin's worker asks its two questions at dequeue
+    /// (`EstateManagementModule.cs` 1359–1360 and 1376–1382 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) because its queue is a queue
+    /// of its own and a request can wait in it long enough for the client to go
+    /// and for the rights to move; this frame's request channel is a queue of its
+    /// own for the same reason. `None` is the pre-Q720 shape — every request read
+    /// as active and entitled, and no place bounded — which is what a frame with
+    /// no region installed runs, and the region installs one through
+    /// [`TerrainFrame::set_experience_door`].
+    pub(super) experience_door: Option<Arc<dyn EstateExperienceDoor>>,
+    /// What the pin's estate Experience delta worker has recorded for its idle
+    /// flush and not yet run (Q720): the estate whose settings moved, the reply
+    /// each client is owed with the invoice it last named, the one
+    /// `sentAllowedFull` the run shares, and the 500 ms deadline
+    /// [`TerrainFrame`]'s tick reads. The pin's worker is a thread-pool task the
+    /// first request of a burst starts and a `TryTake` that comes back empty ends
+    /// (`EstateManagementModule.cs` 1281–1299, 1329, 1352–1355 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`); this frame's loop is that
+    /// worker, so the batch lives here and [`Scene::experience_flush_due`] is the
+    /// timeout. A batch with no deadline is the idle worker and a flush does
+    /// nothing.
+    pub(super) experience_batch: super::scene_estate_experiences::ExperienceBatch,
     /// The frame's own request channel (Q666), so the off-region hand-off can
     /// give the door a completion that posts back onto this frame from whatever
     /// thread the pin's callback runs on (`MessageTransferModule.cs` 183,
@@ -1709,6 +1758,10 @@ impl SceneBridge for FrameBridge {
     fn retake_controls(&self, owner: SceneOwner, item: Option<Uuid>) {
         self.deliver_controls_retake(owner, item);
     }
+
+    fn set_item_running(&self, local: Option<u32>, item: Uuid, running: bool) {
+        self.deliver_set_item_running(local, item, running);
+    }
 }
 
 /// The scene-call refusal for a session with no run-time mark (Q510): the
@@ -1853,6 +1906,36 @@ impl FrameBridge {
             .send(Request::ControlsRetake {
                 owner,
                 item,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = reply_rx.recv();
+    }
+
+    /// One running-flag write on the frame's request channel, blocked until it
+    /// has landed (Q878). Everything above applies and for the same reason: the
+    /// item's row is scene state the frame thread owns alone (D39), and the
+    /// wait is also what makes the act's own ordering a fact — a save the act
+    /// raises behind it (`StateManager.ScriptChanged`, which the pin calls at
+    /// `PhloxExecutionScheduler.cs` 3469 after the write at 3463) reads the
+    /// flag the act wrote and not the one it is about to write.
+    ///
+    /// It takes no part in the one-in-flight rule [`SceneBridge::call`] keeps,
+    /// for the reason that rule's refusal states. A closed channel or a dropped
+    /// reply means the frame has stopped and the region is closing, so this
+    /// returns nothing and reports nothing, as [`Self::deliver_release`] does;
+    /// the pin's `SetItemRunningFlag` answers void too (1000-1008).
+    pub(super) fn deliver_set_item_running(&self, local: Option<u32>, item: Uuid, running: bool) {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if self
+            .tx
+            .send(Request::SetItemRunningFlag {
+                local,
+                item,
+                running,
                 reply: reply_tx,
             })
             .is_err()
