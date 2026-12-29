@@ -3925,7 +3925,7 @@ pub(crate) enum Request {
     /// arm, after `scene.send` has handed the packet on and not before. The
     /// region's group chat fan-out puts one delivery permit in it, because
     /// [`TerrainFrame::request`] writes to a channel that never refuses while
-    /// the receiver lives (11978-11980) and a request with no reply has nothing
+    /// the receiver lives (12055-12057) and a request with no reply has nothing
     /// else that could give a place back. Every exit drops it: the channel's own
     /// `Err` consumes the request, and `frame/run.rs` 756 drops the requests
     /// still queued when the loop stops.

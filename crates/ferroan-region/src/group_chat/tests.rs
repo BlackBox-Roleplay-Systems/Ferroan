@@ -2394,7 +2394,7 @@ async fn the_delivered_message_carries_the_thirteen_fields() {
 /// have. `GETGROUPMEMBERS` carries no cap of the service's own
 /// (`docs/limits/groups.reply-rows.md`, Q824), so the only bound above the
 /// fan-out is the store's `groups.store-rows` — 100,000 rows in one read — and
-/// the frame's request channel is unbounded (`frame.rs` 11978-11980). One
+/// the frame's request channel is unbounded (`frame.rs` 12055-12057). One
 /// viewer's `SessionSend` must not become 100,000 packets.
 ///
 /// The cut is reported with `drop_bound`, whose action is `drop`, and the count
@@ -3609,7 +3609,7 @@ fn delivery_message() -> OutboundMessage {
 /// no test here can stall one: every [`ferroan_scene::TerrainFrame`] constructor
 /// spawns the loop that drains the request channel
 /// (`crates/ferroan-scene/src/frame/scene_open.rs` 656-679), that channel
-/// refuses nothing while the loop lives (`frame.rs` 11978-11980), and the loop
+/// refuses nothing while the loop lives (`frame.rs` 12055-12057), and the loop
 /// drains as fast as the deliveries arrive — so a live frame gives every place
 /// back before the next post, and a test that posted at one would read the
 /// scheduler rather than the bound. What a stalled loop leaves behind is the
@@ -3666,7 +3666,7 @@ async fn a_frame_that_does_not_read_holds_every_place_and_one_past_it_is_refused
 
 /// Attach a viewer so the frame's delivery is observable. The attach registers
 /// the viewer in the scene's registry and `Scene.send` checks nothing but that
-/// registry (`frame.rs` 19511-19515), so a packet rides with no presence behind
+/// registry (`frame.rs` 19544-19548), so a packet rides with no presence behind
 /// it; this is `attachment_save.rs`'s helper, which the crate's other delivery
 /// tests copy.
 async fn attached(frame: &ferroan_scene::TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
