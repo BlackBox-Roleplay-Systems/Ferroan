@@ -134,7 +134,7 @@ use ferroan_scripting::scene_ids::{SCENE_LISTEN, SCENE_OS_LISTEN_REGEX};
 use ferroan_scripting::{
     COMMAND_QUEUE, EngineLayout, OS_LISTEN_REGEX_MESSAGE, OS_LISTEN_REGEX_NAME, OsslGate,
     RegionNote, RegionSink, SceneAnswer, SceneArgs, SceneCall, SceneOwner, SceneValue,
-    ScheduleError, ScriptThread, SessionId, StartRouting, StatsError,
+    ScheduleError, ScriptThread, ScriptUnload, SessionId, StartRouting, StatsError,
 };
 use uuid::Uuid;
 
@@ -268,14 +268,20 @@ fn park_and_fill(thread: &ScriptThread) -> mpsc::Sender<()> {
     entered_rx
         .recv_timeout(BOUND)
         .expect("the worker reaches the park");
+    // The fillers name an item the thread holds no session for, so the decision
+    // the frame's drain would make for each of them is `unmarked` and that is
+    // what they carry (Q841's review FIX 1). The probe names `ITEM`, whose
+    // session this run holds, so its decision is `marked`; the post is refused
+    // either way and the two words only say which end the frame meant.
+    let filler = ScriptUnload::unmarked(Uuid::from_u128(FILLER));
     for _ in 0..COMMAND_QUEUE {
         thread
-            .end_scripts(&[Uuid::from_u128(FILLER)])
+            .end_scripts(&[filler])
             .expect("the fillers are admitted while the queue has room");
     }
     assert!(
         matches!(
-            thread.end_scripts(&[Uuid::from_u128(ITEM)]),
+            thread.end_scripts(&[ScriptUnload::marked(Uuid::from_u128(ITEM))]),
             Err(StatsError::Backlog)
         ),
         "the queue is full at {COMMAND_QUEUE}, so the post is refused"
@@ -376,16 +382,17 @@ fn park_with_queued_load(
         )
         .expect("the load is posted while the queue has room");
     // One slot went to the load, so one fewer filler fills the queue.
+    // As in `park_and_fill`: the fillers name an item the thread holds no
+    // session for, so each carries the `unmarked` decision the frame's drain
+    // would have made for it (Q841's review FIX 1).
+    let filler = ScriptUnload::unmarked(Uuid::from_u128(FILLER));
     for _ in 1..COMMAND_QUEUE {
         thread
-            .end_scripts(&[Uuid::from_u128(FILLER)])
+            .end_scripts(&[filler])
             .expect("the fillers are admitted while the queue has room");
     }
     assert!(
-        matches!(
-            thread.end_scripts(&[Uuid::from_u128(FILLER)]),
-            Err(StatsError::Backlog)
-        ),
+        matches!(thread.end_scripts(&[filler]), Err(StatsError::Backlog)),
         "the queue is full at {COMMAND_QUEUE}, so the post is refused"
     );
     QueuedLoad {

@@ -133,6 +133,11 @@ use crate::detect::DetectVars;
 #[cfg(test)]
 use crate::detect::DetectRecord;
 use crate::scene::SessionId;
+// The frame's end of the pin's `PhloxUnloadRequest`: one item's end and the
+// marking decision `SharedRuntime::let_go` answered for it, which both carriers
+// of an end read — the batch's `finally` and the sweep's owed figure
+// (`PhloxScriptLoader.cs` 277-279 and 437-441 at Pin10 `7dbaf74dd6`).
+use crate::thread::ScriptUnload;
 
 /// The frozen clock's "not frozen" value. [`SharedClock::now_ms`] reads
 /// the cell's `u64::MAX` as no freeze; a freeze reading of exactly
@@ -807,7 +812,33 @@ impl SharedRuntime {
     /// posted behind that session has no mark of its own to be seen by, and a
     /// read of the marks alone would let the object go with the start still on
     /// the queue and then admit it with nothing owed to end it.
-    pub fn let_go(&self, item: Uuid) {
+    ///
+    /// **The answer is the marking decision, and the caller carries it into the
+    /// unload (Q841's review FIX 1).** The pin computes the decision once, per
+    /// removal, and passes it into the request it posts:
+    /// `bool letGo = HasOrIsLoading(itemID)` (`PhloxEngine.cs` 855 at Pin10
+    /// `7dbaf74dd6`), `LetGo(itemID)` raised only where it is true (858-863),
+    /// and `m_ScriptLoader.PostUnloadRequest(localID, itemID, letGo)` at 866 —
+    /// the request carries the decision (`PhloxUnloadRequest.LetGo`,
+    /// `PhloxScriptLoader.cs` 277-279 at Pin10 `7dbaf74dd6`) and `PerformUnload`
+    /// checks it in the `finally` before it lowers the count
+    /// (`PhloxScriptLoader.cs` 425-441 at Pin10 `7dbaf74dd6`, `if (req.LetGo)
+    /// m_Engine?.LetGoUnloaded(req.ItemID)`). So an unload answers only a count
+    /// its own departure raised, and an unmarked departure's unload — the one
+    /// the region posts for a row no engine holds — lowers nothing.
+    ///
+    /// This is the same decision as the guard above and not a second one: `true`
+    /// is where the count was raised and `false` where it was not, which is the
+    /// guard's refusal — no admission and no posted load stands for the item.
+    /// The caller puts it beside the item in the
+    /// [`ScriptUnload`](crate::thread::ScriptUnload) it posts, and the unload
+    /// that runs takes the count off only where it is `true`. Without the
+    /// answer the frame's batch names every item that left and the worker takes
+    /// a count off for each, so an unmarked end queued behind a marked one
+    /// clears the marked one's number — the replacement's only mark — and the
+    /// object's script then runs its first slice with the region having let it
+    /// go.
+    pub fn let_go(&self, item: Uuid) -> bool {
         // The admission record is read first and released before `retired` is
         // taken, which is the order `clear` takes the two in, so no path here
         // inverts it and neither guard is held across the other's work.
@@ -821,7 +852,10 @@ impl SharedRuntime {
         let admitted = self.lock_marks().contains_key(&SessionId::Item(item));
         let posted = self.lock_posted().contains_key(&item);
         if !admitted && !posted {
-            return;
+            // No count was raised, so no unload may take one off. The pin's
+            // `letGo` is false over exactly this row and its request carries the
+            // false (`PhloxEngine.cs` 855 and 866 at Pin10 `7dbaf74dd6`).
+            return false;
         }
         let outstanding = {
             let mut retired = self.lock_retired();
@@ -842,9 +876,10 @@ impl SharedRuntime {
             u64::from(outstanding),
             "script let-go",
         );
+        true
     }
 
-    /// Record that the frame's batch for `items` was refused, so each end named
+    /// Record that the frame's batch for `unloads` was refused, so each end named
     /// is owed to the retirement sweep rather than to an `EndScripts` that
     /// never reached the queue (Q841).
     ///
@@ -859,19 +894,34 @@ impl SharedRuntime {
     /// run, and this count says which ends it must answer and which a queued
     /// batch will answer instead.
     ///
-    /// An item with no entry gets nothing. That is either the guard in
-    /// [`Self::let_go`] having refused the same end — no session, no posting,
-    /// and no end to answer — or an `EndScripts` naming the item having run in
-    /// the window between the two calls, in which case the end is answered and
-    /// owing it again would take off a count no end raised.
+    /// **An unmarked end is owed nothing, and the same decision reads it**
+    /// (Q841's review FIX 1). [`Self::let_go`] answered `false` for it — no
+    /// session, no posting, or the record at its own bound — so no count stands
+    /// behind it and the sweep has nothing to take off. Raising `owed` for it
+    /// anyway would put a figure on the record that no end raised, and the
+    /// sweep reads that figure and lowers the count: an unmarked end of an item
+    /// an earlier marked end of the same item is still owed for would take off
+    /// that earlier end, which is the over-take the owed number exists to
+    /// prevent, arrived at from the other side. This is the refusal half of the
+    /// same rule the batch obeys — the pin's request carries `LetGo` and its
+    /// `finally` reads it (`PhloxScriptLoader.cs` 437-441 at Pin10
+    /// `7dbaf74dd6`) — so both carriers answer only what the departure raised.
+    ///
+    /// An item with no entry still gets nothing even when it is marked. That is
+    /// an `EndScripts` naming the item having run in the window between the two
+    /// calls, in which case the end is answered and owing it again would take
+    /// off a count no end raised.
     ///
     /// The sweep clamps its take-off to the count rather than trusting this
     /// figure, so an owed number that outran the count would end the entry
     /// instead of leaving it standing with nothing owed to clear it.
-    pub fn let_go_unposted(&self, items: &[Uuid]) {
+    pub fn let_go_unposted(&self, unloads: &[ScriptUnload]) {
         let mut retired = self.lock_retired();
-        for item in items {
-            if let Some(entry) = retired.get_mut(item) {
+        for unload in unloads {
+            if !unload.marked {
+                continue;
+            }
+            if let Some(entry) = retired.get_mut(&unload.item) {
                 entry.owed = entry.owed.saturating_add(1);
             }
         }

@@ -2272,12 +2272,16 @@ pub(crate) type ScriptEnd = (u32, Uuid);
 /// [`ferroan_diag::observe`] reports the recorded backlog against (Q841).
 ///
 /// Two things reach it and neither drops an end. The frame's drain posts a
-/// batch itemised — one `Command::EndScripts` naming every item — only while the
+/// batch itemised — one `Command::EndScripts` naming every item and the marking
+/// decision each one's departure answered — only while the
 /// batch is within the figure and the command queue takes it; past the figure, or
 /// on a refused post, the same ends go as one
 /// [`ScriptThread::retire_marked`](ferroan_scripting::ScriptThread::retire_marked)
-/// sweep, which retires every item the region has let go and whose unload has not
-/// run yet, reading the mark set the drain writes before it posts anything. The
+/// sweep, which retires **exactly the ends the record owes** and not every item
+/// the region has let go: it reads the owed number per item and takes off that
+/// number, so an end whose batch is still queued is answered by that batch and
+/// not twice, and an end whose departure raised no count is owed nothing and the
+/// sweep passes it. The
 /// sweep is the pin's own
 /// record rather than a second list: `PhloxEngine.m_LetGo` (`PhloxEngine.cs`
 /// 874-906 at Pin10 `7dbaf74dd6`) is what `HasLetGo` answers from, and the pin's

@@ -7,7 +7,7 @@
 
 use super::scene_state::Scene;
 use super::*;
-use ferroan_scripting::StatsError;
+use ferroan_scripting::{ScriptUnload, StatsError};
 
 /// End the scripts of every object that has left the scene, and of every
 /// script item that has left a prim's contents (Q841).
@@ -59,6 +59,29 @@ use ferroan_scripting::StatsError;
 /// different questions — the flag says a sweep must run, the number says what it
 /// owes — and neither grows with every departure.
 ///
+/// What the drain records is the pin's decision and not only the item (Q841's
+/// fifth review's FIX 1). [`SharedRuntime::let_go`] answers whether this
+/// departure raised a count, and the answer travels beside the item in the
+/// [`ScriptUnload`](ferroan_scripting::ScriptUnload) both carriers read: the
+/// batch's own unload takes one off only where it is `true`, and
+/// [`SharedRuntime::let_go_unposted`] raises `owed` only for the ends that are.
+/// The pin carries the same decision inside the request it posts
+/// (`PhloxUnloadRequest.LetGo`, `PhloxScriptLoader.cs` 277-279 at Pin10
+/// `7dbaf74dd6`) and reads it in `PerformUnload`'s `finally` before it lowers
+/// the count (425-441 at Pin10 `7dbaf74dd6`), so an unload answers only a count
+/// its own departure raised. Without the answer the batch names every item that
+/// left, an unmarked end queued behind a marked one clears the marked one's
+/// number — a replacement's only mark — and the object's script then runs its
+/// first slice with the region having let it go.
+///
+/// The sweep is not "every item the region has let go", which is what the
+/// paragraph in `crates/ferroan-scene/README.md` above this module's list says
+/// and what this file said of it before: it reads the owed number per item and
+/// takes off exactly that, in the `Command::RetireMarked` arm of
+/// `crates/ferroan-scripting/src/thread.rs`, so an end whose batch is still
+/// queued is answered by that batch and not twice, and an end whose departure
+/// raised nothing is owed nothing and the sweep passes it.
+///
 /// The record is the admitted items and not the departures (Q841's review FIX
 /// A), and FIX 1 and FIX 2 count the two states a posted load passes through
 /// beside it: `SharedRuntime::let_go` reads the admission record and the
@@ -103,10 +126,37 @@ pub(super) fn drain_script_ends(scene: &mut Scene) {
     // never ran has no session to guard and no end to owe, so the two releases
     // below still run for it and the record skips it: keeping every departure
     // grew the set with each refusal this drain could not post.
-    if let Some(runtime) = scene.script_runtime.as_ref() {
-        for (_, item) in &ends {
-            runtime.let_go(*item);
+    // The marking decision is taken here, once per departure, and carried beside
+    // the item into both carriers (Q841's review FIX 1). [`ScriptUnload`] is
+    // Ferroan's end of the pin's `PhloxUnloadRequest`, which carries the same
+    // decision the engine computed once per removal and passed into the request
+    // it posted (`PhloxEngine.cs` 855 and 866 at Pin10 `7dbaf74dd6`,
+    // `PhloxScriptLoader.cs` 277-279 and 437-441 at Pin10 `7dbaf74dd6`): the
+    // item that left, and whether this departure raised a count for it.
+    //
+    // One call per item and not a second read afterwards, because the decision
+    // is the one the read answers and not one a later read would give — the
+    // inversion the guard's own comment refuses. `let_go` answers it, and the
+    // answer is what travels: an end of a row the thread never held, and an end
+    // the record's own bound refused, both travel unmarked so their unloads end
+    // the session and take no count off.
+    //
+    // The copy is sized from the batch the store handed over, which is the batch
+    // `script.exit-pending`'s row bounds and reports; nothing here adds a size
+    // of its own.
+    let mut unloads: Vec<ScriptUnload> = Vec::with_capacity(ends.len());
+    match scene.script_runtime.as_ref() {
+        Some(runtime) => {
+            for (_, item) in &ends {
+                unloads.push(ScriptUnload {
+                    item: *item,
+                    marked: runtime.let_go(*item),
+                });
+            }
         }
+        // No record beside the thread, so no end was recorded and none is
+        // marked: every unload below ends its session and takes no count off.
+        None => unloads.extend(ends.iter().map(|(_, item)| ScriptUnload::unmarked(*item))),
     }
     // The unload's state outcome, the pin's two arms read off the store where
     // the pin reads `ItemLeftItsPrim` off the inventory: an item that left a
@@ -156,9 +206,8 @@ pub(super) fn drain_script_ends(scene: &mut Scene) {
     // place the frame installs both, so a thread in hand always has the record
     // beside it.
     let runtime = scene.script_runtime.clone();
-    if !ends.is_empty() {
-        let items: Vec<Uuid> = ends.iter().map(|(_, item)| *item).collect();
-        if items.len() > crate::stored_scene::MAX_PENDING_SCRIPT_ENDS {
+    if !unloads.is_empty() {
+        if unloads.len() > crate::stored_scene::MAX_PENDING_SCRIPT_ENDS {
             // Past the figure the batch goes as the sweep and not as an
             // itemised post: the figure bounds the post and the copy of the ids
             // it costs, and one sweep carries every end this batch recorded in a
@@ -172,10 +221,10 @@ pub(super) fn drain_script_ends(scene: &mut Scene) {
             // raised.
             owed = true;
             if let Some(runtime) = runtime.as_ref() {
-                runtime.let_go_unposted(&items);
+                runtime.let_go_unposted(&unloads);
             }
         } else {
-            match thread.end_scripts(&items) {
+            match thread.end_scripts(&unloads) {
                 Ok(()) => {}
                 // `send_reserved` already refused and reported
                 // `script.command-queue` for this attempt. The batch is not put
@@ -189,13 +238,13 @@ pub(super) fn drain_script_ends(scene: &mut Scene) {
                 Err(StatsError::Backlog) => {
                     owed = true;
                     if let Some(runtime) = runtime.as_ref() {
-                        runtime.let_go_unposted(&items);
+                        runtime.let_go_unposted(&unloads);
                     }
                 }
                 Err(StatsError::Closed) => {
                     owed = false;
                     log::debug!(
-                        "ferroan-scene: the script thread has stopped; {items:?} end with it"
+                        "ferroan-scene: the script thread has stopped; {unloads:?} end with it"
                     );
                 }
             }
