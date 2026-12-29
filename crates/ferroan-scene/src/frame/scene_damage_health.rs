@@ -89,7 +89,7 @@ pub(super) fn math_clamp(value: f32, min: f32, max: f32) -> f32 {
 /// recorded line against `100.0` written out rather than against a scene
 /// constant, so the recording is bound to the pin's literal and not to
 /// whatever constant the code happens to use.
-const DAMAGE_CLAMP_MAX: f32 = 100.0;
+pub(super) const DAMAGE_CLAMP_MAX: f32 = 100.0;
 
 /// The batch as the `on_damage` adjust hook: `PhloxEngine.DamageDetectParams`
 /// puts `AdjustDamage = adjustable ? (v => entry.Amount = v) : null` on an

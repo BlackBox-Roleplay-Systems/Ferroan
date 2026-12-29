@@ -1,0 +1,6 @@
+{
+  "kind": "xml-stream-parse",
+  "input": "not xml",
+  "string_parsed": {},
+  "stream_parsed": {}
+}

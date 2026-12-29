@@ -351,11 +351,12 @@ pub(crate) fn read_vector(values: &[ListValue], at: usize) -> Option<[f32; 3]> {
     }
 }
 
-/// `(float)Convert.ToDouble(data[idx])` — PRIM_COLOR's alpha (7881) and PRIM_GLOW's
-/// glow (7920). [`alpha_to_f64`] is the pin's `Convert.ToDouble` over the same
-/// element, measured against the pin's own assemblies, and the narrowing cast back
-/// to a float is exact on what it carries; a vector, a rotation or a list throws
-/// and the rule is skipped.
+/// `(float)Convert.ToDouble(data[idx])` — PRIM_COLOR's alpha (7881), PRIM_GLOW's
+/// glow (7920) and PRIM_OMEGA's spin rate and gain (8064-8065), the last two
+/// inside one `try` whose `catch` skips the rule. [`alpha_to_f64`] is the pin's
+/// `Convert.ToDouble` over the same element, measured against the pin's own
+/// assemblies, and the narrowing cast back to a float is exact on what it
+/// carries; a vector, a rotation or a list throws and the rule is skipped.
 pub(crate) fn read_converted_float(values: &[ListValue], at: usize) -> Option<f32> {
     alpha_to_f64(values.get(at)?).map(|value| value as f32)
 }

@@ -30,11 +30,11 @@ use std::time::{Duration, Instant};
 
 use ferroan_region::{
     lsl_http::{UrlConfig, UrlModule},
-    url_host::ScriptUrlHost,
+    url_host::{RegionUrlSource, ScriptUrlHost},
 };
 use ferroan_scripting::{
     CHANGED_REGION_START, EngineLayout, HostSay, RegionNote, RegionSink, ScriptThread,
-    StartRouting, UrlHost,
+    StartRouting, UrlHost, UrlHostSource, UrlSeat,
 };
 use uuid::Uuid;
 
@@ -615,4 +615,94 @@ fn a_missing_https_listener_denies_the_secure_request() {
         "the secure-off denial carries the empty body"
     );
     compare(&section, &says, &k1, &_k2);
+}
+
+/// The region's source answers a bridge for **every** seat, including one whose
+/// module is off, and the bridge it boxes reaches the module the source holds.
+///
+/// This is the seat-side half of Q844a's door and the claim the frame's own
+/// replay cannot make: a disabled module needs a bridge to answer *through*,
+/// because `UrlModule.cs` 227-231 posts the denial with the module's own error
+/// text when `m_enabled` is false, and the absence of a module is a different
+/// answer (`LSLSystemAPI.cs` 15397-15399, `UUID.Zero`). A region whose
+/// `[Network]` gate refused therefore installs the source and its scripts get
+/// the denial, which is what the recording's two disabled rows carry.
+///
+/// The second half is the seat the frame cannot name: one with no root. The pin
+/// would charge the URL to the root's UUID (`UrlModule.cs` 243), and refusing
+/// such a seat would refuse a URL the pin grants, so the source answers it and
+/// the module charges the nil key.
+#[test]
+fn the_region_source_answers_a_bridge_for_a_disabled_module_and_a_rootless_seat() {
+    let module = Arc::new(Mutex::new(
+        UrlModule::new(UrlConfig {
+            enabled: false,
+            error: "[Network] configuration missing, HTTP listener for LSL disabled".to_owned(),
+            host: String::new(),
+            http_port: 0,
+            https_port: 0,
+            total_urls: 0,
+            shard: "OpenSim".to_owned(),
+            user_agent: String::new(),
+        })
+        .expect("a disabled module builds"),
+    ));
+    let source = RegionUrlSource::new(Arc::clone(&module));
+
+    let bridge = source
+        .host(UrlSeat {
+            item: item_id(),
+            part: part_id(),
+            group: group_id(),
+        })
+        .expect("the source answers a seat whose module is off");
+    assert_eq!(
+        bridge.free_urls(),
+        0,
+        "a module with no total has no free URLs"
+    );
+    let answer = bridge
+        .request(false)
+        .expect("the disabled module answers rather than faults");
+    assert_eq!(answer.status, "URL_REQUEST_DENIED");
+    assert_eq!(
+        answer.body, "[Network] configuration missing, HTTP listener for LSL disabled",
+        "the denial carries the module's own error text, not the nil key"
+    );
+
+    let rootless = source
+        .host(UrlSeat {
+            item: item_id(),
+            part: part_id(),
+            group: Uuid::nil(),
+        })
+        .expect("a seat with no root still gets a bridge");
+    assert_eq!(rootless.free_urls(), 0);
+}
+
+/// The source's module is the one the region's inbound listener matches a
+/// request in: both ends hold the same `Arc`, so a grant's code is a code the
+/// listener can look up.
+#[test]
+fn the_region_source_hands_out_the_module_it_holds() {
+    let module = Arc::new(Mutex::new(
+        UrlModule::new(UrlConfig {
+            enabled: true,
+            error: String::new(),
+            host: "localhost".to_owned(),
+            http_port: 9000,
+            https_port: 0,
+            total_urls: 10,
+            shard: "OpenSim".to_owned(),
+            user_agent: String::new(),
+        })
+        .expect("an enabled module builds"),
+    ));
+    let source = RegionUrlSource::new(Arc::clone(&module));
+    let held = source.module();
+    assert!(
+        Arc::ptr_eq(&held, &module),
+        "the source handed out a module that is not the region's"
+    );
+    assert_eq!(held.lock().expect("the module's lock").free_urls(), 10);
 }
