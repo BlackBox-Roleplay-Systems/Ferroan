@@ -63,7 +63,7 @@ was refused here with a take-copy alert and copied there. The gate is closed by
 `src/take.rs`'s `DerezGate`, which carries these citations: the copy is asked with
 `DerezGate::None`, the packet's two callers keep `DerezGate::Rights`, and the copy
 leg no longer reads the wearer's viewer link, because a presence with no link is a
-state this frame represents (`src/frame.rs` 11944–11947 allocates a local id for
+state this frame represents (`src/frame.rs` 12562–12565 allocates a local id for
 one) and a refusal drawn from a lookup an ungated path never makes has no
 counterpart in the pin. What the closure costs — a wearer can obtain a copy of a
 group whose masks lack `PERM_COPY` by wearing it, which is what the pin does and
