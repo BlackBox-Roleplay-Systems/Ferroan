@@ -23,8 +23,27 @@
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
   </PropertyGroup>
 
+  <!-- The root is carried into the assembly as metadata so that Program.cs can
+       bind all three: the metadata root, the pin docs/REFERENCES.md records
+       through tools/oracle-pins, and that checkout's own HEAD. This oracle has
+       no xtask runner and so builds the shared checkout rather than a
+       task-owned clone of it, which is exactly the case the guard is for: a run
+       whose checkout had moved would otherwise write a digest labelled with a
+       pin it was not built at. -->
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>FerroanRef</_Parameter1>
+      <_Parameter2>$(FerroanRef)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- The pins come from docs/REFERENCES.md (D157). -->
+    <Compile Include="$(MSBuildThisFileDirectory)../oracle-pins/ReferencePins.cs" />
+  </ItemGroup>
+
   <!-- The inbound and deliver kinds build and run the pin's own assemblies, so
-       the four files behind them are named here: a checkout that has them
+       three files behind them are named here: a checkout that has them
        removed cannot produce a recording of them. -->
   <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/MessageTransferModule.cs')"

@@ -24,6 +24,7 @@
 // difference as a behavioural one.
 
 using System.Collections;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Reflection;
@@ -50,6 +51,19 @@ var description = System.Runtime.InteropServices.RuntimeInformation.FrameworkDes
 if (!description.Contains("10.0.14", StringComparison.Ordinal))
 {
     Console.Error.WriteLine("runtime " + description);
+    return 1;
+}
+
+// The pin the digest is labelled with is measured here and not asserted. This
+// oracle has no xtask runner, so it builds whatever the reference root's
+// `OpenSim-Tranquillity` checkout holds; the run stops when that checkout is not
+// at the revision `docs/REFERENCES.md` records for it, rather than writing a
+// digest under a pin it was not built at.
+string pin;
+string mismatch = ReferenceCheck(out pin);
+if (mismatch != null)
+{
+    Console.Error.WriteLine("instant-message: " + mismatch);
     return 1;
 }
 
@@ -145,13 +159,14 @@ if (Environment.GetEnvironmentVariable("FERROAN_IM_CANONICAL") is { } canonicalP
 var digestJson = new Dictionary<string, object>
 {
     ["runtime"] = "10.0.14",
-    // The revision the assemblies below are built from: `docs/REFERENCES.md`'s
-    // main row, which that row reserves for everything but the Jolt oracles. The
-    // four files `crates/ferroan-region/src/instant_message.rs` names in its
-    // port notice are byte-identical at the older pin too, and so is every file
-    // this harness executes except three whose differences are off the message
-    // path; `fixtures/instant-message/README.md` records the comparison.
-    ["pin"] = "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+    // The revision the assemblies below were built from, read off the checkout
+    // they were built from and required to match `docs/REFERENCES.md`'s main row
+    // before any case ran. The four files
+    // `crates/ferroan-region/src/instant_message.rs` names in its port notice are
+    // byte-identical at the older pin too, and so is every file this harness
+    // executes except three whose differences are off the message path;
+    // `docs/found/Q868.md` records the comparison.
+    ["pin"] = pin,
     ["culture"] = "en-US",
     ["cases"] = lines.Count,
     ["dialogs"] = dialogs,
@@ -625,6 +640,71 @@ static byte[] Bytes(JsonElement array)
     foreach (var entry in array.EnumerateArray())
         bytes[index++] = entry.GetByte();
     return bytes;
+}
+
+/// The revision the compiled assemblies have to be from, and the reason they are
+/// not when there is one. The three bindings — the assembly's `FerroanRef`
+/// metadata, the revision `docs/REFERENCES.md` records for that checkout through
+/// tools/oracle-pins, and the checkout's own HEAD — are the shape
+/// `tools/group-chat-oracle` uses, with the roles the other way round: that
+/// oracle's runner hands it a task-owned clone under `.scratch/oracle-sources`,
+/// so there the metadata root is the clone, and here it is the shared checkout,
+/// which is the case a guard against a moved checkout is for.
+static string ReferenceCheck(out string pin)
+{
+    pin = null;
+    string root = Assembly.GetEntryAssembly()?
+        .GetCustomAttributes<AssemblyMetadataAttribute>()
+        .FirstOrDefault(attribute => attribute.Key == "FerroanRef")?.Value;
+    if (string.IsNullOrEmpty(root))
+        return "the assembly carries no FerroanRef metadata; build it from the project, not a copied output";
+    if (!Path.IsPathFullyQualified(root))
+        return $"the reference root {root} is not an absolute path";
+    try
+    {
+        pin = ReferencePins.Revision("OpenSim-Tranquillity");
+    }
+    catch (Exception error)
+    {
+        return error.Message;
+    }
+    string checkout = Path.Combine(root, "OpenSim-Tranquillity");
+    if (!Directory.Exists(checkout))
+        return $"the reference root names no OpenSim-Tranquillity checkout at {checkout}";
+    string head = GitHead(checkout);
+    if (head == null)
+        return $"could not read the revision of {checkout}";
+    return head == pin
+        ? null
+        : $"{checkout} is at {head}, so the sources compiled are not the pin {pin} this fixture would be labelled with";
+}
+
+/// One short-lived `git` at a fixed directory, reading no input and writing no
+/// file. The process is disposed and waited for here, so a run leaves no child
+/// behind whatever it answers.
+static string GitHead(string directory)
+{
+    try
+    {
+        string[] arguments = ["rev-parse", "HEAD"];
+        var start = new ProcessStartInfo("git", arguments)
+        {
+            WorkingDirectory = directory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        using var process = Process.Start(start);
+        if (process == null)
+            return null;
+        string output = process.StandardOutput.ReadToEnd();
+        process.WaitForExit();
+        return process.ExitCode == 0 ? output.Trim() : null;
+    }
+    catch (Exception)
+    {
+        return null;
+    }
 }
 
 /// The lightweight scene constructor provides a real graph and event manager
