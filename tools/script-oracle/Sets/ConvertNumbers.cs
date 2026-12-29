@@ -24,9 +24,11 @@
 //
 // `<text>` and `<message>` are escaped the one way: every UTF-16 code unit
 // below U+0020 or above U+007E is `\` plus four lowercase hex digits, or `\u`
-// plus four above U+007E, and every other code unit rides raw. Neither field
-// therefore holds a space, the fields split on single spaces, and the message's
-// rest is the last field. `<bits>` is the answer's own bits in lowercase hex —
+// plus four above U+007E, and every other code unit rides raw. U+0020 is
+// neither bound, so the space rides raw in both fields — the space white's rows
+// and several grammar rows carry one in `<text>`, and a message carries its own
+// spaces — so a row splits on the first ` OK ` or ` ERR ` keyword and not on
+// single spaces, and the message's rest is the last field. `<bits>` is the answer's own bits in lowercase hex —
 // sixteen digits for the double and eight for the float — which is how the NaN
 // the runtime answers (0xfff8000000000000 and 0xffc00000, the sign bit set,
 // unlike Rust's f64::NAN) is told from a quiet zero and from the other
