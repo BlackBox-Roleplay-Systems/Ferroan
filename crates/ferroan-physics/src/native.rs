@@ -72916,10 +72916,12 @@ mod tests {
         );
     }
 
-    /// One dynamic box for the world-list stress: a body a slice listener can
-    /// read and write, so the step does work and the listener is not skipped.
-    fn stress_box(height: f32) -> BoxBody {
-        BoxBody {
+    /// Opens one world with one active dynamic box in it, a body a slice
+    /// listener can read and write so the step does work and the listener is
+    /// not skipped.
+    fn stress_world() -> Result<(FlagWorld, u32), NativeError> {
+        let height = 2.0_f32;
+        let box_body = BoxBody {
             half: [0.5; 3],
             position: [0.0, 0.0, height],
             motion: 2,
@@ -72929,13 +72931,9 @@ mod tests {
             velocity: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
             angular: [0.0; 3],
-        }
-    }
-
-    /// Opens one world with one active box in it.
-    fn stress_world() -> Result<(FlagWorld, u32), NativeError> {
+        };
         let mut world = FlagWorld::open(16, GRAVITY_Z, &crate::JoltConfig::default())?;
-        let id = world.add_box(&stress_box(2.0));
+        let id = world.add_box(&box_body);
         if id == INVALID_BODY {
             return Err(NativeError::System);
         }
@@ -72965,7 +72963,7 @@ mod tests {
             let (in_step, ran) = (Arc::clone(&in_step), Arc::clone(&ran));
             std::thread::spawn(move || -> Result<(), NativeError> {
                 let _owner = crate::thread::OwnerGuard::enter();
-                let (mut world, _id) = stress_world()?;
+                let (mut world, _) = stress_world()?;
                 // The window is long enough that a create which is not excluded
                 // lands inside it: the create costs about a millisecond.
                 let stepped = world.step_with_listener(1.0 / 45.0, 1, |_, _| {
@@ -73037,8 +73035,10 @@ mod tests {
     /// that release. The read therefore cannot see a step that has already
     /// ended. Without the lock the churning thread never waits, and the read
     /// lands inside a step. [`WORLD_STRESS_LIMIT`] bounds the run, because a
-    /// thread spinning in that probe cannot be interrupted and the watchdog then
-    /// ends the process rather than wait for it. Run this test on its own.
+    /// thread spinning in that probe cannot be interrupted: the watchdog ends
+    /// the process on a timeout, and only stops the churning threads when the
+    /// run unwinds first, so a failure the test itself carries is not buried
+    /// under a reported hang. Run this test on its own.
     #[test]
     fn many_threads_create_and_destroy_worlds_while_listeners_step() {
         /// Stepping threads. Each opens a world, steps it through the listener
@@ -73048,9 +73048,10 @@ mod tests {
         /// enough to fill every callback window, and fewer of them means the
         /// stepping threads spend less of the run queued behind the lock.
         const CHURNERS: usize = 2;
-        /// Rounds per stepping thread. Eight rounds of two slices each leave
-        /// sixty-four callback windows, which is far more overlap than the
-        /// witness needs and keeps the contended lock hold short.
+        /// Rounds per stepping thread, of two slices each. The callback windows
+        /// are `STEADERS` times `ROUNDS` times two, far more overlap than the
+        /// witness needs, and each one short enough to keep the contended lock
+        /// cheap.
         const ROUNDS: usize = 8;
         /// How long a listener callback stays inside the update.
         const WINDOW: std::time::Duration = std::time::Duration::from_millis(2);
@@ -73064,6 +73065,9 @@ mod tests {
         // this reaches STEADERS, so no step window is left uncovered and no
         // round count has to be guessed against this machine's speed.
         let finished = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // Set by the watchdog when the sender goes away without signalling, so
+        // the churning threads do not outlive a run that is already unwinding.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let order = std::sync::atomic::Ordering::SeqCst;
         let mut handles = Vec::new();
 
@@ -73096,14 +73100,15 @@ mod tests {
         }
 
         for _ in 0..CHURNERS {
-            let (stepping, hits, finished) = (
+            let (stepping, hits, finished, stop) = (
                 Arc::clone(&stepping),
                 Arc::clone(&hits),
                 Arc::clone(&finished),
+                Arc::clone(&stop),
             );
             handles.push(std::thread::spawn(move || -> Result<(), NativeError> {
                 let _owner = crate::thread::OwnerGuard::enter();
-                while finished.load(order) < STEADERS {
+                while !stop.load(order) && finished.load(order) < STEADERS {
                     // One create, then one destroy. Each takes the lock, so
                     // each read below happens after the stepping thread let go.
                     let world = FlagWorld::open(16, GRAVITY_Z, &crate::JoltConfig::default())?;
@@ -73121,12 +73126,27 @@ mod tests {
 
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let watchdog = std::thread::spawn(move || {
-            if rx.recv_timeout(WORLD_STRESS_LIMIT).is_err() {
-                eprintln!(
-                    "Q903: no world-list thread finished within {WORLD_STRESS_LIMIT:?}; \
-                     a create is spinning in joltc's system map"
-                );
-                std::process::exit(2);
+            match rx.recv_timeout(WORLD_STRESS_LIMIT) {
+                Ok(()) => {}
+                // The sender went away without signalling, so the run is
+                // already unwinding and this is not a hang. Calling it one and
+                // ending the process would bury the failure this test exists to
+                // show, so the thread only stops the churning threads: they
+                // would otherwise go on creating and destroying native worlds
+                // behind whichever test the harness runs next.
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                // Nothing was sent and the limit passed. A thread is inside a
+                // create or a destroy that is not going to return, and no Rust
+                // code can interrupt it, so the run ends here.
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    eprintln!(
+                        "Q903: no world-list thread finished within {WORLD_STRESS_LIMIT:?}; \
+                         a create is spinning in joltc's system map"
+                    );
+                    std::process::exit(2);
+                }
             }
         });
         for handle in handles {
