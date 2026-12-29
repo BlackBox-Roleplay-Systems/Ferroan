@@ -432,4 +432,122 @@ mod tests {
             "the two causes are told apart by the number the script reads"
         );
     }
+
+    // ---- The capture: fixtures/experience/revoke.json ----
+
+    /// The pin the fixture was generated at (REFERENCES.md, Pin10), held the way
+    /// `terrain_brush.rs` holds its own: a fixture from another revision fails
+    /// here first, and `cargo xtask experience revoke-verify` rebuilds the
+    /// document byte for byte at the same pin, so the two together mean a pin
+    /// move cannot pass quietly.
+    const FIXTURE_REVISION: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+    /// `fixtures/experience/revoke.json`: the rows `cargo xtask experience
+    /// revoke-generate` wrote from `tools/experience-caps-oracle`, each one the
+    /// pin's own `ExperienceModule` driven over a placed scene. The `facts` block
+    /// is the half of that document these constants answer to. Two of its six are
+    /// read out of the assemblies the pin links — `access_list_allowed` is 649's
+    /// const and `access_list_members` the OpenMetaverse enum 662's cast names —
+    /// and four are the literals the pin holds no constant for, transcribed by
+    /// the oracle from 674 and 704. Nothing here re-encodes them.
+    fn revoke_fixture() -> serde_json::Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/experience/revoke.json"
+        );
+        let fixture: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            fixture["pin"],
+            serde_json::json!(FIXTURE_REVISION),
+            "the capture was not generated at the pin this module was ported at"
+        );
+        assert_eq!(fixture["backend"], serde_json::json!("in-process"));
+        fixture
+    }
+
+    /// The capture reads the numbers this crate carries, which is the half of the
+    /// match a literal cannot witness: every other test here holds them against a
+    /// number typed in this file, so a pin move that changed 674's mask or 704's
+    /// two ints would move the fixture and leave all of them green. Five of the
+    /// fixture's six `facts` are compared across this test and the one beside it;
+    /// the sixth, `ordinary_mask`, is not, because this crate carries no constant
+    /// for it — 22 is three bits of `LSL_Constants.cs` 77–80 in an assembly the
+    /// oracle does not link, and 682's row reaches it by reflection rather than by
+    /// a constant.
+    #[test]
+    fn the_capture_reads_the_constants_this_crate_carries() {
+        let fixture = revoke_fixture();
+        let facts = &fixture["facts"];
+        assert_eq!(
+            facts["grant_mask"].as_i64(),
+            Some(i64::from(EXPERIENCE_GRANT_MASK)),
+            "675's mask, under the pin's own \"Todo: fix the enum\" at 674"
+        );
+        assert_eq!(
+            facts["reason_block"].as_i64(),
+            Some(i64::from(XP_ERROR_NOT_PERMITTED)),
+            "704's `via_agent ? 4 : 17`, the true arm"
+        );
+        assert_eq!(
+            facts["reason_parcel"].as_i64(),
+            Some(i64::from(XP_ERROR_NOT_PERMITTED_LAND)),
+            "704's false arm, which 80's subscription passes"
+        );
+        assert_eq!(
+            facts["access_list_allowed"].as_u64(),
+            Some(u64::from(EXPERIENCE_ALLOW)),
+            "649's const, which the oracle read out of the module"
+        );
+    }
+
+    /// 648's comment says the flag "need[s] to be added to the existing
+    /// AccessList enum!", and the oracle read that enum out of the assemblies:
+    /// its three members are `Access` 1, `Ban` 2 and `Both` 3, and neither bit
+    /// this crate carries is one of them. So the equality at 662 compares against
+    /// a value outside the enum, which is why a row carrying `8 | 1` admits
+    /// nothing. A pin move that added either bit as a member moves the fixture
+    /// and reddens here — the moment 662's predicate would have to be re-read
+    /// against the enum it now belongs to.
+    #[test]
+    fn the_pins_access_list_enum_holds_neither_bit_this_crate_carries() {
+        let fixture = revoke_fixture();
+        let members = &fixture["facts"]["access_list_members"];
+        let named = members.as_object().unwrap();
+        assert_eq!(
+            named.len(),
+            3,
+            "the enum the oracle read has three members: {named:?}"
+        );
+        for bit in [u64::from(EXPERIENCE_ALLOW), u64::from(EXPERIENCE_BLOCK)] {
+            let who: Vec<&str> = named
+                .iter()
+                .filter(|(_, value)| value.as_u64() == Some(bit))
+                .map(|(name, _)| name.as_str())
+                .collect();
+            assert!(
+                who.is_empty(),
+                "the pin's AccessList enum grew a member at {bit}, named {who:?}, \
+                 so 662's equality and 648's comment both have to be re-read"
+            );
+        }
+    }
+
+    /// The document carries a recording for each of the row's three causes and
+    /// none outside them, so the three are told apart rather than averaged into
+    /// one. This is a coverage assertion and not a count: a regeneration that
+    /// dropped a cause fails here, and one that doubled a cause's rows does not,
+    /// because what the walk decides is per row and not per cause.
+    #[test]
+    fn the_capture_carries_a_recording_for_each_of_the_three_causes() {
+        let fixture = revoke_fixture();
+        let cases = fixture["cases"].as_array().unwrap();
+        let mut causes: Vec<&str> = cases
+            .iter()
+            .filter_map(|case| case["cause"].as_str())
+            .collect();
+        causes.sort_unstable();
+        causes.dedup();
+        assert_eq!(causes, ["block", "lists", "parcel"]);
+    }
 }
