@@ -85,18 +85,93 @@ impl Scene {
     /// has already ended and dropped the receiver, after a drain or an `abort`,
     /// and that arm logs the loss instead.
     ///
+    /// `notify` is the pin's `TriggerEstateInfoChange` (Q720): `true` asks the
+    /// region's writer to raise it once this row is stored, which is what
+    /// `execExpDeltaRequests`'s flush does at `EstateManagementModule.cs` 1341
+    /// and what keeps a second region serving the same estate from holding the
+    /// old lists and writing them back on its next estate edit. `false` is the
+    /// other three admits, whose raiser is the caller's or does not exist yet.
+    ///
     /// The refusal leaves the live model carrying the change and the store
     /// without it, which is the pin's own split seen from the other side: the
     /// pin's object and its row are one, and a `StoreEstateSettings` that throws
-    /// leaves the object changed and the row not. Nothing retries either.
-    pub(super) fn admit_estate_write(&mut self) {
-        let Some(row) = self.estate_base_row() else {
-            // No estate row for this region: the fresh-grid case, and the pin
-            // stores an `EstateID` 0 nothing matches. Nothing to admit and
-            // nothing to report — a region with no estate is not a bound hit.
+    /// leaves the object changed and the row not. Nothing retries either, and a
+    /// refused write raises nothing — as the pin's does not, its exception
+    /// leaving the flush before 1341.
+    pub(super) fn admit_estate_write(&mut self, notify: bool) {
+        // `None` is the fresh-grid case and the only one: the region loaded no
+        // estate row, there is nothing to overlay onto, and the pin's store of an
+        // `EstateID` 0 matches nothing on two of the three backends. Nothing to
+        // admit and nothing to report — a region with no estate is not a bound
+        // hit — so the queue is not touched and `estate.write-queue` stays quiet.
+        if let Some(row) = self.estate_base_row() {
+            self.push_estate_row(row, notify);
+        }
+    }
+
+    /// Admit one estate write carrying the three Experience lists a queued delta
+    /// **retained**, instead of the ones the live model holds now (Q720).
+    ///
+    /// The pin's flush stores the settings object its `changed` dictionary holds,
+    /// and each branch gave that dictionary the live object
+    /// (`EstateManagementModule.cs` 1433, 1454, 1486, 1507, 1542, 1563 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and the flush stores it at
+    /// 1339. What is stored is therefore the object the delta edited, and not
+    /// whatever `Scene.RegionInfo.EstateSettings` points at when the flush runs:
+    /// an incoming estate update replaces that model, and with it the object the
+    /// scene holds, while the dictionary keeps the one it was given. Ferroan
+    /// builds its row from the live model at admit time, so without the retained
+    /// lists a reload landing between an accepted delta and the flush stores the
+    /// reloaded row and the accepted edit is gone where the pin keeps it.
+    ///
+    /// Only the three lists this worker owns are retained. Every other column,
+    /// and the three the model does not carry at all, keep coming from the live
+    /// model and the base row, because the pin's one retained object has no
+    /// Ferroan counterpart: `EstateInfo` and [`StoredEstate`] are two shapes and
+    /// the row is an overlay of both, as [`estate_row_for_write`]'s own document
+    /// says. A reload that moves a column this worker never touches therefore
+    /// still reaches the store here where the pin's would not, and that is
+    /// recorded in the entry rather than fixed.
+    ///
+    /// `retained` is `(key, allowed, blocked)`. Each list is bounded where it
+    /// comes from, at a stated figure: the add branches refuse past
+    /// [`ESTATE_EXPERIENCE_LIMIT`](crate::estate::ESTATE_EXPERIENCE_LIMIT) (the
+    /// pin's 1409, 1462, 1518), so one run's own additions cannot grow them, and
+    /// the only path that puts more than those 8 into a list is the store's,
+    /// which [`estate.list-rows`](../../../../docs/limits/estate.list-rows.md)
+    /// bounds at **4096 ids a list** and refuses rather than truncating - on
+    /// every read and on every write, in `crates/ferroan-scene/src/estate_store.rs`
+    /// for SQLite, MySQL and PostgreSQL alike. So 4096 is the figure these three
+    /// lists inherit, enforced there and not by argument about where a list came
+    /// from. The copy here is bounded by that same figure because it is a copy
+    /// and not a new length: one batch holds one triple, assigned and never
+    /// appended, so the row this admits cannot be longer than the row the model
+    /// was loaded from. `push_estate_row` does **not** run that test - it builds
+    /// the `EstateWriteJob` and `try_send`s it - so the row's lengths reach the
+    /// test through the region's writer, which calls `ferroan_scene::write_estate`
+    /// (`crates/ferroan-region/src/estate_write.rs` 278) and that runs
+    /// `within_write` over all seven lists (`crates/ferroan-scene/src/estate_store.rs`
+    /// 366-384, called at 177) before it dispatches to any backend.
+    pub(super) fn admit_estate_experience_write(
+        &mut self,
+        notify: bool,
+        retained: (Vec<Uuid>, Vec<Uuid>, Vec<Uuid>),
+    ) {
+        let Some(mut row) = self.estate_base_row() else {
+            // The same fresh-grid case as `admit_estate_write`, and the same
+            // answer: there is no row to carry the retained lists onto.
             return;
         };
-        let job = EstateWriteJob { row };
+        row.key_experiences = retained.0;
+        row.allowed_experiences = retained.1;
+        row.blocked_experiences = retained.2;
+        self.push_estate_row(row, notify);
+    }
+
+    /// The one queue: report a refusal under `estate.write-queue` when it is
+    /// full, and hand the row to the region's writer when it is not.
+    fn push_estate_row(&mut self, row: StoredEstate, notify: bool) {
+        let job = EstateWriteJob { row, notify };
         match self.estate_write_tx.try_send(job) {
             Ok(()) => {}
             Err(tokio::sync::mpsc::error::TrySendError::Full(job)) => {
