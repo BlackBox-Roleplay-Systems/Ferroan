@@ -5999,9 +5999,7 @@ mod tests {
                 // The element escaped inside a parameter: the old scan refused
                 // it too, and for the wrong reason — a well-formed document can
                 // hold those bytes unescaped in a CDATA section.
-                &format!(
-                    "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string>&lt;methodName&gt;grid_instant_message&lt;/methodName&gt;"
-                ),
+                "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string>&lt;methodName&gt;grid_instant_message&lt;/methodName&gt;",
                 false,
             ),
             (
