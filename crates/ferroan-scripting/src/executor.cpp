@@ -12865,7 +12865,11 @@ struct RegionSession {
     // queued it (1866-1868) and its delivery comes from `TransitionToWait`'s
     // drain (1542-1545), which calls `DoEvent` and samples nothing. So the
     // drive that leaves the head records here that the head's start is a
-    // drain's, and the head's own pick reads and clears it.
+    // drain's, and the head's own pick reads and clears it. A carry is
+    // retired, never left standing over an entry that is gone: the cap
+    // retires one whose head is a TIMER the drive's own timer request dooms,
+    // because the host removes that queued timer right after the drive as the
+    // pick's REPLACED branch would have (see the cap's comment).
     //
     // Written only where a handler was in flight at the drive's entry, which
     // is narrower than the pin's own rule and is known to be: the pin decides
@@ -14572,7 +14576,24 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // comment above gives: the pin decides at the post, the post carries no
     // state, and a head posted while an idle-entry drive's own handler ran
     // cannot be told apart here from one posted to an idle script.
-    if (head.kind != FERROAN_HEAD_NONE && handler_in_flight) {
+    //
+    // A TIMER head this drive's own timer request dooms is retired, not
+    // carried. The host applies that request right after the drive and
+    // removes the queued timer with it — SetTimer's RemovePendingTimerEvent
+    // (PhloxExecutionScheduler.cs 1248 at Pin10) runs while the handler is
+    // in flight, before any delivery — exactly as the head's own pick would
+    // have at the REPLACED branch above, which the cap ended before reaching.
+    // The carry's head is therefore gone before any later drive reaches it,
+    // and a carry left standing here would suppress the boundary fold at the
+    // next head the queue does deliver: the cancelled-timer case the review
+    // found, where a touch arms a timer, parks, hoards and cancels it on the
+    // drive's last slice, and the first idle event after the touch samples
+    // nothing. Any carry an earlier cap left is retired with it, the decision
+    // dying with the entry it was about, as the pick's own read-and-clear
+    // above does.
+    if (head.kind == FERROAN_HEAD_TIMER && session.record.timer_requested) {
+        session.head_carried = false;
+    } else if (head.kind != FERROAN_HEAD_NONE && handler_in_flight) {
         session.head_carried = true;
     }
     return 0;

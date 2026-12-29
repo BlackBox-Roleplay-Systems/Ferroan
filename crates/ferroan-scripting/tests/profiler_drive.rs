@@ -404,6 +404,47 @@ default {
 }
 "#;
 
+/// The cancelled-timer test's script, at the `SLICE_LOOP` count.
+///
+/// The touching handler arms a 50 ms timer before the 400 ms sleep, holds the
+/// hoard, runs the counted loop and then cancels the timer, so the timer's wake
+/// fires while the handler is parked and its event waits in the queue behind the
+/// head the resuming drive is handed — the [`TIMER_BEHIND_A_SLEEP`] shape, with
+/// the cancellation added. The loop carries the handler to the drive's last
+/// slice, the same band [`SLICE_CAP_SCRIPT`] sits in, so the drive ends at the
+/// cap with the queued timer still there and the handler's cancel request
+/// recorded. `timer()` is empty and never runs: the pin's `SetTimer` removes the
+/// pending timer event inside the call (PhloxExecutionScheduler.cs 1248 at
+/// Pin10) and the host applies the request after the drive, so the event the cap
+/// left is gone before any later drive reaches it. `changed` holds nothing, so
+/// what the peak answers after each post is the hoard's figure if that delivery
+/// folded and the load's figure if it did not.
+const CANCELLED_TIMER_SCRIPT: &str = r#"
+list keep;
+
+default {
+    state_entry() {
+        llScriptProfiler(1);
+    }
+
+    touch_start(integer count) {
+        llSetTimerEvent(0.05);
+        llSleep(0.4);
+        HOARD
+        integer j;
+        integer n;
+        for (j = 0; j < SLICE_LOOP; ++j) { n += j; }
+        llSetTimerEvent(0.0);
+    }
+
+    timer() {
+    }
+
+    changed(integer change) {
+    }
+}
+"#;
+
 /// The routing these starts carry: no stored choice, on a region with the
 /// shipped ini's layout. None of these scripts carries a `//YEngine:` header,
 /// so the routing never decides anything here.
@@ -920,6 +961,106 @@ fn a_head_left_by_the_slice_cap_folds_nothing() {
         folded > delivered + FOLD_MARGIN,
         "the hoard was no longer foldable after the delivery, so the reading \
          above witnessed no fold refused: delivered {delivered}, folded {folded}"
+    );
+    session.thread.stop().unwrap();
+}
+
+/// A timer the handler cancelled on the drive's last slice leaves no carry, and
+/// the next idle event folds.
+///
+/// This is the cancelled-timer case the Q875 review found, set in the same
+/// slice-cap band [`a_head_left_by_the_slice_cap_folds_nothing`] witnesses. The
+/// touching handler arms a timer, parks, holds the hoard, runs the counted loop
+/// and cancels the timer, so the drive that resumes it ends at the cap with the
+/// fired timer's event still queued and the cancel request recorded. The cap
+/// records a carry for a head left behind a handler that ran to its end — but a
+/// TIMER head the drive's own timer request dooms is retired, not carried: the
+/// host applies that request right after the drive and removes the queued timer
+/// with it, exactly as the pin's `SetTimer` removes the pending timer event
+/// inside the call (PhloxExecutionScheduler.cs 1248 at Pin10) and as the head's
+/// own pick would have at the REPLACED branch the cap ended before reaching. The
+/// carry's head is gone before any later drive reaches it, so a carry left
+/// standing would suppress the boundary fold at the next head the queue does
+/// deliver.
+///
+/// The witness is the fold at the first post, and the band is what makes it the
+/// cap's. A cancelled timer's event is removed rather than delivered, so unlike
+/// the test above there is no later drive completing the queued head to read;
+/// the drives' completions still place the touch's drive at the cap
+/// (`drives[cut]` holds the touch and nothing else), but the reading that tells
+/// the cap from the bands around it is the fold itself. Outside
+/// `SLICE_LOOP_COUNT`'s band the handler ends inside the drive — the timer
+/// replaced within it, no carry ever recorded — or is still in flight at the
+/// cap, and in both the first post folds with no fix present, so the band the
+/// count sits in is the witness's other half and is measured against both of its
+/// edges as the table above [`SLICE_LOOP_COUNT`] records. Stop the cap from
+/// retiring the doomed timer and the first reading below falls back to the load's
+/// figure, which is the red this test exists for.
+#[test]
+fn a_cancelled_queued_timer_folds_the_next_event() {
+    let mut session = Session::start(CANCELLED_TIMER_SCRIPT, 0x0000_509b_000a);
+
+    // The load's drive ran `state_entry`, which turned profiling on — the
+    // pin's reset-on-from-off puts the peak at the usage of that instant —
+    // and held nothing, so this is the figure standing until a fold moves it.
+    let open = session.peak();
+    assert!(open > 0, "the start's profiler call folded nothing: {open}");
+
+    // The touch arms the timer, sleeps, holds the hoard, runs the loop and
+    // cancels the timer, ending at the drive's last slice with the queued timer
+    // still there; the settle waits for that drive and the idle one behind it.
+    // Nothing folded the hoard: the touch's own start read the pre-hoard figure
+    // and its resumption is not a start, so the cap left the peak where the load
+    // put it and the refusal below has a figure to refuse.
+    session.touch();
+    session.settle();
+    let parked = session.peak();
+    assert!(
+        parked < open + FOLD_MARGIN,
+        "the touch's drive folded the hoard at its cap, so the refusal below \
+         would witness nothing: open {open}, parked {parked}"
+    );
+
+    // The shape the reading below is only meaningful for, read off the drives'
+    // own completions: the drive that completed the touch completed nothing
+    // else, so it ended at the slice cap with the head still queued — the shape
+    // a carry stands over, and the one the fix's retirement acts on.
+    let drives = session.drives();
+    let cut = drives
+        .iter()
+        .position(|ran| ran.iter().any(|(event, _)| *event == RanEvent::TouchStart))
+        .expect("the touch's completion is among the drives handed over");
+    assert_eq!(
+        drives[cut],
+        vec![(RanEvent::TouchStart, true)],
+        "the drive that completed the touch did not end at the slice cap, so \
+         the shape this test witnesses was not reached at {SLICE_LOOP_COUNT} \
+         iterations: {drives:?}"
+    );
+
+    // The first post against the settled session is the pin's `Waiting` pop,
+    // the one delivery of the three that folds (PhloxExecutionScheduler.cs
+    // 1847-1858 and 3143 at Pin10). The cancelled timer left no carry to
+    // suppress it, so the peak rises to the hoard the touch's handler held.
+    session.changed();
+    session.settle();
+    let folded = session.peak();
+    assert!(
+        folded > parked + FOLD_MARGIN,
+        "the cancelled timer left a carry that suppressed the next idle event's \
+         sample: parked {parked}, folded {folded}"
+    );
+
+    // A second post folds too. The peak is a high-water mark the engine does not
+    // lower within a run, so this reading stands at the hoard and confirms the
+    // first fold was the session's and not a one-off the carry had spent.
+    session.changed();
+    session.settle();
+    let folded_again = session.peak();
+    assert!(
+        folded_again > parked + FOLD_MARGIN,
+        "the second idle event did not hold the fold: folded {folded}, \
+         folded_again {folded_again}"
     );
     session.thread.stop().unwrap();
 }
