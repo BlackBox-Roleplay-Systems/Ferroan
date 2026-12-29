@@ -645,6 +645,33 @@ impl SharedRuntime {
     /// leaves it running. An id with no published lifecycle writes nothing: the
     /// thread holds no session for it, which is `ResetNow`'s own `false` at 844
     /// and the frame's stored-flag fallback.
+    ///
+    /// The two arms are disjoint, and that is why the `wasStopped` arm is not
+    /// mirrored here: 857 reads `wasStopped = !wasCrashed && !GeneralEnable`,
+    /// so a session carrying a reason can never take it, and the guard above is
+    /// that same `wasCrashed`. Testing the owner's flag instead would be wrong
+    /// and not merely redundant — `TerminateWithError` puts `GeneralEnable` off
+    /// on the crash itself (3460), so the flag is not a witness of an owner's
+    /// stop, and a reset gated on it would leave a crashed script stopped where
+    /// 861-867 revives it.
+    ///
+    /// One figure the pin answers and this record cannot carry is recorded as a
+    /// gap and not smoothed over. `GetScriptRunning` (924-939) answers
+    /// `m_PendingEnable` ahead of the owner's flag, and `ResetNow` leaves that
+    /// entry standing — `ProcessEnableDisable`'s `finally` retires it on the
+    /// request's own `Seq` (2030-2034), on a later `DoWork` pass. So a caller
+    /// that stops a crashed script and resets it in the same handler reads `0`
+    /// at the pin where the figure written here is `1`, and the end state
+    /// differs with it: the pin's request lands after the revival and leaves the
+    /// script stopped, while Ferroan's usually lands before it, where a crashed
+    /// session's flag is already off and there is nothing to stop. Both shapes
+    /// arrive in this record as `running = false`, `general_enable = false`,
+    /// `terminated = true`, so no figure written here can tell them apart; the
+    /// measurement and what closing the gap would take are in
+    /// `crates/ferroan-scripting/entries/script-state-p4-g12-12b-q509a.md`. No
+    /// pin test covers the sequence — `StoppedScriptResetTests.cs` 291-323 stops
+    /// `Target` (35-40), a script that is running — and neither does the row's
+    /// recording.
     pub fn publish_reset(&self, id: SessionId) {
         let mut lifecycles = self.lock_lifecycles();
         let Some(lifecycle) = lifecycles.get_mut(&id) else {

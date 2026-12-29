@@ -365,8 +365,13 @@ impl Scene {
     /// and no flag — which is the SL wiki's caveat the pin carries at 2951-2953
     /// and `StoppedScriptResetTests.cs` 261-283 holds, asserting the script says
     /// `"start sent 0"` and stays killed. A stop of a crashed script is not
-    /// gated: the pin's test at 291-323 stops one and then resets it in the same
-    /// event, and the reset is what the stop leaves nothing to do to.
+    /// gated either, and the gate's own text is what says so: 2952 asks
+    /// `IsScriptTerminated` only behind `run != 0`, so the refusal is the
+    /// start's and the stop rides through. No pin test covers that stop —
+    /// 291-323 stops `Target` (35-40), a script that is running and has said
+    /// `up 1`, and asserts the reset that follows it has no effect, which is
+    /// the gate at 2851 declining it and not this body; the crash the file
+    /// carries is 234-253's, and its start is refused at 261-283.
     pub(super) fn scene_set_script_state(&self, call: &SceneCall) -> SceneAnswer {
         // The pin's first line, `if (m_host == null) return;` (2943), at both
         // exits that reach it. The two argument exits below stay refusals: the
