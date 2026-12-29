@@ -172,14 +172,26 @@
 //! and not a Ferroan change: fixing it changes what the pin does.
 //!
 //! `ChatterboxInvitation` (619-635), the third element `AddAgentToSession`
-//! enqueues, is not built. The row's closing clause names
-//! `ChatterBoxSessionStartReply` and `ChatterBoxSessionAgentListUpdates` and
-//! not it; it needs a whole `InstantMessageBody` encoder, which Ferroan does
-//! not have. The fan-out reaches it through 582, so a member the fan-out has
-//! not invited yet is invited and listed and gets nothing of the line: 580-581's
-//! claim that `AddAgentToSession` "actually sends the message too" reduces to
-//! the invitation carrying `msg.message` at 623, and with no encoder for it
-//! that carrier does not go out.
+//! enqueues, is not built, and the case it serves is a member the fan-out has
+//! not invited yet. 582's branch and 584's are an `if` and an `else`, so for
+//! that member the invitation is the line's only carrier: 580-581's claim that
+//! `AddAgentToSession` "actually sends the message too" reduces to the
+//! invitation carrying `msg.message` at 623, and with no encoder for it that
+//! carrier does not go out. The member is invited, listed by
+//! [`agent_list_updates`], and gets nothing of the line. The packet is not what
+//! is missing — [`ferroan_client`]'s `Packet` carries every value 619-635 reads,
+//! `from_agent_name` (`crates/ferroan-client/src/group_chat.rs` 105) and
+//! `position` (122) among them — but an `InstantMessageBody` encoder (174-212)
+//! whose three `AddElem` type overloads have no recorded bytes in this tree:
+//! `Vector3` (183), `byte[]` (189), and the `uint` and `byte` forms of the
+//! integer ones (182, 195, 198). `LLSDxmlEncode2` is declared in no C# line of
+//! the pin and the assembly holding it is not checked out here
+//! (`docs/REFERENCES.md` 14), so those three are readable only from bytes a
+//! capture records. Q753's row, P5.23c, named the two elements Ferroan does
+//! build and handed a session line to this one; P5.23g's own closing clause —
+//! "a session message delivered to an online member in this process" — covers
+//! that member on a plain reading, which is why the gap is recorded here and
+//! not left for a reader to find.
 //!
 //! The grid forward at 389-411 — the half of `SendMessageToGroup` (289-427)
 //! that reaches a member on another region — is P5.23h's and is not built, so a
