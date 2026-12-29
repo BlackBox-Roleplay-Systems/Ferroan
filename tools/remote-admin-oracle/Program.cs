@@ -4570,9 +4570,16 @@ static class Program
 
     /// <summary>
     /// The new password the update changes. It reaches <c>SetPassword</c> at 2648
-    /// and no further: the stub answers without reading it, and no recorded service
-    /// call, log line or reply member carries it. The recorded <c>request</c> is the
-    /// one place it does appear, and it has to — the replay posts that body.
+    /// and no further, and the recording carries it in two places: in the
+    /// <c>request</c> body, which it has to be because the replay posts that
+    /// body, and in the <c>service_calls</c> line <c>UpdateUserSetPassword</c>
+    /// writes, which carries the principal 2643's lookup returned and this
+    /// password as 2648 hands it over. It is in no log line, no reply member
+    /// and no socket post: the pin's two lines in <c>ChangeUserPassword</c>
+    /// name the account and not the password (2652-2653, 2660), and the
+    /// connector's <c>SetPassword</c> 155-159 answers a bare false under
+    /// "nope, we don't do this", so the proxy answers the same false and
+    /// nothing goes out.
     /// </summary>
     const string UpdateUserPassword = "alpha-avatar-new-pass";
 
