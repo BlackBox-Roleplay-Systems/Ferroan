@@ -248,7 +248,7 @@ impl HostUri {
     /// that narrowing refuses calls [`HostUri::parse_with_host_gate`] and
     /// supplies the pin's own verdict.
     pub fn parse(url: &str) -> Parsed {
-        Self::parse_with_host_gate(url, &host_name)
+        Self::parse_with_host_gate(url, host_name)
     }
 
     /// [`HostUri::parse`] with the host gate a caller supplies.
