@@ -2310,6 +2310,13 @@ pub(crate) struct StoredScene {
     /// true (`Scene.Permissions.cs` 221–233). The region resolves the config
     /// and calls [`Self::set_bypass_permissions`] once at startup (Q711).
     bypass_permissions: AtomicBool,
+    /// `PermissionsModule.m_allowedScriptEditors == UserSet.Administrators`
+    /// (`PermissionsModule.cs` 102, 177-178), the one value `CanEditScript`
+    /// tests (1426-1427): an ordinary owner may not toggle a script, only an
+    /// administrator may. The region resolves the `allowed_script_editors` key
+    /// and calls [`Self::set_script_editors_admins_only`] once at startup
+    /// (Q846), as it does for the two above.
+    script_editors_admins_only: AtomicBool,
     /// Parts whose actor a flag edit left apart from their flags
     /// ([`Self::track_actor_edits`]).
     actor_overrides: Mutex<ActorOverrides>,
@@ -3217,6 +3224,7 @@ impl StoredScene {
             linkset_capacity: AtomicU32::new(0),
             propagate_permissions: AtomicBool::new(true),
             bypass_permissions: AtomicBool::new(true),
+            script_editors_admins_only: AtomicBool::new(false),
             actor_overrides: Mutex::new(ActorOverrides::default()),
             clock: viewer_cache::Clock::default(),
             #[cfg(test)]
@@ -3316,6 +3324,20 @@ impl StoredScene {
     /// The resolved `BypassPermissions()` the buy path reads.
     pub(crate) fn bypass_permissions(&self) -> bool {
         self.bypass_permissions.load(Ordering::Relaxed)
+    }
+
+    /// `PermissionsModule.m_allowedScriptEditors == UserSet.Administrators`
+    /// (`PermissionsModule.cs` 1426-1427), which refuses an ordinary owner at
+    /// the script checkbox. The region resolves the `allowed_script_editors`
+    /// key and calls this once at startup, before logins (Q846).
+    pub(crate) fn set_script_editors_admins_only(&self, admins_only: bool) {
+        self.script_editors_admins_only
+            .store(admins_only, Ordering::Relaxed);
+    }
+
+    /// The resolved value the script edit gate reads.
+    pub(crate) fn script_editors_admins_only(&self) -> bool {
+        self.script_editors_admins_only.load(Ordering::Relaxed)
     }
 
     fn actor_overrides(&self) -> MutexGuard<'_, ActorOverrides> {

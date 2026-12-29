@@ -102,11 +102,11 @@ pub(super) async fn serve(
     // answered by the next one, exactly as the restart's is.
     let end = ferroan_region::region_lifecycle::arm();
     let (log_guard, terrain, region_settings) = stage_config(&mut config).await?;
-    // Q445: the fifth element is the services holder — the strong `Arc` the
+    // Q445: the fourth element is the services holder — the strong `Arc` the
     // installed doors' weak references upgrade. Holding it to the end of the
     // run is the use: the frame closes, the thread's source and the doors go
     // with it, and an abandoned lane worker's upgrade then answers the pin's
-    // missing-store returns (D240). The sixth is Q370b's outbound mail worker's
+    // missing-store returns (D240). The fifth is Q370b's outbound mail worker's
     // end, held for the same reason: it is dropped after `stage_shutdown` has run
     // the region's close, and its drop is what ends that one worker.
     // Q847: the instant-message route's seat. `stage_environment` fills it when
@@ -120,22 +120,16 @@ pub(super) async fn serve(
     // the script walk starts an item; the shutdown stage takes it from here and
     // ends both. Held by this local for the run.
     let mut script_outbound: Option<ferroan_region::script_outbound::ScriptOutboundDoors> = None;
-    let (
-        scripts_disabled,
-        mut start_chat,
-        mut object_backup,
-        environment_module,
-        _services,
-        _email_egress,
-    ) = stage_environment(
-        &mut config,
-        &terrain,
-        &region_settings,
-        store,
-        &mut instant_message,
-        &mut script_outbound,
-    )
-    .await?;
+    let (mut start_chat, mut object_backup, environment_module, _services, _email_egress) =
+        stage_environment(
+            &mut config,
+            &terrain,
+            &region_settings,
+            store,
+            &mut instant_message,
+            &mut script_outbound,
+        )
+        .await?;
     // Q690: the region's runtime stop, which `admin_delete_region` and
     // `admin_close_region` run. The slot is built here and the handle installed
     // after `stage_workers`, which is the stage that yields the simulation the
@@ -193,7 +187,6 @@ pub(super) async fn serve(
         &config,
         &terrain,
         &region_settings,
-        scripts_disabled,
         &start_chat,
         environment_module,
         &circuit,
@@ -542,13 +535,13 @@ fn warn_url_module_off(config: &ferroan_region::lsl_http::UrlConfig) {
 }
 
 /// The region's environment: the simulator geometry and grid, the
-/// script walk's answer, the chat route, the backup worker, the
+/// chat route, the backup worker, the
 /// environment module and the control plane.
 ///
 /// `instant_message` is the Q847 route's slot, filled when the door installs
 /// and left `None` when it does not. It is an out parameter and not an element
 /// of the tuple below because the driver's wiring test pins that tuple's shape
-/// — the fifth element is the services holder the driver holds for the run —
+/// — the fourth element is the services holder the driver holds for the run —
 /// and this row may not edit the driver. `script_outbound` is Q843's seat for
 /// the same reason and in the same shape.
 #[allow(clippy::needless_borrow)]
@@ -561,7 +554,6 @@ async fn stage_environment(
     script_outbound: &mut Option<ferroan_region::script_outbound::ScriptOutboundDoors>,
 ) -> Result<
     (
-        bool,
         Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
         Option<LiveBackup>,
         ferroan_scene::EnvironmentModule,
@@ -755,9 +747,12 @@ async fn stage_environment(
     // open while the region runs, for the says of their later drives, and
     // is closed on shutdown; on an early return its drop closes it.
     // The stored `DisableScripts` answer, read once: the region-start walk
-    // gates on it, and so does the rez worker, whose rezzed object's scripts
-    // the pin's `CreateScriptInstance` refuses under the same setting
-    // (`SceneObjectPartInventory.cs` 494, Q450b).
+    // gates on it, and that walk runs before the region's listeners bind, so
+    // the stored row is the right one there. The rez workers take no copy of
+    // it: the pin tests the flag per script instance
+    // (`SceneObjectPartInventory.cs` 494, Q450b/Q450e), so both rez walks
+    // read the frame's live one at each script's admission and an estate
+    // write that lands while the region runs governs the scripts after it.
     let scripts_disabled = region_settings
         .as_deref()
         .is_some_and(|settings| settings.disable_scripts);
@@ -843,7 +838,6 @@ async fn stage_environment(
     let environment_module = load_environment_module(&config).await?;
     config.resolve_control_plane().await?;
     Ok((
-        scripts_disabled,
         start_chat,
         object_backup,
         environment_module,
@@ -1313,7 +1307,6 @@ async fn stage_workers(
     config: &RegionConfig,
     terrain: &Option<Arc<TerrainFrame>>,
     region_settings: &Option<Arc<ferroan_scene::RegionSettings>>,
-    scripts_disabled: bool,
     start_chat: &Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>>,
     environment_module: ferroan_scene::EnvironmentModule,
     circuit: &CircuitServer,
@@ -1782,12 +1775,15 @@ async fn stage_workers(
                 match (inventory, assets) {
                     (Some(inventory), Some(assets)) => {
                         let bypass = config.staff_permissions != StaffPermissions::Enforce;
-                        // The script facts (Q450b): the region's engine
-                        // layout, the stored `DisableScripts` answer read
-                        // once above, and the chat route the region-start
-                        // walk opened — shared under the mutex, so a rezzed
+                        // The script facts (Q450b/Q450e): the region's engine
+                        // layout and the chat route the region-start walk
+                        // opened — shared under the mutex, so a rezzed
                         // object's `on_rez` says ride the same delivery
-                        // thread. A region that reached this block has a
+                        // thread. The stored `DisableScripts` answer is not
+                        // among them: the pin tests it per script instance
+                        // (`SceneObjectPartInventory.cs` 494), so the walk
+                        // reads the frame's live flag at each script's
+                        // admission. A region that reached this block has a
                         // frame, and a frame opened the route, so the clone
                         // is always `Some`; `None` would start the scripts
                         // with a sink that drops their notes.
@@ -1801,7 +1797,6 @@ async fn stage_workers(
                             bypass,
                             config.name.clone(),
                             config.script_engines.clone(),
-                            scripts_disabled,
                             start_chat.clone(),
                         ));
                     }
@@ -1821,6 +1816,18 @@ async fn stage_workers(
         // the bound: the frame logs its own warning and answers the same
         // `Refusal::JobQueue` a full queue does (`frame.rs` 15406-15412); only
         // a full queue reports `region.script-rez-jobs` in docs/limits/.
+        //
+        // Q450e gave it a second job: after the frame answers, the worker also
+        // starts the scripts of whatever the placement rezzed, through the same
+        // door and the same walk the rez worker above runs. So it takes the same
+        // two script facts — the engine layout and the chat route, shared under
+        // the region's mutex exactly as it is there, because a rezzed object's
+        // `on_rez` says ride the same delivery thread as its owner's. Neither
+        // door carries the stored `DisableScripts` flag: the pin tests it per
+        // script instance (`SceneObjectPartInventory.cs` 494), so the walk both
+        // workers run reads the frame's live flag at each script's admission.
+        // An estate write that moves it while the region runs governs the
+        // scripts after it.
         match frame.script_rez_inbox() {
             Some(inbox) => {
                 let http = reqwest::Client::builder()
@@ -1834,6 +1841,8 @@ async fn stage_workers(
                             Arc::clone(frame),
                             inbox,
                             assets,
+                            config.script_engines.clone(),
+                            start_chat.clone(),
                         ));
                     }
                     None => tracing::warn!(
@@ -2192,8 +2201,63 @@ async fn stage_workers(
                 tracing::warn!("ferroan-region: the give sender was not installed: {error}");
             }
         }
-        // Both halves install before logins are enabled, as the parcel and
-        // give sinks do; the hub itself is built beside the drives above, so
+        // The sink a `ScriptRunningReply` element is queued through (Q846):
+        // `LLClientView.SendScriptRunningReply` (3697-3717) sends the event
+        // whenever the region holds an event-queue module and the UDP packet
+        // only when it holds none, and a shipped region holds one, so this is
+        // the form the viewer's script control reads back. The caller name is
+        // the element's own.
+        let script_caps = caps.clone();
+        let installed = frame.set_script_sender(Arc::new(move |agent, element| {
+            if let Err(error) = script_caps.enqueue_raw_for(agent, element, "script-running-reply")
+            {
+                tracing::warn!(
+                    "ferroan-region: a script running-state reply was not queued for {agent}: {error}"
+                );
+            }
+        }));
+        match installed {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: the script sender was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the script sender was not installed: {error}");
+            }
+        }
+        // The question `LLClientView.WantsScriptEngines` asks (3719-3724):
+        // whether this viewer listed `SetScriptEngine` in its seed request
+        // (`BunchOfCaps.cs` 322-323, applied by the seed loop's `default:` arm
+        // at 410), which latches `Caps.CapsFlags.ScriptEngineChoice`
+        // (`Caps.cs` 129-130). The pin reads that bit off the caps module per
+        // reply and not at login; the registry latches the same bit from the
+        // same seed name and is read the same way, live, by the scene's script
+        // control. A viewer with no registration answers `None` here exactly as
+        // `GetCapsForUser` answers null there, and neither is told a script's
+        // engines (Q846).
+        let engine_caps = caps.clone();
+        let installed = frame.set_script_engines_wanted(Arc::new(move |agent| {
+            engine_caps
+                .seed_flags(agent)
+                .is_some_and(|flags| flags.script_engine_choice.load(Ordering::Acquire))
+        }));
+        match installed {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the script engines probe was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the script engines probe was not installed: {error}"
+                );
+            }
+        }
+        // All four install before logins are enabled, as the parcel and give
+        // sinks do; the hub itself is built beside the drives above, so
         // the estate handler's attach shares it (Q663). The landmark source
         // joined the same call in Q482e: `ServerTeleport::Landmark` reads the
         // destination region through it before the circuit reduces the
@@ -4323,6 +4387,106 @@ mod tests {
         );
     }
 
+    /// Q846: the region's startup install of the script-running sink sits in
+    /// `stage_workers`, the driver awaits that stage before `stage_register`,
+    /// and the `LOGINS ENABLED` line is the register stage's own close, so the
+    /// sink is in place before logins open — the order
+    /// `TerrainFrame::set_script_sender`'s doc promises ("the region points it
+    /// at one agent's event queue before logins are enabled") and the one the
+    /// first-pass review of 27 December found no test holding.
+    ///
+    /// The mutations this reddens are the install's own: its deletion, its move
+    /// into `stage_register` or any stage after it, the caller name's leaving
+    /// the element's, and the logins line's leaving the register stage. No test
+    /// here drives `stage_workers` — it needs the region's whole config and
+    /// spawns the region's workers — so this is a structural witness in the
+    /// shape of the door witness above, and the behavioural one is the pending
+    /// both-servers scenario; the frame's door the install points at is
+    /// witnessed behaviourally by
+    /// `the_two_doors_a_shipped_region_uses_answer_on_the_installed_sink` in
+    /// `crates/ferroan-scene`, which installs its own sink and so cannot see
+    /// this wiring.
+    #[test]
+    fn stage_workers_installs_the_script_sender_before_logins_are_enabled() {
+        fn squash(text: &str) -> String {
+            text.chars().filter(|c| !c.is_whitespace()).collect()
+        }
+        let source = include_str!("startup.rs");
+
+        // The stage's own text, from its signature to its close: the first
+        // brace at column zero, the way the door witness above reads it.
+        let (_, below) = source
+            .split_once("async fn stage_workers(")
+            .expect("stage_workers");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+
+        // The install: the frame's door, over the caps registry's queue, under
+        // the caller name the element's own.
+        assert!(
+            stage.contains("frame.set_script_sender(Arc::new(move |agent, element| {"),
+            "the stage does not install the script-running sink, so a shipped \
+             region answers the viewer's read on the UDP packet form while its \
+             doc and the pin both answer on the event queue"
+        );
+        assert!(
+            squash(stage)
+                .contains("script_caps.enqueue_raw_for(agent,element,\"script-running-reply\")"),
+            "the sink does not queue through the caps registry under the \
+             element's own caller name"
+        );
+
+        // The second install beside it (Q846's FIX 2): the probe
+        // `WantsScriptEngines` (3719-3724) answers from, over the registry's
+        // own `SetScriptEngine` latch and read live per reply rather than at
+        // login. Deleted, this reddens here and every viewer is answered on the
+        // five-argument element.
+        assert!(
+            stage.contains("frame.set_script_engines_wanted(Arc::new(move |agent| {"),
+            "the stage does not install the script-engines probe, so a viewer \
+             that listed SetScriptEngine in its seed request is never told a \
+             script's engines while the pin tells it"
+        );
+        assert!(
+            squash(stage)
+                .contains("engine_caps.seed_flags(agent).is_some_and(|flags|flags.script_engine_choice.load(Ordering::Acquire))"),
+            "the probe does not read the registry's `SetScriptEngine` latch"
+        );
+
+        // The driver: the workers stage is awaited before the register stage.
+        let driver = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("\n}\n")
+            .expect("the driver's close")
+            .0;
+        let workers_at = driver
+            .find("= stage_workers(")
+            .unwrap_or_else(|| panic!("the driver does not call stage_workers"));
+        let register_at = driver
+            .find("= stage_register(")
+            .unwrap_or_else(|| panic!("the driver does not call stage_register"));
+        assert!(
+            workers_at < register_at,
+            "the driver runs the stage that enables logins before the stage \
+             that installs the sink, so the first login's first read answers \
+             on the packet form"
+        );
+
+        // And the logins line is the register stage's own, so the order above
+        // places the install before it.
+        let (_, below_register) = source
+            .split_once("async fn stage_register(")
+            .expect("stage_register");
+        let close = below_register.find("\n}\n").expect("the register's close");
+        assert!(
+            below_register[..close + 3].contains("LOGINS ENABLED"),
+            "the logins-enabled line left the register stage, so the order \
+             above no longer places the install before it"
+        );
+    }
+
     /// Answers the one host these cases configure, so the gate's DNS half needs no
     /// resolver on the host — the shape `config.rs`'s own fixture uses.
     struct LoopbackDns;
@@ -4627,17 +4791,16 @@ mod tests {
         );
         let mut instant_message = None;
         let mut script_outbound = None;
-        let (_scripts_disabled, _start_chat, _backup, _environment, _services, _email_egress) =
-            stage_environment(
-                &mut config,
-                &Some(Arc::clone(&frame)),
-                &None,
-                Arc::new(ferroan_scene::script_store::ScriptStore::new()),
-                &mut instant_message,
-                &mut script_outbound,
-            )
-            .await
-            .expect("the stage runs to its end over a shipped region's configuration");
+        let (_start_chat, _backup, _environment, _services, _email_egress) = stage_environment(
+            &mut config,
+            &Some(Arc::clone(&frame)),
+            &None,
+            Arc::new(ferroan_scene::script_store::ScriptStore::new()),
+            &mut instant_message,
+            &mut script_outbound,
+        )
+        .await
+        .expect("the stage runs to its end over a shipped region's configuration");
 
         let mut doors = script_outbound.take().expect(
             "the region's entry point installed no outbound doors, so llHTTPRequest \

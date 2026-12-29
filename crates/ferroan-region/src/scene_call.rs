@@ -163,8 +163,12 @@ pub(super) fn scene_call_with_address(
                     // write at 1889 is therefore zero. So this passes zero, as the
                     // move it stands in for does. The velocity this request now
                     // carries belongs to the script door, `ScenePresence.LocalTeleport`
-                    // (1909), which `osLocalTeleportAgent` reaches and Ferroan has not
-                    // bound; see `docs/found/Q511b.md`.
+                    // (1909), which `osLocalTeleportAgent` reaches; Q511c bound that
+                    // door and gave it its own handler and its own
+                    // `ServerTeleport::RequestLocalTeleport` variant rather than
+                    // this request, so the zero stays the viewer's own and
+                    // `docs/found/Q511b.md`'s open gap is closed by a path of its
+                    // own.
                     velocity: [0.0; 3],
                     look_at: request.look_at,
                     half_height: request.half_height,
@@ -312,6 +316,7 @@ pub(super) fn scene_call_with_address(
         }),
         SceneCall::AgentUpdate(update) => queued(frame.agent_update(agent, motion_of(update))),
         SceneCall::AlwaysRun(always_run) => queued(frame.set_always_run(agent, always_run)),
+        SceneCall::InTransit(transit) => queued(frame.set_in_transit(agent, transit)),
         SceneCall::AgentAnimation(changes) => queued(frame.agent_animation(agent, changes)),
         SceneCall::ViewerEffect(effects) => queued(frame.viewer_effect(agent, effects)),
         SceneCall::SetAppearance(input) => queued(frame.set_appearance(agent, input)),
@@ -529,6 +534,29 @@ pub(super) fn scene_call_with_address(
             item_id,
             questions,
         } => queued(frame.script_answer(agent, task_id, item_id, questions)),
+        // Q846's three viewer packets. All three are one post and no answer:
+        // the pin's handlers return void, and the one thing that goes back out
+        // — the answer to a `GetScriptRunning` — leaves from inside the frame
+        // (`Scene::get_script_running`), not down this channel. A shipped
+        // region answers it as the LLSD element `IEventQueue.ScriptRunningEvent`
+        // through the sink `startup.rs` 1953–1967 installs over
+        // `CapsRegistry::enqueue_raw_for`; the `ScriptRunningReply` packet is
+        // the branch the pin takes only where the region holds no event queue
+        // (`LLClientView.cs` 3697–3717), and the one this frame takes when no
+        // sink is installed (`scene_script_control.rs` 222–236). A full inbound
+        // queue refuses the post, which at the pin is the same silence a
+        // refusal produces.
+        SceneCall::GetScriptRunning { object_id, item_id } => {
+            queued(frame.get_script_running(agent, object_id, item_id))
+        }
+        SceneCall::SetScriptRunning {
+            object_id,
+            item_id,
+            running,
+        } => queued(frame.set_script_running(agent, object_id, item_id, running)),
+        SceneCall::ScriptReset { object_id, item_id } => {
+            queued(frame.reset_script(agent, object_id, item_id))
+        }
         SceneCall::MultipleObjectUpdate(edits) => {
             queued(frame.object_change(agent, edits_of(edits)))
         }
@@ -614,6 +642,22 @@ pub(super) fn scene_call_with_address(
         | SceneCall::GroupNames(_)
         | SceneCall::GroupProfile(_)
         | SceneCall::GroupTitles(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q866's five group finance and vote requests take no routing: the
+        // circuit posts them and the answer is this arm. The pin's five
+        // handlers (`LLClientView.cs` 11815-11844) invoke events that no
+        // module subscribes at Pin10 `7dbaf74dd6` in any configuration — the
+        // declarations are `IClientAPI.cs` 1007-1015 and `LLClientView.cs`
+        // 269-277, and nothing in the tree joins one — and the five `Send*`
+        // methods that would answer them are dead (1496 and 1552 commented
+        // out "not in use and broken"; 1613, 1636 and 1669 with no caller),
+        // so the pin's answer to the (353), (355), (357), (359) and (361) is
+        // silence, with or without a money server. The money server that
+        // would subscribe is Q38b to Q38h.
+        SceneCall::GroupAccountSummary(_)
+        | SceneCall::GroupAccountDetails { .. }
+        | SceneCall::GroupAccountTransactions { .. }
+        | SceneCall::GroupActiveProposals { .. }
+        | SceneCall::GroupVoteHistory { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // `GroupsModule.SendScenePresenceUpdate` (1507-1527) is the one group
         // call the frame does own: it stores the title on the presence and
         // broadcasts when it changed and the presence is not a child. The
@@ -2021,5 +2065,49 @@ mod tests {
             recorded_local_flags,
             "the local carries the same flag word, `ViaLure` and nothing folded into it"
         );
+    }
+
+    /// The five group finance and vote calls answer [`super::SceneReply::Missing`]
+    /// and nothing else, whatever the frame holds: the pin's five handlers
+    /// (`LLClientView.cs` 11815-11844) invoke events that no module subscribes
+    /// at Pin10 `7dbaf74dd6` in any configuration — the declarations are
+    /// `IClientAPI.cs` 1007-1015 and `LLClientView.cs` 269-277, and nothing in
+    /// the tree joins one — and the five `Send*` methods that would answer them
+    /// are dead (1496 and 1552 commented out "not in use and broken"; 1613,
+    /// 1636 and 1669 with no caller). The money server that would subscribe is
+    /// Q38b to Q38h; until then this arm is the region's whole answer, and the
+    /// circuit posts nothing for a `Missing`, which is the silence the money
+    /// oracle records over the pin's own `LLClientView`.
+    #[test]
+    fn the_five_group_finance_and_vote_calls_answer_missing() {
+        let frame = ferroan_scene::TerrainFrame::start_without_map().expect("the frame starts");
+        let agent = uuid::Uuid::from_u128(0x99);
+        let group = uuid::Uuid::from_u128(0x66);
+        let request = uuid::Uuid::from_u128(0x77);
+        let calls = [
+            super::SceneCall::GroupAccountSummary(group),
+            super::SceneCall::GroupAccountDetails {
+                group,
+                request_id: request,
+            },
+            super::SceneCall::GroupAccountTransactions {
+                group,
+                request_id: request,
+            },
+            super::SceneCall::GroupActiveProposals {
+                group,
+                transaction_id: request,
+            },
+            super::SceneCall::GroupVoteHistory {
+                group,
+                transaction_id: request,
+            },
+        ];
+        for call in calls {
+            assert!(matches!(
+                super::scene_call(&frame, agent, call),
+                super::SceneAnswer::Ready(Ok(super::SceneReply::Missing))
+            ));
+        }
     }
 }
