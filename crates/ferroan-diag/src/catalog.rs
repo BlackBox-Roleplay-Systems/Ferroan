@@ -971,11 +971,11 @@ pub const REGION_GROUP_CHAT_POSTS: &str = "region.group-chat-posts";
 /// (`docs/limits/groups.reply-rows.md`, Q824), so the list is bounded only by
 /// the store's `groups.store-rows` — 100,000 rows in one read — and one viewer
 /// packet could put that many sends on the frame's request channel, which is
-/// unbounded and refuses only when the region is stopping. Ferroan walks the
-/// first 1,024 online members and reports the rest; the cut is past the region's
-/// `MaxAgents` (100 by default, `RegionInfo.cs` 698) by an order of magnitude,
-/// so no group a real region holds is cut, and a group that is reports rather
-/// than amplifying.
+/// unbounded and refuses only when the region is stopping. Ferroan cuts that
+/// answer at 1,024 before the presence ask and walks the cut list, reporting
+/// the count the cut left behind; it is past the region's `MaxAgents` (100 by
+/// default, `RegionInfo.cs` 698) by an order of magnitude, so no group a real
+/// region holds is cut, and a group that is reports rather than amplifying.
 pub const REGION_GROUP_CHAT_FANOUT: &str = "region.group-chat-fanout";
 /// Groups the online-members cache holds (Q754). `m_usersOnlineCache`
 /// (`GroupsMessagingModule.cs` 74-76) keeps each group's `PresenceInfo[]` for
