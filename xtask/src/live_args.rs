@@ -212,7 +212,10 @@ pub(crate) struct RunSpec {
     /// The scripted-object set `--scripted <set>` names (Q895, row P4.20d3c).
     /// Grid runs only, and it does not choose the dispatch: a `.seed(...)`
     /// would send `collision-live` to the `parcel_overlays` arm, so the set
-    /// gets its own field and combines with any scenario instead.
+    /// gets its own field and combines with a scenario's own selection
+    /// instead. [`enforce_flags`] refuses four combinations: off grid mode,
+    /// the two runners with no bot session to wait in, and the one scenario
+    /// whose comparison counts logins.
     pub scripted: Option<String>,
 }
 
@@ -1148,8 +1151,8 @@ fn enforce_flags(
     // for there would install objects nobody saw start, so the run refuses it
     // by name rather than reporting a pass it did not witness.
     if let Some(name) = &flags.scripted {
-        let runner = ferroan_bot::register::get(scenario).map(|row| row.runner);
-        let who = match runner {
+        let row = ferroan_bot::register::get(scenario);
+        let who = match row.map(|row| row.runner) {
             Some(ferroan_bot::register::Runner::Ferrobot) => Some("the Ferrobot process"),
             Some(ferroan_bot::register::Runner::Limits) => Some("the limits probe"),
             _ => None,
@@ -1157,6 +1160,26 @@ fn enforce_flags(
         if let Some(who) = who {
             return Err(ParseFail::Message(format!(
                 "--scripted {name} needs a scenario whose bot session can wait for the set's scripts; {scenario} runs {who} and witnesses no script start"
+            )));
+        }
+        // The one comparison that cannot carry a set is the one that counts
+        // logins. `witness` logs both harness accounts into the home region
+        // before a leg's scenario runs, and `run_bot` is called once per leg,
+        // so the estate owner posts a `setposition` the scenario never posted
+        // and `login_capture::verify_login_set_position` (`grid_capture.rs`
+        // 246-276, refusal at 266) reads two qualifying records for the same
+        // principal and region and refuses them as ambiguous. Witnessed:
+        // `cargo xtask live run login grid --scripted trivial` failed with
+        // `live: ambiguous C# login setposition reports`, and the same four
+        // extra logins move the `AgentMovementComplete` the arrival fixture
+        // reads by index (`grid_probe.rs` 1718-1720). Cutting the first leg's
+        // snapshot earlier would name the witness's login and not the
+        // scenario's, and a witness that rode the scenario's own session would
+        // stop witnessing the set-up, so the combination is refused here and
+        // recorded in `docs/found/Q895.md`.
+        if row.is_some_and(|row| row.compare == ferroan_bot::register::Compare::Login) {
+            return Err(ParseFail::Message(format!(
+                "--scripted {name} cannot be installed for {scenario}: the witness logs both harness accounts into the home region before the scenario's legs, and that scenario compares logins, so its setposition check would read the witness's own logins and refuse them as ambiguous"
             )));
         }
     }
@@ -1853,8 +1876,15 @@ mod tests {
     /// with the refusal it had. Off a grid run it is refused by name, ahead of
     /// every policy arm, because a standalone run has no grid root to install
     /// a set into.
+    ///
+    /// Four refusals are swept rather than assumed, and none of them is read
+    /// from a hand-kept list of scenario names: the flag off grid mode, the two
+    /// runners with no bot session to wait in, and the one comparison that
+    /// counts logins and so cannot absorb the witness's own. The last branch is
+    /// only worth having if the table holds such a row, so the sweep asserts it
+    /// does before it trusts its own pass.
     #[test]
-    fn a_scripted_set_combines_with_any_grid_scenario_and_needs_one() {
+    fn a_scripted_set_combines_with_a_grid_scenario_unless_its_row_refuses_it() {
         const NEEDS_GRID: &str = "--scripted is used without grid mode: a scripted-object set is installed into the home region's store, and a standalone run has no grid root to install it into";
         let scenarios: Vec<&str> = ferroan_bot::register::SCENARIOS
             .iter()
@@ -1864,15 +1894,29 @@ mod tests {
             !scenarios.is_empty(),
             "the registration table rendered no rows, so this sweep would witness nothing"
         );
+        assert!(
+            scenarios
+                .iter()
+                .any(|scenario| ferroan_bot::register::get(scenario)
+                    .is_some_and(|row| row.compare == ferroan_bot::register::Compare::Login)),
+            "no registered scenario compares logins, so the refusal this sweep expects \
+             for one would never be reached and its branch would pass vacuously"
+        );
         for scenario in &scenarios {
+            let row = ferroan_bot::register::get(scenario);
             // The two runners that produce no bot session cannot wait for a
             // script to say its line, so a set is refused there by name
             // instead of installing objects nobody witnesses.
-            let who = match ferroan_bot::register::get(scenario).map(|row| row.runner) {
+            let who = match row.map(|row| row.runner) {
                 Some(ferroan_bot::register::Runner::Ferrobot) => Some("the Ferrobot process"),
                 Some(ferroan_bot::register::Runner::Limits) => Some("the limits probe"),
                 _ => None,
             };
+            // The comparison that counts logins cannot carry a set whose
+            // witness logs in before the scenario's own legs
+            // (`grid_capture.rs` 246-276).
+            let counts_logins =
+                row.is_some_and(|row| row.compare == ferroan_bot::register::Compare::Login);
             for region in [false, true] {
                 let mut args = vec!["run", scenario, "grid"];
                 if region {
@@ -1890,6 +1934,23 @@ mod tests {
                             other => panic!("{label} should keep its refusal, got {other:?}"),
                         }
                     }
+                    Ok(Command::Run(_)) if counts_logins => match set {
+                        Err(ParseFail::Message(text)) => assert_eq!(
+                            text,
+                            format!(
+                                "--scripted trivial cannot be installed for {scenario}: the \
+                                 witness logs both harness accounts into the home region before \
+                                 the scenario's legs, and that scenario compares logins, so its \
+                                 setposition check would read the witness's own logins and \
+                                 refuse them as ambiguous"
+                            ),
+                            "{label}"
+                        ),
+                        other => panic!(
+                            "{label} should refuse a set its comparison counts logins for, \
+                             got {other:?}"
+                        ),
+                    },
                     Ok(Command::Run(_)) if who.is_some() => match set {
                         Err(ParseFail::Message(text)) => assert_eq!(
                             text,
@@ -1977,13 +2038,26 @@ mod tests {
             }
         }
         // The flag arm and the run carry the same name the loader would be
-        // handed, so a set that parses here is the set `load` reads.
+        // handed, so a set that parses here is the set `load` reads. The
+        // scenario is `chat` and not `login`, which the comparison below
+        // refuses a set for.
         assert_eq!(
-            run(&["run", "login", "grid", "--scripted", "collision-plate"])
+            run(&["run", "chat", "grid", "--scripted", "collision-plate"])
                 .scripted
                 .as_deref(),
             Some("collision-plate")
         );
+        // And the same pair on `login` is the refusal the sweep expects, which
+        // is what keeps the two tests from disagreeing about one combination.
+        match parse(&["run", "login", "grid", "--scripted", "collision-plate"]) {
+            Err(ParseFail::Message(text)) => assert!(
+                text.starts_with("--scripted collision-plate cannot be installed for login:"),
+                "the refusal should name the set and the scenario, got {text}"
+            ),
+            other => {
+                panic!("run login grid --scripted collision-plate should be refused, got {other:?}")
+            }
+        }
     }
 
     /// Q895: `--scripted` belongs to a grid run alone. Every other command

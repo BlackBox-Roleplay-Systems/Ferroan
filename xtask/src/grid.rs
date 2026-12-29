@@ -3017,7 +3017,11 @@ fn run_bot(
     // run; the three arms above the general path build their own report and never
     // reach it at all. Outside the HTTP trace scope on purpose: the witness is the
     // set-up and not the scenario's evidence, and its two logins would otherwise
-    // be recorded as though the scenario had made them.
+    // be recorded as though the scenario had made them. Once per *leg* is once
+    // per run for every scenario that can carry a set, because the caller's two
+    // second-leg calls belong to `row.login_probe` and `login` is the one row
+    // that sets it - and the one whose comparison counts logins, so
+    // `enforce_flags` refuses a set for it (`docs/found/Q895.md`).
     let witnessed = if harness.scripted_witnesses.is_empty() {
         String::new()
     } else {
@@ -4255,7 +4259,7 @@ struct RegionStart {
     /// run can name a set - the flag is refused outside grid mode by
     /// [`crate::live_args`], and a handed-off store is refused here rather than
     /// written to. A field of the start and not a scenario policy, so it
-    /// combines with any scenario and chooses no dispatch.
+    /// combines with a scenario's own selection and chooses no dispatch.
     scripted: Option<String>,
     /// Q830: this start is the physics course. The course's witness is the physics
     /// character whatever `--physics` selected, because a run on the walking

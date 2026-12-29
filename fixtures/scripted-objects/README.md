@@ -13,6 +13,12 @@ it.
 
 ## What a set carries
 
+Every registered scenario takes a set except `login`: that scenario's comparison
+counts logins, the witness logs both harness accounts in before each leg runs,
+and its capture check would read the witness's own logins as the scenario's, so
+the harness refuses the combination by name. [docs/found/Q895.md](../../docs/found/Q895.md)
+records the run that showed it.
+
 `set.json` is the whole of a set's data:
 
 | field | meaning |
