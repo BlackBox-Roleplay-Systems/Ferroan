@@ -572,8 +572,9 @@ struct LetGo {
 
 /// One item's outstanding posted loads, and the two things about the mark under
 /// [`SharedRuntime::marks`] that the reclaim has to know (Q841's review FIX 1 and
-/// FIX 2, with the flag the third self-review pass added and the bit the fourth
-/// added). The three fields answer three questions, and none is derivable from
+/// FIX 2, with the flag the third self-review pass added, the bit the fourth
+/// added, and the tenth's rule that a poster joining an existing entry can still
+/// raise it). The three fields answer three questions, and none is derivable from
 /// the others: the count says how many postings are still to be settled, the
 /// placeholder says whether the standing mark is one these postings put there,
 /// and the latch says whether one of them became a session.
@@ -582,14 +583,26 @@ struct PostedLoads {
     /// item, so the first to leave must not read the second's absence as its
     /// own, and the entry is removed only where this reaches zero.
     outstanding: usize,
-    /// The poster that created this entry found no mark standing for the item, so
-    /// the mark under [`SharedRuntime::marks`] is a placeholder these postings
-    /// put and not a session's own record. Set once at creation and never
-    /// revised, because only the creating poster can answer the question: a
-    /// second poster finds the entry already there and finds the mark standing
-    /// for a reason it cannot tell apart from the first's, which is why the
-    /// answer is kept on the entry rather than read off the poster that leaves
-    /// last. An admitted load makes the statement false in effect, and
+    /// A poster for this item found no mark standing under
+    /// [`SharedRuntime::marks`], so the mark there is a placeholder these
+    /// postings put and not a session's own record. Raised by any poster that
+    /// finds the cell vacant and never lowered by one that finds it standing:
+    /// only a poster that finds the cell vacant can tell a session's record from
+    /// a sibling's, which is why the answer is kept on the entry rather than read
+    /// off the poster that leaves last.
+    ///
+    /// It is **not** answered once at creation, which is what the tenth
+    /// self-review pass found and the probe below reddens. The entry can be
+    /// created while a live session's record stands, so the creating poster
+    /// answers false and is right at that moment; the record can then leave
+    /// through [`SharedRuntime::forget`], which takes the mark back and leaves
+    /// the posting's count standing, and a later poster can find the cell vacant
+    /// and put a mark of its own in. A bit answered once at creation then reads
+    /// false of a mark this entry's own posters put, the last count-out
+    /// reclaims nothing, and one entry of growth is left in
+    /// [`SharedRuntime::marks`] per such event.
+    ///
+    /// An admitted load makes the statement false in effect, and
     /// [`Self::admitted`] is what says so.
     placeholder: bool,
     /// A posting for this item was admitted, so a session stands and the mark
@@ -751,22 +764,39 @@ impl SharedRuntime {
         }
         drop(marks);
         let mut posted = self.lock_posted();
-        // The answer belongs to the entry and not to this call. A poster that
-        // finds the entry already there stands behind the poster that made it and
-        // cannot tell whose mark is standing — a sibling's placeholder and a live
-        // session's record look the same from here — so the entry keeps the
-        // creating poster's answer and every poster counts into it.
+        // The answer belongs to the entry and not to this call, and a poster that
+        // finds the entry already there cannot answer for itself: it finds the
+        // mark standing and cannot tell whose it is, a sibling's placeholder and a
+        // live session's record looking the same from here. So every poster counts
+        // into the entry, and the bit is raised where this call alone can answer —
+        // where it found the cell vacant and put a mark of its own in.
+        //
+        // Raised here and never lowered, because lowering is the latch's work: an
+        // admitted load makes the statement false in effect and `admitted` is what
+        // says so. Raising is not the creating poster's alone, which is the case
+        // the tenth self-review pass found and its probe in this module's tests
+        // reddens: the entry can have been made while a live session's record
+        // stood, so the creating poster answered false and was right at that
+        // moment, and the record can leave through [`Self::forget`] — which takes
+        // the mark back and leaves the count standing — before this poster finds
+        // the cell vacant. The direction is safe for the reason the enumeration
+        // under [`PostedLoads::admitted`] gives, and for one clause of it that the
+        // raising depends on: the poster that raises the bit is a poster in the
+        // entry it raises, so a session admitted after it latches the same entry
+        // and blocks the reclaim.
         let loads = posted.entry(item).or_insert_with(|| PostedLoads {
             outstanding: 0,
-            placeholder,
+            placeholder: false,
             admitted: false,
         });
+        loads.placeholder |= placeholder;
         loads.outstanding += 1;
         drop(posted);
     }
 
     /// Take one posting's count out of [`Self::posted`] (Q841's review FIX 1
-    /// and FIX 2, and the rule the third and fourth self-review passes settled),
+    /// and FIX 2, and the rule the third, fourth and tenth self-review passes
+    /// settled),
     /// where its load's completion runs or its queued command is dropped.
     ///
     /// `admitted` is whether this posting's load ran: [`PostedAdmission::admitted`]
@@ -804,6 +834,16 @@ impl SharedRuntime {
     /// and waits on it — so a hold latches the entry it shares with every
     /// sibling poster, and the mark it leaves standing is what makes a later
     /// poster's `placeholder` false rather than the absence of a count.
+    ///
+    /// The tenth self-review pass asked what happens when that hold's record
+    /// leaves before the later poster's count-out, and the answer is that the
+    /// later poster finds the cell vacant, puts a mark of its own in and raises
+    /// the bit, so the last count-out takes back a mark its own entry put and
+    /// not a session's. The window is between [`Self::forget`] taking the record
+    /// and the first replacement's count-out, and the probe is
+    /// `a_poster_that_inserts_after_the_record_it_stood_behind_left_takes_its_own_back`
+    /// in this module's tests, which reddens on the bit answered once at
+    /// creation.
     ///
     /// Where another posting for the same item still stands, nothing is taken
     /// back either way: that posting may be the one the mark now belongs to,
@@ -1890,6 +1930,94 @@ mod tests {
         assert_eq!(runtime.runtime_s(b), Some(1.0));
         runtime.clear();
         assert_eq!(runtime.runtime_s(b), None);
+    }
+
+    /// A poster that puts the mark in *after* the record it stood behind left
+    /// takes its own mark back on the last count-out (Q841's tenth self-review
+    /// pass).
+    ///
+    /// [`PostedLoads::placeholder`] answers whether the standing mark is one
+    /// these postings put, and the answer is kept on the entry because only a
+    /// poster that finds the cell vacant can tell a session's record from a
+    /// sibling's. One case the answer was not asked about: the entry can be
+    /// created while a **live session's** record stands, so the creating poster
+    /// answers false and is right at that moment, and the record can then leave
+    /// through [`SharedRuntime::forget`] — which takes the mark back and leaves
+    /// the posting's count standing — before a second poster finds the cell
+    /// vacant and puts a mark of its own in. The bit read false of a mark the
+    /// entry's own posters had put, so the last count-out reclaimed nothing and
+    /// one entry of growth was left in [`SharedRuntime::marks`] with no session
+    /// and no posting behind it, which is the growth the third pass's bit and
+    /// the fourth pass's latch were each added to take back and neither could
+    /// take back in this order.
+    ///
+    /// The probe is at this cell and not behind a thread on purpose, and the
+    /// limit of what it witnesses is stated for that reason. The arithmetic is
+    /// the runtime's and the three steps are ordered here rather than left to a
+    /// worker's command order; whether a frame posts the second load inside the
+    /// window between a session's retirement and the first replacement's
+    /// count-out is a question about the queue's ordering and not about this
+    /// cell, and a thread-level probe cannot order it either — parking the
+    /// worker to hold the first replacement's command open also stops the
+    /// retirement that has to run in between. What the probe does witness is
+    /// the reclaim's own reading, and the growth is bounded here whatever the
+    /// window's width: [`SharedRuntime::marks`] mirrors the sessions the thread
+    /// holds, and this is an entry that mirrors none.
+    #[test]
+    fn a_poster_that_inserts_after_the_record_it_stood_behind_left_takes_its_own_back() {
+        let runtime = frozen_runtime(1_000_000);
+        let item = Uuid::from_u128(0x841_0a14);
+        let id = SessionId::Item(item);
+
+        // The record a live session's admission published, and the poster that
+        // stands behind it and puts none of its own in.
+        runtime.mark(id, 1_000_000);
+        runtime.admit_posted(item, 1_000_000);
+        assert!(
+            runtime.runtime_s(id).is_some(),
+            "the session's record is standing before the poster reads it"
+        );
+        assert!(
+            runtime.posted_load_outstanding(item),
+            "the poster's load is counted behind the record"
+        );
+
+        // The session ends. `forget` takes its record, its sleep depth and its
+        // published arrays back, and leaves the posting's count standing — the
+        // two cells are retired by different calls, which is the whole of the
+        // window this probe orders.
+        runtime.forget(id);
+        assert_eq!(runtime.runtime_s(id), None, "the session's record left");
+        assert!(
+            runtime.posted_load_outstanding(item),
+            "the count outlives the record it was posted behind"
+        );
+
+        // A second poster for the same item finds the cell vacant and puts a
+        // mark of its own in, behind the entry the first poster created.
+        runtime.admit_posted(item, 1_000_000);
+        assert!(
+            runtime.runtime_s(id).is_some(),
+            "the second poster's mark is standing"
+        );
+
+        // Both loads are then refused, in the order the worker took them up,
+        // and neither was admitted: the latch is false and the reclaim reads the
+        // bit alone.
+        runtime.un_admit_posted(item, false);
+        runtime.un_admit_posted(item, false);
+        assert!(
+            !runtime.posted_load_outstanding(item),
+            "the entry the two refusals emptied is still in `posted`"
+        );
+        assert_eq!(
+            runtime.runtime_s(id),
+            None,
+            "the second poster's mark stands with no session and no posting \
+             behind it, and nothing is left that would call `forget` for the \
+             item: a sweep clears the retirement entry and `end_session` returns \
+             early with no session to end"
+        );
     }
 
     /// The posted-event depths follow the sessions the way the marks do
