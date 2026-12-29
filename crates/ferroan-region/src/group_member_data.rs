@@ -534,21 +534,18 @@ mod tests {
     const LIST_ROWS: &[&str] = &["roles-null", "roles-empty", "members-null", "members-empty"];
 
     /// The recording `tools/group-members-oracle` writes from Pin10 and this
-    /// module replays. Read once: it is 170 kB and thirty rows of it are read
-    /// per replay.
+    /// module replays. Embedded at compile time, as the client's own half of
+    /// the same document is (`crates/ferroan-client/src/circuit_groups.rs`'s
+    /// `members_recording`), so a regeneration rebuilds this test target and
+    /// cannot land under a binary built from the rows before it. Parsed once:
+    /// it is 170 kB and thirty rows of it are read per replay.
     fn recording() -> &'static serde_json::Value {
         static RECORDING: OnceLock<serde_json::Value> = OnceLock::new();
         RECORDING.get_or_init(|| {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../fixtures/group-members/observations.json");
-            let text = std::fs::read_to_string(&path)
-                .unwrap_or_else(|error| panic!("{} does not read: {error}", path.display()));
-            serde_json::from_str(&text).unwrap_or_else(|error| {
-                panic!(
-                    "the recording at {} does not parse: {error}",
-                    path.display()
-                )
-            })
+            serde_json::from_str(include_str!(
+                "../../../fixtures/group-members/observations.json"
+            ))
+            .expect("fixtures/group-members/observations.json")
         })
     }
 
