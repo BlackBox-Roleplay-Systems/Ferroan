@@ -786,6 +786,7 @@ fn a_script_start_marks_a_worn_group_and_nothing_else() {
     apply(
         Inbound::ScriptStarted {
             local_id: worn_root,
+            item_id: Uuid::nil(),
         },
         &mut scene,
     );
@@ -796,7 +797,13 @@ fn a_script_start_marks_a_worn_group_and_nothing_else() {
     // A member of the worn group resolves to the root, the only part the
     // C# group carries the mark on.
     let before = scene.objects.changed_ticks_for_test(worn_root);
-    apply(Inbound::ScriptStarted { local_id: member }, &mut scene);
+    apply(
+        Inbound::ScriptStarted {
+            local_id: member,
+            item_id: Uuid::nil(),
+        },
+        &mut scene,
+    );
     assert!(
         scene.objects.changed_ticks_for_test(worn_root) > before,
         "the member's start marks its root"
@@ -806,6 +813,7 @@ fn a_script_start_marks_a_worn_group_and_nothing_else() {
     apply(
         Inbound::ScriptStarted {
             local_id: plain_root,
+            item_id: Uuid::nil(),
         },
         &mut scene,
     );
@@ -814,7 +822,13 @@ fn a_script_start_marks_a_worn_group_and_nothing_else() {
         before,
         "an unworn group does not"
     );
-    apply(Inbound::ScriptStarted { local_id: 9999 }, &mut scene);
+    apply(
+        Inbound::ScriptStarted {
+            local_id: 9999,
+            item_id: Uuid::nil(),
+        },
+        &mut scene,
+    );
 
     // The gate closed: the events are unsubscribed, so nothing marks.
     install_attachments_module(
@@ -826,6 +840,7 @@ fn a_script_start_marks_a_worn_group_and_nothing_else() {
     apply(
         Inbound::ScriptStarted {
             local_id: worn_root,
+            item_id: Uuid::nil(),
         },
         &mut scene,
     );
@@ -858,6 +873,7 @@ fn a_script_stop_marks_behind_the_active_client_check() {
     apply(
         Inbound::ScriptStopped {
             local_id: worn_root,
+            item_id: Uuid::nil(),
         },
         &mut scene,
     );
@@ -878,6 +894,7 @@ fn a_script_stop_marks_behind_the_active_client_check() {
     apply(
         Inbound::ScriptStopped {
             local_id: worn_root,
+            item_id: Uuid::nil(),
         },
         &mut scene,
     );
@@ -895,6 +912,7 @@ fn a_script_stop_marks_behind_the_active_client_check() {
     apply(
         Inbound::ScriptStopped {
             local_id: worn_root,
+            item_id: Uuid::nil(),
         },
         &mut scene,
     );
@@ -917,6 +935,7 @@ fn a_script_stop_marks_behind_the_active_client_check() {
     apply(
         Inbound::ScriptStopped {
             local_id: worn_root,
+            item_id: Uuid::nil(),
         },
         &mut scene,
     );
@@ -935,6 +954,7 @@ fn a_script_stop_marks_behind_the_active_client_check() {
     apply(
         Inbound::ScriptStopped {
             local_id: worn_root,
+            item_id: Uuid::nil(),
         },
         &mut scene,
     );

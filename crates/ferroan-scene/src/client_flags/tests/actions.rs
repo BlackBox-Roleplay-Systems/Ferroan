@@ -83,6 +83,7 @@ fn twelve_object_decisions_match_pin8_case_by_case() {
             PresenceState::Active
         };
         let permissions = ActionPermissions {
+            script_editors_admins_only: false,
             agent: viewer.agent,
             is_god: viewer.is_god,
             mode: viewer.mode,

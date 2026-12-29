@@ -938,6 +938,16 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     // (`Scene.Permissions.cs` 222–234). The buy's `SetOwner` fold gate and
     // the contents move's removal gate read it (Q711).
     frame.set_bypass_permissions(config.staff_permissions != StaffPermissions::Enforce);
+    // `m_allowedScriptEditors == UserSet.Administrators`
+    // (`PermissionsModule.cs` 102, 177-178), read from `allowed_script_editors`
+    // with the pin's `gods` alias and the parse at 598, which also takes a
+    // decimal integer, so `1` closes the gate as the two words do
+    // (`config.rs` `user_set_is_administrators`, recorded against
+    // `fixtures/permissions/script-editors.json`).
+    // `CanEditScript` (1426-1427) refuses an ordinary owner at the viewer's
+    // script checkbox under it, and the scene's edit gate reads it from the
+    // stored scene (Q846).
+    frame.set_script_editors_admins_only(config.script_editors_admins_only);
     // `TerrainModule.AddRegion`'s `m_baked` (`TerrainModule.cs` 243-250,
     // Q624): the pin's `Scene.Bakedmap` row is the estate-limit baseline and
     // the `Revert` brush's revert map. The store's row goes in before any
@@ -2605,6 +2615,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // circuit to stamp.
                 ferroan_scene::AvatarPacket::ScriptQuestion(packet) => {
                     out.push(ferroan_client::AvatarPacket::ScriptQuestion(packet));
+                }
+                // The frame answered the viewer's own (243) `GetScriptRunning`
+                // (Q846) from the script thread's lifecycle for that item.
+                // Like the two script packets above it carries no `AgentData`,
+                // so there is no session for the circuit to stamp.
+                ferroan_scene::AvatarPacket::ScriptRunningReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ScriptRunningReply(packet));
                 }
                 // Q571d: the ground detach's two viewer replies, already
                 // built by the frame. The session stamp and the coding
@@ -9919,6 +9936,85 @@ mod tests {
             http.contains("app.merge(region_image.routes())"),
             "stage_http must merge the regionImage route into the region's server; \
              without it the name the pin registers is not served"
+        );
+    }
+
+    /// The two handles a saved item's two services are asked through (Q857),
+    /// both of them production wiring no test drives. Every test of a save
+    /// builds its own rig and calls `bind_frame` and `bind_staff` on it
+    /// (`fetch_caps.rs` 5573 and 5575), so the shipped region is the only place
+    /// either line runs, and deleting either leaves the suite green while
+    /// `FetchCaps::seated` (`fetch_caps.rs` 1770) answers `false` for every
+    /// agent — every save refused as one whose avatar left the scene, at
+    /// `Scene.Inventory.cs` 745's own lookup, and no alert queued on the
+    /// circuit — and `is_administrator` (`fetch_caps.rs` 1870) answers `false`
+    /// for every agent, so a script saved under
+    /// `allowed_script_editors = Administrators` is refused whatever the
+    /// account's level says. Neither deletion is one the compiler catches: a
+    /// wholesale removal takes the call with the handle it feeds, and the
+    /// source assertion is what reddens on it, in the shape the two tests above
+    /// already use.
+    #[test]
+    fn the_saves_bind_the_frame_and_the_staff_gate() {
+        let source = include_str!("startup.rs");
+        // `serve` is the driver: its body runs to the first brace at column
+        // zero and the stages below it are the moved body. The gate is bound in
+        // the driver's own text and the frame in the stage that builds the cap,
+        // so the two are read from those two slices and nowhere else.
+        let driver = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("\n}\n")
+            .expect("the driver's close")
+            .0;
+        let caps = startup_stage(source, "stage_caps");
+
+        let staff = driver
+            .find("fetch.bind_staff(")
+            .expect("the driver binds the region's staff gate onto the saves");
+        assert!(
+            driver[staff..].starts_with("fetch.bind_staff(simulation.staff_gate())"),
+            "the gate must be the simulation's own live one, which the estate load \
+             and the account levels write through, and not a copy taken from the \
+             config; the call is `{}`",
+            driver[staff..].lines().next().unwrap_or("")
+        );
+        let built = driver
+            .find("stage_caps(")
+            .expect("the driver calls stage_caps");
+        let workers = driver
+            .find("stage_workers(")
+            .expect("the driver calls stage_workers");
+        assert!(
+            built < workers && workers < staff,
+            "the cap the gate binds onto is built at {built} and the simulation that \
+             owns the gate at {workers}, so the bind at {staff} must sit after both"
+        );
+
+        let frame = caps
+            .find("fetch.bind_frame(")
+            .expect("stage_caps binds the frame the two saves read presence from");
+        let guard = caps[..frame]
+            .rfind("if let Some(terrain) = terrain {")
+            .expect("the frame is the terrain the stage was handed");
+        assert!(
+            caps[frame..].starts_with("fetch.bind_frame(Arc::clone(terrain))"),
+            "the handle must be the stage's own frame, the one the parcel caps and \
+             the dynamic-texture cache hold, and not a second one built for the saves"
+        );
+        assert!(
+            !caps[guard + "if let Some(terrain) = terrain {".len()..frame].contains("\n    }\n"),
+            "the bind sits inside the stage's `if let Some(terrain)` and not beside it, \
+             where a region with no frame would bind one"
+        );
+        let handed = caps
+            .find("Ok((\n        fetch,")
+            .expect("stage_caps hands the cap out");
+        assert!(
+            frame < handed,
+            "the frame is bound at {frame} and the cap is handed out at {handed}, so a \
+             driver holding it earlier would hold one with no frame"
         );
     }
 

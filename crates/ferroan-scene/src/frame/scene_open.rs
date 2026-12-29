@@ -220,6 +220,11 @@ impl TerrainFrame {
         // the scene constructor reads it. A value the frame test cannot divide
         // by stops the open, as the backup interval does (Q382).
         let update_terrain = terrain_interval(&frame_physics.config)?;
+        // `Scene.m_update_temp_cleaning` (`Scene.cs` 391, 1159 at Pin10): the
+        // temporary sweep's period, read in the pin's own `[Startup]` block one
+        // line below the terrain one (1158). A value the frame test cannot
+        // divide by stops the open, as the terrain interval above does (Q849).
+        let update_temp_cleaning = temp_cleaning_interval(&frame_physics.config)?;
         // The notecard knobs (Q375): `NotecardThrottle`, `NotecardPause` and
         // `NotecardCache` beside the gate's, and the line cap the pin reads
         // lazily on the first read (`LSLSystemAPI.cs` 466-485 at Pin10) —
@@ -347,6 +352,11 @@ impl TerrainFrame {
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
+        let (inventory_op_tx, inventory_op_rx) = tokio::sync::mpsc::channel(INVENTORY_OP_JOBS);
+        // The `region.inventory-op-jobs` count (Q854): moves admitted and not
+        // yet answered, reserved by `inventory_move_items` and freed when the
+        // frame applies a job's last delivery.
+        let inventory_op_waiting = Arc::new(AtomicUsize::new(0));
         let (save_tx, save_rx) = appearance_channel();
         let (delete_tx, delete_rx) = item_delete_channel();
         let (attachment_save_tx, attachment_save_rx) = attachment_save_channel();
@@ -410,6 +420,8 @@ impl TerrainFrame {
             parcel_region: crate::parcels::ParcelRegion::default(),
             ban_lines: scene_ban_enforcement::BanLines::default(),
             give_out: None,
+            script_out: None,
+            script_engines_wanted: None,
             server_teleport_out: None,
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
@@ -440,6 +452,7 @@ impl TerrainFrame {
             unix_start: 0,
             scripts_enabled: true,
             ossl: Arc::clone(&ossl),
+            url_source: None,
             grid,
             grid_service,
             npc: crate::npc::NpcModule::default(),
@@ -554,6 +567,11 @@ impl TerrainFrame {
             pending_terrain_install: None,
             terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: update_terrain,
+            // `Scene.m_update_temp_cleaning` (`Scene.cs` 391, 1159 at Pin10):
+            // the temporary sweep's period, the read above. The pin counts frames
+            // with it and its name says seconds; Ferroan does the same with the
+            // validated figure (`temp_cleaning_interval`, Q849).
+            update_temp_cleaning_every_n_frames: update_temp_cleaning,
             terrain_tx,
             _terrain_hold: None,
             terrain_upload: None,
@@ -710,6 +728,9 @@ impl TerrainFrame {
             remote_load_rx: Mutex::new(Some(remote_load_rx)),
             response_tx,
             response_rx: Mutex::new(Some(response_rx)),
+            inventory_op_tx,
+            inventory_op_rx: Mutex::new(Some(inventory_op_rx)),
+            inventory_op_waiting,
             take_waiting,
             buy_waiting,
             set_home_waiting,
@@ -729,6 +750,11 @@ impl TerrainFrame {
             cast_refused_logs,
             #[cfg(test)]
             pose_owner,
+            // Q849's copy of the period the door read above (227) and installed on
+            // the scene (526), for the reason `pose_owner`'s doc gives. The local
+            // is `update_temp_cleaning` because the pin's field is `m_update_temp_cleaning`.
+            #[cfg(test)]
+            update_temp_cleaning_every_n_frames: update_temp_cleaning,
         })
     }
 

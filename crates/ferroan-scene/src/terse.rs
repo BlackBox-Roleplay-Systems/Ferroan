@@ -1167,11 +1167,20 @@ impl ViewerFeed {
         }
     }
 
-    /// Drop every queued update for these ids, as `SendEntityUpdate` with
-    /// `SendInTransit` alone does. A crossed group's queue is emptied this
-    /// way before its transit mark is cleared.
+    /// Drop the queued updates for these ids that are not kills, as a crossing's
+    /// reply does before it clears the transit mark (Q849).
+    ///
+    /// The pin's drain loop reads a queued `Kill` ahead of the `inTransit` test
+    /// (`LLClientView.cs` 5055-5061 against 5070), and nothing in its crossing
+    /// path removes one — `ClearUpdateSchedule` clears the part's `UpdateFlag`
+    /// word (`SceneObjectPart.cs` 2083) and not the queue — so a kill a delete
+    /// queued outlives a reply that finds the group gone. A sweep that deletes an
+    /// expired box mid-crossing queues that kill
+    /// (`SceneObjectGroup.cs` 3044, 3046), and emptying the queue whatever it held
+    /// would leave the viewer drawing an object the region had deleted: the
+    /// immediate `SendKillObject` arrived and the delayed one never did.
     pub(crate) fn drop_queued(&self, local_ids: &[u32]) {
-        self.queue().remove(local_ids);
+        self.queue().remove_except_kills(local_ids);
     }
 
     /// One full prim update.

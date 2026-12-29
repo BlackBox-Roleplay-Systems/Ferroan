@@ -719,6 +719,12 @@ impl PermissionFacts<'_> {
             presence: self.scene.presence_state(self.agent),
             administrator: self.scene.is_administrator(self.agent),
             bypass_value: self.bypass_value(),
+            // The region's `allowed_script_editors` value, read off the scene it
+            // installed rather than hardcoded: no gate this door serves reads it
+            // today, and `scene_script_control.rs` 512 and 561 pass the same
+            // one, so a second hardcoded `false` here would be a second answer
+            // for one key (Q846, carried through the merge onto main).
+            script_editors_admins_only: self.scene.objects.script_editors_admins_only(),
             service_group_powers: &service_powers,
             friend_grant: &friend_powers,
         };
