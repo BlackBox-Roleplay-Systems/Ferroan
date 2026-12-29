@@ -20,6 +20,16 @@
 //! typed here. What the two entries differ in is the *answered* name, which the
 //! recording witnesses nowhere: the dump is written at 240, before 266 runs.
 //!
+//! Those steps are replayed twice, and the two replays witness different halves.
+//! [`the_recorded_console_commands_replay_through_the_console_handler`] hands
+//! each command's own text to [`HypergridConsole::run`], the operator surface the
+//! pin registers, and compares what came back against the recorded output;
+//! [`every_recorded_console_command_answers_what_the_pin_answered`] drives the
+//! same five through the linker entry above and compares the tail. The first is
+//! the one TASKS.md 1130 asks for — "this part replays against that" — because
+//! the second never touches the command table, the argument split or the two
+//! `Output` texts at 574–577.
+//!
 //! Its `regions` is the `regions` table after those commands, so a grid's dump
 //! holds its own region and the hyperlink row the recorded command stored. The
 //! two grids mirror each other: grid a's dump carries the row grid a stored
@@ -77,7 +87,7 @@ use super::super::gatekeeper_connector::{
 use super::HypergridLinker;
 use super::{HYPERLINK_FLAGS, LinkError, SHORT_MAX_VALUE, map_xloc};
 use crate::grid::wire::{region_to_world_loc, uints_to_long};
-use crate::grid::{GridRegion, HG_MAP_IMAGE, RegionUri};
+use crate::grid::{GridRegion, HG_MAP_IMAGE, HypergridCommand, HypergridConsole, RegionUri};
 use crate::regions::{RegionData, RegionFlag, RegionFuture, RegionStore};
 
 /// Grid a's own region, as the fixture names it.
@@ -288,6 +298,55 @@ fn success_step(grid: usize) -> usize {
         .iter()
         .position(|step| step.output == "Hyperlink established")
         .unwrap_or_else(|| panic!("grid {grid} recorded a successful link"))
+}
+
+/// The words a recorded command splits into, the way `ferroan-log`'s console
+/// splits what a session posts (`console.rs` 1042–1061): a double quote toggles
+/// a quoted run, whitespace outside one separates, and neither the quote
+/// characters nor the whitespace inside a run is kept — so `"No Such Region"`
+/// is one word and not three.
+///
+/// The recording stores the command as the operator typed it, quotes included,
+/// because that is the text the pin's console echoed; the pin's own `RunCommand`
+/// (547–560) is given the array its splitter already produced.
+fn console_words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for ch in command.chars() {
+        if ch == '"' {
+            quoted = !quoted;
+        } else if ch.is_whitespace() && !quoted {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+/// One recorded command as the console handler is given it: the words behind the
+/// head word the router dispatched on.
+///
+/// `ferroan-log`'s router matches a registered command on a word prefix and hands
+/// the closure what is left (`console.rs` 912–917), and [`HypergridConsole::run`]
+/// documents that its `args` are those words, agreeing with the pin's array past
+/// the head word it strips itself. The words come back owned and the caller
+/// borrows them for the `&[&str]` `run` takes, the way `link_region`'s own
+/// `host:port` arm rebuilds them at 441–447.
+fn console_args(command: &str) -> Vec<String> {
+    let words = console_words(command);
+    assert_eq!(
+        words.first().map(String::as_str),
+        Some("link-region"),
+        "{command:?} names no command this replay dispatches"
+    );
+    words[1..].to_vec()
 }
 
 // # The recorded regions dump
@@ -669,8 +728,11 @@ fn printed(linked: Option<&GridRegion>, reason: &str) -> String {
 /// for that name; the two aimed at the harness's stall and dead listeners reach
 /// no gatekeeper that recorded a reply and so fail the send.
 ///
-/// What is witnessed is the tail both entries reach — the reason and the stored
-/// row — and not the entry itself, whose wiring is Q37a2b's; see [`console_link`].
+/// What is witnessed here is the tail both entries reach — the reason and the
+/// stored row. The entry the console actually holds is
+/// [`the_recorded_console_commands_replay_through_the_console_handler`], which
+/// drives these same five commands through [`HypergridConsole::run`]; see also
+/// [`console_link`].
 #[tokio::test]
 async fn every_recorded_console_command_answers_what_the_pin_answered() {
     for grid in 0..2 {
@@ -705,6 +767,142 @@ async fn every_recorded_console_command_answers_what_the_pin_answered() {
                  established the hyperlink",
                 step.command
             );
+        }
+    }
+}
+
+/// Every `link-region` command either grid's recording carries, driven through
+/// the operator surface the pin registers them on — [`HypergridConsole::run`] —
+/// and answered with the text the pin printed.
+///
+/// [`every_recorded_console_command_answers_what_the_pin_answered`] drives the
+/// same five commands through [`HypergridLinker::link_region_coords`], which is
+/// the pin's `TryLinkRegionToCoords` (253–271) and not the entry the console
+/// holds. This one hands the console the recording's own command text, split the
+/// way [`console_words`] says `ferroan-log` splits it, so what is witnessed is
+/// the whole operator surface between the two: the split, the three-way arm at
+/// 615–634 that sends `http…` to [`HypergridConsole::run_link_region_command`],
+/// the coordinate conversion at 567–568, and the two `Output` texts at 574–577.
+/// The other test reconstructs the printed line with [`printed`] and compares
+/// that; this one compares what the handler returned, which is the text the
+/// console numbers and serves.
+///
+/// The success step's request is compared as well, against the body the partner's
+/// gatekeeper recorded for that name. The two entries do differ in what they hand
+/// `TryCreateLink` as the remote name — 570–571 passes a null where 265 passes
+/// the descriptor's empty part — and the difference is on the wire and nowhere in
+/// the answer, so a handler that stopped passing the name would print the same
+/// five lines and post a different request. Only the two partner steps have a
+/// recorded probe to compare against; the stall and dead steps reach no gatekeeper
+/// that recorded one and so fail the send, as the module header says.
+#[tokio::test]
+async fn the_recorded_console_commands_replay_through_the_console_handler() {
+    for grid in 0..2 {
+        let partner = 1 - grid;
+        let partner_gatekeeper = format!("http://127.0.0.1:{}/", port(partner, "robustPublic"));
+        for (index, step) in steps(grid).into_iter().enumerate() {
+            let (x, y, descriptor, name) = recorded_command(grid, index);
+            let asked_partner = descriptor.starts_with(&partner_gatekeeper);
+            let answer = if asked_partner {
+                answer_for(partner, &name)
+            } else {
+                Answer::Fail(SendFailure::Transport)
+            };
+            let (linker, store, recording) = build(grid, vec![answer]);
+            let console = HypergridConsole::new(Arc::new(linker), Arc::clone(&store));
+
+            // The words the handler is given are the recorded command's own: the
+            // address as one word, and the quoted remote name behind it as another,
+            // which is what makes 570–571's join a no-op on this recording.
+            let words = console_args(&step.command);
+            let args: Vec<&str> = words.iter().map(String::as_str).collect();
+            assert_eq!(
+                args[2],
+                descriptor.split(' ').next().expect("an address"),
+                "grid {grid}'s handler is given the recorded address as its own word"
+            );
+            assert_eq!(
+                args.len(),
+                if name.is_empty() { 3 } else { 4 },
+                "grid {grid}'s {:?} is the address form and nothing else",
+                step.command
+            );
+            if !name.is_empty() {
+                assert_eq!(
+                    args[3], name,
+                    "the quoted remote name reaches the handler as one word"
+                );
+            }
+
+            let records = console.run(HypergridCommand::LinkRegion, &args).await;
+            assert_eq!(
+                records,
+                vec![step.output.clone()],
+                "grid {grid}'s recorded command {:?} (band {}) answered through \
+                 the console handler with the text the pin printed",
+                step.command,
+                step.band
+            );
+
+            let sends = recording.sends();
+            assert!(
+                sends.len() <= 1,
+                "grid {grid}'s command {:?} made at most one send",
+                step.command
+            );
+            assert_eq!(
+                store.rows().len(),
+                usize::from(index == success_step(grid)),
+                "grid {grid}'s command {:?} stored a row exactly when it \
+                 established the hyperlink",
+                step.command
+            );
+
+            if !asked_partner {
+                continue;
+            }
+            assert_eq!(
+                sends.len(),
+                1,
+                "grid {grid}'s {descriptor:?} reached its partner"
+            );
+            assert_eq!(
+                sends[0].0, partner_gatekeeper,
+                "grid {grid} posted to the gatekeeper its recorded command named"
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&sends[0].1),
+                recorded_body(partner, probe_asking(partner, &name)),
+                "grid {grid}'s handler wrote the request its partner recorded for \
+                 {name:?}, from the recorded command's own words"
+            );
+            // The row the handler stored is where the pin's own dump says the
+            // hyperlink went, which is the witness of 567–568: the recording typed
+            // region coordinates and the dump recorded world ones, and the
+            // conversion between them happens inside the handler.
+            if index == success_step(grid) {
+                let stored = store.rows();
+                assert_eq!(stored.len(), 1, "grid {grid} stored one row");
+                let fields = stored[0].fields();
+                assert_eq!(
+                    (fields.pos_x, fields.pos_y),
+                    (x, y),
+                    "grid {grid}'s handler stored the hyperlink at the world \
+                     coordinates {:?}'s region coordinates convert to",
+                    step.command
+                );
+                let recorded = hyperlink_row(grid);
+                assert_eq!(
+                    (fields.pos_x.to_string(), fields.pos_y.to_string()),
+                    (
+                        recorded.cell("locX").to_owned(),
+                        recorded.cell("locY").to_owned()
+                    ),
+                    "and the pin's dump holds that hyperlink at those same two, so \
+                     the conversion is the one the recording made and not one this \
+                     test restated"
+                );
+            }
         }
     }
 }
