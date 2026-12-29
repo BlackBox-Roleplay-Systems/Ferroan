@@ -314,7 +314,7 @@ mod tests {
     fn an_asset_only_difference_is_not_a_change() {
         let before = layer(&[(1, 11)]);
         let after = layer(&[(1, 99)]);
-        assert!(same_item_ids(&[before.clone()], &[after]));
+        assert!(same_item_ids(std::slice::from_ref(&before), &[after]));
         assert!(same_item_ids(&[], &[WearableLayers::default()]));
         assert!(!same_item_ids(&[before], &[WearableLayers::default()]));
     }

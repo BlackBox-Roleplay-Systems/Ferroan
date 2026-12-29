@@ -1006,7 +1006,7 @@ mod tests {
                         Some(ferroan_http::Field::Str(text)) => text.clone(),
                         _ => String::new(),
                     };
-                    let reply = match value("METHOD").as_str() {
+                    match value("METHOD").as_str() {
                         "GETROOTFOLDER" => {
                             let principal = uuid::Uuid::parse_str(&value("PRINCIPAL")).ok();
                             inventory_reply(
@@ -1025,8 +1025,7 @@ mod tests {
                             inventory_reply(true, asset)
                         }
                         _ => inventory_reply(false, None),
-                    };
-                    reply
+                    }
                 }
             }),
         );
