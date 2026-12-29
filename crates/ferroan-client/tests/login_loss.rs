@@ -91,6 +91,7 @@ async fn login_through_loss(target: MsgId) {
     let expect = CircuitExpect {
         agent_id: Uuid::from_u128(1),
         session_id: Uuid::from_u128(2),
+        generation: Uuid::nil(),
         circuit_code: 42,
         region_id: Uuid::from_u128(9),
     };
@@ -297,6 +298,7 @@ async fn login_through_burst(mode: Burst, budget: Duration) -> Vec<Observed> {
     let expect = CircuitExpect {
         agent_id: Uuid::from_u128(1),
         session_id: Uuid::from_u128(2),
+        generation: Uuid::nil(),
         circuit_code: 42,
         region_id: Uuid::from_u128(9),
     };
