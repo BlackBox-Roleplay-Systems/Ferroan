@@ -1552,7 +1552,9 @@ mod tests {
         session.movement_sent = true;
         let mut stale = Vec::new();
         build_packet(&arrival(), 42, false, false, &[], &mut stale);
-        session.inbox.push_back((Instant::now(), parse_packet(&stale).unwrap()));
+        session
+            .inbox
+            .push_back((Instant::now(), parse_packet(&stale).unwrap()));
         let hit = std::sync::Arc::new(AtomicBool::new(false));
         // The visit posts the seed itself, as a teleport does, and the server
         // holds the reply past the visit's first pumps, so the acceptance
