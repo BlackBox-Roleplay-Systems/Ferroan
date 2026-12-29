@@ -2706,11 +2706,49 @@ fn assert_iw_copy(what: &str, recorded: &IwCopy, copy: &InventoryItem, src_item:
     );
 }
 
+/// The copy's start through the door the region's remote-load worker posts
+/// (Q275's third ruling): the held `StartRegionScript` the worker's job names
+/// — the destination part's uuid, the copied item's id, the fetched asset and
+/// the call's parameter — with a sink standing in for the region's chat route
+/// and the parcel gate as `docs/found/Q452.md` records it. The one-shot
+/// `rez_remote_load_script` this replaced kept no session, so the copy's
+/// `state_entry` was answered at its eight-window bound rather than parked and
+/// driven on; the held door keeps the instance the pin keeps.
+fn iw_copy_start(
+    frame: &TerrainFrame,
+    item_id: Uuid,
+    part: Uuid,
+    asset_id: Uuid,
+    start_param: i32,
+    source: &str,
+) -> RegionScriptOutcome {
+    let (tx, _rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    frame
+        .start_remote_load_script(
+            RegionScriptItem {
+                item_id,
+                part_id: part,
+                asset_id,
+            },
+            source.as_bytes(),
+            true,
+            sink,
+            shipped_layout(),
+            start_param,
+        )
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the frame answered")
+}
+
 /// One load section's replay: the scene the recording built, the caller's
 /// region start with its recorded chat and its three seconds' park read at
 /// the frozen clock, the posted start the worker takes (or its absence), the
-/// copy's every field, the copy's run under the destination's routing, the
-/// deferred return's say — the recording's `said 0` line the `iw` form's
+/// copy's every field, the copy's run through the held door the worker posts,
+/// the deferred return's say — the recording's `said 0` line the `iw` form's
 /// integer answer becomes — and the source part untouched.
 fn replay_remote_section(name: &str) {
     let recording = iw_notecard_recording();
@@ -2863,7 +2901,8 @@ fn replay_remote_section(name: &str) {
             .local_id_of_uuid(iw_uuid(IW_DEST_TEXT))
             .expect("the frame holds the destination");
         assert_eq!(
-            job.object, dest_local,
+            job.part,
+            iw_uuid(IW_DEST_TEXT),
             "the posted start names another part"
         );
         let dest_part = frame
@@ -2884,10 +2923,10 @@ fn replay_remote_section(name: &str) {
             Uuid::from_u128(IW_LOADER_ASSET),
             "the posted start fetches another asset"
         );
-        assert_eq!(
-            job.flags, copy.flags,
-            "the posted start routes another item's flags"
-        );
+        // The routing is not a field of the job any more (Q275's third
+        // ruling): the held door re-reads the copy's flags from the stored
+        // item at the admission, and `assert_iw_copy` below compares those
+        // flags against the recording.
         let recorded_copy = section
             .copy
             .as_ref()
@@ -2897,39 +2936,44 @@ fn replay_remote_section(name: &str) {
             "the posted start carries another parameter"
         );
 
-        // The worker's half: the copy runs the section's source under the
-        // destination's routing, and the run's say is the line recorded
-        // first — the guard branch's, on the destination's scale, spoken
-        // while the caller is parked.
-        let say = frame
-            .rez_remote_load_script(
-                job.id,
-                source.as_bytes(),
-                job.start_param,
-                RezRouting {
-                    object: u64::from(job.object),
-                    flags: job.flags,
-                    layout: shipped_layout(),
-                },
-            )
-            .expect("the frame is running")
-            .blocking_wait()
-            .expect("the frame answers the start")
-            .expect("the copy's run did not run");
-        let recorded_copy_say = &section.lines[0];
-        assert_eq!(
-            (say.channel, &say.message),
-            (recorded_copy_say.0, &recorded_copy_say.1),
-            "the copy's run did not say the pin's recorded line"
+        // The worker's half: the copy runs the section's source through the
+        // held door the worker posts, and the first drive's say is the line
+        // recorded first — the guard branch's, on the destination's scale,
+        // spoken while the caller is parked.
+        let outcome = iw_copy_start(
+            frame,
+            job.item_id,
+            job.part,
+            job.asset_id,
+            job.start_param,
+            source,
         );
+        let recorded_copy_say = &section.lines[0];
+        match outcome {
+            RegionScriptOutcome::Started { says, .. } => {
+                assert!(
+                    !says.is_empty(),
+                    "the copy's run said nothing, and the pin recorded {:?}",
+                    String::from_utf8_lossy(&recorded_copy_say.1)
+                );
+                assert_eq!(
+                    (says[0].channel, &says[0].message),
+                    (recorded_copy_say.0, &recorded_copy_say.1),
+                    "the copy's run did not say the pin's recorded line"
+                );
+            }
+            other => panic!("the copy did not start: {other:?}"),
+        }
 
-        // The engine's start parameter, through the thread's probe.
+        // The engine's start parameter, through the held session's probe: the
+        // pin's registry read (`m_AllScripts[interp.ItemId]`), which is what
+        // the item id keys.
         assert_eq!(
             run.thread
-                .rez_start_param(job.id)
+                .region_start_param(job.item_id)
                 .expect("the thread answers the probe"),
             Some(recorded_copy.start),
-            "the counted start does not keep the recording's parameter"
+            "the held start does not keep the recording's parameter"
         );
 
         // Every recorded copy field.
@@ -3214,13 +3258,16 @@ fn the_caller_script_hears_the_queue_full_refusal() {
         REMOTE_LOAD_JOBS,
         "the queue does not hold the admitted loads' starts"
     );
-    let mut ids: Vec<u64> = jobs.iter().map(|job| job.id).collect();
-    ids.sort_unstable();
-    ids.dedup();
+    // The item id is what the held session is keyed by (Q275's third ruling
+    // took the surrogate id with the one-shot door), so two loads sharing one
+    // would evict one another's session rather than merely share a log line.
+    let mut item_ids: Vec<Uuid> = jobs.iter().map(|job| job.item_id).collect();
+    item_ids.sort_unstable();
+    item_ids.dedup();
     assert_eq!(
-        ids.len(),
+        item_ids.len(),
         REMOTE_LOAD_JOBS,
-        "two posted starts share a surrogate id"
+        "two posted starts share an item id"
     );
     assert!(
         jobs.iter().all(|job| job.start_param == 424242),

@@ -26,12 +26,12 @@ impl Scene {
     // 7dbaf74dd6, and the part pose they read and write is the stored scene's
     // own (`StoredScene::part_pose`). A gone or hidden part answers the pin's
     // null host as every scene read and write does (Q432c): a read answers
-    // `<0, 0, 0>` or the identity, a write runs nothing. Two gaps the row's
-    // recording cannot carry are recorded in docs/found/Q497.md: the pin's
-    // `ScriptSleep(200)` after the three pose writes (an anti-abuse pause that
-    // changes no recorded value), and the attachment and past-the-edge branches
-    // — the wearer's pose and the synchronous grid lookup the frame does not
-    // carry, both belonging to rows outside this one.
+    // `<0, 0, 0>` or the identity, a write runs nothing. One gap the row's
+    // recording cannot carry is recorded in docs/found/Q497.md: the attachment
+    // and past-the-edge branches — the wearer's pose and the synchronous grid
+    // lookup the frame does not carry, both belonging to rows outside this one.
+    // The pin's `ScriptSleep(200)` after the three pose writes was booked to
+    // P4.23 (Q275) and is carried now, as [`MOVE_SLEEP_MS`].
 
     /// `llGetPos` (Q497): `m_host == null ? Vector3.Zero :
     /// SlCompatiblePosition(m_host)` (`LSLSystemAPI.cs` 1963).
@@ -179,14 +179,18 @@ impl Scene {
             return SceneAnswer::Failed("llSetPos arrived without its vector".into());
         };
         if self.objects.in_transit(local_id) {
-            return gone;
+            // 7586: an object in transit takes no move, and the sleep at 1992
+            // is outside `SetPrimLocalPos`, so the call still leaves one.
+            return moved();
         }
         // The attachment root's write target is the root's `AttachedPos`
         // (`SceneObjectGroup.cs` 5861-5863), which the attach rows (P2.13c)
         // own and the change path does not carry: the call answers the pin's
-        // void and writes nothing here (docs/found/Q497.md).
+        // void and writes nothing here (docs/found/Q497.md). The pin's sleep
+        // is outside `SetPrimLocalPos` (1992), so this branch leaves the script
+        // asleep for it as the move does.
         if pose.is_root && pose.attachment {
-            return gone;
+            return moved();
         }
         // The anchor and the cap (7588-7590): an unattached root moves from
         // where it is at most 10 m. A child's target is the offset the pin
@@ -242,7 +246,7 @@ impl Scene {
             )
         };
         self.offer_edit(&applied.offers);
-        SceneAnswer::Value(SceneValue::Void)
+        moved()
     }
 
     /// `llSetRot` (Q497): the pin's body (`LSLSystemAPI.cs` 2006-2018) returns
@@ -290,9 +294,9 @@ impl Scene {
             return SceneAnswer::Failed("llSetRot arrived without its rotation".into());
         };
         if self.objects.in_transit(local_id) {
-            // 2011: an object in transit keeps its rotation; the sleep still
-            // follows, and the bridge carries no sleep.
-            return gone;
+            // 2011: an object in transit keeps its rotation; the sleep at 2017
+            // is outside that test, so the call still leaves it.
+            return moved();
         }
         let rot = normalized_rot([x, y, z, w]);
         let (kind, rotation) = if pose.is_root {
@@ -324,7 +328,7 @@ impl Scene {
             },
         );
         self.offer_edit(&applied.offers);
-        SceneAnswer::Value(SceneValue::Void)
+        moved()
     }
 
     /// `llSetLocalRot` (Q497): the pin's body (`LSLSystemAPI.cs` 2020-2025)
@@ -386,7 +390,7 @@ impl Scene {
             },
         );
         self.offer_edit(&applied.offers);
-        SceneAnswer::Value(SceneValue::Void)
+        moved()
     }
 
     /// `llSetRegionPos` (Q497): the pin's body (`LSLSystemAPI.cs` 2211-2245)
@@ -516,5 +520,25 @@ impl Scene {
         let dz = rest[2] - position[2];
         let distance_squared = dx * dx + dy * dy + dz * dz;
         SceneAnswer::Value(SceneValue::Int(i32::from(distance_squared <= 0.01)))
+    }
+}
+
+/// The answer the pin's three pose writes give: the void they return, with the
+/// `ScriptSleep(200)` each runs after its write sitting behind it
+/// (`LSLSystemAPI.cs` 1992, 2017 and 2024 at Pin10). The sleep is outside
+/// every branch inside the write — an object in transit, an attachment's root,
+/// a capped move — so a call that got past the pin's null host (and, for
+/// `llSetRot`, its null or deleted group) answers this whether or not the part
+/// moved. The null-host answers do not: those return before the sleep.
+///
+/// Below the block and reached by its full path rather than by an import at the
+/// head: the module keeps `use super::*;` beside its `impl Scene`, which
+/// `frame_split`'s guard on the shipped rows reads, and the split left no line
+/// between the two for an import to sit in.
+fn moved() -> SceneAnswer {
+    SceneAnswer::ValueDelayed {
+        value: SceneValue::Void,
+        sleep_ms: crate::sleeps::MOVE_SLEEP_MS,
+        shout: None,
     }
 }

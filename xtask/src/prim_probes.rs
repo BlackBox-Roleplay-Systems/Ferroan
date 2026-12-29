@@ -559,7 +559,7 @@ mod tests {
             update_flags: 0x1002_093c,
         });
         let mut bytes = Vec::new();
-        build_packet(&message, 1, true, false, &[], &mut bytes);
+        build_packet(&message, 1, true, false, &[], &mut bytes).unwrap();
         let record = Record {
             kind: Kind::UdpOut,
             time_ms: 0,

@@ -899,7 +899,7 @@ fn push_rig_with(case: &PushCase, extra: &[PushEntity]) -> PushRig {
     }
 
     let config =
-        ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n")
+        ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
             .expect("the ini the other physics replays parse");
     let physics = Physics::start(&config, HEARTBEAT_SECONDS).expect("the worker started");
     physics
