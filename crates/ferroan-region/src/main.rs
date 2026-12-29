@@ -16552,6 +16552,179 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// Q855's closing check, and the one the review's mutation reddens: a valid
+    /// packet 284 over a real circuit, through the dispatch `circuit_dispatch`
+    /// installs and the frame's own admission, is spent by a **running** inventory
+    /// worker as the two requests the pin's handler raises.
+    ///
+    /// Every other removal check stops short of one of the legs this walks, and
+    /// Q855's independent review showed what that costs. Changing only
+    /// `inventory_ops_drive.rs`'s `run` — the `OpJob::Remove` arm that discards
+    /// the removal future — left every test of the worker module green, the
+    /// five-case replay among them, `cargo test -p ferroan-region --lib
+    /// inventory_ops_drive` reading 24 passed and 0 failed with the mutation in
+    /// and this test alone reddening at its 20 s deadline. `circuit_tests.rs`'s
+    /// `the_three_removal_packets_post_the_circuits_agent_and_the_packet_ids`
+    /// replaces the login scene, so it witnesses the post and not the dispatch;
+    /// `scene_call.rs`'s arm test takes the job out of the queue itself; and
+    /// `inventory_ops_drive.rs`'s `every_recorded_removal_replays` calls
+    /// `perform_remove` directly. This one holds the whole chain at once: the
+    /// circuit's own id gate, the production `scene_call`, the frame's bound and
+    /// its one receiver, and the worker `ferroan_region::startup` spawns from the
+    /// config's inventory URI.
+    ///
+    /// What it witnesses is the pin's order and the pin's principal. A 284 with
+    /// two folders and two items produces `DELETEFOLDERS` and then `DELETEITEMS`
+    /// — `HandleRemoveInventoryObjects` raises `OnRemoveInventoryFolder` at
+    /// `LLClientView.cs` 10584 and `OnRemoveInventoryItem` at 10589, and
+    /// `Scene.RemoveInventoryFolder` (`Scene.Inventory.cs` 1874) and
+    /// `Scene.RemoveInventoryItem` (1862) make the one call each, folders first —
+    /// each naming the circuit's agent and not any id the packet carried, and
+    /// each carrying the packet's own ids in packet order as one `KEY[]=` term
+    /// per item (`ServerUtils.BuildQueryString`'s `List<string>` arm,
+    /// `Source/OpenSim.Server.Base/ServerUtils.cs` 365-376, the append at 373).
+    /// The service answers `True` to both, which the pin discards
+    /// (`Scene.Inventory.cs` 1862, 1874), so the second request is made whatever
+    /// the first said. The answer is the pinned fake's own
+    /// (`tools/give-oracle/Program.cs` 1257-1264, 1274-1282), and the two bodies
+    /// are compared term for term against what that encoding writes rather than
+    /// against a Ferroan round trip.
+    #[tokio::test]
+    async fn a_packet_284_over_a_real_circuit_is_spent_by_a_running_inventory_worker() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The inventory service the worker posts to. It records every body and
+        // answers the `RESULT True` the pin's own recording fake answers, so
+        // neither request is stopped and the order witnessed is the packet's and
+        // not a refusal's.
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body);
+                        (
+                            axum::http::StatusCode::OK,
+                            "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>"
+                                .to_owned(),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        // The worker `startup.rs` spawns, on the frame's own receiver and with a
+        // client of the test's own, so the chain below is the production one and
+        // only the service's address differs.
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+
+        let first_folder = Uuid::from_u128(0x855_0020);
+        let second_folder = Uuid::from_u128(0x855_0021);
+        let first_item = Uuid::from_u128(0x855_0030);
+        let second_item = Uuid::from_u128(0x855_0031);
+        let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.folder_data = vec![
+            ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+                folder_id: first_folder,
+            },
+            ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+                folder_id: second_folder,
+            },
+        ];
+        packet.item_data = vec![
+            ferroan_protocol::msgs::remove_inventory_objects::ItemData {
+                item_id: first_item,
+            },
+            ferroan_protocol::msgs::remove_inventory_objects::ItemData {
+                item_id: second_item,
+            },
+        ];
+        send(&socket, &packet, 3).await;
+
+        // A deadline and not a bare wait, so a worker that drops the job leaves
+        // an assertion behind and not a test the run has to be interrupted.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let seen = {
+                    let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+                    recorded.clone()
+                };
+                if seen.len() >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a running worker spent both of packet 284's requests within 20 s");
+        // A settle, because the worker is done when the second body is on the
+        // wire and a third request would be a bug this test has to name rather
+        // than miss by reading the record one poll early.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let bodies = {
+            let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+            recorded.clone()
+        };
+
+        assert_eq!(
+            bodies.len(),
+            2,
+            "one folder request and one item request, and no third: {bodies:?}"
+        );
+        assert_eq!(
+            bodies[0],
+            format!(
+                "METHOD=DELETEFOLDERS&PRINCIPAL={}&FOLDERS[]={}&FOLDERS[]={}",
+                expect.agent_id, first_folder, second_folder
+            ),
+            "folders first, as 10584 raises them before 10589, under the circuit's principal"
+        );
+        assert_eq!(
+            bodies[1],
+            format!(
+                "METHOD=DELETEITEMS&PRINCIPAL={}&ITEMS[]={}&ITEMS[]={}",
+                expect.agent_id, first_item, second_item
+            ),
+            "then the items in packet order, and the packet named no agent of its own"
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
     /// One `RezObjectRequest` off the worker's queue, bounded at twenty seconds
     /// as the walk's own test bounds its pair, and naming the attachments log on
     /// a timeout so a red reads as a refusal and not as a hang.

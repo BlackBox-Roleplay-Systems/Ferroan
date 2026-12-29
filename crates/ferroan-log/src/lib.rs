@@ -206,6 +206,40 @@ impl Guard {
         }
     }
 
+    /// Advertise a command whose handler answers **several** output records, each
+    /// becoming its own scrollback entry with its own number, the way
+    /// `RemoteConsole.cs` `Output` (223–250) does per call at the pin.
+    ///
+    /// This is the form a command whose pin handler calls `Output` more than once
+    /// wants: [`Guard::register_console_command`] folds a handler's answer into
+    /// the one entry the dispatcher writes, which loses the boundary between two
+    /// records and lets a record's own trailing newline read as a separator
+    /// (Q37a2b's finding 3 — `HypergridLinker.cs` 530 writes a three-line header
+    /// and 535 one line per region, each with newlines inside it). A handler that
+    /// answers one record stays on the plain form.
+    ///
+    /// The handler runs on the same blocking thread the plain form's does, and
+    /// only the console serves it: with no `[Network] ConsoleUser` there is no
+    /// console and the registration is dropped.
+    pub fn register_console_records_command(
+        &self,
+        words: &'static [&'static str],
+        help_xml: &'static str,
+        run: impl Fn(&[&str]) -> Vec<String> + Send + Sync + 'static,
+    ) {
+        if let Some(state) = &self.hub.console {
+            state
+                .service_commands
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(console::ServiceCommand {
+                    words,
+                    help_xml,
+                    run: console::CommandRun::Records(Arc::new(run)),
+                });
+        }
+    }
+
     /// Advertise a command whose handler can put a question to the session that
     /// asked it and wait for the answer (Q804), the way the pin's `land clear`
     /// closes: `MainConsole.Instance.Prompt(p, def)` over

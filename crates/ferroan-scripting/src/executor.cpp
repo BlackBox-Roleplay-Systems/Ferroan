@@ -9095,590 +9095,61 @@ constexpr int kListStatNumCount = 8;
 constexpr int kListStatGeometricMean = 9;
 constexpr int kListStatHarmonicMean = 100;
 
-bool is_stat_space(char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
-}
-
-// Case-insensitive compare of the whole remaining text against a lowercase
-// word, for the NaN and Infinity forms Convert accepts. The length is the
-// element's own, and an embedded NUL makes the text longer than the word:
-// comparing past the word's terminator would read the literal's neighbours
-// in the object file, and .NET rejects "nan\0", "NaN\0", "NaN\0\0" and
-// "infinity\0" anyway (the probe in docs/found/Q358.md), so a length that
-// is not the word's rejects and neither index can leave the literal.
-bool stat_word(const char *text, size_t len, const char *word) {
-    size_t word_len = strlen(word);
-    if (len != word_len) {
-        return false;
-    }
-    for (size_t i = 0; i < len; i++) {
-        char c = text[i];
-        if (c >= 'A' && c <= 'Z') {
-            c = static_cast<char>(c - 'A' + 'a');
-        }
-        if (c != word[i]) {
-            return false;
-        }
-    }
-    return true;
-}
-
-bool is_stat_digit(char c) { return c >= '0' && c <= '9'; }
-
-// The exact decimal-to-double conversion (Q358). .NET's Convert.ToDouble
-// rounds the full digit string: the 2026-12-08 probe in docs/found/Q358.md
-// records the pin resolving midpoints that differ in the twentieth
-// significant digit, and agreeing with a correctly rounded parser on every
-// one of the 142 probed cases. The code this replaced accumulated the
-// mantissa in a double and multiplied by std::pow, which is inexact ("2.9"
-// became 29 * 0.1 = 2.9000000000000004), loses subnormals ("5e-324" became
-// 5 * 0 = 0) and turns a zero mantissa with an overflowing exponent into
-// NaN ("0e999999" became 0 * infinity). The conversion here is exact: the
-// digits accumulate into a base-2^32 big integer, two magnitude
-// short-circuits (past 10^309 is infinity, below 10^-325 is zero, each with
-// a factor of five of margin) bound the value's work, and the round-half-even
-// decision, the subnormals and the overflow are exact integer comparisons.
-// The accumulation is quadratic in the digit count, so the count itself is
-// bounded before any of it runs: parse_stat_double refuses an element past
-// kStatDigitBudget digits and reports it on script.stat-digits.
-namespace stat_exact {
-
-struct bigint {
-    // Little-endian base 2^32. Zero is the empty vector; every producer
-    // trims the top zero limb, so cmp and bitlen see normalized values.
-    std::vector<uint32_t> d;
-
-    bool is_zero() const { return d.empty(); }
-    void trim() {
-        while (!d.empty() && d.back() == 0) {
-            d.pop_back();
-        }
-    }
-};
-
-size_t bitlen(const bigint &a) {
-    if (a.d.empty()) {
-        return 0;
-    }
-    uint32_t top = a.d.back();
-    size_t bits = 0;
-    while (top != 0) {
-        top >>= 1;
-        bits += 1;
-    }
-    return (a.d.size() - 1) * 32 + bits;
-}
-
-// Both operands must be trimmed: the limb counts then decide, and the top
-// limbs differ as soon as the sizes match.
-int cmp(const bigint &a, const bigint &b) {
-    if (a.d.size() != b.d.size()) {
-        return a.d.size() < b.d.size() ? -1 : 1;
-    }
-    for (size_t i = a.d.size(); i-- > 0;) {
-        if (a.d[i] != b.d[i]) {
-            return a.d[i] < b.d[i] ? -1 : 1;
-        }
-    }
-    return 0;
-}
-
-// a = a * m + add with m and add below 2^32: a limb product plus the carry
-// is at most (2^32 - 1)^2 + 2^32 - 1 + 2^32 - 1 < 2^64, so uint64_t holds
-// every step.
-void mul_add(bigint &a, uint64_t m, uint64_t add) {
-    uint64_t carry = add;
-    for (uint32_t &limb : a.d) {
-        uint64_t cur = static_cast<uint64_t>(limb) * m + carry;
-        limb = static_cast<uint32_t>(cur);
-        carry = cur >> 32;
-    }
-    while (carry != 0) {
-        a.d.push_back(static_cast<uint32_t>(carry));
-        carry >>= 32;
-    }
-}
-
-bigint shl_copy(const bigint &a, size_t bits) {
-    bigint r;
-    if (a.is_zero()) {
-        return r;
-    }
-    if (bits == 0) {
-        r.d = a.d;
-        return r;
-    }
-    size_t words = bits / 32;
-    size_t rem = bits % 32;
-    // The bit shift can push one carry limb past the word shift, so the
-    // buffer carries room for it and trim takes it back off when zero.
-    r.d.assign(a.d.size() + words + (rem != 0 ? 1 : 0), 0u);
-    if (rem == 0) {
-        for (size_t i = 0; i < a.d.size(); i++) {
-            r.d[i + words] = a.d[i];
-        }
-    } else {
-        uint32_t carry = 0;
-        for (size_t i = 0; i < a.d.size(); i++) {
-            uint32_t cur = (a.d[i] << rem) | carry;
-            carry = a.d[i] >> (32 - rem);
-            r.d[i + words] = cur;
-        }
-        r.d[a.d.size() + words] = carry;
-    }
-    r.trim();
-    return r;
-}
-
-bigint shr_copy(const bigint &a, size_t bits) {
-    bigint r;
-    size_t words = bits / 32;
-    size_t rem = bits % 32;
-    if (words >= a.d.size()) {
-        return r;
-    }
-    r.d.assign(a.d.begin() + static_cast<ptrdiff_t>(words), a.d.end());
-    if (rem != 0) {
-        uint32_t carry = 0;
-        for (size_t i = r.d.size(); i-- > 0;) {
-            uint32_t cur = (r.d[i] >> rem) | carry;
-            carry = r.d[i] << (32 - rem);
-            r.d[i] = cur;
-        }
-    }
-    r.trim();
-    return r;
-}
-
-// a -= b; the callers only subtract a value they compared as not bigger.
-void sub_assign(bigint &a, const bigint &b) {
-    int64_t borrow = 0;
-    for (size_t i = 0; i < a.d.size(); i++) {
-        int64_t b_limb = (i < b.d.size()) ? static_cast<int64_t>(b.d[i]) : 0;
-        int64_t cur = static_cast<int64_t>(a.d[i]) - b_limb - borrow;
-        if (cur < 0) {
-            cur += int64_t(1) << 32;
-            borrow = 1;
-        } else {
-            borrow = 0;
-        }
-        a.d[i] = static_cast<uint32_t>(cur);
-    }
-    a.trim();
-}
-
-void set_bit(bigint &a, size_t pos) {
-    if (a.d.size() <= pos / 32) {
-        a.d.resize(pos / 32 + 1, 0u);
-    }
-    a.d[pos / 32] |= uint32_t(1) << (pos % 32);
-}
-
-bool bit_at(const bigint &a, size_t pos) {
-    if (pos / 32 >= a.d.size()) {
-        return false;
-    }
-    return ((a.d[pos / 32] >> (pos % 32)) & 1u) != 0;
-}
-
-// Whether any bit of a below position pos is set (the rounding's sticky).
-bool any_below(const bigint &a, size_t pos) {
-    size_t word = pos / 32;
-    size_t rem = pos % 32;
-    for (size_t i = 0; i < word && i < a.d.size(); i++) {
-        if (a.d[i] != 0) {
-            return true;
-        }
-    }
-    if (word < a.d.size()) {
-        uint32_t mask = (rem == 0) ? 0u : static_cast<uint32_t>((uint64_t(1) << rem) - 1);
-        if ((a.d[word] & mask) != 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// The value of a bigint of at most 64 bits; every caller here scales the
-// value to 53 or 54 bits before dividing, so the quotient fits.
-uint64_t to_u64(const bigint &a) {
-    uint64_t v = 0;
-    for (size_t i = a.d.size(); i-- > 0;) {
-        v = (v << 32) | a.d[i];
-    }
-    return v;
-}
-
-bigint pow10(size_t n) {
-    bigint r;
-    r.d.push_back(1u);
-    while (n >= 9) {
-        mul_add(r, 1000000000u, 0u);
-        n -= 9;
-    }
-    for (size_t i = 0; i < n; i++) {
-        mul_add(r, 10u, 0u);
-    }
-    return r;
-}
-
-// (q, r) with n = q * dv + r and 0 <= r < dv; dv is positive. The callers
-// scale the value to 53 bits first, so the quotient has at most 54 bits and
-// the loop runs at most 54 times, each step one shift and compare of the
-// divisor; the operand sizes never enter the loop count.
-void divmod(const bigint &n, const bigint &dv, bigint &q, bigint &r) {
-    int hi = static_cast<int>(bitlen(n)) - static_cast<int>(bitlen(dv));
-    if (hi < 0) {
-        q.d.clear();
-        r = n;
-        return;
-    }
-    q.d.assign(static_cast<size_t>(hi) / 32 + 1, 0u);
-    r = n;
-    for (int i = hi; i >= 0; i--) {
-        bigint term = shl_copy(dv, static_cast<size_t>(i));
-        if (cmp(term, r) <= 0) {
-            sub_assign(r, term);
-            set_bit(q, static_cast<size_t>(i));
-        }
-    }
-    q.trim();
-}
-
-// The correctly rounded bits of negative * m * 10^scale, m nonzero and
-// trimmed of trailing zero digits. The magnitude short-circuits have run,
-// so a nonnegative scale implies at most 309 mantissa digits and a product
-// below 10^310.
-uint64_t to_bits(const bigint &m, int64_t scale, bool negative) {
-    const uint64_t sign_bit = negative ? (uint64_t(1) << 63) : 0;
-    const uint64_t inf_bits = sign_bit | (uint64_t(0x7FF) << 52);
-    if (scale >= 0) {
-        bigint p = m;
-        for (int64_t i = 0; i < scale; i++) {
-            mul_add(p, 10u, 0u);
-        }
-        int64_t e = static_cast<int64_t>(bitlen(p)) - 1;
-        if (e >= 1024) {
-            return inf_bits;
-        }
-        int64_t shift = e - 52;
-        uint64_t s;
-        if (shift >= 0) {
-            bigint q = shr_copy(p, static_cast<size_t>(shift));
-            uint64_t qv = to_u64(q);
-            bool up = false;
-            if (shift > 0) {
-                // R vs half: the bit at shift-1 is the rounding bit, any
-                // bit below it is the sticky, and the tie breaks to even.
-                bool half_bit = bit_at(p, static_cast<size_t>(shift - 1));
-                bool sticky = any_below(p, static_cast<size_t>(shift - 1));
-                up = half_bit && (sticky || (qv & 1u) != 0);
-            }
-            s = qv + (up ? 1 : 0);
-        } else {
-            // The value is an integer below 2^53: exact, no rounding.
-            bigint q = shl_copy(p, static_cast<size_t>(-shift));
-            s = to_u64(q);
-        }
-        if (s == (uint64_t(1) << 53)) {
-            s >>= 1;
-            e += 1;
-        }
-        if (e >= 1024) {
-            return inf_bits;
-        }
-        return sign_bit | (static_cast<uint64_t>(e + 1023) << 52) | (s - (uint64_t(1) << 52));
-    }
-    int64_t d = -scale;
-    bigint b = pow10(static_cast<size_t>(d));
-    // e = floor(log2(m / b)). The bit lengths put e within one of
-    // bitlen(m) - bitlen(b) - 1 (log2(m) and log2(b) each live in a
-    // one-bit window), and the exact comparisons correct it; m / b is
-    // compared against 2^t by shifting whichever side is an integer.
-    int64_t e = static_cast<int64_t>(bitlen(m)) - static_cast<int64_t>(bitlen(b)) - 1;
-    auto cmp_v_pow2 = [&](int64_t t) -> int {
-        if (t >= 0) {
-            return cmp(m, shl_copy(b, static_cast<size_t>(t)));
-        }
-        return cmp(shl_copy(m, static_cast<size_t>(-t)), b);
-    };
-    while (cmp_v_pow2(e) < 0) {
-        e -= 1;
-    }
-    while (cmp_v_pow2(e + 1) >= 0) {
-        e += 1;
-    }
-    if (e >= 1024) {
-        return inf_bits;
-    }
-    if (e <= -1023) {
-        // Subnormal or zero: the fixed scale 2^1074, the same rounding on
-        // the exact remainder. A mantissa that rounds to 2^52 units is the
-        // smallest normal; one that rounds to zero keeps the sign.
-        bigint n = shl_copy(m, 1074);
-        bigint q, r;
-        divmod(n, b, q, r);
-        uint64_t qv = to_u64(q);
-        int c = cmp(shl_copy(r, 1), b);
-        bool up = c > 0 || (c == 0 && (qv & 1u) != 0);
-        uint64_t s = qv + (up ? 1 : 0);
-        if (s == 0) {
-            return sign_bit;
-        }
-        if (s < (uint64_t(1) << 52)) {
-            return sign_bit | s;
-        }
-        return sign_bit | (uint64_t(1) << 52);
-    }
-    int64_t k = 52 - e;
-    bigint n, dv;
-    if (k >= 0) {
-        n = shl_copy(m, static_cast<size_t>(k));
-        dv = b;
-    } else {
-        n = m;
-        dv = shl_copy(b, static_cast<size_t>(-k));
-    }
-    bigint q, r;
-    divmod(n, dv, q, r);
-    uint64_t qv = to_u64(q);
-    int c = cmp(shl_copy(r, 1), dv);
-    bool up = c > 0 || (c == 0 && (qv & 1u) != 0);
-    uint64_t s = qv + (up ? 1 : 0);
-    if (s == (uint64_t(1) << 53)) {
-        s >>= 1;
-        e += 1;
-    }
-    if (e >= 1024) {
-        return inf_bits;
-    }
-    return sign_bit | (static_cast<uint64_t>(e + 1023) << 52) | (s - (uint64_t(1) << 52));
-}
-
-double bits_to_double(uint64_t bits) {
-    double v;
-    std::memcpy(&v, &bits, sizeof(v));
-    return v;
-}
-
-}  // namespace stat_exact
-
 // The digit budget of one string element (script.stat-digits,
-// docs/LIMITS.md). The exact conversion is quadratic in the digit count, so
-// the count is bounded before the work starts: an element that would collect
-// more digits than this is refused and reported, not converted. The number is
-// Ferroan's own and not a compiler limit: the SLua engine's compiler carries
-// no string-literal refusal (its 4,096 is ConstantFolding.cpp's
+// docs/LIMITS.md). The conversion is the shared `Convert.ToDouble` the prim
+// rules read, answered by `ferroan_list_stat_convert` in executor.rs, and this
+// is the one bound the path keeps: an element that collects more digits than
+// this is refused and reported, not converted. The count the parser returns is
+// the mantissa's digits — the grouping commas and the exponent's digits aside,
+// and before any zero trim — which is the count Q358's own walk collected. The
+// refusal follows the parse rather than preceding it, because the parse is
+// linear in the digit count and the quadratic exact conversion this bound was
+// written against went with the parser it served. The number is Ferroan's own
+// and not a compiler limit: the SLua engine's compiler carries no
+// string-literal refusal (its 4,096 is ConstantFolding.cpp's
 // kConstantFoldStringLimit, which skips folding a concatenation past it and
 // refuses nothing), so a source literal past the budget reaches this refusal
 // and script.chunk-bytes is the bound on a literal's length.
 // `yengine.string-chars` is the YEngine token stream's (tokenize.rs), a
-// different compiler and not the path this function runs under.
+// different compiler and not the path this refusal runs under.
 constexpr size_t kStatDigitBudget = 4096;
 
-// Convert.ToDouble of one string element. The grammar is the .NET 10 probe
-// under the culture the oracle harness runs, recorded in docs/found/Q358.md:
-// surrounding ASCII whitespace is trimmed — the pin's number path trims the
-// same U+0009-U+000D and U+0020 set, and only its keyword path trims Unicode
-// whitespace through Trim(), so the closeness question 5 of the plan leaves
-// open is keyword-only — an optional sign, then
-// NaN or Infinity case-insensitively, or a decimal number in which a comma
-// may follow a digit in the integer part — .NET accepted "1,000", "1,2,3",
-// "1,,2", "1," and "3," and refused ",5", "1a000", "1 000", "1,2.3,4",
-// "1..2", "1e" and "1.5e3.5". After a number, whitespace and then NUL bytes,
-// in that order, is the whole remainder: the probe's "3\0" and "3 \0" are the
-// number, its "3\0x" and "0x10\0" are not, and a whitespace after a NUL
-// throws — "3\0 ", "3\0\t", "3 \0 ", " 3\0 " and "3\0\0 " are all refused,
-// because the pin consumes the trailing whitespace and then requires
-// everything left to be NUL, never the other way round. The keyword path
-// above refuses every NUL form the probe lists. A string that
-// does not parse returns false, and the caller drops it the way the pin's
-// catch drops it — which is also what an element past kStatDigitBudget
-// digits gets, after script.stat-digits reports it. The digit run accumulates
-// exactly into a big integer and the conversion rounds it the way the pin's
-// runtime rounds the full digit string (the stat_exact block above; the
-// 2026-12-08 probe in docs/found/Q358.md).
-bool parse_stat_double(const char *text, size_t len, double *out) {
-    size_t begin = 0;
-    while (begin < len && is_stat_space(text[begin])) {
-        begin += 1;
-    }
-    // No trailing trim here: the decimal path walks the string's own end and
-    // takes its trailing whitespace and NULs in that order (below), and the
-    // keyword path trims its own end, because the pin's Trim() runs before
-    // the word compare and not before the number.
-    const char *s = text + begin;
-    size_t n = len - begin;
-    if (n == 0) {
+// The statistics element's conversion, mirroring the `ferroan_list_stat_convert`
+// export in executor.rs: `Convert.ToDouble` over one element's text
+// (LSLSystemAPI.cs 16405-16406), answered by the parser the prim rules read and
+// carrying the digit count `script.stat-digits` bounds. One parser answers both
+// the string arm and the key arm below, so the two cannot part the way a second
+// parser of the shim's did.
+extern "C" {
+/// `Convert.ToDouble` over one element's text: 1 with `value` and `digits`
+/// written when the text converts, and 0 with neither written when the pin's
+/// catch drops it.
+int32_t ferroan_list_stat_convert(const uint8_t *text, size_t text_len, double *value,
+                                  size_t *digits);
+}
+
+// One element's answer: true with `*out` written when the text converts, and
+// false when the pin's catch drops it — a text the grammar refuses, or one past
+// kStatDigitBudget collected digits, which is reported on script.stat-digits
+// before it is dropped and takes the element's full digit count as the observed
+// value, the budget plus the digits past it. The parse holds its own normalized
+// digits and answers before returning, so a refused element leaves the caller
+// nothing to free.
+static bool stat_element_double(const char *text, size_t len, double *out) {
+    if (text == nullptr) {
         return false;
     }
-    size_t p = 0;
-    bool negative = false;
-    if (s[p] == '+' || s[p] == '-') {
-        negative = s[p] == '-';
-        p += 1;
-    }
-    size_t kend = n;
-    while (kend > p && is_stat_space(s[kend - 1])) {
-        kend -= 1;
-    }
-    size_t rest = kend - p;
-    if (rest >= 3 && stat_word(s + p, rest, "nan")) {
-        *out = std::nan("");
-        return true;
-    }
-    if (rest >= 8 && stat_word(s + p, rest, "infinity")) {
-        *out = negative ? -INFINITY : INFINITY;
-        return true;
-    }
-    std::vector<char> digits;
-    bool saw_digit = false;
-    int64_t scale = 0;
-    // Digits past the budget: counted, never collected. The walk still runs
-    // to the end so the report can name the element's full digit count, and
-    // the refusal happens after the grammar checks below, so a string that
-    // would not parse anyway is refused without a report.
-    size_t past_budget = 0;
-    if (p < n && is_stat_digit(s[p])) {
-        while (p < n) {
-            if (is_stat_digit(s[p])) {
-                if (digits.size() < kStatDigitBudget) {
-                    digits.push_back(s[p]);
-                } else {
-                    past_budget += 1;
-                }
-                saw_digit = true;
-                p += 1;
-            } else if (s[p] == ',') {
-                // A comma after a digit: between digits, in a run, or last.
-                p += 1;
-            } else {
-                break;
-            }
-        }
-    }
-    if (p < n && s[p] == '.') {
-        p += 1;
-        bool fraction_digit = false;
-        while (p < n && is_stat_digit(s[p])) {
-            if (digits.size() < kStatDigitBudget) {
-                digits.push_back(s[p]);
-            } else {
-                past_budget += 1;
-            }
-            scale -= 1;
-            saw_digit = true;
-            fraction_digit = true;
-            p += 1;
-        }
-        if (!fraction_digit && !saw_digit) {
-            // "." alone, and ".e5", are not numbers.
-            return false;
-        }
-    }
-    if (p < n && (s[p] == 'e' || s[p] == 'E')) {
-        p += 1;
-        int exponent_sign = 1;
-        if (p < n && (s[p] == '+' || s[p] == '-')) {
-            exponent_sign = s[p] == '-' ? -1 : 1;
-            p += 1;
-        }
-        if (p >= n || !is_stat_digit(s[p])) {
-            // "1e" and "1e+" are not numbers.
-            return false;
-        }
-        int exponent = 0;
-        while (p < n && is_stat_digit(s[p])) {
-            // Clamped: an exponent past the double range scales to the
-            // infinity or zero .NET gives, and the clamp keeps the count
-            // itself from overflowing.
-            if (exponent < 10000) {
-                exponent = exponent * 10 + (s[p] - '0');
-            }
-            p += 1;
-        }
-        scale += exponent_sign * exponent;
-    }
-    // The pin's trailing grammar: after the number, whitespace, then NUL
-    // bytes, in that order, and nothing else ("3\0" is 3, "3 \0" is 3,
-    // "3\0\0" is 3). A whitespace after a NUL is not ("3\0 " and "3 \0 "
-    // throw: the pin consumes the trailing whitespace, then requires
-    // everything left to be NUL). A digit after the run still fails the
-    // length check below ("1 000", "3\0x"), and a string without a digit
-    // was already refused by the saw_digit check.
-    while (p < n && is_stat_space(s[p])) {
-        p += 1;
-    }
-    while (p < n && s[p] == '\0') {
-        p += 1;
-    }
-    if (p != n || !saw_digit) {
-        // Trailing junk ("1 000", "1;000", "0x10") or no digit at all.
+    double value = 0.0;
+    size_t digits = 0;
+    if (ferroan_list_stat_convert(reinterpret_cast<const uint8_t *>(text), len, &value, &digits) ==
+        0) {
         return false;
     }
-    if (past_budget != 0) {
-        // The element's digit count crossed kStatDigitBudget, so the exact
-        // conversion's quadratic work would run on a script-built string.
-        // Refuse it here — before any bigint work — the way an unparsable
-        // string is refused, and report the hit (script.stat-digits). The
-        // observed value is the full digit count the element collected.
-        report_native_limit(kStatDigitBudget,
-                            static_cast<uint64_t>(kStatDigitBudget) +
-                                static_cast<uint64_t>(past_budget));
+    if (digits > kStatDigitBudget) {
+        report_native_limit(kStatDigitBudget, digits);
         return false;
     }
-    // The exact conversion. Leading zero digits do not change the value;
-    // trailing ones leave it to the exponent, and taking them off first
-    // keeps the mantissa (and the work) minimal. A mantissa of all zeros is
-    // plus or minus zero whatever the exponent does, which is where the old
-    // code turned "0e999999" into 0 * infinity = NaN.
-    size_t first = 0;
-    while (first < digits.size() && digits[first] == '0') {
-        first += 1;
-    }
-    if (first == digits.size()) {
-        *out = negative ? -0.0 : 0.0;
-        return true;
-    }
-    size_t last = digits.size();
-    while (last > first && digits[last - 1] == '0') {
-        last -= 1;
-    }
-    scale += static_cast<int64_t>(digits.size() - last);
-    size_t ndigits = last - first;
-    if (static_cast<int64_t>(ndigits) - 1 + scale >= 309) {
-        // At least 10^309: past the overflow midpoint (about 1.7977e308)
-        // with a factor of five to spare, so the pin's infinity is certain.
-        *out = negative ? -INFINITY : INFINITY;
-        return true;
-    }
-    if (static_cast<int64_t>(ndigits) + scale <= -325) {
-        // Below 10^-325, under the half-subnormal 2^-1075 (about 2.47e-324)
-        // with a factor of twenty to spare: the pin's zero is certain.
-        *out = negative ? -0.0 : 0.0;
-        return true;
-    }
-    stat_exact::bigint m;
-    static const uint64_t kPow9[10] = {1u,
-                                       10u,
-                                       100u,
-                                       1000u,
-                                       10000u,
-                                       100000u,
-                                       1000000u,
-                                       10000000u,
-                                       100000000u,
-                                       1000000000u};
-    for (size_t i = first; i < last;) {
-        size_t chunk = (last - i < 9) ? (last - i) : 9;
-        uint64_t v = 0;
-        for (size_t j = 0; j < chunk; j++) {
-            v = v * 10u + static_cast<uint64_t>(digits[i + j] - '0');
-        }
-        stat_exact::mul_add(m, kPow9[chunk], v);
-        i += chunk;
-    }
-    *out = stat_exact::bits_to_double(stat_exact::to_bits(m, scale, negative));
+    *out = value;
     return true;
 }
 
@@ -9917,7 +9388,12 @@ int stat_list_length(lua_State *L, int index) {
 // memory" by longjmp (LUA_USE_LONGJMP), so the caller must keep `out` in
 // memory the raise cannot strand: the Lua-owned buffer of the key path, or
 // — when the scan in ll_list_statistics found no key element and the cast
-// never runs — the shim's own vector, where nothing below allocates.
+// never runs — the shim's own vector, where nothing below allocates on the
+// Lua heap. The conversion is the one exception to "nothing allocates" and not
+// to that bound: `stat_element_double` answers through the Rust boundary, which
+// normalizes the digits in process-heap memory and frees it before returning,
+// and no Lua allocation runs inside it, so no raise can land there and strand
+// either buffer.
 static size_t collect_stats(lua_State *L, int len, double *out) {
     size_t count = 0;
     for (int i = 0; i < len; i++) {
@@ -9939,7 +9415,7 @@ static size_t collect_stats(lua_State *L, int len, double *out) {
             size_t text_len = 0;
             const char *text = lua_tolstring(L, -1, &text_len);
             double value = 0.0;
-            if (text != nullptr && parse_stat_double(text, text_len, &value)) {
+            if (stat_element_double(text, text_len, &value)) {
                 out[count++] = value;
             }
         } else if (type == static_cast<uint8_t>(LSLIType::LST_KEY)) {
@@ -9959,7 +9435,7 @@ static size_t collect_stats(lua_State *L, int len, double *out) {
             size_t text_len = 0;
             const char *text = lua_tolstring(L, -1, &text_len);
             double value = 0.0;
-            if (text != nullptr && parse_stat_double(text, text_len, &value)) {
+            if (stat_element_double(text, text_len, &value)) {
                 out[count++] = value;
             }
             lua_pop(L, 1);
@@ -11650,6 +11126,11 @@ int ran_code(int event) {
     case Luau::LSLEvent::NotAtTarget: return FERROAN_RAN_NOT_AT_TARGET;
     case Luau::LSLEvent::AtRotTarget: return FERROAN_RAN_AT_ROT_TARGET;
     case Luau::LSLEvent::NotAtRotTarget: return FERROAN_RAN_NOT_AT_ROT_TARGET;
+    // Q845: the two sweep events a posted sensor repeat raises, each through
+    // the same posted-event path (SensorRepeat.cs 208, 239 and 243-246 at Pin10),
+    // `sensor` first because its ran code is the lower of the two.
+    case Luau::LSLEvent::Sensor: return FERROAN_RAN_SENSOR;
+    case Luau::LSLEvent::NoSensor: return FERROAN_RAN_NO_SENSOR;
     default: return 0;
     }
 }
@@ -14099,6 +13580,22 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     bit = Luau::lslEventBit(head.target.event);
                     kind_event = head.target.event;
                     break;
+                case FERROAN_HEAD_SENSOR:
+                    // The two sweep events a posted repeat raises (Q845): the
+                    // entry validated the index (`sensor` 15, `no_sensor` 16) at
+                    // the boundary, as the damage case's on_damage-to-
+                    // final_damage range is, and the mask bit is the engine's
+                    // own — `lslEventBit` over the head's index, the shape the
+                    // damage case and the target case above both take. A state
+                    // with no handler for the kind the sweep raised drops the
+                    // post below, which is the pin's `FindEventHandler` null
+                    // (`PhloxExecutionScheduler.cs` 1811-1813): the pin posts
+                    // both events whatever the script declares, and a script
+                    // that declares only `sensor` still has its `no_sensor`
+                    // posts dropped rather than run.
+                    bit = Luau::lslEventBit(head.event);
+                    kind_event = head.event;
+                    break;
                 default:
                     break;
                 }
@@ -14371,6 +13868,20 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             } else {
                 result = script->callEventHandler(event, nullptr);
             }
+        } else if (event == Luau::LSLEvent::Sensor) {
+            // The sweep's result (Q845): the handler reads the one count
+            // argument the pin posts with it — the detected entities' count
+            // (`SensorRepeat.cs` 243-246 at Pin10, `new object[] {
+            // detected.Count }`) — the same push the touch, collision and
+            // damage kinds take. The head carries the count; the detect
+            // records stay on the Rust side, where the frame publishes them per
+            // post for the `llDetected*` reads, so the engine never sees the
+            // array the pin builds. `no_sensor` takes the empty-argument arm
+            // below with no pusher: the pin posts it with `new object[0]`
+            // (`SensorRepeat.cs` 208 and 239) and its handler declares nothing, the
+            // array it holds being for `NoSensorDetect`'s bot record and not an
+            // argument.
+            result = script->callEventHandler(event, push_object_count_args, &head);
         } else if (event != Luau::LSLEvent::None) {
             result = script->callEventHandler(event, nullptr);
         } else {
@@ -17036,7 +16547,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         head_kind != FERROAN_HEAD_DAMAGE && head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
         head_kind != FERROAN_HEAD_HTTP_REQUEST && head_kind != FERROAN_HEAD_OBJECT_REZ &&
         head_kind != FERROAN_HEAD_RUN_TIME_PERMISSIONS && head_kind != FERROAN_HEAD_ATTACH &&
-        head_kind != FERROAN_HEAD_TARGET_EVENT) {
+        head_kind != FERROAN_HEAD_TARGET_EVENT && head_kind != FERROAN_HEAD_SENSOR) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -17060,6 +16571,23 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     }
     if (head_kind == FERROAN_HEAD_DAMAGE && head_count < 0) {
         write_cstr(err, err_cap, "posted damage event count is negative");
+        return 1;
+    }
+    // The sensor head's event index names one of the two the row delivers
+    // (Q845), and its count the detected entities' number, which the region
+    // bounded where it built the sweep at the pin's `SensorMaxResults`
+    // (`SensorRepeat.cs` 53 and 232-233 at Pin10, the break out of the
+    // detection loop at the cap): a negative count is a caller fault refused
+    // here, as an unknown kind is, before anything runs. A `no_sensor` head
+    // carries zero whatever its detect array holds, so the count check is the
+    // event's own and not a bound the array has to satisfy.
+    if (head_kind == FERROAN_HEAD_SENSOR &&
+        (head_event != Luau::LSLEvent::Sensor && head_event != Luau::LSLEvent::NoSensor)) {
+        write_cstr(err, err_cap, "posted sensor event index is not one the row delivers");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_SENSOR && head_count < 0) {
+        write_cstr(err, err_cap, "posted sensor event count is negative");
         return 1;
     }
     // The target head must arrive with its values and its index must name one

@@ -1147,6 +1147,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::InventoryOffer(_)
             | SceneCall::InventoryResponse(_)
             | SceneCall::InventoryMove(_)
+            | SceneCall::InventoryRemove(_)
             | SceneCall::AlwaysRun(_)
             | SceneCall::InTransit(_)
             | SceneCall::AgentAnimation(_)
@@ -16889,6 +16890,265 @@ async fn an_inventory_move_packet_with_no_blocks_still_posts() {
     let moves = moves.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(moves.len(), 1, "an empty packet still posts one move");
     assert!(moves[0].items.is_empty(), "with no blocks in it");
+}
+
+/// Q855: the viewer's three removal packets post [`SceneCall::InventoryRemove`]
+/// with the circuit's agent and the ids each packet carried, in packet order and
+/// nil among them. `LLClientView.HandleRemoveInventoryItem`
+/// (`Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` 10547-10559 at
+/// Pin10 `7dbaf74dd6`) reads every `InventoryData.ItemID` into a `List<UUID>` and
+/// raises `OnRemoveInventoryItem` once for the whole list;
+/// `HandleRemoveInventoryFolder` (10561-10573) is the same over
+/// `FolderData.FolderID`; `HandleRemoveInventoryObjects` (10575-10590) carries
+/// both lists in one packet and raises the two events folders first, clearing the
+/// one list between them at 10586. `Scene.SubscribeToClientInventoryEvents`
+/// (`Scene.cs` 3670-3690) binds all three and `Scene.RemoveInventoryItem` /
+/// `Scene.RemoveInventoryFolder` (`Scene.Inventory.cs` 1855-1863, 1871-1875)
+/// delete with `remoteClient.AgentId`. So no id in a packet addresses another
+/// agent's inventory: `AgentData.AgentID` is never read by any of the three arms,
+/// and `NeedValidateIDs` dropped a mismatched packet before this switch ran.
+///
+/// The nil ids are carried and not filtered here. A nil `ItemID` reaches
+/// `DeleteItems` (`XInventoryService.cs` 724-753) and matches no row, and a nil
+/// `FolderID` is the region's rule (`inventory.remove-nil-folder`) and not the
+/// circuit's.
+#[tokio::test]
+async fn the_three_removal_packets_post_the_circuits_agent_and_the_packet_ids() {
+    let expect = identity(Uuid::from_u128(1));
+    let posts: Arc<Mutex<Vec<(Uuid, ferroan_scene::inventory_ops::RemoveItems)>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posts = Arc::clone(&posts);
+        Arc::new(move |agent, call| {
+            let mut posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryRemove(items) = call {
+                posts.push((agent, items));
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    // 270, `RemoveInventoryItem`: the items leg alone, so `folders` is empty and
+    // a nil id is carried among the real ones.
+    let first = Uuid::from_u128(0x855_0040);
+    let second = Uuid::from_u128(0x855_0041);
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryItem::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.inventory_data = vec![
+        ferroan_protocol::msgs::remove_inventory_item::InventoryData { item_id: first },
+        ferroan_protocol::msgs::remove_inventory_item::InventoryData {
+            item_id: Uuid::nil(),
+        },
+        ferroan_protocol::msgs::remove_inventory_item::InventoryData { item_id: second },
+    ];
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 1, &[])).await;
+
+    // 276, `RemoveInventoryFolder`: the folders leg alone.
+    let purged = Uuid::from_u128(0x855_0010);
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryFolder::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.folder_data = vec![
+        ferroan_protocol::msgs::remove_inventory_folder::FolderData { folder_id: purged },
+        ferroan_protocol::msgs::remove_inventory_folder::FolderData {
+            folder_id: Uuid::from_u128(0x855_0011),
+        },
+    ];
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 2, &[])).await;
+
+    // 284, `RemoveInventoryObjects`: both lists in one packet, which is the shape
+    // the worker keeps separate so it can delete folders before items.
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.folder_data = vec![
+        ferroan_protocol::msgs::remove_inventory_objects::FolderData { folder_id: purged },
+        ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+            folder_id: Uuid::nil(),
+        },
+    ];
+    packet.item_data = vec![
+        ferroan_protocol::msgs::remove_inventory_objects::ItemData { item_id: first },
+        ferroan_protocol::msgs::remove_inventory_objects::ItemData { item_id: second },
+    ];
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 3, &[])).await;
+
+    let posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(posts.len(), 3, "one packet posts one removal, each");
+    for (index, (agent, _)) in posts.iter().enumerate() {
+        assert_eq!(
+            *agent, expect.agent_id,
+            "removal {index} is addressed to the circuit's agent"
+        );
+    }
+    assert_eq!(
+        posts[0].1.items,
+        vec![first, Uuid::nil(), second],
+        "270 carries its item ids in packet order, the nil among them"
+    );
+    assert!(posts[0].1.folders.is_empty(), "270 carries no folder");
+    assert_eq!(
+        posts[1].1.folders,
+        vec![purged, Uuid::from_u128(0x855_0011)],
+        "276 carries its folder ids in packet order"
+    );
+    assert!(posts[1].1.items.is_empty(), "276 carries no item");
+    assert_eq!(
+        posts[2].1.folders,
+        vec![purged, Uuid::nil()],
+        "284 carries its folder ids, nil among them"
+    );
+    assert_eq!(
+        posts[2].1.items,
+        vec![first, second],
+        "and its item ids after them"
+    );
+    // The two event bits are the packet's id's and not the lists', so each packet
+    // posts the pair its own handler raises: 10549-10558 the item event alone,
+    // 10562-10572 the folder event alone, and 10584 then 10589 both.
+    assert!(
+        !posts[0].1.folder_event && posts[0].1.item_event,
+        "270 raises the item event alone"
+    );
+    assert!(
+        posts[1].1.folder_event && !posts[1].1.item_event,
+        "276 raises the folder event alone and builds no item list"
+    );
+    assert!(
+        posts[2].1.folder_event && posts[2].1.item_event,
+        "284 raises both, folders first"
+    );
+}
+
+/// The packet's own agent id is not the remover. All three removal packets carry
+/// `AgentData` with both ids, so `NeedValidateIDs` is the gate on each and a
+/// packet naming another agent never reaches the switch at all: the pin's
+/// `LLUDPServer.PacketReceived` (`LLUDPServer.cs` 1327-1331) returns without
+/// calling the handler when `ValidIDs(lclient.m_sessionId, lclient.m_agentId)`
+/// fails, and Ferroan's `valid_packet_ids` is that check. Both ids are probed, on
+/// the one packet that carries two lists, so a mismatch of either drops it.
+#[tokio::test]
+async fn a_removal_packet_naming_another_agent_posts_nothing() {
+    let expect = identity(Uuid::from_u128(1));
+    let posts: Arc<Mutex<Vec<ferroan_scene::inventory_ops::RemoveItems>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posts = Arc::clone(&posts);
+        Arc::new(move |_agent, call| {
+            let mut posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryRemove(items) = call {
+                posts.push(items);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+    packet.agent_data.agent_id = Uuid::from_u128(0xdead);
+    packet.agent_data.session_id = expect.session_id;
+    packet.folder_data = vec![
+        ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+            folder_id: Uuid::from_u128(0x855_0010),
+        },
+    ];
+    packet.item_data = vec![ferroan_protocol::msgs::remove_inventory_objects::ItemData {
+        item_id: Uuid::from_u128(0x855_0040),
+    }];
+    let bytes = wire(&packet, 1, &[]);
+    assert!(
+        !valid_packet_ids(&parse_packet(&bytes).unwrap(), &expect),
+        "a foreign AgentID fails the template's own id check"
+    );
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = Uuid::from_u128(97);
+    packet.folder_data = vec![
+        ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+            folder_id: Uuid::from_u128(0x855_0010),
+        },
+    ];
+    packet.item_data = vec![ferroan_protocol::msgs::remove_inventory_objects::ItemData {
+        item_id: Uuid::from_u128(0x855_0040),
+    }];
+    let bytes = wire(&packet, 2, &[]);
+    assert!(
+        !valid_packet_ids(&parse_packet(&bytes).unwrap(), &expect),
+        "a foreign SessionID fails it too"
+    );
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(posts.is_empty(), "neither mismatch posted a removal");
+}
+
+/// A removal packet with no blocks still posts, with both lists empty, for the
+/// same reason the move's does: the pin's three handlers allocate one list for the
+/// whole packet, fill it inside the `foreach` and raise the event once after it
+/// (10547-10559, 10561-10573, 10575-10590), whatever the packet carried, so the
+/// region sees the packet and answers nothing rather than dropping it where the
+/// viewer cannot tell the difference. Ferroan's worker then spends both requests
+/// anyway, one per event the packet raises and not one per id: the 284 decoder
+/// sets `folder_event` and `item_event` unconditionally (`circuit.rs`
+/// 5018-5056, the two literals at 5052-5053), so an idless packet still buys
+/// `DELETEFOLDERS` and `DELETEITEMS`, each carrying no list term and each
+/// answered `false` by the service, and the job carries on to the items.
+/// `fixtures/give/cases.json`'s `remove-no-ids` case records exactly that pair,
+/// and `a_removal_with_no_ids_spends_the_requests_its_events_raise` in
+/// `crates/ferroan-region/src/inventory_ops_drive.rs` asserts the worker's half.
+///
+/// This one asserts the two bits and not only the two empty lists, because an
+/// idless 284 is the one removal packet whose id count and whose list lengths
+/// disagree, and it is therefore the only packet that can tell the two readings
+/// apart. With the bits read off the lists instead — each literal becoming an
+/// `is_empty` call on the packet's own block list — every other removal test
+/// still passes, for one of the two reasons. The two that do reach the decoder
+/// carry non-empty lists, so both bits stay true under the mutation as well:
+/// the three-packet test above, and
+/// `a_packet_284_over_a_real_circuit_is_spent_by_a_running_inventory_worker`
+/// in `main.rs`. The frame's, `scene_call`'s and the worker's build their own
+/// `RemoveItems` or `RemoveJob` with the bits set in the test and never reach
+/// the decoder at all. So the pair of literals at `circuit.rs` 5052-5053 is the
+/// whole of what stands between the pin spending both requests and Ferroan
+/// spending neither, and this test is what reddens when it moves.
+#[tokio::test]
+async fn a_removal_packet_with_no_blocks_still_posts() {
+    let expect = identity(Uuid::from_u128(1));
+    let posts: Arc<Mutex<Vec<ferroan_scene::inventory_ops::RemoveItems>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let posts = Arc::clone(&posts);
+        Arc::new(move |_agent, call| {
+            let mut posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryRemove(items) = call {
+                posts.push(items);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    handle_packet(&mut state, &io, &expect, &wire(&packet, 1, &[])).await;
+
+    let posts = posts.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(posts.len(), 1, "an empty packet still posts one removal");
+    assert!(posts[0].folders.is_empty() && posts[0].items.is_empty());
+    assert!(
+        posts[0].folder_event && posts[0].item_event,
+        "both of 10584's and 10589's events, with neither list to raise them \
+         from: `remove-no-ids` in `fixtures/give/cases.json` records the pin \
+         spending both over two empty lists"
+    );
 }
 
 /// Packet 271 (`ChangeInventoryItemFlags`, Unencoded) posts nothing, and the

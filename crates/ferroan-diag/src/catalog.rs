@@ -69,6 +69,11 @@ pub const INVENTORY_REPLY_ROWS: &str = "inventory.reply-rows";
 pub const INVENTORY_CONTENT_ROWS: &str = "inventory.content-rows";
 pub const INVENTORY_PARENT_WALK: &str = "inventory.parent-walk";
 pub const INVENTORY_PURGE_DEPTH: &str = "inventory.purge-depth";
+/// The nil folder ids a viewer removal packet carried, checked before the
+/// delete (Q855). A rule and not a capacity: no nil id is admissible, so the
+/// configured value is 0 and the observed one is the count that broke it, under
+/// the convention `parcel.divide-walk` records. The pin has no such check.
+pub const INVENTORY_REMOVE_NIL_FOLDER: &str = "inventory.remove-nil-folder";
 /// A given copy's name or description in the bulk-update element's text
 /// (`inventory.give-element-text`).
 pub const INVENTORY_GIVE_ELEMENT_TEXT: &str = "inventory.give-element-text";
@@ -518,10 +523,12 @@ pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
 pub const NPC_CHAT_BYTES: &str = "region.npc-chat-bytes";
 /// Bytes one outfit name may carry at the bot create door (Q631). The pin reads
 /// no cap: `BotManager.cs` 491-504 folds and hashes the name into the outfit
-/// key (326) and the writes P5.47c ports keep it as a map key. 255 is the class
+/// key (326) and the writes `SaveOutfitToDatabase` (1594-1625) and
+/// `SaveBotOutfit` (1628-1650) keep it as a map key. 255 is the class
 /// the pin writes the strings beside it in (`Util.StringToBytes256` truncates
 /// there, `Util.cs` 2880-2883). Charged before the name is folded, hashed or
-/// kept, under the route `bot.create`.
+/// kept, under the route `bot.create` and, from Q638's save door, under
+/// `bot.save-outfit`.
 pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
 /// Outfit entries one owner may hold in the region's bot session (Q515). The
 /// name bound above bounds each entry's text and not their number, and the pin
@@ -531,18 +538,40 @@ pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
 /// entry. 1024 is the class `region.bot-nav-points` keeps and is far past any
 /// avatar's wardrobe. An owner already holding the key is replacing an entry and
 /// is never refused. Charged before the write, under the route `bot.create` by
-/// the store and `bot.save-appearance` by the two `os*SaveAppearance` doors.
+/// the store, `bot.save-appearance` by the two `os*SaveAppearance` doors and
+/// `bot.save-outfit` by the save door Q638 adds.
 pub const BOT_OUTFIT_ENTRIES: &str = "region.bot-outfit-entries";
 /// Bytes one stored outfit entry's copied look may carry at the two
-/// `os*SaveAppearance` doors (Q515). Every entry owns a copy of the owner's
-/// look — `BotManager.cs` 1610 copies the whole `AvatarAppearance` per entry
-/// and 1611-1622 keeps every copy — and the entry bound above counts entries
-/// and not their bytes, while the pin reads no cap on any of it. 1 MiB is the
-/// measurement and the value the NPC create door's `region.npc-appearance-bytes`
-/// keeps, the same the avatar service puts on stored appearance rows
-/// (`avatar.row-bytes`). Charged on the copied look's visual-parameter and
-/// baked-texture bytes before the write, under the route `bot.save-appearance`.
+/// `os*SaveAppearance` doors (Q515) and the save door Q638 adds. Every entry
+/// owns a copy of the source's look — `BotManager.cs` 1610 copies the whole
+/// `AvatarAppearance` per entry, 1638 copies the bot's seat appearance, and
+/// 1611-1622 and 1639-1647 keep every copy — and the entry bound above counts
+/// entries and not their bytes, while the pin reads no cap on any of it.
+/// 1 MiB is the measurement and the value the NPC create door's
+/// `region.npc-appearance-bytes` keeps, the same the avatar service puts on
+/// stored appearance rows (`avatar.row-bytes`). Charged on the copied look's
+/// visual-parameter and baked-texture bytes before the write, under the route
+/// `bot.save-appearance` and, from Q638's save door, `bot.save-outfit`.
 pub const BOT_OUTFIT_APPEARANCE_BYTES: &str = "region.bot-outfit-appearance-bytes";
+/// Bytes one bot tag may carry at the tag doors (Q638). The pin reads no cap:
+/// `BotManager.cs` 1708-1713 stores the tag the door was given in the record's
+/// `HashSet<string>` (67) and nothing bounds its length, so a script that varies
+/// the tag grows the set's text with every distinct one, and the two walks
+/// (`GetBotsWithTag` 1736-1754, `RemoveBotsWithTag` 1756-1776) read every tag
+/// every record holds. 255 is the class `region.bot-outfit-name-bytes` keeps and
+/// the pin writes the strings beside it in (`Util.StringToBytes256` truncates
+/// there, `Util.cs` 2880-2883). Charged before the set keeps the tag, under the
+/// route `bot.tag`.
+pub const BOT_TAG_BYTES: &str = "region.bot-tag-bytes";
+/// Tags one bot may hold in the region's bot session (Q638). The byte bound
+/// above bounds each tag's text and not their number, and the pin reads no count
+/// cap either: every distinct tag `AddTagToBot` (1708-1713) is given grows the
+/// record's set, and a re-add of a tag the set holds answers without growth, as
+/// `HashSet.Add` does. 1024 is the class `region.bot-outfit-entries` keeps and
+/// is far past any avatar's wardrobe; it bounds the set at a number the pin's
+/// own listing (`GetBotTags` 1729-1734) would still carry whole. Charged before
+/// the add grows the set, under the route `bot.tag`; a re-add is never refused.
+pub const BOT_TAGS_PER_BOT: &str = "region.bot-tags-per-bot";
 /// Active persistent bots one parcel may hold (Q632). `[BotPersistence]
 /// MaxPerParcel`, default 10 (`BotPersistenceManager.cs` 137). The pin reads no
 /// unlimited gate: `CheckCapacityLimits` 629-638 compares `count >= cap` over
@@ -2357,6 +2386,14 @@ pub const SCRIPT_URL_ANSWER: &str = "script.url-answer";
 /// Ferroan's own per-event count bound and the text cap on each record's
 /// key, owner, group and name, refused before the copy.
 pub const SCRIPT_OBJECT_POST_DETECT: &str = "script.object-post-detect";
+/// The detect records one sensor sweep's post may carry (Q845): the same cap
+/// and the same text caps as `script.object-post-detect`, refused before the
+/// command queues and reported under this id so the readout names the sweep and
+/// not a touch. The pin bounds the count at the region's own `SensorMaxResults`
+/// (`SensorRepeat.cs` 53 at Pin10, 32 by default, the break out of the
+/// detection loop at 232-233), which is under this cap, so the refusal is the
+/// guard it reads as and not a pin divergence.
+pub const SCRIPT_SENSOR_POST_DETECT: &str = "script.sensor-post-detect";
 /// The entries one held session's posted-object-event log keeps (Q272):
 /// the recording's readback of what its touch and collision events became.
 pub const SCRIPT_POSTED_EVENTS: &str = "script.posted-events";
@@ -2978,6 +3015,57 @@ pub const HYPERGRID_REPLY_BYTES: &str = "hypergrid.reply-bytes";
 /// pin's own 10 s and not a Ferroan choice, but unlike that deadline it bounds
 /// work the pin leaves unbounded, so it carries an id here.
 pub const HYPERGRID_DNS_SECONDS: &str = "hypergrid.dns-seconds";
+
+/// Bytes one hypergrid link file may hold, read from a path or fetched from a
+/// URI (`HypergridLinker.cs` 692–737 at Pin10). The console's `link-region`
+/// takes the argument the operator typed and hands it to
+/// `XmlReader.Create(cmdparams[0])` with no bound at all, so a document of any
+/// size is parsed and every section of it is linked; Ferroan stops the read at
+/// 64 KiB and reports the refusal under this id. A refusal answers what the pin
+/// answers when its own reader throws — the exception lands in
+/// `LoadXmlLinkFile`'s `catch` at 733, which logs `e.ToString()` and writes
+/// nothing to the console — so the bound changes no line an operator sees. The
+/// figure is the gatekeeper reply's own (`hypergrid.reply-bytes`), a link file
+/// holding one `<Section>` per remote region rather than one reply per link.
+/// [D249](../../../docs/DECISIONS.md).
+pub const HYPERGRID_LINKFILE_BYTES: &str = "hypergrid.linkfile-bytes";
+
+/// Seconds one hypergrid link file load may take, fetch and parse together
+/// (`HypergridLinker.cs` 692–737 at Pin10). The pin's reader has no deadline and
+/// its HTTP fetch is `XmlReader.Create`'s own, so a server that accepts the
+/// connection and never answers holds the console's worker for as long as the
+/// operating system's socket takes; Ferroan bounds the whole load at ten seconds
+/// and reports the refusal under this id. Ten seconds is the pin's own figure for
+/// the other half of the same path — `WebUtil.GetNewGlobalHttpClient(10000)` at
+/// `GatekeeperServiceConnector.cs` 98 — so a hung link file cannot outlast the
+/// links it would go on to start. A refusal writes no console line, as a reader
+/// that throws does not.
+pub const HYPERGRID_LINKFILE_SECONDS: &str = "hypergrid.linkfile-seconds";
+
+/// Sections one hypergrid link file may name (`HypergridLinker.cs` 713–731 at
+/// Pin10). The pin links every section it reads, however many a file holds;
+/// Ferroan refuses the file whole above 64 and reports the refusal under this
+/// id, rather than linking a prefix of it, because a half-applied link file
+/// leaves the grid linked to some of an operator's regions with no line on the
+/// console to say which — and the pin's own answer for a file it cannot read is
+/// nothing linked. The figure is `library.files`, the count of library files one
+/// load may read, which bounds the same shape of list from the same kind of
+/// configuration. A refusal writes no console line.
+pub const HYPERGRID_LINKFILE_ENTRIES: &str = "hypergrid.linkfile-entries";
+
+/// Link-file reads one console may have outstanding at once.
+///
+/// The pin has one console worker and so no such slot: a read that stalls holds
+/// that worker and nothing else. Ferroan's console is async, and a read through
+/// `tokio::fs` runs on the runtime's blocking pool, whose `Drop` joins every
+/// worker — so one operator's path on a stalled mount would hold server shutdown
+/// open past `hypergrid.linkfile-seconds`, the bound that is supposed to end the
+/// wait. The read therefore runs on one long-lived worker thread outside the
+/// runtime, and a second read that arrives while that thread is still inside an
+/// open or a read is refused here rather than queued. The server builds one
+/// console, so this is one slot per process in production. A refusal writes no
+/// console line, as a reader that throws does not.
+pub const HYPERGRID_LINKFILE_IO: &str = "hypergrid.linkfile-io";
 
 /// Characters a money-store id may hold, one `varchar(36)` cell
 /// (`money.uuid-chars`, Q38a). Every `balances.user`, every `transactions.UUID`,
