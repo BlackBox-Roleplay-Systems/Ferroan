@@ -98,6 +98,7 @@ pub mod telehub;
 pub mod teleport_console;
 pub mod terrain_decode;
 pub mod terrain_save;
+pub mod update_user;
 pub mod url_host;
 pub mod viewer_bakes;
 pub mod world_map;

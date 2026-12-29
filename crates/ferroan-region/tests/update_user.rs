@@ -1,0 +1,1020 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The remote-admin `admin_update_user` body (P5.76a4, Q694d), checked against
+//! `fixtures/remote-admin/update-user.json`, which `tools/remote-admin-oracle`
+//! writes from the pinned C# at Pin10 `7dbaf74dd6`:
+//! `XmlRpcUpdateUserAccountMethod` (`RemoteAdminPlugin.cs` 1345-1459) and the
+//! `ChangeUserPassword` helper behind its password step (2637-2663) run through
+//! the pin's own `InvokeXmlRpcMethod` (215-242) over a real pinned `Scene` whose
+//! account, grid, grid-user and authentication services are recording stubs, with
+//! every recorded request, the reply the pin's serializer wrote, the `[RADMIN]:`
+//! lines the pin's logger emitted and the calls the pin's services were asked for.
+//!
+//! Nothing here is compared against a Ferroan round trip. Each case serves the
+//! fixture's own service cells from a stub of the three services on one loopback
+//! port, drives the recorded request through the real dispatch
+//! (`RemoteAdmin::handle`) and compares the reply byte for byte with the pin's,
+//! then compares the form fields Ferroan's clients posted with the service calls
+//! the recording names, the members the recording read back off the reply's own
+//! hashtable, and the log lines the run emitted with the pin's.
+//!
+//! # Two differences from `create_user.rs`'s harness, both of them this row
+//!
+//! The stub's dispatch key carries the scope cell as well as the path and the
+//! method, because `ChangeUserPassword` 2643 asks the account service the same
+//! question a second time at `UUID.Zero` and the two answers are a fact of this
+//! body. Keyed by `(path, METHOD)` alone — the key `create_user.rs` and
+//! `user_exists.rs` use, where each service carries one call of each method — the
+//! second `getaccount` would be served the first one's row, and a port that posted
+//! the scene's scope twice would answer every recorded reply unchanged while the
+//! one divergence this file exists to witness went unwitnessed.
+//!
+//! And there is no principal to substitute. The body mints nothing: 1404 looks a
+//! name up and 1445 writes back the principal the service answered, so the
+//! fixture seeds it and every reply, log line and call carries it as written. The
+//! `<uuid>` placeholder, the `principal_shape` reading and the extraction from the
+//! `setaccount` cell that `create_user.rs` carries all have nothing here to stand
+//! in for, and the reply is compared against the pin's bytes with no substitution
+//! at all.
+//!
+//! Regenerate with `cargo xtask remote-admin generate`.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use ferroan_region::authentication::AuthClient;
+use ferroan_region::config::RemoteAdminSettings;
+use ferroan_region::grid::{GridClient, GridUserClient};
+use ferroan_region::map_upload::MapImageService;
+use ferroan_region::remote_admin::{AdminServices, RemoteAdmin, Reply};
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use uuid::Uuid;
+
+fn fixture() -> Value {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/remote-admin/update-user.json"
+    );
+    let text = std::fs::read_to_string(path).unwrap_or_else(|error| panic!("read {path}: {error}"));
+    let value: Value =
+        serde_json::from_str(&text).unwrap_or_else(|error| panic!("parse {path}: {error}"));
+    // Every file the oracle writes carries the pin it was recorded at, so a
+    // fixture left behind by an older pin cannot stand in for the current one.
+    assert_eq!(
+        value["revision"].as_str(),
+        Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+        "{path} is recorded at Pin10"
+    );
+    value
+}
+
+fn settings(password: &str) -> RemoteAdminSettings {
+    RemoteAdminSettings {
+        enabled: true,
+        port: 0,
+        bind_ip_address: String::new(),
+        access_password: password.to_owned(),
+        access_ip_addresses: Vec::new(),
+        enabled_methods: "all".to_owned(),
+        region_limit: None,
+        create_region_enable_voice: None,
+        create_region_public: None,
+        region_file_template: None,
+    }
+}
+
+fn hex(text: &str) -> Vec<u8> {
+    assert!(text.len().is_multiple_of(2), "an even number of hex digits");
+    (0..text.len() / 2)
+        .map(|index| u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).expect("a hex pair"))
+        .collect()
+}
+
+/// The lines the fmt subscriber writes, appended under a lock.
+#[derive(Clone)]
+struct CapturedLines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLines {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+    type Writer = CapturedLines;
+
+    fn make_writer(&'a self) -> CapturedLines {
+        self.clone()
+    }
+}
+
+/// The messages the captured run logged at the remote-admin target, in order:
+/// the fmt line's own prefix ends at the target, and the message is the pin's
+/// text without the `[RADMIN]: ` prefix Q688's convention strips.
+fn captured_messages(lines: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(lines)
+        .lines()
+        .filter_map(|line| {
+            line.split_once("ferroan::remote-admin: ")
+                .map(|(_, message)| message.to_owned())
+        })
+        .collect()
+}
+
+/// A reply with no `result` map and no cells, which every connector here reads
+/// as the null or false the recording's outcome came from: `SendAndGetReply`
+/// requires `replyData` to hold a non-null `result` and is a
+/// `Dictionary<string, object>` otherwise, and `ServerUtils.ParseXmlResponse`
+/// answers an empty document with an empty dictionary and no exception.
+const MISS: &str = "<ServerResponse/>";
+
+/// One request the stub received: its path, which tells the three services
+/// apart, and its decoded form fields, whose `METHOD` tells the two calls each
+/// of the account and grid services carries apart and whose scope cell tells the
+/// two `getaccount` calls apart. The recording's `service_calls` are the pin's
+/// own account of what its body asked the services for; this is the other half of
+/// that comparison — what Ferroan's clients actually posted. A stub that answered
+/// from the path alone would serve the recorded cell to a body that posted the
+/// wrong name, the wrong scope or the wrong principal, and would still answer the
+/// recorded reply.
+#[derive(Debug)]
+struct Posted {
+    path: String,
+    fields: Vec<(String, String)>,
+}
+
+/// `application/x-www-form-urlencoded`: `+` for a space and `%XX` per octet.
+fn decode_form(body: &str) -> Vec<(String, String)> {
+    body.split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (unquote(name), unquote(value))
+        })
+        .collect()
+}
+
+fn unquote(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'+' {
+            out.push(b' ');
+            index += 1;
+        } else if byte == b'%' && index + 2 < bytes.len() {
+            match u8::from_str_radix(&text[index + 1..index + 3], 16) {
+                Ok(decoded) => {
+                    out.push(decoded);
+                    index += 3;
+                }
+                // Not an escape after all: the three bytes stand as written.
+                Err(_) => {
+                    out.extend_from_slice(&bytes[index..index + 3]);
+                    index += 3;
+                }
+            }
+        } else {
+            out.push(byte);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// One posted field's value, or the empty text when the body carried no such
+/// field.
+fn field<'a>(posted: &'a Posted, name: &str) -> &'a str {
+    posted
+        .fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map_or("", |(_, value)| value)
+}
+
+/// The scope a posted body carried, as the third half of the stub's dispatch
+/// key: `ScopeID` on the account service's cell and `SCOPEID` on the grid
+/// service's, the two spellings the pin's own connectors post
+/// (`UserAccountServicesConnector.cs` 97 and `GridServicesConnector`'s position
+/// call), and nothing at all on the grid user service's `sethome`, which posts no
+/// scope (`GridUserServicesConnector.cs` 165-170).
+fn posted_scope(fields: &[(String, String)]) -> String {
+    fields
+        .iter()
+        .find(|(key, _)| key == "ScopeID" || key == "SCOPEID")
+        .map_or_else(String::new, |(_, value)| value.clone())
+}
+
+/// The request's first line and its body, read to its declared length before the
+/// stub answers: a reply written while the client is still posting would surface
+/// as a broken pipe on the client and read as a transport failure the case did
+/// not ask for.
+async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<(String, Vec<u8>)> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0_u8; 8192];
+    loop {
+        let read = socket.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        let Some(relative) = buffer.windows(4).position(|window| window == b"\r\n\r\n") else {
+            continue;
+        };
+        let head_end = relative + 4;
+        let head = String::from_utf8_lossy(&buffer[..head_end]);
+        let mut declared = None;
+        for line in head.lines() {
+            if let Some((name, value)) = line.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                declared = value.trim().parse::<usize>().ok();
+            }
+        }
+        let declared = declared.unwrap_or(0);
+        if buffer.len() >= head_end + declared {
+            let first_line = head.lines().next().unwrap_or_default().to_owned();
+            return Some((first_line, buffer[head_end..head_end + declared].to_vec()));
+        }
+    }
+}
+
+/// The stub's answer to one recorded call: the status line it writes and the body
+/// under it. Every call the pin made and had answered carries 200; this body has
+/// no face whose call failed, because `SetHome`'s transport failure is the
+/// connector's own false (`GridUserServicesConnector.cs` 199-204) and the account
+/// lookup's is the null at 382-400, and both read as the recording's miss.
+#[derive(Clone)]
+struct Answer {
+    status: u16,
+    reason: &'static str,
+    body: String,
+}
+
+impl Answer {
+    fn ok(body: impl Into<String>) -> Self {
+        Self {
+            status: 200,
+            reason: "OK",
+            body: body.into(),
+        }
+    }
+}
+
+/// One stub dispatch key: the endpoint, the method, and the scope cell the body
+/// posted. The third half is what tells the two `getaccount` calls apart.
+type Key = (String, String, String);
+
+/// Every pair the recording names is here, and a pair it does not name gets no
+/// reply and closes the socket, so a call the pin never made would surface as a
+/// transport failure rather than pass.
+type Replies = HashMap<Key, Answer>;
+
+/// One field a recorded service call must post: its name and the value the
+/// recording names.
+type PostField = (String, String);
+
+/// What the recording expects posted, keyed by the same triple the replies are.
+type Expected = HashMap<Key, Vec<PostField>>;
+
+/// The three services on one loopback port, answering each recorded call with
+/// the body the case's recording names, and recording every request it took. One
+/// connection per request, closed after the reply, which is what the pin's
+/// `SynchronousRestFormsRequester` makes of them.
+async fn serve(replies: Replies) -> (String, tokio::task::JoinHandle<()>, Arc<Mutex<Vec<Posted>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback port");
+    let base = format!(
+        "http://{}",
+        listener.local_addr().expect("the bound address")
+    );
+    let replies = Arc::new(replies);
+    let posted: Arc<Mutex<Vec<Posted>>> = Arc::new(Mutex::new(Vec::new()));
+    let serving_posted = Arc::clone(&posted);
+    let serving = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let replies = Arc::clone(&replies);
+            let recorded = Arc::clone(&serving_posted);
+            tokio::spawn(async move {
+                let Some((first_line, body)) = read_request(&mut socket).await else {
+                    return;
+                };
+                let path = first_line.split(' ').nth(1).unwrap_or_default().to_owned();
+                let fields = decode_form(&String::from_utf8_lossy(&body));
+                let method = fields
+                    .iter()
+                    .find(|(key, _)| key == "METHOD")
+                    .map(|(_, value)| value.clone())
+                    .unwrap_or_default();
+                let key = (path.clone(), method, posted_scope(&fields));
+                let reply = replies.get(&key).cloned();
+                // Recorded before the reply is written, so a request the case got
+                // an answer to is in the list by the time the caller has that answer.
+                recorded
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push(Posted { path, fields });
+                let Some(answer) = reply else {
+                    return;
+                };
+                let head = format!(
+                    "HTTP/1.1 {} {}\r\nContent-Type: application/xml\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    answer.status,
+                    answer.reason,
+                    answer.body.len()
+                );
+                let _ = socket.write_all(head.as_bytes()).await;
+                let _ = socket.write_all(answer.body.as_bytes()).await;
+                let _ = socket.flush().await;
+            });
+        }
+    });
+    (base, serving, posted)
+}
+
+/// The text between two markers, reddening when either is missing so a recording
+/// whose shape moved is a failure and not a silently misread field.
+fn between<'a>(text: &'a str, start: &str, end: &str, label: &str, line: &str) -> &'a str {
+    let after = text
+        .split_once(start)
+        .unwrap_or_else(|| panic!("{label}: {line:?} has no {start:?}"))
+        .1;
+    after
+        .split_once(end)
+        .map(|(value, _)| value)
+        .unwrap_or_else(|| panic!("{label}: {line:?} has no {end:?} after {start:?}"))
+}
+
+/// The text after the ` -> ` that separates a recorded call's arguments from its
+/// outcome.
+fn after_arrow<'a>(text: &'a str, label: &str, line: &str) -> &'a str {
+    text.split_once(" -> ")
+        .map(|(_, outcome)| outcome)
+        .unwrap_or_else(|| panic!("{label}: {line:?} has no outcome"))
+}
+
+/// One recorded service call, parsed into the three things this test needs: the
+/// key the stub answers it on, the reply body that produces the recorded outcome,
+/// and the fields Ferroan's client must post to earn it.
+///
+/// The `GetUserAccount` arm is the one `create_user.rs`'s cannot be: its key
+/// carries the scope the recording names, so the body's first lookup at 1404 and
+/// the second `ChangeUserPassword` makes at 2643 are answered from two cells and
+/// a port that posted one scope twice is refused here and not served the recorded
+/// reply.
+fn parse_call(line: &str, label: &str) -> (Key, Answer, Vec<PostField>) {
+    if let Some(rest) = line.strip_prefix("GetRegionByPosition ") {
+        let scope = between(rest, "scope=", " x=", label, line);
+        let x = between(rest, " x=", " y=", label, line);
+        let y = between(rest, " y=", " -> ", label, line);
+        let outcome = after_arrow(rest, label, line);
+        let reply = if let Some(id) = outcome.strip_prefix("region ") {
+            let id = id
+                .split_once(" HomeRegion")
+                .map(|(id, _)| id)
+                .unwrap_or_else(|| panic!("{label}: the recorded region carries no id: {line:?}"));
+            format!(
+                "<ServerResponse><result type=\"List\"><uuid>{id}</uuid></result></ServerResponse>"
+            )
+        } else if outcome == "none" {
+            MISS.to_owned()
+        } else {
+            panic!("{label}: a GetRegionByPosition outcome this test does not read: {outcome:?}");
+        };
+        (
+            (
+                "/grid".to_owned(),
+                "get_region_by_position".to_owned(),
+                scope.to_owned(),
+            ),
+            Answer::ok(reply),
+            vec![
+                ("SCOPEID".to_owned(), scope.to_owned()),
+                ("X".to_owned(), x.to_owned()),
+                ("Y".to_owned(), y.to_owned()),
+            ],
+        )
+    } else if let Some(rest) = line.strip_prefix("GetUserAccount ") {
+        let names = between(rest, "name=", " scope=", label, line);
+        let scope = between(rest, " scope=", " -> ", label, line);
+        let outcome = after_arrow(rest, label, line);
+        let (first, last) = names
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("{label}: the recorded name is not two words: {line:?}"));
+        assert!(
+            !last.contains(' '),
+            "{label}: the recorded name is not two words: {line:?}"
+        );
+        let reply = if outcome == "missing" {
+            MISS.to_owned()
+        } else if let Some(found) = outcome.strip_prefix("found principal ") {
+            format!(
+                "<ServerResponse><result type=\"List\"><PrincipalID>{found}</PrincipalID></result></ServerResponse>"
+            )
+        } else {
+            panic!("{label}: a GetUserAccount outcome this test does not read: {outcome:?}");
+        };
+        (
+            (
+                "/accounts".to_owned(),
+                "getaccount".to_owned(),
+                scope.to_owned(),
+            ),
+            Answer::ok(reply),
+            vec![
+                ("FirstName".to_owned(), first.to_owned()),
+                ("LastName".to_owned(), last.to_owned()),
+                ("ScopeID".to_owned(), scope.to_owned()),
+            ],
+        )
+    } else if let Some(rest) = line.strip_prefix("SetHome ") {
+        let user = between(rest, "userID=", " home=", label, line);
+        let home = between(rest, "home=", " position=", label, line);
+        // The two vectors the pin passes at 1435, in the invariant spelling the
+        // oracle writes them in. The cell the grid-user client posts wraps the same
+        // text in angle brackets, so the pair is required as written and a body
+        // that homes the account with other ones reddens here rather than being
+        // served the recorded answer all the same.
+        let position = between(rest, "position=(", ") lookAt=", label, line);
+        let look_at = between(rest, "lookAt=(", ") -> ", label, line);
+        let outcome = after_arrow(rest, label, line);
+        let reply = if outcome == "True" {
+            "<ServerResponse><result>Success</result></ServerResponse>".to_owned()
+        } else if outcome == "False" {
+            "<ServerResponse><result>Failure</result></ServerResponse>".to_owned()
+        } else {
+            panic!("{label}: a SetHome outcome this test does not read: {outcome:?}");
+        };
+        (
+            ("/griduser".to_owned(), "sethome".to_owned(), String::new()),
+            Answer::ok(reply),
+            vec![
+                ("UserID".to_owned(), user.to_owned()),
+                ("RegionID".to_owned(), home.to_owned()),
+                ("Position".to_owned(), format!("<{position}>")),
+                ("LookAt".to_owned(), format!("<{look_at}>")),
+            ],
+        )
+    } else {
+        panic!("{label}: a service call line this test does not read: {line:?}");
+    }
+}
+
+/// The members the reply carries, in the order the serializer wrote them, each
+/// read back out of the bytes as its name and the text inside its `<value>`.
+///
+/// `reply_members` is the recording's reading of the pin's `Hashtable` *before*
+/// its serializer ran, and `reply_hex` is the bytes *after*. Comparing the bytes
+/// alone leaves that reading recorded and unread, which is the hole Q694a's
+/// self-review found in `service_calls`; this reads it back out of the reply the
+/// run wrote and requires the two to name the same members in the same order with
+/// the same text, so a port that wrote the pin's members in another order, or a
+/// member whose text the type it answered changed, reddens here.
+fn reply_members_in(text: &str) -> Vec<(String, String)> {
+    let mut members = Vec::new();
+    let mut rest = text;
+    while let Some((_, after)) = rest.split_once("<member><name>") {
+        let (name, after) = match after.split_once("</name><value>") {
+            Some(pair) => pair,
+            None => panic!("a member whose name is not closed"),
+        };
+        let (value, tail) = match after.split_once("</value></member>") {
+            Some(pair) => pair,
+            None => panic!("a member whose value is not closed: {name}"),
+        };
+        // The element the value's CLR type answers: `string` for a text member and
+        // `boolean` for a flag, which is the pair this body writes (1444-1445,
+        // 1453) and the pair the checks and the catch add (2431-2446, 232-238).
+        let inner = value
+            .strip_prefix("<string>")
+            .or_else(|| value.strip_prefix("<boolean>"))
+            .unwrap_or_else(|| panic!("a member whose value is neither text nor a flag: {name}"));
+        let inner = inner
+            .strip_suffix("</string>")
+            .or_else(|| inner.strip_suffix("</boolean>"))
+            .unwrap_or_else(|| panic!("a member whose value element is not closed: {name}"));
+        members.push((name.to_owned(), inner.to_owned()));
+        rest = tail;
+    }
+    members
+}
+
+/// The text the recording's own member reading answers, so the two sides of the
+/// comparison above are the same shape: a flag is the `1` and `0` the pin's
+/// serializer writes inside `<boolean>` and not the word.
+fn recorded_member_text(member: &Value, label: &str) -> String {
+    let name = member["name"].as_str().expect("a member name");
+    let value = &member["value"];
+    match member["type"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{label}: a member type"))
+    {
+        "String" => value
+            .as_str()
+            .unwrap_or_else(|| panic!("{label}: {name} is a string member"))
+            .to_owned(),
+        "Boolean" => {
+            let flag = value
+                .as_i64()
+                .unwrap_or_else(|| panic!("{label}: {name} is a boolean member"));
+            assert!(
+                matches!(flag, 0 | 1),
+                "{label}: {name} is a flag and carries {flag}"
+            );
+            // The serializer's own spelling of a flag, which is what the bytes
+            // carry inside `<boolean>` and not the word.
+            flag.to_string()
+        }
+        other => panic!("{label}: a member type this reply does not write: {other}"),
+    }
+}
+
+/// Every recorded case, end to end: the pin's reply byte for byte, the pin's log
+/// lines, the pin's service-call arguments and the pin's own reading of the reply's
+/// members, over a stub of the three services serving the fixture's own cells.
+#[tokio::test]
+async fn the_recorded_update_user_cases_answer_what_the_pin_answers() {
+    let recorded = fixture();
+    let cases = recorded["cases"].as_array().expect("the cases");
+    // An empty or short section would satisfy every assert below while comparing
+    // nothing, so the count is asserted first.
+    assert_eq!(cases.len(), 23, "the fixture carries 23 update-user cases");
+    let scope: Uuid = recorded["scope_id"]
+        .as_str()
+        .expect("the scope")
+        .parse()
+        .expect("a scope uuid");
+    let scene_region: Uuid = recorded["scene"]["region_id"]
+        .as_str()
+        .expect("the scene region")
+        .parse()
+        .expect("a scene region uuid");
+    // The principal the fixture seeds and the body writes back at 1445. Every
+    // case's reply carries it or carries the zero id, and neither is generated.
+    let avatar = recorded["avatar"]["principal"]
+        .as_str()
+        .expect("the seeded principal")
+        .to_owned();
+    let zero = "00000000-0000-0000-0000-000000000000";
+    assert_eq!(
+        recorded["appearance"]["cut_asserted"].as_bool(),
+        Some(true),
+        "the fixture asserts the appearance cut"
+    );
+    let appearance_cut: Vec<String> = recorded["appearance"]["cut"]
+        .as_array()
+        .expect("the appearance cut")
+        .iter()
+        .map(|line| line.as_str().expect("a cut line").to_owned())
+        .collect();
+    let mut with_password = 0;
+    for case in cases {
+        let label = case["label"].as_str().expect("a label");
+        // Whether the recorded scene carried an authentication module. The one case
+        // that does not is the scene Ferroan's absent `[AuthenticationService]
+        // AuthenticationServerURI` is, and `ChangeUserPassword` 2641 reads the null
+        // and 2647 skips the `SetPassword` — drawing the warning at 2652 either way,
+        // which is not what the create body's step at 2585-2591 does.
+        let auth_module = case["auth_module"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("{label}: the case says whether its scene had one"));
+        // Whether the body ran at all. The one case the plugin's own password check
+        // at 227 refuses never enters it, so it never reaches 1347's request line
+        // and never reaches the catch at 1451, and its reply carries no `avatar_uuid`
+        // member at all. The run's own lines are required to agree with this reading
+        // below.
+        let body_ran = case["body_ran"]
+            .as_bool()
+            .unwrap_or_else(|| panic!("{label}: the case says whether its body ran"));
+        let request = case["request"].as_str().expect("a request");
+        // The cases whose request names a `user_password` member, counted here and
+        // asserted after the loop. Eight carry the member and four run the step at
+        // 1409, so the count is of the member's faces and not of the step's: the
+        // empty, the nil and the two the cast at 1378 refuses are four of the eight,
+        // and a fixture that lost one of those four would still answer every assert
+        // below with the others in place.
+        with_password += usize::from(request.contains("<member><name>user_password</name>"));
+        let mut replies: Replies = HashMap::new();
+        let mut expected: Expected = HashMap::new();
+        // The recording's calls in the order it made them, kept beside the two maps
+        // below: one list serves all three services, so this sequence is the order
+        // the pin's body asked for them in, and the maps hold the same set whatever
+        // order the calls arrived in.
+        let mut recorded_order: Vec<Key> = Vec::new();
+        for line in case["service_calls"].as_array().expect("the service calls") {
+            let line = line.as_str().expect("a service call line");
+            let (key, reply, fields) = parse_call(line, label);
+            recorded_order.push(key.clone());
+            replies.insert(key.clone(), reply);
+            expected.insert(key, fields);
+        }
+        let (base, serving, posted) = serve(replies).await;
+        let admin = RemoteAdmin::new(&settings("s3cret-pass"))
+            .unwrap_or_else(|error| panic!("{label}: {error}"))
+            .with_services(AdminServices {
+                accounts_uri: base.clone(),
+                scope_id: scope,
+                grid_user: GridUserClient::new(&base),
+                // The oracle seeds an authentication service on every scene but the
+                // one case whose seed names none, so the client stands or falls with
+                // the case's own reading. Its `set_password` is the pin connector's
+                // own bare false and posts nothing, so the warning at 2652 is drawn
+                // whenever the client is there and never by a post.
+                auth: auth_module.then(|| AuthClient::new(&base)),
+                grid: GridClient::from_base(&base),
+                // `XmlRpcUpdateUserAccountMethod` reads no inventory service, so the
+                // body carries none and no recorded reply moves.
+                inventory: None,
+                region_id: scene_region,
+                // The map image module P5.77b (Q698) attaches for
+                // `admin_refresh_map`. This body reads no module, so it carries the
+                // off one.
+                map_image: MapImageService::off(),
+            });
+        // The pin's logger, captured: this thread's default, set before the
+        // request runs. A guard dropped at the end of the case lets the next one
+        // install its own; a global install would be process-wide state shared
+        // with every other test in this binary.
+        //
+        // `with_max_level` is not decoration here. `tracing_subscriber::fmt()`
+        // defaults to `Subscriber::DEFAULT_MAX_LEVEL`, which is INFO, so a run
+        // under it captures no `Debug` line at all — and this body writes two that
+        // the recording carries: 1411's "updating password for avatar" and 1436's
+        // "Set home region". Without it the comparison below would pass over a run
+        // that logged neither, which is the vacuity `docs/found/Q694d.md` records
+        // for the create replay's absence check on the same two lines.
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let caller = "127.0.0.1".parse().expect("the recorded caller");
+        let reply = admin.handle(request.as_bytes(), caller, false).await;
+        let Reply::Xml { body, cors: true } = reply else {
+            panic!(
+                "{label}: the pin's answer is the XML reply a found method carries, with the CORS header 1260 adds"
+            );
+        };
+        let requests = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+        let text = String::from_utf8_lossy(&body).into_owned();
+        // The recording carries the reply twice, as bytes and as text, and the two
+        // are the same reply: a fixture whose hex and whose text drifted apart would
+        // let the byte comparison below pass over a text no serializer wrote.
+        let reply_text = case["reply"].as_str().expect("the reply");
+        assert_eq!(
+            reply_text
+                .as_bytes()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+            case["reply_hex"].as_str().expect("the reply hex"),
+            "{label}: the fixture's two forms of the reply are one reply"
+        );
+        // The reply the pin's serializer wrote, byte for byte. Nothing is
+        // substituted: the principal is seeded, so the bytes are the pin's own.
+        let expected_reply = hex(case["reply_hex"].as_str().expect("the reply hex"));
+        assert_eq!(
+            text.as_bytes(),
+            expected_reply.as_slice(),
+            "{label}: the reply the pinned InvokeXmlRpcMethod wrote"
+        );
+        // The avatar the reply carries, and whether it carries one at all: 1445
+        // writes the seeded principal on the success path and the catch at 1451
+        // writes the zero id on every throw the body made, so a case whose body ran
+        // carries one of the two, and a case the plugin's own check refused — which
+        // never entered the body and so never reached 1451 — carries no such member.
+        let succeeded = text.contains("<member><name>success</name><value><boolean>1</boolean>");
+        if body_ran {
+            let wanted = if succeeded { avatar.as_str() } else { zero };
+            assert!(
+                text.contains(&format!(
+                    "<member><name>avatar_uuid</name><value><string>{wanted}</string>"
+                )),
+                "{label}: the reply carries the {} avatar",
+                if succeeded { "seeded" } else { "zero" }
+            );
+        } else {
+            assert!(
+                !text.contains("<name>avatar_uuid</name>"),
+                "{label}: a request the checks refused carries no avatar member"
+            );
+        }
+        // The recording's own reading of the reply's members, against the members
+        // the reply carries: the same names, in the same order, with the same text.
+        let recorded_members: Vec<(String, String)> = case["reply_members"]
+            .as_array()
+            .expect("the reply members")
+            .iter()
+            .map(|member| {
+                let name = member["name"].as_str().expect("a member name").to_owned();
+                (name, recorded_member_text(member, label))
+            })
+            .collect();
+        assert_eq!(
+            reply_members_in(&text),
+            recorded_members,
+            "{label}: the members the pin's hashtable held and the ones the reply carries"
+        );
+        // The arguments that produced it, against the recording's own account of
+        // them. The count is asserted first so a call the body made and the
+        // recording does not name — or one it named and the body did not — fails
+        // here rather than passing on a shorter comparison.
+        assert_eq!(
+            requests.len(),
+            recorded_order.len(),
+            "{label}: the calls the recording names, across the three services"
+        );
+        // Then their order and their keys, which the two maps above cannot see: the
+        // recording's one list is the order the pin asked for the calls in, so a
+        // body that moved the position lookup after the account lookup, or asked
+        // the account service once instead of twice, posts the same set of calls and
+        // would be served the same replies. Compared as the whole key, so the two
+        // `getaccount` calls are told apart by the scope each carried.
+        let posted_order: Vec<Key> = requests
+            .iter()
+            .map(|request| {
+                (
+                    request.path.clone(),
+                    field(request, "METHOD").to_owned(),
+                    posted_scope(&request.fields),
+                )
+            })
+            .collect();
+        assert_eq!(
+            posted_order, recorded_order,
+            "{label}: the order and the scope the pin made the calls in"
+        );
+        for request in requests.iter() {
+            let key = (
+                request.path.clone(),
+                field(request, "METHOD").to_owned(),
+                posted_scope(&request.fields),
+            );
+            // Matched on all three halves of the stub's dispatch key, so a call that
+            // reached the right service on the wrong endpoint, under the wrong
+            // method, or at the wrong scope is a failure here and not a reply the
+            // transport happened to swallow.
+            let want = expected.get(&key).unwrap_or_else(|| {
+                panic!(
+                    "{label}: a posted call the recording does not name: {} METHOD={}",
+                    request.path, key.1
+                )
+            });
+            for (name, want_value) in want {
+                assert!(
+                    request.fields.iter().any(|(key, _)| key == name),
+                    "{label}: the {name} cell is posted, METHOD={}",
+                    key.1
+                );
+                assert_eq!(
+                    field(request, name),
+                    want_value.as_str(),
+                    "{label}: the {name} posted, METHOD={}",
+                    key.1
+                );
+            }
+        }
+        drop(requests);
+        // The lines the pin's logger emitted, in its order, with the prefix stripped
+        // as Q688's convention has it. The count is not asserted against a constant
+        // here — this body logs between one and seven lines depending on which steps
+        // it reached — so the equality below, against a recording that is never
+        // empty, is what fixes it.
+        let expected_logs: Vec<String> = case["logs"]
+            .as_array()
+            .expect("the logs")
+            .iter()
+            .map(|line| {
+                let line = line.as_str().expect("a log line");
+                line.strip_prefix("[RADMIN]: ")
+                    .unwrap_or_else(|| {
+                        panic!("{label}: the recorded line carries the pin's prefix: {line:?}")
+                    })
+                    .to_owned()
+            })
+            .collect();
+        let captured = {
+            let buffer = lines.lock().unwrap_or_else(|poison| poison.into_inner());
+            captured_messages(&buffer)
+        };
+        assert!(
+            !captured.is_empty(),
+            "{label}: the run logged at the remote-admin target"
+        );
+        assert_eq!(captured, expected_logs, "{label}: the log lines");
+        // The recording's `body_ran`, cross-checked against the run's own lines
+        // rather than taken on trust: 1347's request line is the first thing the
+        // body writes and the first thing the plugin's password check at 227 keeps
+        // from it, so a run that reached the body logged it and a run the check
+        // refused did not.
+        assert_eq!(
+            captured
+                .first()
+                .is_some_and(|line| line == "UpdateUserAccount: new request"),
+            body_ran,
+            "{label}: the request line at 1347 is there exactly when the body ran"
+        );
+        // `UpdateUserAppearance` (1442) is Q695's (P5.76c) and this row writes no
+        // reply member for it, so neither of the two lines it would log appears in
+        // any case: the update reply is byte-identical without it.
+        for cut in &appearance_cut {
+            let needle = cut.strip_prefix("[RADMIN]: ").unwrap_or(cut);
+            assert!(
+                !captured.iter().any(|message| message.contains(needle)),
+                "{label}: {cut:?} is Q695's, and this row writes no appearance"
+            );
+        }
+        drop(_guard);
+        serving.abort();
+    }
+    // The two counts above are read back out of the fixture rather than asserted
+    // against a constant this file made up, so a fixture that lost a case cannot
+    // quietly stop covering the face it is the only case for.
+    let no_auth: Vec<&Value> = cases
+        .iter()
+        .filter(|case| case["auth_module"].as_bool() == Some(false))
+        .collect();
+    assert_eq!(
+        no_auth.len(),
+        1,
+        "the fixture carries the one case whose scene has no authentication service"
+    );
+    // That one case is the only witness of the face `ChangeUserPassword` 2647 draws
+    // and the create body's step at 2585-2591 does not: the set skipped, the warning
+    // at 2652 drawn anyway, and the reply still saying success.
+    assert!(
+        no_auth[0]["logs"]
+            .as_array()
+            .is_some_and(|logs| logs.iter().any(|line| {
+                line.as_str().is_some_and(|line| {
+                    line == "[RADMIN]: Unable to set password for account Alpha Avatar."
+                })
+            })),
+        "the case whose scene has no authentication service still warns of the password it did not set"
+    );
+    assert_eq!(
+        with_password, 8,
+        "the fixture carries the eight cases whose request names a password member"
+    );
+}
+
+/// The recorded request from one end of the region's remote-admin door to the
+/// other: a real HTTP POST to the axum router the region mounts, over a socket,
+/// against the loopback stub, and the pin's reply bytes back.
+///
+/// Every case above drives `RemoteAdmin::handle` directly, which is the dispatch
+/// the listener reaches but not the listener: the router's own bounds, its
+/// `ConnectInfo` and the reply's status and headers sit between a caller and the
+/// body, and Q694a recorded that a link appended after the witness's needle is
+/// outside it. This is the case whose request names a password and a position, so
+/// the run posts three calls — two account lookups at two scopes, the position and
+/// the home — and the stub holds all three by the time the reply is read.
+#[tokio::test]
+async fn the_recorded_update_travels_the_region_s_own_listener() {
+    let recorded = fixture();
+    let cases = recorded["cases"].as_array().expect("the cases");
+    let case = cases
+        .iter()
+        .find(|case| {
+            case["service_calls"].as_array().is_some_and(|calls| {
+                calls.iter().any(|call| {
+                    call.as_str()
+                        .is_some_and(|call| call.starts_with("SetHome "))
+                })
+            })
+        })
+        .expect("a case that homes the account");
+    let label = case["label"].as_str().expect("a label");
+    let scope: Uuid = recorded["scope_id"]
+        .as_str()
+        .expect("the scope")
+        .parse()
+        .expect("a scope uuid");
+    let scene_region: Uuid = recorded["scene"]["region_id"]
+        .as_str()
+        .expect("the scene region")
+        .parse()
+        .expect("a scene region uuid");
+
+    let mut replies: Replies = HashMap::new();
+    let mut expected: Expected = HashMap::new();
+    for line in case["service_calls"].as_array().expect("the service calls") {
+        let (key, reply, fields) = parse_call(line.as_str().expect("a service call line"), label);
+        replies.insert(key.clone(), reply);
+        expected.insert(key, fields);
+    }
+    let (base, serving, posted) = serve(replies).await;
+    let admin = RemoteAdmin::new(&settings("s3cret-pass"))
+        .unwrap_or_else(|error| panic!("{label}: {error}"))
+        .with_services(AdminServices {
+            accounts_uri: base.clone(),
+            scope_id: scope,
+            grid_user: GridUserClient::new(&base),
+            auth: Some(AuthClient::new(&base)),
+            grid: GridClient::from_base(&base),
+            inventory: None,
+            region_id: scene_region,
+            map_image: MapImageService::off(),
+        });
+
+    // The listener the region mounts: the same router and the same `ConnectInfo`
+    // `main.rs` serves a server of its own through.
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind an ephemeral port");
+    let address = socket.local_addr().expect("the bound address");
+    let listener = tokio::spawn(async move {
+        axum::serve(
+            socket,
+            RemoteAdmin::router(Arc::new(admin))
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .expect("the listener serves");
+    });
+
+    let response = reqwest::Client::new()
+        .post(format!("http://{address}/"))
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(case["request"].as_str().expect("a request").to_owned())
+        .send()
+        .await
+        .expect("the listener answers");
+    assert_eq!(
+        response.status().as_u16(),
+        200,
+        "{label}: the found method answers 200"
+    );
+    let body = response.bytes().await.expect("the reply");
+    let expected_reply = hex(case["reply_hex"].as_str().expect("the reply hex"));
+    assert_eq!(
+        body.as_ref(),
+        expected_reply.as_slice(),
+        "{label}: the reply the listener carried back"
+    );
+
+    let requests = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    let posted_order: Vec<Key> = requests
+        .iter()
+        .map(|request| {
+            (
+                request.path.clone(),
+                field(request, "METHOD").to_owned(),
+                posted_scope(&request.fields),
+            )
+        })
+        .collect();
+    let recorded_order: Vec<Key> = case["service_calls"]
+        .as_array()
+        .expect("the service calls")
+        .iter()
+        .map(|line| {
+            let (key, _, _) = parse_call(line.as_str().expect("a service call line"), label);
+            key
+        })
+        .collect();
+    assert_eq!(
+        posted_order, recorded_order,
+        "{label}: the calls the listener's run made, in the order the pin made them"
+    );
+    for request in requests.iter() {
+        let key = (
+            request.path.clone(),
+            field(request, "METHOD").to_owned(),
+            posted_scope(&request.fields),
+        );
+        let want = expected
+            .get(&key)
+            .unwrap_or_else(|| panic!("{label}: a posted call the recording does not name"));
+        for (name, want_value) in want {
+            assert_eq!(
+                field(request, name),
+                want_value.as_str(),
+                "{label}: the {name} posted through the listener"
+            );
+        }
+    }
+    drop(requests);
+    serving.abort();
+    listener.abort();
+}

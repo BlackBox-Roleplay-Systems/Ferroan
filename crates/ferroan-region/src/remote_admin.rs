@@ -192,6 +192,9 @@ const ADMIN_CREATE_USER_EMAIL: &str = "admin_create_user_email";
 /// `XmlRpcUserExistsMethod` (1264–1301), registered as `admin_exists_user`
 /// (146). P5.76a1 (Q694a), the first of the five user bodies.
 const ADMIN_EXISTS_USER: &str = "admin_exists_user";
+/// `XmlRpcUpdateUserAccountMethod` (1345–1459), registered as
+/// `admin_update_user` (147). P5.76a4 (Q694d), ported in [`crate::update_user`].
+const ADMIN_UPDATE_USER: &str = "admin_update_user";
 /// `XmlRpcShutdownMethod` (558–625), registered as `admin_shutdown` (131).
 /// P5.75c (Q692).
 const ADMIN_SHUTDOWN: &str = "admin_shutdown";
@@ -1076,6 +1079,27 @@ impl RemoteAdmin {
                 }
             }
             ADMIN_EXISTS_USER => self.user_exists(members).await,
+            // Q694d's (P5.76a4), the pin's registration 147, ported in
+            // `crate::update_user`. Like the create body it takes no request lock:
+            // the lock at 1353 guards a scene this body does not hold here
+            // (docs/found/Q694b.md), and its checks and its catch push the same two
+            // pre-throw members into `thrown`.
+            ADMIN_UPDATE_USER => {
+                let mut thrown = Vec::new();
+                let rows = crate::update_user::admin_update_user(
+                    self.services.as_ref(),
+                    members,
+                    &mut thrown,
+                )
+                .await;
+                match rows {
+                    Ok(rows) => Ok(rows),
+                    Err(message) => Err(Throw {
+                        members: thrown,
+                        message,
+                    }),
+                }
+            }
             // Q692's two, the pin's registrations 131 and 133. They are methods
             // of this type rather than functions beside it because each reaches
             // the region and the process's own doors, and neither takes the
