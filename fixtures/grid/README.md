@@ -122,10 +122,14 @@ the deprecated four-word form (662–663) and every link-file section (768–769
 send it as the self-closing `<string />`, because those pass `string.Empty` and
 keep the `String.Empty` default — sixteen bodies, step 24 and the fifteen
 sections of steps 39 to 85, and none of the file's twenty-three carries the
-pair. The replay asserts three divergences and no more: the port carries the
-empty string for the nil at steps 13 and 19, `ferroan-http`'s request writer
-spells an empty string `<string></string>` where the pin self-closes, and step
-92's `show hyperlinks` answers a table where the pin throws over a malformed
-`flags` cell, which [D161](../../docs/decisions/D161-a-regions-row-with.md)
-records. [tools/grid-oracle/README.md](../../tools/grid-oracle/README.md)'s
+pair. Q37a2b's review finding 4 closed the first two of the three divergences
+the replay used to assert: the port carries the nil at steps 13 and 19 as
+`XmlValue::Nil` rather than as the empty string, and `ferroan-http`'s request
+writer self-closes an empty string the way the pin does, so all twenty-three
+bodies are compared whole with no substitution and the replay's foot counts read
+the two spellings off the capture and require two and sixteen of them. One
+divergence is left: step 92's `show hyperlinks` answers a table where the pin
+throws over a malformed `flags` cell, which
+[D161](../../docs/decisions/D161-a-regions-row-with.md) records.
+[tools/grid-oracle/README.md](../../tools/grid-oracle/README.md)'s
 Linker section is the walk-through.
