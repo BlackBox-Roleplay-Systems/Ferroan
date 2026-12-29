@@ -1312,12 +1312,12 @@ async fn a_server_that_accepts_and_never_answers_expires_the_deadline() {
 /// A stalled local open releases the caller at the deadline and leaves the
 /// runtime nothing to wait for.
 ///
-/// `hypergrid.linkfile-io`, and the half of Q37a2b's review finding 5 the
-/// deadline cannot reach: the bound ends the *wait*, and what the expired read
-/// leaves behind has to be somewhere the runtime is not waiting. A named pipe
-/// with no writer is the stall a local path can produce — `open` on it blocks
-/// until a writer arrives — and through `tokio::fs` that open runs on the
-/// runtime's blocking pool, whose `Drop` joins every worker
+/// `hypergrid.linkfile-io` beside `hypergrid.linkfile-seconds`, and the half of
+/// Q37a2b's review finding 5 the deadline cannot reach: the bound ends the *wait*,
+/// and what the expired read leaves behind has to be somewhere the runtime is not
+/// waiting. A named pipe with no writer is the stall a local path can produce —
+/// `open` on it blocks until a writer arrives — and through `tokio::fs` that
+/// open runs on the runtime's blocking pool, whose `Drop` joins every worker
 /// (`tokio-1.54.1/src/runtime/blocking/pool.rs`, `BlockingPool::shutdown`). The
 /// runtime could not be dropped at all and server shutdown would not complete.
 ///
@@ -1352,15 +1352,37 @@ fn a_stalled_path_read_releases_the_caller_and_leaves_the_runtime_free() {
     let (console, _store) = rig_at(&[], Duration::from_millis(500));
 
     let source = path.to_string_lossy().into_owned();
-    let io_before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_IO);
-    let started = std::time::Instant::now();
-    let out = runtime.block_on(console.run(Command::LinkRegion, &[source.as_str()]));
-    let waited = started.elapsed();
+    // Both ids are read and both are guarded. The expiry this test drives reports
+    // `hypergrid.linkfile-seconds` from `load_link_document`'s own `timeout`, and
+    // the read it leaves behind holds the `hypergrid.linkfile-io` slot, so one
+    // stalled open writes two counters. They are process-global and every test of
+    // this binary shares them, which is what `diag()` is for: taken before the
+    // first read and dropped before the shutdown wait below, it keeps this test's
+    // expiry out of the next test's window. Without it the seconds refusal landed
+    // inside `a_server_that_accepts_and_never_answers_expires_the_deadline`'s
+    // delta and reddened it — two refusals where it asserts one — and the two
+    // tests pass alone and fail together, which is the shape a guard buys.
+    let (out, waited, second, io_delta, seconds_delta) = {
+        let _diag = runtime.block_on(diag());
+        let io_before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_IO);
+        let seconds_before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_SECONDS);
+        let started = std::time::Instant::now();
+        let out = runtime.block_on(console.run(Command::LinkRegion, &[source.as_str()]));
+        let waited = started.elapsed();
 
-    // The slot is still held. The expiry released the caller and not the worker,
-    // and a second read is refused rather than queued behind the first.
-    let second = runtime.block_on(console.reads.read(&path));
-    let io_after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_IO);
+        // The slot is still held. The expiry released the caller and not the worker,
+        // and a second read is refused rather than queued behind the first.
+        let second = runtime.block_on(console.reads.read(&path));
+        let io_after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_IO);
+        let seconds_after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_SECONDS);
+        (
+            out,
+            waited,
+            second,
+            io_after.saturating_sub(io_before),
+            seconds_after.saturating_sub(seconds_before),
+        )
+    };
 
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
@@ -1400,10 +1422,15 @@ fn a_stalled_path_read_releases_the_caller_and_leaves_the_runtime_free() {
         "the slot is held by the read that is still outstanding: {second:?}"
     );
     assert_eq!(
-        io_after.saturating_sub(io_before),
-        1,
+        io_delta, 1,
         "one refusal under `hypergrid.linkfile-io`, for the second read and not \
          for the first"
+    );
+    assert_eq!(
+        seconds_delta, 1,
+        "one refusal under `hypergrid.linkfile-seconds`: the path arm reaches the \
+         allowance through `load_link_document`, so a stalled open is a deadline \
+         expiry and not only a held slot"
     );
 }
 
