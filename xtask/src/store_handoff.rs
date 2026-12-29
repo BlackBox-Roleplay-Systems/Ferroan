@@ -364,6 +364,12 @@ pub(super) fn run(
     // `Physics::Shipped` into the spec, so both observations carry the
     // operator's `--physics` and not the leg's own.
     let physics = spec.physics;
+    // Q895: read once here for the same reason, and owned because `spec.store`
+    // is written below while this closure is alive. A handed-off store refuses a
+    // set at region start, so the run that reaches this observation carries no
+    // set in practice; passing the run's own name keeps the witness honest if
+    // that refusal ever changes, instead of reporting objects nobody saw start.
+    let scripted = spec.scripted.clone();
     let observe = |proc: &Proc, ferroan| {
         // Q808: this task discards the bot report, so each observation gets
         // a fresh ledger. A recovery the observation's settles record — the
@@ -391,6 +397,7 @@ pub(super) fn run(
             None,
             None,
             None,
+            scripted.as_deref(),
         )?;
         viewer(&proc.log, count)
     };
