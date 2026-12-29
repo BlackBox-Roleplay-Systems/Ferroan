@@ -25,6 +25,7 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/MessageTransferModule.cs
+//   Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/InstantMessageModule.cs
 //   Source/OpenSim.Framework/GridInstantMessage.cs
 //   Source/OpenSim.Server.Handlers/Base/ControlPlaneAccess.cs
 //   OpenSim-NGC/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
