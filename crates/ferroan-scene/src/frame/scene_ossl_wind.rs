@@ -23,6 +23,15 @@
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
+// Source/OpenSim.Region.Framework/Interfaces/WindVolumeRules.cs 1-6 carries
+// (c) 2026 Legion Builds under the Mozilla Public License, v. 2.0:
+//
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
 // Copyright (c) 2015, InWorldz Halcyon Developers
 // All rights reserved.
 //
@@ -50,6 +59,9 @@
 // CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// This port remains available under the two licences above and forms part of
+// Ferroan's MIT-licensed work.
 //
 // Ported to Rust for Ferroan from
 //   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
