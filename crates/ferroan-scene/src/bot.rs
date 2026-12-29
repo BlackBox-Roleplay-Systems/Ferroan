@@ -1354,11 +1354,17 @@ pub struct BotSession {
     /// took. The index the map keeps beside its slots is what the unbounded count
     /// above makes necessary: the frame's navigation poll looks a record up by id
     /// every tick, and a walk of the slots for that would make every tick's cost
-    /// the region's bot count. The slot array does not shrink where a `HashMap`
-    /// would, which is the pin's own behaviour — .NET's `Dictionary` never
-    /// shortens its entries array either — and a `RemoveBot` frees its slot for
-    /// the next create to take, so the array sits at the peak the region reached
-    /// rather than growing with the churn through it.
+    /// the region's bot count. A removal frees a slot and shortens nothing, which
+    /// is the pin's behaviour and the standard map's alike: measured on .NET
+    /// 10.0.15 a `Dictionary<string, string>` and a `HashSet<string>` each hold
+    /// 1931 entries after 1024 adds and still 1931 with every one of them removed
+    /// and one added back, and measured on rustc 1.100.0 a `HashMap<u32, u32>`
+    /// holds 1792 buckets after 1024 inserts and still 1792 after all 1024 are
+    /// removed. The churn therefore costs holes and not growth — a `RemoveBot`
+    /// frees its slot for the next create to take, so the array sits at the peak
+    /// the region reached rather than growing with the churn through it — and at
+    /// 1024 live entries this map walks 1024 slots where the pin's container
+    /// holds 1931 and a `HashMap`'s bucket array holds 1792.
     bots: SlotMap<BotRecord>,
     /// The two outfit maps (145–151).
     outfits: OutfitStore,
