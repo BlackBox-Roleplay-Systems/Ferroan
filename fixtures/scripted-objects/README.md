@@ -181,11 +181,14 @@ region puts the avatar would never hear the ask, so the review of 28 December
 2026 moved the `trivial` object from `[128,132,26.5]` to `[24,24,26.5]` and the C#
 run turned from a pass into `1 of the 1 scripted witness lines never arrived` —
 a failure of the set-up that was only a long way off. The witness walks instead
-of reporting it: one local teleport per object whose line has not arrived, the
-ask again on landing, and the avatar walked back to where the region put it
-before it logs out, because `ActivityDetector.OnConnectionClose` 100-124 at Pin10
-stores the position an agent had when its connection closed and a following
-`enter(…, "last")` begins there. Every walk is bounded — 30 s for the whole
+of reporting it: a local teleport for each object whose line has not arrived and
+which stands farther than `SAY_RANGE - SLACK` from where the avatar is — one
+already inside that range is asked again where it stands, with no teleport at
+all — the ask again on landing, and the avatar walked back to where the region
+put it before it logs out, because `ActivityDetector.OnConnectionClose` 100-124
+at Pin10 stores the position an agent had when its connection closed and a
+following `enter(…, "last")` begins there. Every walk is bounded — 30 s for the
+whole
 wait, 10 s for the login's own arrival, 15 s for one teleport, 8 s for one
 object's answer — and a teleport that lands more than 5 m horizontally off its
 target is reported as a walk that failed and not as a script that did not start,

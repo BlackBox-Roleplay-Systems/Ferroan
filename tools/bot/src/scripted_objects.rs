@@ -50,9 +50,9 @@
 //! the ask at 737; `ChatModule.cs` 47 carries the same default and 445-453
 //! applies it to delivery of the reply), and both bounds are three-dimensional —
 //! `Vector3.DistanceSquared`, at `WorldCommModule.cs` 737 and `ChatModule.cs`
-//! 451. The witness therefore walks: one local teleport per object whose line
-//! has not arrived, the ask again on landing, and the avatar put back where the
-//! region put it before it logs out, because
+//! 451. The witness therefore walks: a teleport for each object whose line has not
+//! arrived and is out of `SAY_RANGE - SLACK` of the avatar, one inside that range
+//! asked again where it stands, and the avatar walked back to the arrival position, because
 //! `ActivityDetector.OnConnectionClose` 100-124 at Pin10 stores the position an
 //! agent had when its connection closed and the scenario that follows asks for
 //! `last`.
