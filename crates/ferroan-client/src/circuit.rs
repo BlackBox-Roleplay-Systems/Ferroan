@@ -126,7 +126,7 @@ use ferroan_protocol::msgs::{
     ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
     ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
-    RequestRegionInfo, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
+    RequestRegionInfo, RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
     RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
     SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
     TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
@@ -1259,6 +1259,18 @@ pub enum SceneCall {
     /// `AbortXfer` (Q735): the viewer ended an Xfer transfer.
     /// `HandleAbortXfer` (10366-10370) reads the id. One post, no answer.
     XferAbort { xfer_id: u64 },
+    /// `RequestTaskInventory` (289, Q856, P5.103): the contents of one prim.
+    /// `HandleRequestTaskInventory` (`LLClientView.cs` 10592-10596) casts the
+    /// packet and invokes `OnRequestTaskInventory` with the client and
+    /// `InventoryData.LocalID`, and reads nothing else of it. One post, and the
+    /// answer is not a reply to this post: the region registers the prim's
+    /// inventory file with the download machine and sends the viewer a
+    /// `ReplyTaskInventory` naming it, which comes back on the feed as
+    /// `AvatarPacket::ReplyTaskInventory`. The packet carries `AgentData`, so
+    /// `valid_packet_ids` checked both ids above and the handler runs no gate of
+    /// its own — the region's inventory-edit check sets the two figures the
+    /// file's asset ids and its privileged mask are built from.
+    RequestTaskInventory { local_id: u32 },
     /// `SendXferPacket` (Q738, P5.18g): one datagram of a terrain upload the
     /// viewer is sending. `HandleSendXferPacket` (`LLClientView.cs`
     /// 10354-10358) reads the id, the packet number with its last-packet bit
@@ -3068,6 +3080,27 @@ impl State {
                     payload.coding = Coding::Zero;
                     payload
                 }
+                // `SendTaskInventory` (Q856, P5.103): the prim's task inventory.
+                // C# does not build a packet class for it. It copies a
+                // hand-written ten-byte header whose first byte is
+                // `Helpers.MSG_RELIABLE` and whose last four are
+                // `0xff 0xff 1 34` — 290, the message this template carries —
+                // then the task id at 10, the serial at 26, the name's length at
+                // 28 and the name at 29, and sends 29 plus that length
+                // (`LLClientView.cs` 2964-2988). The header's own comment records
+                // the coding: "//| Helpers.MSG_ZEROCODED, not doing spec
+                // zeroencode on this". The generated `ReplyTaskInventory` encodes
+                // to those same bytes with plain coding and the reliable flag
+                // `encode_payload`'s default gives, so only the coding is
+                // overridden here, against the template's `Zerocoded`. The pin
+                // writes it on the `Task` category (2987), which this circuit
+                // models, so the task outbox carries it as it carries the rest.
+                // The packet carries no `AgentData`, so there is no session to
+                // stamp.
+                AvatarPacket::ReplyTaskInventory(packet) => Payload {
+                    coding: Coding::Plain,
+                    ..encode_payload(packet.as_ref())?
+                },
             };
             // The pin writes the dwell reply on the land category
             // (`OutPacket(pd, ThrottleOutPacketType.Land)`,
@@ -6061,6 +6094,28 @@ impl State {
                     expect.agent_id,
                     SceneCall::XferAbort {
                         xfer_id: abort.xfer_id.id,
+                    },
+                );
+            }
+        } else if packet.id == RequestTaskInventory::ID {
+            // `HandleRequestTaskInventory` (`LLClientView.cs` 10592-10596) casts
+            // the packet to reach `AgentData` and then invokes
+            // `OnRequestTaskInventory` with the client and
+            // `requesttask.InventoryData.LocalID`: the block is read for its one
+            // field and nothing else reaches the region. The decode here is that
+            // cast — a body that does not decode posts nothing, as a packet the
+            // pin could not deserialize never reaches its handler. The ids were
+            // already checked: the template gives this message both of them and
+            // the pin registers it with id validation (8610), so
+            // `valid_packet_ids` above dropped a mismatched packet. The handler
+            // runs no permission of its own; the region's inventory-edit check
+            // sets the two figures the file's asset ids and its privileged mask
+            // are built from, and it runs on the frame.
+            if let Ok(request) = packet.decode::<RequestTaskInventory>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::RequestTaskInventory {
+                        local_id: request.inventory_data.local_id,
                     },
                 );
             }
@@ -10538,6 +10593,10 @@ mod tests {
                 | SceneCall::XferConfirm { .. }
                 | SceneCall::XferAbort { .. }
                 | SceneCall::XferUploadPacket { .. }
+                // Q856's task-inventory request is a post with no answer too: the
+                // reply is a `ReplyTaskInventory` packet the region sends to the
+                // viewer that asked.
+                | SceneCall::RequestTaskInventory { .. }
                 // Q809's permission answer is a post with no answer, like the
                 // five above it.
                 | SceneCall::ScriptAnswer { .. }

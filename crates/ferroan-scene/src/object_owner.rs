@@ -94,7 +94,7 @@
 use uuid::Uuid;
 
 use crate::ObjectPart;
-use crate::client_flags::{LinksetPermissions, PermissionMode};
+use crate::client_flags::{LinksetPermissions, PermissionMode, TargetPart};
 use ferroan_types::PERM_TRANSFER;
 
 /// `GroupPowers` (OpenMetaverse `GroupPowers`), the one power this row's gate
@@ -172,7 +172,7 @@ pub struct DeedContext<'a> {
 /// the first of the two runs before either mode arm.
 pub fn can_deed_object(
     ctx: &DeedContext<'_>,
-    root: &ObjectPart,
+    root: TargetPart,
     masks: &LinksetPermissions,
     target: Uuid,
 ) -> bool {
@@ -485,7 +485,7 @@ mod tests {
             present: true,
             memberships: &member_of(group, powers::DEED_OBJECT),
         };
-        assert!(can_deed_object(&ctx, &root, &masks, group));
+        assert!(can_deed_object(&ctx, (&root).into(), &masks, group));
     }
 
     /// 1231 asks for `DeedObject` and nothing else, so a member whose role
@@ -506,7 +506,7 @@ mod tests {
             present: true,
             memberships: &member_of(group, (1 << 12) | (1 << 13)),
         };
-        assert!(!can_deed_object(&ctx, &root, &masks, group));
+        assert!(!can_deed_object(&ctx, (&root).into(), &masks, group));
     }
 
     /// 1206–1208, "object has group already?": the gate refuses a target the
@@ -530,11 +530,11 @@ mod tests {
             memberships: &member_of(group, powers::DEED_OBJECT),
         };
         assert!(
-            !can_deed_object(&god, &root, &masks, stranger),
+            !can_deed_object(&god, (&root).into(), &masks, stranger),
             "1207 runs ahead of the god arm at 1214"
         );
         assert!(
-            !can_deed_object(&god, &root, &masks, Uuid::nil()),
+            !can_deed_object(&god, (&root).into(), &masks, Uuid::nil()),
             "1203 refuses the zero target"
         );
     }
@@ -566,7 +566,7 @@ mod tests {
             memberships: &member_of(group, powers::DEED_OBJECT),
         };
         assert!(
-            !can_deed_object(&god, &root, &masks, group),
+            !can_deed_object(&god, (&root).into(), &masks, group),
             "1211 answers before the god arm at 1214"
         );
     }
@@ -589,14 +589,14 @@ mod tests {
             present: true,
             memberships: &no_memberships,
         };
-        assert!(can_deed_object(&god, &root, &masks, group));
+        assert!(can_deed_object(&god, (&root).into(), &masks, group));
         // The same object under a stranger with no membership: 1218 refuses.
         let stranger = DeedContext {
             is_god: false,
             memberships: &no_memberships,
             ..god
         };
-        assert!(!can_deed_object(&stranger, &root, &masks, group));
+        assert!(!can_deed_object(&stranger, (&root).into(), &masks, group));
     }
 
     /// 1221–1223: the owner's effective permissions must carry `Transfer`, and
@@ -618,7 +618,7 @@ mod tests {
             present: true,
             memberships: &member_of(group, powers::DEED_OBJECT),
         };
-        assert!(!can_deed_object(&ctx, &root, &masks, group));
+        assert!(!can_deed_object(&ctx, (&root).into(), &masks, group));
     }
 
     /// `GroupMemberPowers` (562–574) reads the presence's client cache, and an
@@ -640,19 +640,19 @@ mod tests {
             present: true,
             memberships: &no_memberships,
         };
-        assert!(!can_deed_object(&base, &root, &masks, group));
+        assert!(!can_deed_object(&base, (&root).into(), &masks, group));
         let zeroed = DeedContext {
             memberships: &member_of(group, 0),
             ..base
         };
-        assert!(!can_deed_object(&zeroed, &root, &masks, group));
+        assert!(!can_deed_object(&zeroed, (&root).into(), &masks, group));
         // And the power present answers, which is what makes the two above the
         // gate's and not the fixture's.
         let holder = DeedContext {
             memberships: &member_of(group, powers::DEED_OBJECT),
             ..base
         };
-        assert!(can_deed_object(&holder, &root, &masks, group));
+        assert!(can_deed_object(&holder, (&root).into(), &masks, group));
     }
 
     /// 1201 and the facade: with no permissions module the handler list is
@@ -687,14 +687,14 @@ mod tests {
         // The target is a stranger's group, so the enforced gate refuses on
         // 1207 before it asks who owns the object or whether the caller holds
         // the group.
-        assert!(!can_deed_object(&base, &root, &masks, group));
+        assert!(!can_deed_object(&base, (&root).into(), &masks, group));
         assert!(
             can_deed_object(
                 &DeedContext {
                     mode: PermissionMode::NoModule,
                     ..base
                 },
-                &root,
+                (&root).into(),
                 &masks,
                 group
             ),
@@ -706,7 +706,7 @@ mod tests {
                     mode: PermissionMode::Bypass,
                     ..base
                 },
-                &root,
+                (&root).into(),
                 &masks,
                 group
             ),
@@ -719,7 +719,7 @@ mod tests {
                     bypass_value: true,
                     ..base
                 },
-                &root,
+                (&root).into(),
                 &masks,
                 group
             ),
@@ -758,7 +758,7 @@ mod tests {
             present: true,
             memberships: &member_of(group, powers::DEED_OBJECT),
         };
-        assert!(can_deed_object(&live, &root, &masks, group));
+        assert!(can_deed_object(&live, (&root).into(), &masks, group));
 
         // 1022's `targetGroupID.IsZero()`, under both modes that have a module.
         let bypass = DeedContext {
@@ -766,17 +766,17 @@ mod tests {
             ..live
         };
         assert!(
-            !can_deed_object(&bypass, &root, &masks, Uuid::nil()),
+            !can_deed_object(&bypass, (&root).into(), &masks, Uuid::nil()),
             "1201's bypass return runs after 1022, not before it"
         );
-        assert!(!can_deed_object(&live, &root, &masks, Uuid::nil()));
+        assert!(!can_deed_object(&live, (&root).into(), &masks, Uuid::nil()));
         // A god mark does not lift it: 1022 runs ahead of 1214 as well as of
         // 1201.
         let god = DeedContext {
             is_god: true,
             ..bypass
         };
-        assert!(!can_deed_object(&god, &root, &masks, Uuid::nil()));
+        assert!(!can_deed_object(&god, (&root).into(), &masks, Uuid::nil()));
 
         // 1022's `client.SceneAgent is null`: an asker with no presence, the
         // target live and the object otherwise deedable.
@@ -784,14 +784,19 @@ mod tests {
             present: false,
             ..bypass
         };
-        assert!(!can_deed_object(&absent, &root, &masks, group));
-        assert!(!can_deed_object(&absent, &root, &masks, Uuid::nil()));
+        assert!(!can_deed_object(&absent, (&root).into(), &masks, group));
+        assert!(!can_deed_object(
+            &absent,
+            (&root).into(),
+            &masks,
+            Uuid::nil()
+        ));
         assert!(!can_deed_object(
             &DeedContext {
                 present: false,
                 ..live
             },
-            &root,
+            (&root).into(),
             &masks,
             group
         ));
@@ -802,8 +807,13 @@ mod tests {
             mode: PermissionMode::NoModule,
             ..absent
         };
-        assert!(can_deed_object(&handlerless, &root, &masks, Uuid::nil()));
-        assert!(can_deed_object(&handlerless, &root, &masks, group));
+        assert!(can_deed_object(
+            &handlerless,
+            (&root).into(),
+            &masks,
+            Uuid::nil()
+        ));
+        assert!(can_deed_object(&handlerless, (&root).into(), &masks, group));
     }
 
     /// `SetOwnerId` (3190–3206) on a linkset of two parts, one of which already

@@ -179,7 +179,7 @@ use crate::avatars::{
     TriggeredSound, block_rotation,
 };
 use crate::cast_ray;
-use crate::client_flags::{LinksetPermissions, PermissionMode};
+use crate::client_flags::{LinksetPermissions, PermissionMode, TargetPart};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
 use crate::controls::ControlState;
@@ -323,6 +323,12 @@ mod scene_terrain_download;
 // wrappers below, and the three `Inbound` posts and their apply arms in
 // `inbound.rs`. The place, the alerts, the hand-off and the merge live there.
 mod scene_terrain_upload;
+// Q856's (P5.103) task-inventory file: `RequestInventoryFile`'s text builder,
+// its two name tables, the part's file cache and the inventory-edit gate, in
+// their own file while this file is being split, as the split's busy-file rule
+// carries. The push wrapper is below and the `Inbound` post and its apply arm
+// are in `inbound.rs`.
+mod scene_task_inventory_file;
 // Q606's (P5.60b) new scene methods, beside the split's own child modules:
 // the blend arms' decision half and the expiry arm, in their own file while
 // this file is being split, as the split's busy-file rule carries.
@@ -7911,7 +7917,7 @@ impl TerrainFrame {
     /// Test-only, and the reason is the gate rather than the taste: production
     /// has no caller for it, and a `pub(crate)` door with no caller is a
     /// dead-code warning under `-D warnings`. The precedent for a `#[cfg(test)]`
-    /// `pub(crate)` door on a runtime type is `avatars.rs` 734-735 and
+    /// `pub(crate)` door on a runtime type is `avatars.rs` 743-744 and
     /// `bits.rs` 71-72.
     #[cfg(test)]
     pub(crate) fn seed_local_ids(&self, seed: u32) {
@@ -8133,6 +8139,19 @@ impl TerrainFrame {
     /// transfer, and `agent` is the client it arrived on for the upload's half.
     pub fn xfer_abort(&self, agent: Uuid, xfer_id: u64) -> Result<(), TerrainError> {
         self.push(Inbound::XferAbort { agent, xfer_id })
+    }
+
+    /// [`Inbound::RequestTaskInventory`] (Q856, P5.103): the viewer asked for one
+    /// prim's task-inventory file. `Scene.RequestTaskInventory`
+    /// (`Scene.Inventory.cs` 1882-1890) resolves the local id and hands the part
+    /// and the download engine to `RequestInventoryFile`
+    /// (`SceneObjectPartInventory.cs` 1521-1680), which registers the file with
+    /// [`crate::xfer::XferModule::add_new_file`] and answers with one
+    /// `ReplyTaskInventory`. The chunks the viewer's own `RequestXfer` then earns
+    /// ride the feed as [`AvatarPacket::Xfer`], exactly as the terrain download's
+    /// do.
+    pub fn request_task_inventory(&self, agent: Uuid, local_id: u32) -> Result<(), TerrainError> {
+        self.push(Inbound::RequestTaskInventory { agent, local_id })
     }
 
     /// Tests only (Q735): shift the clock the frame loop's `xfer_tick` hands
@@ -37529,6 +37548,10 @@ impl Scene {
             return;
         };
         if start.die_at_edge {
+            // The group's own UUIDs, read before it leaves: the contents cache
+            // is keyed by them and `part_uuids_of_group` resolves through the
+            // runtime maps `delete_at_edge` retires.
+            let part_uuids = self.part_uuids_of_group(root);
             // The edge delete is the pin's `DeleteSceneObject(sog, false)`
             // (`SceneObjectGroup.cs` 1199), whose two-argument form is
             // `removeScripts: true` (`Scene.cs` 2923-2926), so the group's
@@ -37537,10 +37560,12 @@ impl Scene {
             let leaving = self.leaving_group_items(root);
             if self.objects.delete_at_edge(root, start.root_id, &start.ids) {
                 self.retire_control_records(&leaving);
-                // The wind volumes of the group end with it.
+                // The edge delete is `DeleteSceneObject`, and the wind volumes
+                // of the group end with it — and so does its contents cache.
                 self.wind.on_object_being_removed_from_scene(start.root_id);
                 self.kill_object_everywhere(root);
                 self.flush_storage_deletes();
+                self.retire_task_inventory_files(&part_uuids);
             }
             return;
         }
@@ -37602,11 +37627,16 @@ impl Scene {
         // way the item has left this region and no start in it can read a record
         // back, which is the lifetime the review's FIX names. Carrying a record
         // across with the saved grant is Q287's, the review's DISCUSS follow-on.
+        // The group's own UUIDs are read before the delete for the reason
+        // `retire_task_inventory_files` gives: the contents cache is keyed by
+        // them.
+        let part_uuids = self.part_uuids_of_group(root);
         let leaving = self.leaving_group_items(root);
         if self.objects.end_crossing_left(root, root_id) {
             self.retire_control_records(&leaving);
             self.wind.on_object_being_removed_from_scene(root_id);
             self.flush_storage_deletes();
+            self.retire_task_inventory_files(&part_uuids);
         }
         for (viewer_agent, _) in self.viewer_order() {
             if let Some(viewer) = self.viewers.get(&viewer_agent) {
@@ -37695,13 +37725,12 @@ impl Scene {
         // None depends on the face or the entry, so one computation serves
         // every loop iteration, and the pre-write part reads the same owner,
         // group and animation fields the write cannot change.
-        let Some((part, root, children)) = self.objects.link_children(local_id) else {
+        let Some((part, root, masks)) = self.objects.linkset_target(local_id) else {
             return Err(crate::media_write::MediaError::NoPart);
         };
-        let masks = LinksetPermissions::from_parts(&root, &children);
         let target = ActionTarget {
-            root: &root,
-            part: &part,
+            root: TargetPart::from(&*root),
+            part: TargetPart::from(&*part),
             masks,
             // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
             attachment: false,
@@ -40306,46 +40335,64 @@ impl Scene {
         Some(best_avatar_responsiveness(&looker, &entity))
     }
 
-    fn with_target<T>(
-        &self,
-        local_id: u32,
-        body: impl FnOnce(&ActionTarget<'_>) -> T,
-    ) -> Option<T> {
-        // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`, and the
-        // false is the derez path's on purpose: a de-rez never reaches the
-        // check, TB184 and `DeRezObjects` 2915-2921's tautology. The two gates
-        // that do reach a worn group take [`Self::with_target_attachment`].
+    fn with_target<T>(&self, local_id: u32, body: impl FnOnce(&ActionTarget) -> T) -> Option<T> {
         self.with_target_attachment(local_id, false, body)
     }
 
-    /// [`Self::with_target`] with the worn flag the target carries taken from
-    /// `attachment` rather than the false above (Q846's review FIX). The pin
-    /// denies a worn group before it weighs group and everyone rights
-    /// (`PermissionsModule.cs` 961-962, after the owner arm at 958-959), so a
-    /// gate whose caller can name a worn object has to read the registry: a
-    /// viewer wearing a shared object may still have to be refused a write on
-    /// it. [`StoredScene::is_attachment`] resolves a linkset member to its root
-    /// and tests that, which is `part.ParentGroup.IsAttachment` over
-    /// `GetSceneObjectPart(objectLocalID)`, and it answers for an admitted
-    /// attachment a presence query cannot see (Q571a). The attach path reads
-    /// it the same way rather than through this target
-    /// (`scene_attachments.rs` 571), for the same reason.
+    /// [`Self::with_target`] with the group's attachment state read by the caller
+    /// rather than answered `false`.
+    ///
+    /// Three gates read the real state and all three read it the same way, through
+    /// [`StoredScene::is_attachment`] (`stored_scene.rs` 11426), which resolves a
+    /// linkset member to its root and tests that root — `part.ParentGroup.IsAttachment`
+    /// over `GetSceneObjectPart(objectLocalID)`:
+    /// `can_edit_object_inventory` (`scene_task_inventory_file.rs` 1063),
+    /// `allows_script_reset` and `allows_script_edit`
+    /// (`scene_script_control.rs` 516 and 569). The pin's
+    /// `GetObjectPermissions` refuses a worn object at 961, ahead of the owner's
+    /// friend grant (969) and a group's powers (973), and what it refuses is the
+    /// **mask** and not the action — an owner still reads its own worn object's
+    /// owner perms (958) and an administrator still reads `AllEffective` (944), so
+    /// a return in front of the gate would have taken both away.
+    /// [`ActionPermissions::object_mask`] holds that arm in the same position, so
+    /// the state belongs in the target. Every other caller goes through
+    /// [`Self::with_target`], which answers `false`: [`Self::can_take`] and
+    /// [`Self::can_delete`] read it through their own guards, and the derez path
+    /// never reaches its check at all (TB184, `DeRezObjects` 2915-2921's
+    /// tautology, recorded at `scene_attachments.rs` 561-566). Current group powers
+    /// and friend grants for the remaining handlers are Q876's.
     fn with_target_attachment<T>(
         &self,
         local_id: u32,
         attachment: bool,
-        body: impl FnOnce(&ActionTarget<'_>) -> T,
+        body: impl FnOnce(&ActionTarget) -> T,
     ) -> Option<T> {
-        let (part, root, children) = self.objects.link_children(local_id)?;
-        let masks = LinksetPermissions::from_parts(&root, &children);
-        let target = ActionTarget {
-            root: &root,
-            part: &part,
-            masks,
-            attachment,
-            deleted: false,
-        };
-        Some(body(&target))
+        // The four words and the masks are read off the store's own borrow of each
+        // part, here and not out of an answer the store hands back. Two things hold
+        // that and they are not the same thing. The borrow is what
+        // `StoredScene::with_linkset_gate_target` witnesses: a copy inserted
+        // between its walk and this body answers a fresh allocation the body can
+        // name. A copy taken *here* is past that channel: the body is handed the
+        // store's borrows either way, so the addresses delivered to it say nothing
+        // about what it does next, and a copy answers the same four words one
+        // expression later. What holds a copy here is the row rather than the
+        // address — a clone of a part carries its `items` with it, and
+        // `crate::objects::item_copies` counts every copy of one under
+        // `cfg(test)` — so `a_refused_contents_request_copies_no_inventory_row`
+        // reddens, and it drives this door and not a callback of its own.
+        // The target owns nothing, so `body` runs after the store has let go of
+        // both and the permission body behind it — `is_attachment` takes the
+        // store's lock — never meets the runtime guard.
+        self.objects
+            .with_linkset_gate_target(local_id, |part, root, masks| ActionTarget {
+                root: TargetPart::from(root),
+                part: TargetPart::from(part),
+                masks,
+                // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
+                attachment,
+                deleted: false,
+            })
+            .map(|target| body(&target))
     }
 
     /// `Scene.DeRezObjects` for Take, TakeCopy and Delete (`Scene.Inventory.cs`
@@ -40564,6 +40611,7 @@ impl Scene {
                     .parts_of(root)
                     .map(|(_, root_part)| root_part.uuid);
                 let claims = self.claims_of_group(root);
+                let part_uuids = self.part_uuids_of_group(root);
                 let sitters = self.sitters_of_group(root);
                 // The NPC sitters stand before the group leaves, on the pin's
                 // own order — C# enqueues the copy before
@@ -40590,6 +40638,9 @@ impl Scene {
                     // pin's `removeScripts: true` ends the instances that
                     // carried them (`Scene.cs` 2938-2939).
                     self.retire_control_records(&leaving);
+                    // The contents cache leaves with the parts too, for the
+                    // reason `retire_task_inventory_files` gives.
+                    self.retire_task_inventory_files(&part_uuids);
                     if let Some(root_uuid) = root_uuid {
                         self.wind.on_object_being_removed_from_scene(root_uuid);
                     }
@@ -40863,6 +40914,22 @@ impl Scene {
             .collect()
     }
 
+    /// Every part UUID of the group `root`, for the per-part side maps that
+    /// leave with the parts. [`Self::claims_of_group`] reads the sit claims and
+    /// so names only the parts a presence sits in; this reads the group itself
+    /// through [`StoredScene::group_parts`], the walk the sit and the
+    /// script-item paths already use, and answers empty for a hidden or unknown
+    /// address the way that read does. The answer is a [`HashSet`] and not the
+    /// [`Vec`] its neighbour gives because a group runs to
+    /// `region.linkset-prims`' 10,000 prims while the map it is checked against
+    /// runs to `region.objects`' 100,000 entries.
+    fn part_uuids_of_group(&self, root: u32) -> HashSet<Uuid> {
+        let Some((_root, parts)) = self.objects.group_parts(root) else {
+            return HashSet::new();
+        };
+        parts.iter().map(|part| part.uuid).collect()
+    }
+
     /// Every presence seated on a part of the group `root`, reported with the
     /// part it sits on, as the pin's `DeleteGroupFromScene` stands them up: it
     /// walks the group's parts (`SceneObjectGroup.cs` 3024-3032) and stands
@@ -41039,6 +41106,7 @@ impl Scene {
         };
         let uuid = root_part.uuid;
         let claims = self.claims_of_group(root);
+        let part_uuids = self.part_uuids_of_group(root);
         let sitters = self.sitters_of_group(root);
         // The NPC sitters stand first, and before the group leaves: the pin's
         // `DeleteGroupFromScene` runs `StandUp()` while every part is still in
@@ -41075,6 +41143,9 @@ impl Scene {
         // The claims leave with the parts, as the pin's sit state dies with
         // the part it sits in (D203).
         self.sit_claims.retain(|part, _| !claims.contains(part));
+        // The contents cache leaves with the parts too, for the reason the
+        // derez path's own retire gives.
+        self.retire_task_inventory_files(&part_uuids);
         // The wind volumes end with the group, as `DeleteSceneObject`'s
         // removal event ends them, keyed by the root's UUID.
         self.wind.on_object_being_removed_from_scene(uuid);
@@ -41626,6 +41697,7 @@ mod tests {
     mod sun_moon_day_replay;
     mod sun_settings_replay;
     mod targets_replay;
+    mod task_inventory_replay;
     mod telehub_replay;
     mod teleports;
     mod teleports_replay;
@@ -41772,6 +41844,8 @@ mod tests {
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
             xfer: crate::xfer::XferModule::new(),
+            task_inventory_files: HashMap::new(),
+            task_inventory_bytes: 0,
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -43403,7 +43477,7 @@ mod tests {
     /// Ferroan's side of the gate wired the way the production module is:
     /// `PermissionMode::Enforce` running `ActionPermissions::allows` over
     /// `ObjectAction::EditById`, which reads the owner mask's modify bit
-    /// (`object_permissions.rs` 257), clamped by the part's base mask
+    /// (`object_permissions.rs` 401), clamped by the part's base mask
     /// (`client_flags.rs` 137). The three cases differ only in the two owner
     /// masks, and the pin's refusal carries no error and no sleep, so the bare
     /// `Value(Void)` the two refusals answer is itself the evidence that no
@@ -43425,7 +43499,7 @@ mod tests {
         // the mask gate at 6806-6812 passes and the call reaches the region's
         // edit permission, and one `llCreateLink(child, 1)` through the
         // bridge's own request shape. Each root also carries the base mask
-        // `client_flags.rs` 398 installs on a production part: `effective_owner`
+        // `client_flags.rs` 321 installs on a production part: `effective_owner`
         // is clamped by it (`client_flags.rs` 137), and a blank part's zero
         // would clear the modify bit under either owner mask, so the refusal
         // would then be the scene's and not the gate's.
@@ -61818,7 +61892,7 @@ mod tests {
     /// and `part_rotation` are the two `StandUp`'s non-zero-offset path reads
     /// and no earlier test needed: `StandTarget` and the part's own
     /// `RotationOffset`, which `sit_facts` carries as `stand_offset` and
-    /// `world_rotation` (`stored_scene.rs` 2065–2069, 2087).
+    /// `world_rotation` (`stored_scene.rs` 2115–2119, 2137).
     struct Seat {
         target: [f32; 3],
         rotation: [f32; 4],
@@ -64941,7 +65015,12 @@ mod tests {
                 // `Request::Arrive` arm's `SyncViewerState`
                 // (`ScenePresence.cs` 2478).
                 | AvatarPacket::GrantGodlikePowers { .. }
-                | AvatarPacket::TelehubInfo(_) => None,
+                | AvatarPacket::TelehubInfo(_)
+                // 290's names the prim whose task inventory was asked for and the
+                // serial and file name the reply settled on (Q856). The task
+                // inventory tests read all three straight off the feed, which
+                // `take_avatar_packets` hands them whole.
+                | AvatarPacket::ReplyTaskInventory(_) => None,
                 // The dialog family's four sends (Q368) fall on the one viewer
                 // the handler named, never on an arrival, and none of the four
                 // carries an `AgentData`, so there is no session to stamp and
@@ -66905,6 +66984,8 @@ mod tests {
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
             xfer: crate::xfer::XferModule::new(),
+            task_inventory_files: HashMap::new(),
+            task_inventory_bytes: 0,
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -96188,11 +96269,11 @@ mod tests {
 
         // The group leaves through the store's own door and not through the
         // viewer's, for a reason this row does not own. `CanDeleteObject`'s
-        // target read (`StoredScene::link_children`, and `describe` beside it)
-        // answers the stored snapshot, so after the buy — which leaves the buyer
-        // only on the posed overlay, `SetOwner` writing no taint — the buyer is
-        // refused and the seller admitted, where the pin reads the live group
-        // `SetOwner` re-owned in place (`SceneObjectGroup.cs` 3918-3944).
+        // target read (`StoredScene::with_linkset_gate_target`, and `describe`
+        // beside it) answers the stored snapshot, so after the buy — which leaves
+        // the buyer only on the posed overlay, `SetOwner` writing no taint — the
+        // buyer is refused and the seller admitted, where the pin reads the live
+        // group `SetOwner` re-owned in place (`SceneObjectGroup.cs` 3918-3944).
         // docs/found/Q655.md records that divergence. `remove_group` is the
         // removal both production paths call (`delete_without_trash` and the
         // copy path's), so the state the recount has to survive is the real one.
@@ -100318,7 +100399,7 @@ mod tests {
         part.group_position = at;
         part.shape.pcode = 9;
         part.shape.scale = [1.0, 1.0, 1.0];
-        // Every loader leaves `SoundRadius` at 0 (`objects.rs` 978, 1867, 2610).
+        // Every loader leaves `SoundRadius` at 0 (`objects.rs` 1231, 2155, 2919).
         assert_eq!(part.sound_radius, 0.0);
         let groups = vec![crate::ObjectGroup {
             from_item_id: Uuid::nil(),
