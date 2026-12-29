@@ -7039,7 +7039,7 @@ impl ScriptThread {
     /// arms read — [`Self::region_set_enabled`] for the viewer's checkbox
     /// and `llSetScriptState`, [`RegionHeld::terminated`] for the engine's
     /// kill — so a reset of a stopped script leaves it stopped and a reset
-    /// of a crashed one starts it again, as `ResetNow` 860-868 does. The
+    /// of a crashed one starts it again, as `ResetNow` 860 and 861-867 do. The
     /// packet that raises it and the `Scene.ProcessScriptReset` route are
     /// still to come: the viewer's packets are Q846's and the three
     /// name-taking calls are Q509a's.
@@ -19376,7 +19376,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// The target below is the shape that makes the difference an extra say. It
     /// was stopped and then reset while stopped, which runs the reset and puts
     /// the owner's flag back off while leaving the fresh `state_entry` on the
-    /// script's own queue (`ResetNow` 860-868, with the join gated on `Enabled`
+    /// script's own queue (`ResetNow` 860 and 884, with the join gated on `Enabled`
     /// at 892-900, ported at [`apply_reset`]'s `joined`). A start of it then
     /// takes [`start_after_stop`]'s arm and the queued entry runs — one more
     /// line than the pin's batch allows, because the pin applies the stop again
