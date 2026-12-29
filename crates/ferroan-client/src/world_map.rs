@@ -1257,13 +1257,18 @@ impl CircuitWorldMap {
             .request_name(self.agent, self.sender.clone(), field, flags)
     }
 
-    /// The replies the worker has finished, oldest first.
-    pub fn drain(&mut self) -> Vec<Replies> {
-        let mut collected = Vec::new();
-        while let Ok(replies) = self.replies.try_recv() {
-            collected.push(replies);
-        }
-        collected
+    /// The next reply set the worker has finished, oldest first, or `None` when
+    /// the channel holds nothing.
+    ///
+    /// One set at a time and not the whole channel: the circuit holds the tail
+    /// of a set the land bucket could not carry
+    /// ([`crate::circuit::State::drain_map_blocks`], `udp.map-hold`), so a
+    /// second set taken past it would put that set's replies ahead of the held
+    /// ones and break the order `WorldMapModule.cs` 1095-1105 wrote them in.
+    /// The channel stays the bounded waiting room [`REPLY_DEPTH`] and
+    /// `region.map-block-replies` describe.
+    pub fn next_set(&mut self) -> Option<Replies> {
+        self.replies.try_recv().ok()
     }
 }
 

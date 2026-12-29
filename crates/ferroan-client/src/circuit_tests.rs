@@ -10175,25 +10175,34 @@ async fn map_block_replies_wait_in_the_channel_while_the_drain_is_stalled() {
 /// sends, so a full bucket kept taking datagrams with no readout — 256 is
 /// `reliability::MAX_UNACKED`, the reliable window's own depth, and a bucket
 /// past it is a window commitment no admission can carry. Both writers now read
-/// `land_room` before extending and refuse whole with `udp.land-admission`,
-/// the shape the alert beside them gives the task outbox, and the hop tells its
-/// region code the block did not queue rather than reporting a send that never
-/// happened.
+/// `land_room` before extending, and what each does when the room is short is
+/// different because the two are different kinds of thing. The hop's block is
+/// one `SendMapBlock` a teleport asks for and its `done` already answers false
+/// for a circuit with no peer, so it is refused whole with `udp.land-admission`
+/// and the region code is told the block did not queue rather than handed a
+/// send that never happened. The worker's set is a request's whole answer, so
+/// its tail waits in `held_map` under `udp.map-hold` and leaves as the
+/// acknowledgements free the slots: refusing it lost the last 41 regions of the
+/// 51 × 51 rectangle the review measured, and the acknowledgement that later
+/// freed the room freed it for nothing.
 ///
 /// The pin bounds neither bucket (`LLUDPClient.cs` 156, 513-528 and 546-580),
 /// so the expectation is Ferroan's own bound and its own readout and the
 /// reference's contribution is the absence of one. The first phase proves the
-/// pipeline end to end before anything is bounded, which is what keeps the
-/// refusal below from passing on a worker that never answered: the same worker,
-/// the same channel and the same `handle_packet` path deliver a reply into an
-/// empty bucket, and only then is the bucket filled. The second phase's chain
-/// is the query counter — `CellsInRectangle` counts every `range` call, so a
-/// move proves the worker ran the request — with the channel empty and sixteen
-/// deep, so a non-empty answer is accepted into it, and `drain_map_blocks` the
-/// only reader: a bucket that stayed at the window while that counter moved is
-/// a bucket that refused the reply.
+/// pipeline end to end before anything is bounded, which is what keeps the hold
+/// below from passing on a worker that never answered: the same worker, the
+/// same channel and the same `handle_packet` path deliver a reply into an empty
+/// bucket, and only then is the bucket filled. The second phase's chain is the
+/// query counter — `CellsInRectangle` counts every `range` call, so a move
+/// proves the worker ran the request — with the channel empty and sixteen deep,
+/// so a non-empty answer is accepted into it, and `drain_map_blocks` the only
+/// reader: a bucket that stayed at the window while that counter moved is a
+/// bucket that held the reply back rather than one that never asked. The last
+/// phase then frees the room and requires the held reply to leave through the
+/// real drain, because a hold that never leaves is a refusal with an extra step
+/// and would pass on the code this replaced.
 #[tokio::test]
-async fn the_land_bucket_refuses_a_map_block_reply_past_the_window() {
+async fn the_land_bucket_holds_a_map_block_reply_past_the_window() {
     let expect = identity(Uuid::from_u128(1));
     let mut state = State::new(captured_config(), ArrivalConfig::default());
     state.peer = Some(peer());
@@ -10271,9 +10280,10 @@ async fn the_land_bucket_refuses_a_map_block_reply_past_the_window() {
     assert_eq!(state.pending_land.len(), MAX_UNACKED);
     assert_eq!(state.land_room(), 0);
 
-    // Phase three: a reply the worker answers now meets a full bucket.
+    // Phase three: a reply the worker answers now meets a full bucket. It waits
+    // in `held_map` instead of leaving, and the bucket stays at the window.
     let queries = source.0.load(std::sync::atomic::Ordering::SeqCst);
-    let before = limit_hits(UDP_LAND_ADMISSION, "refuse");
+    let before = limit_hits(UDP_MAP_HOLD, "delay");
     // Sequence 2 and not 1: the circuit's own replay window
     // (`self.recent.note`, `circuit.rs` 4334) drops a reliable packet whose
     // sequence this circuit has already seen, so a second request on one
@@ -10282,7 +10292,8 @@ async fn the_land_bucket_refuses_a_map_block_reply_past_the_window() {
     // as well, so the two requests are not the same query answered twice.
     let bytes = wire(&request(40, 41, 52, 52), 2, &[]);
     handle_packet(&mut state, &io, &expect, &bytes).await;
-    let mut refusals = before;
+    let mut held = 0;
+    let mut reports = before;
     for _ in 0..200 {
         state.drain_map_blocks().await.unwrap();
         assert_eq!(
@@ -10290,26 +10301,254 @@ async fn the_land_bucket_refuses_a_map_block_reply_past_the_window() {
             MAX_UNACKED,
             "the bucket grew past the window while it had no room for the reply"
         );
-        refusals = limit_hits(UDP_LAND_ADMISSION, "refuse");
-        if refusals > before {
+        held = state
+            .held_map
+            .as_ref()
+            .map_or(0, |held_map| held_map.messages.len());
+        reports = limit_hits(UDP_MAP_HOLD, "delay");
+        if held != 0 {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
+    assert_eq!(
+        held, 1,
+        "the reply the worker answered is neither queued nor dropped: one reply \
+         waits in the hold"
+    );
     assert!(
-        refusals > before,
-        "the refusal reported udp.land-admission rather than passing in silence"
+        reports > before,
+        "the hold reported udp.map-hold rather than waiting in silence"
     );
     assert!(
         source.0.load(std::sync::atomic::Ordering::SeqCst) > queries,
         "the worker never ran the query, so the counter above could belong to \
          another test and this one would witness nothing"
     );
+
+    // Phase four: the room comes back and the held reply leaves through the
+    // real drain. Nothing is cleared by hand — the bucket's own datagrams go on
+    // the land throttle and the viewer acknowledges them, which is the only
+    // thing that frees the window — and the two requests' replies arrive in the
+    // order the worker wrote them, the first one having waited in the bucket
+    // and the second in the hold.
+    let mut from = io.sent.lock().unwrap().len();
+    let mut delivered: Vec<Vec<(u16, u16)>> = Vec::new();
+    for _ in 0..600 {
+        state.drain_map_blocks().await.unwrap();
+        state.advance_throttle(std::time::Duration::from_millis(200));
+        state.drain_land(&io, peer()).await.unwrap();
+        let mut acked = Vec::new();
+        {
+            let log = io.sent.lock().unwrap();
+            for bytes in &log[from..] {
+                let packet = parse_packet(bytes).expect("the circuit writes packets");
+                acked.push(packet.sequence);
+                if packet.id != ferroan_protocol::msgs::MapBlockReply::ID {
+                    continue;
+                }
+                let reply = ferroan_protocol::msgs::MapBlockReply::decode(&packet.body)
+                    .expect("a map block reply decodes");
+                // Phase two's hop blocks are `MapBlockReply` packets as well, so
+                // only the agent the two requests belong to is recorded: the
+                // bucket is emptied through them and they are not what this
+                // phase asks.
+                if reply.agent_data.agent_id != expect.agent_id {
+                    continue;
+                }
+                delivered.push(reply.data.iter().map(|block| (block.x, block.y)).collect());
+            }
+            from = log.len();
+        }
+        state.unacked.acknowledge(acked);
+        assert!(
+            state.pending_land.len() + state.unacked.len() <= MAX_UNACKED,
+            "the bound went past the window while the held reply was leaving"
+        );
+        if delivered.len() == 2 && state.held_map.is_none() {
+            break;
+        }
+    }
     assert_eq!(
-        state.pending_land.len(),
-        MAX_UNACKED,
-        "and the reply left nothing queued, which is the policy the task \
-         outbox's own refusal follows"
+        delivered,
+        vec![vec![(16, 32), (17, 32)], vec![(40, 52), (41, 52)],],
+        "the two replies left in the order the worker wrote them, the held one \
+         last rather than lost"
+    );
+    assert!(
+        state.held_map.is_none(),
+        "the hold emptied, so what waits there leaves and is not retained"
+    );
+}
+
+/// Every reply one `MapBlockRequest` asks for reaches the viewer, in order
+/// (Q884).
+///
+/// The rectangle is the review's: 51 by 51 cells, so 2,601 regions. What the
+/// pin does with them is `GetAndSendBlocksInternal` (`WorldMapModule.cs`
+/// 1056-1108 at Pin10 `7dbaf74dd6`): it walks every region `GetRegionRange`
+/// returned and calls `remoteClient.SendMapBlock` once `mapBlocks.Count >= 10`,
+/// sleeping 50 ms between batches (1095-1100), then sends whatever is left in a
+/// final call (1104-1105). So 2,601 regions are 260 calls of ten and a 261st of
+/// one region, and every one of the 2,601 is sent — those two figures, the
+/// count and the batch shape, are the reference's and are what this test takes
+/// from it. The cell sequence itself comes from [`CellsInRectangle`], the fake
+/// grid service, which enumerates the requested rectangle x outer and y inner;
+/// nothing here decodes a reply to build an expectation.
+///
+/// The bug this replaces: the worker answered the whole rectangle and the pass
+/// handed the circuit all 261 replies at once, and the admission check
+/// ([[the_land_bucket_holds_a_map_block_reply_past_the_window]]) queued the
+/// first 256 and refused the other five. Reproduced on
+/// `b24f80c69f8b11064feb0264dd06a2b3f4585715` against an initially empty
+/// reliable window — zero queued land packets, zero outstanding
+/// acknowledgements — under `timeout 900`:
+/// `frames=547 replies=256 blocks=2560 worst_pending_land=255 queries=1`, so
+/// the viewer lost the last 41 regions while the window's own bound held at
+/// 255. The tail now waits in `State::held_map` and leaves as the
+/// acknowledgements free the slots, which is why the test also requires the
+/// hold to have been used and to be empty at the end: a reply set that never
+/// waits, or one that waits and is then dropped, fails here too.
+///
+/// The window is asserted throughout as well. The bound is not the thing being
+/// removed — the pin queues without limit (`LLUDPClient.cs` 156, 513-528) and
+/// Ferroan does not — so a fix that simply stopped bounding would pass the
+/// counts and fail this.
+#[tokio::test(start_paused = true)]
+async fn one_map_request_delivers_every_reply_in_order() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let source = Arc::new(CellsInRectangle::default());
+    let world = WorldMap::start(
+        Arc::clone(&source) as Arc<dyn crate::MapBlockSource>,
+        Arc::new(NamedRows::default()) as Arc<dyn crate::MapNameSource>,
+        Uuid::from_u128(3),
+        "Region".to_owned(),
+    );
+    state.map_blocks = Some(CircuitWorldMap::new(world, expect.agent_id));
+    let io = FakeIo::default();
+
+    let mut request = ferroan_protocol::msgs::MapBlockRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.agent_data.flags = 0x10002;
+    request.position_data.min_x = 0;
+    request.position_data.max_x = 50;
+    request.position_data.min_y = 0;
+    request.position_data.max_y = 50;
+    let queries = source.0.load(std::sync::atomic::Ordering::SeqCst);
+    let held_before = limit_hits(UDP_MAP_HOLD, "delay");
+    let bytes = wire(&request, 1, &[]);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let mut from = 0usize;
+    let mut frames = 0u32;
+    let mut idle = 0u32;
+    let mut replies: Vec<ferroan_protocol::msgs::MapBlockReply> = Vec::new();
+    let mut worst = 0usize;
+    loop {
+        state.drain_map_blocks().await.unwrap();
+        state.advance_throttle(Duration::from_millis(200));
+        state.drain_land(&io, peer()).await.unwrap();
+        let mut acked = Vec::new();
+        let mut arrived = 0usize;
+        {
+            let log = io.sent.lock().unwrap();
+            for bytes in &log[from..] {
+                let packet = parse_packet(bytes).expect("the circuit writes packets");
+                acked.push(packet.sequence);
+                if packet.id == ferroan_protocol::msgs::MapBlockReply::ID {
+                    arrived += 1;
+                    replies.push(
+                        ferroan_protocol::msgs::MapBlockReply::decode(&packet.body)
+                            .expect("a map block reply decodes"),
+                    );
+                }
+            }
+            from = log.len();
+        }
+        state.unacked.acknowledge(acked);
+        worst = worst.max(state.pending_land.len() + state.unacked.len());
+        assert!(
+            worst <= MAX_UNACKED,
+            "the window went to {worst} datagrams while the map reply set was \
+             draining, past the {MAX_UNACKED} the bucket is bounded at"
+        );
+        frames += 1;
+        // The worker builds the whole set before the channel carries any of it,
+        // sleeping `BATCH_PAUSE` between its 260 batches, so an empty bucket
+        // proves nothing until the first reply has arrived. After that, thirty
+        // quiet frames with an empty bucket mean the set is finished.
+        if !replies.is_empty() {
+            idle = if arrived == 0 && state.pending_land.is_empty() {
+                idle + 1
+            } else {
+                0
+            };
+        }
+        if frames > 4_000 || idle >= 30 {
+            break;
+        }
+        // One batch pause a frame: the paused clock only advances when the
+        // runtime parks, and the worker's sleeps are what hold the set back.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    assert!(
+        source.0.load(std::sync::atomic::Ordering::SeqCst) > queries,
+        "the worker never ran the query, so nothing below witnessed this \
+         request at all"
+    );
+    assert!(
+        frames <= 4_000,
+        "the drain ran {frames} frames without settling, so the counts below \
+         are a truncation rather than a finished set"
+    );
+    assert_eq!(
+        replies.len(),
+        261,
+        "the pin sends 260 batches of ten and one of a single region \
+         (WorldMapModule.cs 1095-1105); {} replies left the circuit",
+        replies.len()
+    );
+    let cells: Vec<(u16, u16)> = replies
+        .iter()
+        .flat_map(|reply| reply.data.iter().map(|block| (block.x, block.y)))
+        .collect();
+    assert_eq!(
+        cells.len(),
+        2_601,
+        "the viewer lost regions: {} of the 2,601 in the rectangle arrived",
+        cells.len()
+    );
+    for (index, reply) in replies.iter().enumerate() {
+        let last = index + 1 == replies.len();
+        let wanted = if last { 1 } else { 10 };
+        assert_eq!(
+            reply.data.len(),
+            wanted,
+            "reply {index} carries {} blocks, and the pin writes ten to a \
+             `SendMapBlock` call with the last region alone in the final one",
+            reply.data.len()
+        );
+    }
+    let expected: Vec<(u16, u16)> = (0..=50u16)
+        .flat_map(move |x| (0..=50u16).map(move |y| (x, y)))
+        .collect();
+    assert_eq!(
+        cells, expected,
+        "the cells did not arrive in the order the grid service wrote them"
+    );
+    assert!(
+        limit_hits(UDP_MAP_HOLD, "delay") > held_before,
+        "the tail never waited, so this run did not exercise the hold and would \
+         pass on the refusal it replaces"
+    );
+    assert!(
+        state.held_map.is_none(),
+        "a reply set is still held after the drain settled, so what the bound \
+         retained did not leave again"
     );
 }
 

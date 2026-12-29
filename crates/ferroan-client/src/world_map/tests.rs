@@ -1888,14 +1888,17 @@ fn limit_refusals(id: &str) -> u64 {
 /// The worker's first pass, waited for. An idle worker waits [`PASS_WAIT`] on
 /// its wake channel, so this cannot be a single yield.
 async fn until_answered(handle: &mut CircuitWorldMap) -> Vec<Replies> {
+    let mut received = Vec::new();
     for _ in 0..200 {
-        let received = handle.drain();
+        while let Some(replies) = handle.next_set() {
+            received.push(replies);
+        }
         if !received.is_empty() {
             return received;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    Vec::new()
+    received
 }
 
 fn block(value: &Value) -> (map_block_reply::Data, map_block_reply::Size) {

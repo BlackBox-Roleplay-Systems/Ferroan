@@ -95,15 +95,15 @@ use crate::viewer_bakes::{
     MAX_PENDING_WEARABLES, WEARABLES_DELAY, cached_texture_response, wearables_update,
 };
 use crate::world_map::{
-    CircuitWorldMap, MapBlockRequestData, MapSearchAlert, NO_MATCHES_ALERT, SHORT_NAME_ALERT,
-    WorldMap,
+    CircuitWorldMap, MapBlockRequestData, MapSearchAlert, NO_MATCHES_ALERT, Replies,
+    SHORT_NAME_ALERT, WorldMap,
 };
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
     self, Kind, REGION_INBOUND_RETRY, REGION_MOVEMENT_LISTENER, UDP_AVATAR_HOLD, UDP_CIRCUIT_INBOX,
-    UDP_COUNT_BYTE, UDP_DATAGRAM, UDP_LAND_ADMISSION, UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS,
-    UDP_SPLIT_DATAGRAMS, UDP_SPLIT_PREFIX, UDP_SPLIT_SECTION, UDP_TASK_OUTBOX, UDP_UNACKED,
-    UDP_WEARABLES_PENDING,
+    UDP_COUNT_BYTE, UDP_DATAGRAM, UDP_LAND_ADMISSION, UDP_MAP_HOLD, UDP_PENDING_LOGIN_BURST,
+    UDP_PENDING_LOGINS, UDP_SPLIT_DATAGRAMS, UDP_SPLIT_PREFIX, UDP_SPLIT_SECTION, UDP_TASK_OUTBOX,
+    UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
     AbortXfer, ActivateGroup, AgentAnimation, AgentCachedTexture, AgentDataUpdate,
@@ -113,10 +113,10 @@ use ferroan_protocol::msgs::{
     DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
     EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
     GetScriptRunning, GroupProfileReply, GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest,
-    ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
-    MapNameRequest, ModifyLand, MoneyBalanceRequest, MoveInventoryItem, MultipleObjectUpdate,
-    ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink,
-    ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
+    ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockReply,
+    MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest, MoveInventoryItem,
+    MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab,
+    ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
     ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
     ObjectShape, OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
@@ -2138,6 +2138,29 @@ impl ImageSequences {
     }
 }
 
+/// The tail of one `MapBlockRequest`'s reply set the land bucket had no room
+/// for, held in the order the region's worker wrote it, with the alerts
+/// `MapSearchModule` sends after the blocks (`udp.map-hold`).
+///
+/// One request's set and never a queue of sets: `drain_map_blocks` takes
+/// another only once this one has gone whole, so a request's replies reach the
+/// viewer in the order `WorldMapModule.cs` 1095-1105 wrote them and no set is
+/// passed by another's. Its size is the grid read's own bound and not a cap of
+/// this hold's — `http.xml-chars` admits at most 82,644 rows and so 8,264
+/// replies, which [D183](../../../docs/DECISIONS.md) measured — and the sets
+/// behind it wait in the worker's channel under `region.map-block-replies`.
+/// The hold is circuit-side for the reason [`State::held_avatar`] gives: the
+/// worker hands a set over for good and cannot put it back.
+struct HeldMap {
+    agent: Uuid,
+    messages: VecDeque<MapBlockReply>,
+    alerts: Vec<MapSearchAlert>,
+    /// Whether this hold has reported `udp.map-hold` already. One episode and
+    /// not a new one per frame the tail stays held, the shape
+    /// [`State::held_avatar`] follows.
+    reported: bool,
+}
+
 struct State {
     sequence: SequenceCounter,
     peer: Option<SocketAddr>,
@@ -2205,6 +2228,17 @@ struct State {
     /// `EntityUpdates::take_avatar_packets` takes `&self` and hands the packet
     /// over for good — so the hold is circuit-side (docs/found/Q884.md).
     held_avatar: Option<(bool, Payloads)>,
+    /// The map replies of one request that the land bucket could not carry,
+    /// waiting for the slots the acknowledgements free (`udp.map-hold`).
+    ///
+    /// A 51 × 51 rectangle is 2,601 regions and 261 `SendMapBlock` calls
+    /// (`WorldMapModule.cs` 1095-1105), so one request's replies outnumber the
+    /// window's 256 datagrams however empty the window starts. Refusing the
+    /// tail whole lost the last 41 regions of that rectangle with the bound
+    /// holding, because the acknowledgement that later freed the room freed it
+    /// for nothing; the tail waits here instead and leaves as the slots come
+    /// back, in the order the worker wrote it.
+    held_map: Option<HeldMap>,
     /// Unsent TeleportLocal replies in the Task FIFO.
     pending_teleports: usize,
     /// Accepted logins acquire their chat queue only once the viewer connects.
@@ -2427,6 +2461,7 @@ impl State {
             staged_land,
             pending_task: VecDeque::new(),
             held_avatar: None,
+            held_map: None,
             pending_teleports: 0,
             pending_chat: None,
             chat: None,
@@ -7602,34 +7637,76 @@ impl State {
     /// `drain_land` sends on, so a stalled drain consumes nothing and the
     /// replies stay in a channel that is bounded at `REPLY_DEPTH` and reports
     /// `region.map-block-replies` when it is full; and the room the bucket has
-    /// under the reliable window, read again for every reply, so a reply that
-    /// does not fit is refused whole with `udp.land-admission` in the shape the
-    /// alert below gives the task outbox (Q884).
+    /// under the reliable window, read again for every reply (Q884).
+    ///
+    /// The second check holds rather than refuses, because one request's
+    /// replies outnumber the window on their own. `GetAndSendBlocksInternal`
+    /// calls `SendMapBlock` every ten regions and once more for the last
+    /// partial batch (`WorldMapModule.cs` 1095-1105), so a 51 × 51 rectangle of
+    /// 2,601 regions is 261 replies against 256 datagrams of window with the
+    /// bucket and the unacked set both empty. A refusal there dropped the last
+    /// 41 regions and the acknowledgement that later freed the room freed it
+    /// for nothing, which is the loss the review measured. The tail now waits in
+    /// [`State::held_map`] and leaves as the slots come back, and the pass takes
+    /// no second set past a held one so no request's replies are passed by
+    /// another's — the order `WorldMapModule.cs` wrote them in is the order the
+    /// viewer reads.
     async fn drain_map_blocks(&mut self) -> Result<(), CircuitError> {
-        let Some(map_blocks) = self.map_blocks.as_mut() else {
-            return Ok(());
-        };
         // Past the stall nothing leaves, so taking the replies now would only
-        // grow a queue nothing drains and refuse replies that a draining bucket
-        // would have carried.
+        // grow a queue nothing drains and hold back the replies a draining
+        // bucket would have carried.
         if self.unacked.len() > ACK_STALL {
             return Ok(());
         }
-        for replies in map_blocks.drain() {
-            for message in replies.messages {
-                // One reliable datagram per reply, admitted against the room
-                // the bucket has left rather than against a count of replies:
-                // `REPLY_DEPTH` bounds the channel and not the datagrams, and
-                // the worker packs a request's blocks into as many replies as
-                // `Packet.MTU` needs.
-                let payloads = encode_payload(&message)?;
-                if payloads.0.len() > self.land_room() {
-                    self.refuse_land_message();
-                    continue;
-                }
-                self.pending_land.extend(payloads);
+        loop {
+            // The set the last pass could not carry whole is finished first. The
+            // channel is what waits for the sets behind it, bounded at
+            // `REPLY_DEPTH` and reporting `region.map-block-replies` when it is
+            // full, exactly as the ack gate leaves it.
+            if self.held_map.is_none() {
+                let Some(map_blocks) = self.map_blocks.as_mut() else {
+                    break;
+                };
+                let Some(Replies {
+                    agent,
+                    messages,
+                    alerts,
+                }) = map_blocks.next_set()
+                else {
+                    break;
+                };
+                self.held_map = Some(HeldMap {
+                    agent,
+                    messages: messages.into(),
+                    alerts,
+                    reported: false,
+                });
             }
-            for alert in replies.alerts {
+            if !self.admit_map_reply()? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Admit one map reply from the hold onto the land bucket, and the set's
+    /// alerts once its last reply has gone. `Ok(false)` says the hold still
+    /// holds replies the bucket cannot carry, so the pass stops and the alerts
+    /// wait with them.
+    fn admit_map_reply(&mut self) -> Result<bool, CircuitError> {
+        let Some(message) = self
+            .held_map
+            .as_mut()
+            .and_then(|held| held.messages.pop_front())
+        else {
+            // Every reply of the set has gone, so the alerts follow it the way
+            // `MapSearchModule` wrote them after the blocks (111-112 and 151,
+            // 156-160). The hold is taken before they are admitted, so an
+            // alert this pass refuses leaves nothing held behind it.
+            let Some(HeldMap { agent, alerts, .. }) = self.held_map.take() else {
+                return Ok(true);
+            };
+            for alert in alerts {
                 // The same builders the other alert senders use, so the text
                 // field's byte rule — the recording at
                 // `fixtures/alert-bytes/str2bytes.txt` — is written once. An
@@ -7638,7 +7715,7 @@ impl State {
                 let payloads = match alert {
                     MapSearchAlert::ShortName => encode_payload(&alert_message(SHORT_NAME_ALERT))?,
                     MapSearchAlert::NoMatches => {
-                        encode_payload(&agent_alert(replies.agent, NO_MATCHES_ALERT, true))?
+                        encode_payload(&agent_alert(agent, NO_MATCHES_ALERT, true))?
                     }
                 };
                 // The outbox is one bound for every writer of this queue and
@@ -7656,8 +7733,38 @@ impl State {
                 }
                 self.pending_task.extend(payloads);
             }
+            return Ok(true);
+        };
+        // One reliable datagram per reply, admitted against the room the bucket
+        // has left rather than against a count of replies: `REPLY_DEPTH` bounds
+        // the channel and not the datagrams, and the worker packs a request's
+        // blocks into as many replies as `Packet.MTU` needs.
+        let payloads = encode_payload(&message)?;
+        if payloads.0.len() > self.land_room() {
+            // The reply goes back to the head of the set and the whole tail
+            // waits, a message leaving whole or not at all being the rule
+            // `held_avatar` already follows for a split reply. One episode and
+            // not a report per frame the tail stays held.
+            if let Some(held) = self.held_map.as_mut() {
+                held.messages.push_front(message);
+                if !held.reported {
+                    held.reported = true;
+                    let agent = held.agent.to_string();
+                    ferroan_diag::hit(&ferroan_diag::Hit {
+                        id: UDP_MAP_HOLD,
+                        kind: Kind::Soft,
+                        configured: 1,
+                        observed: 1,
+                        action: ferroan_diag::Action::Delay,
+                        route: "udp",
+                        agent_id: Some(&agent),
+                    });
+                }
+            }
+            return Ok(false);
         }
-        Ok(())
+        self.pending_land.extend(payloads);
+        Ok(true)
     }
 
     async fn drain_hop(&mut self, sock: &impl DatagramIo) -> Result<(), CircuitError> {

@@ -194,6 +194,23 @@ pub const UDP_AVATAR_HOLD: &str = "udp.avatar-hold";
 /// queued there (546-580). The observed value is the datagrams the bucket and
 /// the window hold when the message waits (Q884).
 pub const UDP_LAND_ADMISSION: &str = "udp.land-admission";
+/// The map replies one circuit holds while the land bucket has no room for the
+/// rest of that request's set (`State::drain_map_blocks`, `State::held_map`).
+/// One request's reply set and never a queue of sets: the pass takes another
+/// set only once the one before it has gone whole, so a request's replies keep
+/// the order `WorldMapModule.cs` 1095-1105 wrote them in — ten blocks to a
+/// `SendMapBlock` call and the last region alone in the final call — and the
+/// sets behind it wait in the worker's channel under
+/// `region.map-block-replies`. The set's size is the grid read's own bound and
+/// no cap is added on the rows, a `MapBlockRequest` returning what the pin
+/// sends for it. C# holds nothing here either: `EnqueueOutgoing` appends to an
+/// unbounded `DoubleLocklessQueue<OutgoingPacket>` (`LLUDPClient.cs` 156,
+/// 513-528), so the pin's 261st reply for a 51 × 51 rectangle queues late and
+/// still arrives, while the refusal this replaced let the bucket's 256
+/// datagrams through and dropped the other five. The observed value is 1 while
+/// a set waits, reported when the tail is held and once per episode rather than
+/// again on every frame it stays held (Q884).
+pub const UDP_MAP_HOLD: &str = "udp.map-hold";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
