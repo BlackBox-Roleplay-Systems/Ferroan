@@ -1931,3 +1931,89 @@ fn a_refused_physics_change_takes_the_else_branch() {
         [0.0, 0.0, 0.0],
     );
 }
+
+/// Q889's review FIX 3: a gain-zero stop must not leave a physical root spinning
+/// indefinitely, and the unsaved record must carry what the pin reads back.
+///
+/// The review's setup is a rotational impulse and one physics step: the body
+/// turns and the part's cache is the zero it was loaded with, because the pin's
+/// cache is refreshed **only when it is read** (`SceneObjectPart.cs` 1085-1087's
+/// own note over the getter at 1097-1107). Ferroan's worker seam stands in for
+/// the impulse — `set_scene_prim_angular` writes the body and leaves the part's
+/// cache alone, exactly as `llApplyRotationalImpulse` reaches the actor and not
+/// `m_angularVelocity`.
+///
+/// Then two consecutive stops. The pin's first one skips `UpdateAngularVelocity`'s
+/// `NotEqual` gate at 1081-1082 — the cache is zero and the omega is zero — and
+/// still reads `part.AngularVelocity` at `LSLSystemAPI.cs` 11225, whose getter
+/// refreshes the root's cache from the actor at 1104 and answers it, so the
+/// record takes the body's live figure. The second one's gate now compares a
+/// moving cache against zero, writes, and the actor stops.
+///
+/// The expectation is those three lines and not a figure computed here: the
+/// first stop's record is the actor's own readout, and the second stop's is zero.
+#[test]
+fn a_gain_of_zero_stop_refreshes_the_cache_and_stops_the_body_on_the_second() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(true, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+    // The impulse and the one step: the body turns, the part's cache does not.
+    rig.physics
+        .set_scene_prim_angular(rig.root, [0.0, 0.0, 3.0])
+        .expect("the impulse reached the worker");
+    settle(&rig);
+    let moving = rig.motion(rig.root).1;
+    assert!(
+        moving[2].abs() > 1.0,
+        "the body did not survive the impulse and the step, so the stop below \
+         has nothing to stop"
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 0.0],
+        "the part's cache is not the zero the review's probe found, so the gate \
+         below is not what this test turns on"
+    );
+
+    // The first stop: the gate skips, and 11225's read refreshes the cache.
+    let call = rig.target_omega(rig.root, [0.0, 0.0, 1.0], 2.0, 0.0);
+    assert_void("the first gain of zero", &rig.ask(&call));
+    let after_first = rig.motion(rig.root).1;
+    assert!(
+        after_first[2].abs() > 1.0,
+        "the first stop moved the body, where the pin's skipped gate at 1081- \
+         1082 writes nothing"
+    );
+    let set = rig
+        .scene
+        .objects
+        .omega_set(rig.root)
+        .expect("the first stop recorded no omega entry");
+    for (component, expected) in set.omega.iter().zip(after_first) {
+        assert!(
+            (component - expected).abs() <= 1e-4,
+            "11225's read did not reach the record: it holds {:?}, where the \
+             actor answers {after_first:?}",
+            set.omega
+        );
+    }
+    assert_eq!(
+        rig.stored(rig.root).1,
+        after_first,
+        "1104's refresh did not reach the part's cache, so the second stop's \
+         gate would compare the zero it compares now"
+    );
+
+    // The second stop: the gate now sees a moving cache and writes.
+    let call = rig.target_omega(rig.root, [0.0, 0.0, 1.0], 2.0, 0.0);
+    assert_void("the second gain of zero", &rig.ask(&call));
+    assert_turned(
+        "the body the second gain of zero stopped",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 0.0],
+        "the second stop did not store the zero the pin's setter assigns"
+    );
+}

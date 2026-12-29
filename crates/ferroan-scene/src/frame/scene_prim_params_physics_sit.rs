@@ -642,6 +642,19 @@ impl Scene {
     /// now reads, which is the omega past the setter's NaN and infinity guard
     /// (`SceneObjectPart.cs` 1110-1113) and not the omega this computed.
     ///
+    /// That figure is the omega this computed only while the actor holds what
+    /// the gate wrote, and 11225's read is what makes it so: the getter
+    /// (`SceneObjectPart.cs` 1097-1107) refreshes a physical root's cache from
+    /// the actor when it is read, and the read runs after the gate and not
+    /// inside it. A body still turning under a cache the gate saw as zero is the
+    /// case that decides it — the gate skips both of two consecutive stops, and
+    /// the pin's first one records the rate the actor holds and its second,
+    /// comparing against a cache the first refreshed, stops the body. So a
+    /// physical root's record takes the actor's own figure through
+    /// [`Physics::scene_prim_state`], and the part's cache is refreshed to it
+    /// beside the record, as the getter's assignment (1104) does and as
+    /// [`StoredScene::prim_omega`]'s comparison against the part's live field
+    /// needs.
     pub(super) fn prim_omega_write(
         &self,
         local_id: u32,
@@ -700,13 +713,51 @@ impl Scene {
             };
             self.offer_edit(&[offer]);
         }
+        // 11225's read, after the gate and not inside it, so it runs on a write
+        // the gate skipped too. The three arms of `Physics::scene_prim_state`
+        // answer as the pin's actor does: a state is the actor's own
+        // rotational velocity, `Ok(None)` is the pin's `pa == null` arm and
+        // leaves the cache the getter would have answered, and an `Err` is a
+        // Ferroan failure with no C# equivalent — the request queue is full, not
+        // the actor missing — for which `stored` stands in exactly as it does for
+        // the write above, reported rather than answered because neither caller
+        // of this body answers a failure the pin does not answer.
+        let mut recorded = stored;
+        if physical && facts.is_root && let Some(physics) = physics {
+            match physics.scene_prim_state(local_id) {
+                Ok(Some(state)) => {
+                    recorded = state.angular;
+                    // The getter's assignment (1104) and nothing more. The pin's
+                    // getter marks the group nothing and schedules no block, so
+                    // this is the field write and not
+                    // `script_angular_velocity`'s revised one; the effect it
+                    // answers carries no CRC step and no properties, and a
+                    // skipped write has no offer to make either, as the gate's
+                    // own offer above is the only one this call offers.
+                    let _ = self.objects.apply_script_field(
+                        local_id,
+                        &crate::stored_scene::ScriptFieldEdit::AngularVelocity {
+                            angular: recorded,
+                        },
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        local_id,
+                        %error,
+                        "the spin's record could not read the body back: the worker did not answer"
+                    );
+                }
+            }
+        }
         self.objects.note_omega(
             local_id,
             crate::stored_scene::OmegaSet {
                 axis,
                 spinrate,
                 gain,
-                omega: stored,
+                omega: recorded,
             },
         );
     }
