@@ -390,7 +390,7 @@ fn a_request_with_no_flag_still_writes_its_velocity() {
 fn the_handler_writes_the_recorded_velocity_to_the_characters_carry() {
     const TERRAIN: f32 = 25.0;
 
-    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n")
+    let config = Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
         .expect("the region's ini parses");
     let physics = Physics::start(&config, FRAME_TIME).expect("the worker");
     physics

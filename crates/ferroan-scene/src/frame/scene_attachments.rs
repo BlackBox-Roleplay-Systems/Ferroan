@@ -515,7 +515,7 @@ impl Scene {
     /// 1479's `CanTakeObject` is [`Self::can_take`] with `take_copy` false,
     /// which is `PermissionsModule.CanTakeObject` (1964–2003) over the same
     /// rights the region installed on the viewer link — and its
-    /// `sog.IsAttachment` refusal (1973–1975) is the object_permissions
+    /// `sog.IsAttachment` refusal (1974–1975) is the object_permissions
     /// engine's attachment arm, so an already-worn group is refused here and
     /// never reaches 684's duplicate refusal. (Q571c)
     pub(super) fn client_on_object_attach(&mut self, agent: Uuid, local_id: u32, point: u8) {
@@ -547,34 +547,31 @@ impl Scene {
         let Some(root) = self.objects.root_local(local_id) else {
             return;
         };
-        // 1479–1483: the take refusal and the one alert it sends.
-        let Some(rights) = self
-            .viewers
-            .get(&agent)
-            .map(|viewer| viewer.link.rights.clone())
-        else {
-            return;
-        };
-        // 1973–1975 inside `CanTakeObject`, ahead of the owner arm at 1977: a
-        // group that is already worn is not takeable, so this refusal lands
-        // before 684's duplicate test ever runs and the viewer is told. It is
-        // read here rather than through [`Self::can_take`] because that door
-        // answers `attachment: false` on purpose — `with_target`
-        // (`frame.rs`'s `ActionTarget`) carries the false because a derez never
-        // reaches the check, TB184 and `DeRezObjects` 2915–2921's tautology —
-        // and an attach request can name a worn group, which is the one case
-        // the derez path's tautology was written without. The packet's own id
-        // is the argument and not `root`, because the registry resolves one:
-        // `StoredScene::is_attachment` takes `root_local(local_id)` and tests
-        // that, which is the pin's `part.ParentGroup.IsAttachment` over
-        // `GetSceneObjectPart(objectLocalID)` — a packet naming a linkset
-        // member is refused for the group that holds it, as 1973–1975 refuses
-        // it. `root` below is the same id resolved once more for the writes.
-        if self.objects.is_attachment(local_id) {
-            self.send(&agent, AvatarPacket::AgentAlert(TAKE_REFUSAL.to_owned()));
+        // 1479–1483: the take refusal and the one alert it sends. The viewer
+        // link carries the rights [`Self::can_take`] reads through the
+        // object-permission facts, and an agent with no link has nothing to
+        // answer with, so the guard stays ahead of the refusal.
+        if !self.viewers.contains_key(&agent) {
             return;
         }
-        if !self.can_take(agent, local_id, &rights, false) {
+        // 1479 asks the *installed* permission module, so this is the whole of
+        // the gate and the alert is its alone (Q876). `CanTakeObject` returns
+        // `m_bypassPermissionsValue` at 1967, ahead of the `sog.IsAttachment`
+        // refusal at 1974, and the facade with no handler registered answers
+        // true (`Scene.Permissions.cs` 339): a bypassing region and a
+        // handlerless one both take a worn group with no alert from 1481, and
+        // what stops the second wear is `AttachObject`'s duplicate refusal at
+        // 683–691, which logs nothing. Enforce reaches 1974, whose false is the
+        // alert 1481 names. [`Self::can_take`] answers with the flag the pin
+        // reads — [`Self::with_target`] carries `IsAttachment` into
+        // `ActionPermissions` — and takes the packet's own id rather than
+        // `root`, because the registry resolves one: `StoredScene::is_attachment`
+        // takes `root_local(local_id)` and tests that, which is the pin's
+        // `part.ParentGroup.IsAttachment` over `GetSceneObjectPart(objectLocalID)`,
+        // so a packet naming a linkset member is refused for the group that
+        // holds it, as 1974–1975 refuses it. `root` below is the same id
+        // resolved once more for the writes.
+        if !self.can_take(agent, local_id, false) {
             self.send(&agent, AvatarPacket::AgentAlert(TAKE_REFUSAL.to_owned()));
             return;
         }

@@ -680,6 +680,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask grid cross mysql
        cargo xtask grid cross postgres
        cargo xtask grid service-generate|service-verify
+       cargo xtask grid linker-generate|linker-verify
        cargo xtask grid host-names-generate|host-names-verify
        cargo xtask world-map generate|verify
        cargo xtask presence cross mysql
@@ -1465,6 +1466,8 @@ fn main() -> ExitCode {
         ),
         ["grid", "service-generate"] => asset_oracle::grid_service(true),
         ["grid", "service-verify"] => asset_oracle::grid_service(false),
+        ["grid", "linker-generate"] => asset_oracle::grid_linker(true),
+        ["grid", "linker-verify"] => asset_oracle::grid_linker(false),
         ["grid", "host-names-generate"] => host_names::run(true),
         ["grid", "host-names-verify"] => host_names::run(false),
         ["world-map", "generate"] => {
@@ -2031,7 +2034,7 @@ mod tests {
         // manual-only condition, which already excludes drafts. In live.yml it
         // guards scope, the gate and the script oracle's compile step (Q810),
         // which a pull request starts only for a diff that touches the tool;
-        // the eleven work jobs instead carry `github.event_name !=
+        // the twelve work jobs instead carry `github.event_name !=
         // 'pull_request' &&`, so a pull request never starts them and the full
         // harness runs only in the merge queue, on the push a landing produces,
         // nightly or by hand.
@@ -2047,15 +2050,16 @@ mod tests {
         assert_eq!(live.matches(draft_guard).count(), 3);
         let work_guard =
             "if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'";
-        // Eleven, where this counted seven before Q591c split the `scenarios`
+        // Twelve, where this counted seven before Q591c split the `scenarios`
         // job into `scenarios_region`, `scenarios_services` and
-        // `scenarios_harness`, and Q591d split `scenarios_region` into
-        // `scenarios_archives`, `scenarios_terrain` and `scenarios_parcel`.
+        // `scenarios_harness`, Q591d split `scenarios_region` into
+        // `scenarios_archives`, `scenarios_terrain` and `scenarios_parcel`,
+        // and Q901 split `scenarios_parcel` into itself and `scenarios_scene`.
         // The count moves with the split, and that is the point of asserting
         // it: a work job that loses the guard drops the count and fails here
         // instead of running a live harness on a pull request, which is the
         // load Q793 cut.
-        assert_eq!(live.matches(work_guard).count(), 11);
+        assert_eq!(live.matches(work_guard).count(), 12);
         assert_eq!(
             ci.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
                 .count(),

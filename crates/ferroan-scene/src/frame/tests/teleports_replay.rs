@@ -476,7 +476,8 @@ fn tp_key(base: u64, index: usize) -> Uuid {
 /// is the gate the pin ran and the two cannot drift. A section with no `ossl`
 /// line ran under the shipped ceiling, which is no key at all.
 fn ini_for(ossl: &[String]) -> String {
-    let mut out = String::from("[Startup]\nphysics = Jolt\n");
+    let mut out =
+        String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
     if ossl.is_empty() {
         return out;
     }

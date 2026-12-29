@@ -580,7 +580,7 @@ mod tests {
     fn every_server_update_up_to_logout_needs_its_own_receipt() {
         fn input<M: Msg>(msg: &M) -> Record {
             let mut bytes = Vec::new();
-            ferroan_protocol::build_packet(msg, 1, true, false, &[], &mut bytes);
+            ferroan_protocol::build_packet(msg, 1, true, false, &[], &mut bytes).unwrap();
             Record {
                 kind: Kind::UdpIn,
                 time_ms: 0,

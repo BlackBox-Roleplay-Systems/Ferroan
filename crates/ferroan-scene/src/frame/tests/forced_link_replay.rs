@@ -91,7 +91,7 @@ const FL_SECTIONS: usize = 7;
 /// and nothing else, which is the pin's harness stance — `FlChatHarness` adds
 /// an empty `[Chat]` section and no `[OSSL]` one, so its gate reads no key and
 /// takes its own defaults (`OsslGate.cs` 94, 96).
-const FL_OPEN_INI: &str = "[Startup]\nphysics = Jolt\n";
+const FL_OPEN_INI: &str = "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 
 /// The set's pinned id family (`ForcedLink.cs` 121-130): four-digit blocks per
 /// family, so a prim, a script item, an asset and the sitter never share one
@@ -779,7 +779,10 @@ fn fl_frame(layout: &FlLayout, ossl: &[String]) -> TerrainFrame {
     let ini = if ossl.is_empty() {
         FL_OPEN_INI.to_owned()
     } else {
-        format!("[Startup]\nphysics = Jolt\n[OSSL]\n{}\n", ossl.join("\n"))
+        format!(
+            "[Startup]\nphysics = Jolt\n[OSSL]\n{}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
+            ossl.join("\n")
+        )
     };
     let mut parts: Vec<ObjectPart> = Vec::with_capacity(layout.prims.len());
     for (index, prim) in layout.prims.iter().enumerate() {

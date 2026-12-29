@@ -524,7 +524,7 @@ fn identity_part(
 /// carry, and no zone key — this row reads no clock.
 fn identity_config() -> Config {
     Config::parse(
-        "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n",
+        "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
     )
     .expect("the region ini parses")
 }

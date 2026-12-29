@@ -296,7 +296,11 @@ struct FerroanPureArgs {
 /// executor.rs. A throw or an internal error carries its text in `err`. A
 /// shout carries the `Script error: ` text `ShoutError` speaks and the call
 /// answers the empty string, the script going on; a kill carries the .NET
-/// message the pin's `TerminateWithError` stops the script with.
+/// message the pin's `TerminateWithError` stops the script with. The two shout
+/// statuses differ in nothing but the pause: `FERROAN_PURE_SHOUT` is the
+/// pin's `ScriptShoutError` (LSLSystemAPI.cs 269-272 at Pin10), the send and
+/// then `ChatSleep` (257-261), and `FERROAN_PURE_SHOUT_PLAIN` is the bare
+/// `ShoutError` (658-662), the send and nothing behind it.
 enum : int32_t {
     FERROAN_PURE_OK_INT = 0,
     FERROAN_PURE_OK_STR = 1,
@@ -304,6 +308,7 @@ enum : int32_t {
     FERROAN_PURE_INTERNAL = 3,
     FERROAN_PURE_SHOUT = 4,
     FERROAN_PURE_KILL = 5,
+    FERROAN_PURE_SHOUT_PLAIN = 6,
 };
 
 /// The two statuses `ferroan_adjust_damage` answers with (Q474), matching
@@ -2113,11 +2118,57 @@ constexpr int32_t kTakeControlsBit = 4;
 // text the restored scripts say (P4.13d's recording).
 constexpr const char kZeroKeyText[] = "00000000-0000-0000-0000-000000000000";
 
-// Speaks `text` on DEBUG_CHANNEL through this environment's own `ll.Say`,
-// the way Phlox's `ShoutError` does and the way `ossl_unported`'s "Command
-// not implemented" shout does: the say lands where a script's say lands, and
-// an environment without an `ll.Say` (the quanta print record) drops it.
+// The pin divides its diagnostics in two, and the division is the pause.
+// `ShoutError` (LSLSystemAPI.cs 658-662 at Pin10) sends the line on
+// DEBUG_CHANNEL and returns. `ScriptShoutError` (269-272) is `ShoutError` and
+// then `ChatSleep`, and `ChatSleep` is `if (ChatThrottle) ScriptSleep(15)`
+// (257-261) — so the wrapper's diagnostic parks the calling script under
+// `[InWorldz.Phlox] ChatThrottle` and the bare one does not. `LSLError`,
+// `NotImplemented` and `Deprecated` (277-279) all take the wrapper; the damage
+// denial (20148), the four `osAES` refusals (11888-11889) and the regex
+// timeout (15651) take the bare form.
+//
+// Ferroan has one transport for both halves. A diagnostic is spoken through
+// this environment's own `ll.Say`, which in the region-start environment is
+// `ll_start_say` — the same binding a script's `llSay` resolves to, and the
+// one that writes `ChatSleep`'s 15 at the call under `t_chat_throttle`. So the
+// transport has to be told which half is speaking, or a bare `ShoutError`
+// inherits the wrapper's pause. That is the regression Q275's review found at
+// `ll_adjust_damage`: the denial went out through the public say binding and
+// parked the calling script behind its own diagnostic, where the pin returns
+// from `ShoutError` and runs the script's next line at once.
+//
+// The telling is this thread's flag, raised by `shout_error` for the length of
+// its own call and read by `ll_start_say`. It restores the value it found
+// rather than clearing it, so a diagnostic raised while another is being
+// spoken leaves the outer state alone. A thread-local, as `t_chat_throttle`
+// is: the guard is raised and lowered on the one thread that runs the handler.
+thread_local bool t_plain_shout = false;
+
+/// A site's hold on the transport: the chat pause is off for as long as the
+/// guard lives and back to whatever it was when the guard dies. Not copyable,
+/// not movable, and held around a protected call — see `scene_answer_pause`.
+struct PlainShoutOnly {
+    bool outer;
+    PlainShoutOnly() : outer(t_plain_shout) {
+        t_plain_shout = true;
+    }
+    PlainShoutOnly(const PlainShoutOnly &) = delete;
+    PlainShoutOnly &operator=(const PlainShoutOnly &) = delete;
+    ~PlainShoutOnly() {
+        t_plain_shout = outer;
+    }
+};
+
+// Speaks `text` on DEBUG_CHANNEL through this environment's own `ll.Say`, the
+// way Phlox's `ShoutError` does and the way `ossl_unported`'s "Command not
+// implemented" shout does: the say lands where a script's say lands, and an
+// environment without an `ll.Say` (the quanta print record) drops it.
 // `text` is NUL-terminated. The stack is left as it was found.
+//
+// This is the transport and not an emitter: it writes no pause of its own and
+// decides none, so a caller takes one of the two names below and the
+// classification is at the call site rather than in a comment here.
 void say_on_debug_channel(lua_State *L, const char *text) {
     lua_getglobal(L, "ll");
     if (lua_istable(L, -1)) {
@@ -2131,6 +2182,30 @@ void say_on_debug_channel(lua_State *L, const char *text) {
         }
     }
     lua_pop(L, 1);
+}
+
+// Speaks a diagnostic the pin raises through the bare `ShoutError`
+// (LSLSystemAPI.cs 658-662 at Pin10): the line on DEBUG_CHANNEL and **no**
+// chat pause, because the bare form sends and returns. The guard holds
+// `ChatSleep`'s 15 off `ll_start_say` for the length of the call, so the say
+// still lands where a script's say lands and the handler is not parked behind
+// it. The denials of this half are `ll_adjust_damage` (20148), the four
+// `osAES` refusals (11888-11889, which reach it through
+// `FERROAN_PURE_SHOUT_PLAIN` in `pure_invoke`) and the regex timeout and its
+// invalid-pattern sibling (15651).
+void shout_error(lua_State *L, const char *text) {
+    PlainShoutOnly plain;
+    say_on_debug_channel(L, text);
+}
+
+// Speaks a diagnostic the pin raises through `ScriptShoutError` (269-272),
+// which is `ShoutError` and then `ChatSleep` (257-261): the transport runs
+// unmodified and the pause `ll_start_say` writes under `t_chat_throttle` is
+// the wrapper's. Every `LSLError`, `NotImplemented` and `Deprecated`
+// diagnostic (277-279) is of this half — `ossl_unported`'s "Command not
+// implemented", the codec's parked shout and the two point-at refusals.
+void script_shout_error(lua_State *L, const char *text) {
+    say_on_debug_channel(L, text);
 }
 
 // The `osAES` kill marker (Q353): the pin's `TerminateWithError` stops the
@@ -2242,17 +2317,25 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
         luaL_error(L, "%s", msg[0] != '\0' ? msg : "pure result push failed");
         return 0;
     }
-    if (status == FERROAN_PURE_SHOUT) {
-        // The pin's `ShoutError` speaks the text on DEBUG_CHANNEL and the API
-        // answers the empty string, the script going on (LSLSystemAPI.cs
-        // 658-662, 11888-11889). `err` already carries the `Script error: `
-        // text. There is no Rust-owned block here, so the say and the empty
-        // push run unguarded, as `ossl_unported`'s shout does; at the
-        // script's absolute memory ceiling the say's own `ll.Say` call can
-        // refuse and stop the script instead of the empty answer, which is
-        // what that shout does there too.
+    if (status == FERROAN_PURE_SHOUT || status == FERROAN_PURE_SHOUT_PLAIN) {
+        // The pin shouts and the API answers the empty string, the script
+        // going on (LSLSystemAPI.cs 658-662). `err` already carries the
+        // `Script error: ` text. The two statuses are the two halves of the
+        // pin's divide and differ in nothing but the pause:
+        // `FERROAN_PURE_SHOUT` is `ScriptShoutError` (269-272), the send and
+        // then `ChatSleep` (257-261), and `FERROAN_PURE_SHOUT_PLAIN` is the
+        // bare `ShoutError`, which the four `osAES` refusals take (11888-11889)
+        // and which leaves the calling script unparked. There is no
+        // Rust-owned block here, so the say and the empty push run unguarded,
+        // as `ossl_unported`'s shout does; at the script's absolute memory
+        // ceiling the say's own `ll.Say` call can refuse and stop the script
+        // instead of the empty answer, which is what that shout does there too.
         lua_settop(L, top);
-        say_on_debug_channel(L, err);
+        if (status == FERROAN_PURE_SHOUT_PLAIN) {
+            shout_error(L, err);
+        } else {
+            script_shout_error(L, err);
+        }
         lua_pushlstring(L, "", 0);
         return 1;
     }
@@ -2293,7 +2376,12 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
         char parked_shout[kParkedShoutBytes];
         if (ferroan_codec_shout_take(parked_shout, sizeof(parked_shout)) > 0) {
             lua_settop(L, top);
-            say_on_debug_channel(L, parked_shout);
+            // The codec's shout is an `LSLError` (277), which is
+            // `ScriptShoutError` and so carries `ChatSleep`'s pause with it.
+            // The kill lands behind it either way — the script dies on the
+            // raise below — so the pause is the wrapper's and not a second
+            // thing this arm writes.
+            script_shout_error(L, parked_shout);
         }
         luaL_error(L, "%s", err);
         return 0;
@@ -3422,8 +3510,8 @@ struct ScenePauseCtx {
 
 // Speaks every shout the answer carries on DEBUG_CHANNEL through this
 // environment's own `ll.Say` — the steps `say_on_debug_channel` runs and the
-// pin's `ShoutError` runs (LSLSystemAPI.cs 657-662 at Pin10) — in the order
-// the pin spoke them, and then leaves the sleep `ScriptSleep` (241-252)
+// pin's `ShoutError` runs (LSLSystemAPI.cs 658-663 at Pin10) — in the order
+// the pin spoke them, and then leaves the sleep `ScriptSleep` (241-250)
 // writes. The say is a plain `lua_call`, as `say_on_debug_channel`'s is: an
 // error it raises reaches the one handler in `scene_answer_pause` rather than
 // being caught here and re-raised a second time, so the pause has a single
@@ -3431,6 +3519,14 @@ struct ScenePauseCtx {
 // them run under that handler's protection. The stack is left as this entry
 // found it: each shout's global and its field are popped, the say's two
 // arguments go with its call frame, and no value is returned.
+//
+// The caller holds `PlainShoutOnly` over this entry's protected call, taking
+// `ll_start_say`'s chat pause off for the whole pause, so the sleep below is
+// the whole pause and the answer's `sleep_ms` its only writer: the pin's bare
+// `ShoutError` (658-663) sends and returns, `ScriptShoutError` (269-273) runs
+// `ChatSleep` (257-261) after, and the frame classified each shout when it
+// wrote the answer. The guard is the caller's and not this entry's because a
+// refusal in the loop is the VM's jump to the setjmp inside that call.
 int scene_pause_entry(lua_State *L) {
     const auto *ctx = static_cast<const ScenePauseCtx *>(lua_touserdata(L, 1));
     FerroanSceneResult *result = ctx->result;
@@ -3488,7 +3584,17 @@ void scene_answer_pause(lua_State *L, int top, FerroanSceneResult *result) {
     }
     ScenePauseCtx ctx{result};
     lua_pushlightuserdata(L, &ctx);
-    int paused = lua_pcall(L, 1, 0, 0);
+    // The guard is this frame's and its scope these four lines because the
+    // engine's setjmp is inside `lua_pcall` (`VM/src/ldo.cpp` 55-61 at the
+    // pin, the jump at 69) and not in the entry: a refusal in the loop above —
+    // the shout text's push at the script's memory ceiling — lands below this
+    // frame, which survives it, and returns a status here, so the guard dies
+    // and the flag is back before the handling below can longjmp across it.
+    int paused;
+    {
+        PlainShoutOnly plain;
+        paused = lua_pcall(L, 1, 0, 0);
+    }
     if (paused != 0) {
         // The refusal left the VM's error object on the stack. Read its text,
         // drop it, the context and both closures with the stack restore, free
@@ -4712,7 +4818,10 @@ int ossl_unported(lua_State *L) {
         form = same_arity != nullptr ? same_arity : &named;
     }
     std::string text = std::string("Script error: Command not implemented: ") + named.name;
-    say_on_debug_channel(L, text.c_str());
+    // The pin raises an unimplemented command through `NotImplemented`
+    // (LSLSystemAPI.cs 277-279), which is `ScriptShoutError` and so carries
+    // `ChatSleep`'s pause under the switch.
+    script_shout_error(L, text.c_str());
     return push_lsl_default(L, form->ret);
 }
 
@@ -4754,7 +4863,9 @@ void register_ossl(lua_State *L) {
 // (LSLSystemAPI.cs 12422), each under `ShoutError`'s `Script error: ` prefix
 // on the debug channel (LSLSystemAPI.cs 658-662), spoken through this
 // environment's own `ll.Say` the way the placeholder's shout is — an
-// environment without one drops it.
+// environment without one drops it. Both are the **bare** form: the pin's two
+// catches (15649-15653 and 12423-12424) call `ShoutError` itself and not
+// `ScriptShoutError`, so neither parks the calling script.
 
 // The two texts, past `ShoutError`'s prefix.
 const char kRegexTimeoutShout[] = "Script error: regex timed out";
@@ -4781,7 +4892,11 @@ struct RegexResultHolder {
 // re-raised: the discipline `pure_invoke` holds for one push, over a whole
 // answer. The shout goes first, as the pin raises it inside the call, and
 // through this environment's `ll.Say`; a table without one drops it, as the
-// quanta print record does.
+// quanta print record does. The shout is the bare `ShoutError` and so goes
+// through `shout_error`, which holds `ChatSleep`'s 15 off the say: the pin's
+// two catches call `ShoutError` and not `ScriptShoutError` (15649-15653,
+// 12423-12424), so a timed-out or invalid pattern leaves the script running on
+// to its own next line and not parked behind the diagnostic.
 int regex_result_entry(lua_State *L) {
     auto *holder = static_cast<RegexResultHolder *>(lua_touserdata(L, 1));
     if (holder->shout == FERROAN_REGEX_SHOUT_TIMEOUT ||
@@ -4789,20 +4904,7 @@ int regex_result_entry(lua_State *L) {
         const char *text = holder->shout == FERROAN_REGEX_SHOUT_TIMEOUT
                                ? kRegexTimeoutShout
                                : kRegexInvalidShout;
-        lua_getglobal(L, "ll");
-        if (lua_istable(L, -1)) {
-            lua_rawgetfield(L, -1, "Say");
-            if (lua_isfunction(L, -1)) {
-                luaSL_pushnativeinteger(L, kDebugChannel);
-                lua_pushlstring(L, text, std::strlen(text));
-                lua_call(L, 2, 0);
-                lua_pop(L, 1); // the ll table; Say went into the call
-            } else {
-                lua_pop(L, 2); // the non-function and the ll table
-            }
-        } else {
-            lua_pop(L, 1); // no ll table
-        }
+        shout_error(L, text);
     }
     switch (holder->status) {
     case FERROAN_REGEX_OK_INT:
@@ -5358,6 +5460,19 @@ int format_invoke(lua_State *L, int32_t func) {
         // and the result block plus its in-flight charge must not outlive
         // the call — so a refused shout frees the block and re-raises the
         // VM's own error.
+        //
+        // The guard holds the transport's own pause off the say, because this
+        // call's pause is the one below: `LSLError` is `ScriptShoutError` and
+        // so the pin does write `ChatSleep`'s 15, and the Rust side answers it
+        // as `sleep_ms` (`formatstrings.rs`'s over-limit arm, which reads the
+        // same switch) and the `setSleep` after this block assigns it. With
+        // the switch on the two wrote the same 15 and the assignment won, so
+        // the guard changes no reading; with it off `ll_start_say` writes
+        // nothing and the guard has nothing to hold off. It is here so the
+        // rule holds at every site — a diagnostic's say never writes the
+        // pause, and whatever pause the call has comes from the call's own
+        // answer — and not from one site's arithmetic happening to cover
+        // another's.
         char shout[512];
         if (ferroan_format_over_limit_shout(shout, sizeof(shout)) == 0) {
             lua_getglobal(L, "ll");
@@ -5366,7 +5481,14 @@ int format_invoke(lua_State *L, int32_t func) {
                 if (lua_isfunction(L, -1)) {
                     luaSL_pushnativeinteger(L, kDebugChannel);
                     lua_pushlstring(L, shout, std::strlen(shout));
-                    int shouted = lua_pcall(L, 2, 0, 0);
+                    // Around the call and not the push above or the raise
+                    // below: both longjmp, and a destructor does not run across
+                    // one. `scene_answer_pause` says why in full.
+                    int shouted;
+                    {
+                        PlainShoutOnly plain;
+                        shouted = lua_pcall(L, 2, 0, 0);
+                    }
                     if (shouted != 0) {
                         raise_format_refusal(L, top, out, "format over-limit shout failed");
                     }
@@ -8124,8 +8246,22 @@ void populate_colour(IEnvironment &, lua_State *L) {
 // DEBUG_CHANNEL. The shout goes through this environment's own `ll.Say`, so
 // it lands where a script's say lands; an environment without one (the
 // quanta print record) drops it, the way the OSSL placeholder's shout does.
-// The 15 ms chat pause ScriptShoutError adds is not modelled, as the say
-// throttle is not (the strings recording's note).
+//
+// This is the `ScriptShoutError` half and keeps the pause with it, so it goes
+// through the transport unguarded and writes no pause of its own: in the
+// region-start environment, where `register_game_control` installs these two
+// and `ll.Say` is `ll_start_say`, the 15 ms `ChatSleep` adds is the transport's
+// under `t_chat_throttle`, which is the pin's. The two environments that are
+// not the region start write no pause: `populate_say` binds `ll.Say` to
+// `ll_say`, which serves the line and sleeps nothing, and `populate_print`'s
+// record has no `ll.Say` to call and drops the shout, as the comment on this
+// function has always said. That absence is a divergence this body has had
+// from the start and Q275's review did not raise it; it is recorded here and
+// left as it was rather than widened in a fix for a pause that was too long.
+//
+// The transport is inlined below and not called through `script_shout_error`
+// because the text is built on the stack, for the reason the comment inside
+// states.
 void shout_not_implemented(lua_State *L, const char *name) {
     lua_getglobal(L, "ll");
     if (lua_istable(L, -1)) {
@@ -10657,6 +10793,16 @@ bool runtime_fault_message(Script *script, std::string *message) {
 // loop. `record` carries the owner and the sim FPS, and the list fields when
 // the caller set them. Returns 0 finished, 1 fault or unfinished (text in
 // `fault`), 2 the say-list cap stopped it.
+//
+// No production door reaches this one (Q275's third ruling). The run entries
+// above are Rust-side `ScriptThread::run_script`, `run_script_says`,
+// `run_quanta` and the snapshot restore's `run_snapshot_script`, and their
+// callers are tests and the `script-fuzz` tool; the `Command::Rez` one-shot
+// door, which is the only one that would run a script the region keeps, now
+// has test callers too, because the doors that start a script a region keeps
+// — region start, inventory rez and remote load alike — are the held
+// `Command::RegionStart` door, whose session parks on a sleep and is driven on
+// by the scheduler. The window bound below is kept for those test callers.
 int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &record,
               const std::vector<ParsedGlobal> *globals, char *fault, size_t fault_cap) {
     Luau::BytecodeHeader header;
@@ -10712,6 +10858,23 @@ int run_asset(const char *asset, size_t asset_len, bool is_lsl, SayRecord &recor
     RunResult result;
     bool globals_written = false;
     for (int slice = 0; slice < 8; slice += 1) {
+        // A sleep the handler wrote is served here, before the window opens,
+        // the way the engine's own harness serves it (CLI/src/Harness.cpp
+        // run_to_completion:98-107, which collects the sleep and zeroes it
+        // before the next window). This run has no scheduler behind it to
+        // resume the handler when the sleep is served, and beginRunWindow
+        // opens no window over an unserved sleep (Script.cpp:273-277), so a
+        // sleep left standing would break the handler at the next safepoint
+        // (Script.cpp interruptHandler:956-959) and every slice after it
+        // would resume nothing under a window the engine refuses, burning the
+        // cap below and answering the refusal at its end. The region drive
+        // parks on the same sleep instead, because it has the scheduler that
+        // can serve it (the park is beside kRegionStartSlices' head). The
+        // sleep is dropped rather than banked: this run reports no figure for
+        // it, and the harness banks only because it prints one.
+        if (script->getSleep() > 0.0f) {
+            script->setSleep(0.0f);
+        }
         int event = Luau::LSLEvent::None;
         if (!script->isHandlerActive()) {
             const bool entry_pending =
@@ -11126,20 +11289,40 @@ int ran_code(int event) {
     case Luau::LSLEvent::NotAtTarget: return FERROAN_RAN_NOT_AT_TARGET;
     case Luau::LSLEvent::AtRotTarget: return FERROAN_RAN_AT_ROT_TARGET;
     case Luau::LSLEvent::NotAtRotTarget: return FERROAN_RAN_NOT_AT_ROT_TARGET;
+    // Q845: the two sweep events a posted sensor repeat raises, each through
+    // the same posted-event path (SensorRepeat.cs 208, 239 and 243-246 at Pin10),
+    // `sensor` first because its ran code is the lower of the two.
+    case Luau::LSLEvent::Sensor: return FERROAN_RAN_SENSOR;
+    case Luau::LSLEvent::NoSensor: return FERROAN_RAN_NO_SENSOR;
     default: return 0;
     }
 }
 
-// The engine event a posted kind names (P4.10), or 0 for a kind the post
-// entry does not carry. The two stimuli the region posts are the touch and
-// the changed; the ran codes of every other event are refused here rather
-// than run.
+// The engine event a posted kind names, or 0 for a kind neither caller
+// carries. This mapper serves two entries and they do not agree on what
+// they accept: the post entry refuses every kind but the two stimuli the
+// region posts — the touch and the changed — and answers "unknown posted
+// event kind" rather than running one (P4.10), while the handler query
+// takes any kind the ran-event codes name, because the question it is
+// asked is whether a script would take the event and not whether the
+// region posts it. The link message is this mapper's third case and the
+// handler query's alone (Q275): the fan-out asks it per receiver to drop
+// the message a handler-less script would refuse, as the pin's queue does
+// before it takes one. The post entry does not take it either way — the
+// guard in ferroan_executor_region_post refuses every kind but the two
+// stimuli before it runs one, and answers "unknown posted event kind" for
+// the rest — so this case widens the query and leaves that refusal
+// exactly as P4.10 left it. The second reason is the entry's own shape:
+// it takes one int32_t arg and carries no string and no key, so a posted
+// link message could not reach the handler's text or its sender's key.
 int region_event_for_code(int32_t code) {
     switch (code) {
     case FERROAN_RAN_TOUCH_START:
         return Luau::LSLEvent::TouchStart;
     case FERROAN_RAN_CHANGED:
         return Luau::LSLEvent::Changed;
+    case FERROAN_RAN_LINK_MESSAGE:
+        return Luau::LSLEvent::LinkMessage;
     default:
         return 0;
     }
@@ -11492,7 +11675,17 @@ int ll_adjust_damage(lua_State *L) {
     // never reaches a script through.
     float new_damage = narrow_to_float(lua_tonumberx(L, 2, nullptr));
     if (ferroan_adjust_damage(number, new_damage) == FERROAN_ADJUST_SHOUT) {
-        say_on_debug_channel(L, kAdjustDamageDenial);
+        // The pin's bare `ShoutError` (LSLSystemAPI.cs 20148, 658-662 at
+        // Pin10): the denial goes out on DEBUG_CHANNEL and `llAdjustDamage`
+        // returns, so the script's own next line runs at once and the calling
+        // script is **not** parked. `ScriptShoutError` (269-272) is the
+        // wrapper that adds `ChatSleep`'s 15 (257-261) and this is not it, so
+        // the diagnostic takes `shout_error`, which holds that pause off the
+        // transport for the length of the say. Riding the public say binding
+        // unguarded is what Q275's review found: the denial parked the handler
+        // behind its own diagnostic and the script woke 15 ms later, where the
+        // pin returns from `ShoutError` and runs on.
+        shout_error(L, kAdjustDamageDenial);
     }
     return 0;
 }
@@ -11548,6 +11741,34 @@ void register_lane(lua_State *L, const char *table, const char *lsl_name, const 
 void register_lane_bindings(lua_State *L) {
     FERROAN_LANE_ENTRIES(L)
 }
+
+// `[InWorldz.Phlox] ChatThrottle` (`PhloxEngine.cs` 184-185 at Pin10, read at
+// 304), on the thread that runs the scripts. The Rust side holds the same
+// switch as a thread-local cell for the two shout paths that read it
+// (`executor.rs`'s `CHAT_THROTTLE`), and the start environment's `llSay` needs
+// its own copy: the pause is written at the call, after the line is packed into
+// the drive's outbox and with the host marked asleep, so the handler is parked
+// where the pin's scheduler parks it (`LSLSystemAPI.cs` 257-261 through
+// `ScriptSleep` 248-249, `PhloxExecutionScheduler.cs` 1458 and 1492-1495) and
+// the switch it tests has to be on the thread that writes it. There is no scene
+// answer between the two, which is why this cell is not the Rust one.
+// `ferroan_executor_set_chat_throttle` carries it from the region's ini.
+//
+// The initial value is the harness's, not the pin's default. The pin's default
+// is true (`PhloxEngine.cs` 185, 304) and `every_throttle_defaults_to_on` in
+// `executor.rs`'s `throttles` module is the witness that it has not moved;
+// this is a thread's copy of the setting, and the only production
+// `ScriptThread::start` in the workspace (`frame/run.rs` 507) installs it at
+// 510 before any script runs. A thread that never got an install is the pin's
+// CLI harness, which drives a script to completion without
+// `PhloxEngine.Initialise` behind it, and a throttled `llSay` parks the
+// script that said it — so a harness drive with no scheduler behind the park
+// reports a run that never finished, where the recordings it is compared
+// against were taken by a harness that serves the sleep. `CHAT_THROTTLE`'s own
+// doc in `executor.rs` names the same reason for the same cell on the Rust
+// side; the two initial values move together or the two shout paths and the
+// recorded `say` section disagree about a thread that got no install.
+thread_local bool t_chat_throttle = false;
 
 int ll_start_say(lua_State *L) {
     Script *script = Script::fromLuaState(L);
@@ -11609,6 +11830,44 @@ int ll_start_say(lua_State *L) {
     memcpy(record->packed.data() + at + 8, message.data(), text_len);
     record->count += 1;
     record->bytes += text_len;
+    // ChatSleep (LSLSystemAPI.cs 257-261 at Pin10): the 15 ms the recorded
+    // `say` section leaves the calling script under the switch, and none with
+    // it off (`say wake 15`, `say state Sleeping`, against `say-off wake
+    // none`, `say-off state Waiting`). The pin's ScriptSleep assigns
+    // NextWakeup and sets RunState.Sleeping (248-249) and its scheduler takes
+    // the script off the run queue and tracks the deadline
+    // (PhloxExecutionScheduler.cs 1458, 1492-1495). This drive's slice top
+    // holds a marked sleep the same way, so the handler does not run on past
+    // the pause and the drive ends for the scheduler to resume it.
+    //
+    // The write adds rather than assigns, as ll_start_sleep beside it does, so
+    // a say never shortens a longer sleep the script or a scene answer left
+    // standing; docs/found/Q275.md records the divergence from the pin's
+    // assignment. The mark is what makes the drive hold the handler here: an
+    // unmarked sleep is the one drive_region_start's end zeroes as the
+    // engine's slowness punishment, and the say would be answered with no
+    // pause and the script resumed at once.
+    //
+    // The refusals and the two over-cap paths above leave the script alone,
+    // having packed nothing for the host to send. The pin's ChatSleep follows
+    // its chat send, and a line this bound refuses is not one sent.
+    //
+    // `t_plain_shout` is the other half of the same rule. This binding is the
+    // one a diagnostic goes out through as well as the one a script's `llSay`
+    // resolves to, and the pin's `ShoutError` (LSLSystemAPI.cs 658-662 at
+    // Pin10) sends without `ChatSleep` while `ScriptShoutError` (269-272) sends
+    // with it. The pause is written here because the pin writes it in the chat
+    // call's body, so a caller that is not a chat call has to say so:
+    // `shout_error`, `scene_answer_pause` and the over-limit shout raise the
+    // flag for their own say; the bare-form diagnostics — `ll_adjust_damage`'s
+    // denial, the four `osAES` refusals through `FERROAN_PURE_SHOUT_PLAIN`,
+    // the regex timeout and its invalid-pattern sibling — leave the script
+    // unparked, as does a deferred scene shout whose pause is its answer's
+    // own `sleep_ms`; real chat and every `ScriptShoutError`-class one keeps it.
+    if (t_chat_throttle && !t_plain_shout) {
+        script->setSleep(script->getSleep() + 0.015f);
+        mark_host_sleep(script);
+    }
     return 0;
 }
 
@@ -12331,6 +12590,38 @@ struct RegionSession {
     // boundary flag starts false for that one drive, where a handler in flight
     // is not what makes it false. Cleared by the drive it belongs to.
     bool reset_pending = false;
+    // The queue's head a drive left queued when its slice cap ended while a
+    // handler was in flight (Q875). The flag at the drive entry reads "no
+    // handler in flight" off the script's state, which says nothing about
+    // when the head was queued: a head that waited behind a handler which
+    // ended on the drive's last slice meets the next drive with the script
+    // idle, and the entry reads that idle as the pin's `Waiting`. The pin
+    // does not — the head was posted against `Running`, so `ProcessEventQueue`
+    // queued it (1866-1868) and its delivery comes from `TransitionToWait`'s
+    // drain (1542-1545), which calls `DoEvent` and samples nothing. So the
+    // drive that leaves the head records here that the head's start is a
+    // drain's, and the head's own pick reads and clears it. The cap
+    // retires a carry whose head is a TIMER the drive's own timer request
+    // dooms, because the host removes that queued timer right after the drive
+    // as the pick's REPLACED branch would have (see the cap's comment). A
+    // carry is not retired at every route a queued head can leave by: a state
+    // change empties the queues and can leave one standing over the entry it
+    // was about, and that route is traced and left open, as the crate entry
+    // and its decision row record.
+    //
+    // Written only where a handler was in flight at the drive's entry, which
+    // is narrower than the pin's own rule and is known to be: the pin decides
+    // at the post, from the run state the script held then, and on this side
+    // of the boundary a post carries no state. A head posted while an
+    // idle-entry drive's own handler was running, and left by that drive's
+    // cap, is therefore not carried, and the drive that picks it up reads the
+    // pop and folds. The wider form is not the answer either: a head posted
+    // to a script that was idle is the pin's pop and the one delivery that
+    // does fold, so recording every head the cap leaves suppresses a fold the
+    // pin takes. Carrying the post's own state needs it recorded on the post,
+    // which reaches every post kind and the head boundary, and is not this
+    // drive's change.
+    bool head_carried = false;
     // The event the handler in flight was called for, so a resume's
     // completion is attributed to it.
     // A resume (no new event) keeps it: the handler in flight is still the
@@ -13182,7 +13473,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     //     first pick is the queue's pop. Three things make it false instead.
     //     A handler in flight: a drive handed a head while one is, the pin
     //     having queued that event against `Running` or `Sleeping` (1866-1868)
-    //     and delivering it from a drain. A reset the previous drive ran: the
+    //     and delivering it from a drain. That reading does not survive a
+    //     drive's own cap: a head the previous drive left queued behind a
+    //     handler which ended on its last slice finds this drive idle, and
+    //     the entry would read the idle as the pop, so the drive that left
+    //     it records `head_carried` below. A reset the previous drive ran: the
     //     shim's arm reloaded the default state and left the fresh
     //     `state_entry` pending, and the pin's `Reset` set `Running`
     //     (RuntimeState.cs 413) with that event posted into the pending queue
@@ -13211,8 +13506,12 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // entries into this one never do, so they read the default.
     const bool posted_start_event = session.posted_start_event;
     session.posted_start_event = true;
+    // Taken out once because the cap below reads it too (Q875): whether a
+    // handler was already in flight is what tells a head this drive queued
+    // behind one from a head posted to an idle script.
+    const bool handler_in_flight = script->isHandlerActive();
     bool start_event_pending =
-        !script->isHandlerActive() && !reset_pending && posted_start_event;
+        !handler_in_flight && !reset_pending && posted_start_event;
     // Whether a head delivered a CHANGED this drive (Q507): the Changed arm
     // then pushes the head's mask, where a start-posted changed pushes
     // `session.change`. Set once at the delivery and read once by the arm —
@@ -13222,6 +13521,17 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // A kill marker from an earlier drive does not carry over: this drive's
     // `handler_killed` reads only a kill this drive raised (Q353).
     t_host_kill.clear();
+    // The same for the chat pause's hold. Both guards that wrap a protected
+    // call restore the flag before their refusal re-raises the VM's error, so
+    // `raise_format_refusal` and `scene_answer_pause`'s refusal leave it alone
+    // now. One path still does not: `shout_error`'s say is an unprotected
+    // `lua_call`, and a memory refusal in it longjmps past its guard's
+    // destructor with the flag raised. That ends the drive too, so nothing on
+    // this thread reads the flag again before the next drive's entry, but the
+    // clear is what makes that a fact and not an argument: a stale `true` here
+    // would take `ChatSleep`'s 15 off the next script's real chat for the rest
+    // of the thread's life.
+    t_plain_shout = false;
     for (int slice = 0; slice < kRegionStartSlices; slice += 1) {
         // A sleep the host has not served parks the script: beginRunWindow
         // requires the sleep to have been served, so resuming here would be
@@ -13347,6 +13657,15 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // (ProcessEventQueue's FindEventHandler null, 1811): the plain
                 // script of P4.19e's recording, which has no link_message
                 // handler, is dropped that way.
+                //
+                // Every way out of this branch takes the head off the queue —
+                // the host pops it on DELIVERED and on DROPPED, and removes
+                // the timer on REPLACED — so a decision an earlier drive left
+                // with it (Q875, `head_carried`) is spent here whatever the
+                // slice does with the head. Read and cleared together, before
+                // the three outcomes separate.
+                const bool carried = session.head_carried;
+                session.head_carried = false;
                 if (head.kind == FERROAN_HEAD_TIMER && session.record.timer_requested) {
                     out.head_outcome = FERROAN_HEAD_REPLACED;
                     // The drive ends only when nothing is left: a dataserver
@@ -13529,6 +13848,22 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     bit = Luau::lslEventBit(head.target.event);
                     kind_event = head.target.event;
                     break;
+                case FERROAN_HEAD_SENSOR:
+                    // The two sweep events a posted repeat raises (Q845): the
+                    // entry validated the index (`sensor` 15, `no_sensor` 16) at
+                    // the boundary, as the damage case's on_damage-to-
+                    // final_damage range is, and the mask bit is the engine's
+                    // own — `lslEventBit` over the head's index, the shape the
+                    // damage case and the target case above both take. A state
+                    // with no handler for the kind the sweep raised drops the
+                    // post below, which is the pin's `FindEventHandler` null
+                    // (`PhloxExecutionScheduler.cs` 1811-1813): the pin posts
+                    // both events whatever the script declares, and a script
+                    // that declares only `sensor` still has its `no_sensor`
+                    // posts dropped rather than run.
+                    bit = Luau::lslEventBit(head.event);
+                    kind_event = head.event;
+                    break;
                 default:
                     break;
                 }
@@ -13536,6 +13871,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     out.head_outcome = FERROAN_HEAD_DROPPED;
                     out.finished = session.record.lane_events.empty();
                     return 0;
+                }
+                // The head's own start is a drain's when a drive that ended
+                // at its cap left it queued behind a handler (Q875): the
+                // script was not idle when the event was posted, so the pop
+                // the entry reads off this drive's idle never reached it.
+                if (carried) {
+                    start_event_pending = false;
                 }
                 event = kind_event;
                 if (head.kind == FERROAN_HEAD_CHANGED) {
@@ -13794,6 +14136,20 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             } else {
                 result = script->callEventHandler(event, nullptr);
             }
+        } else if (event == Luau::LSLEvent::Sensor) {
+            // The sweep's result (Q845): the handler reads the one count
+            // argument the pin posts with it — the detected entities' count
+            // (`SensorRepeat.cs` 243-246 at Pin10, `new object[] {
+            // detected.Count }`) — the same push the touch, collision and
+            // damage kinds take. The head carries the count; the detect
+            // records stay on the Rust side, where the frame publishes them per
+            // post for the `llDetected*` reads, so the engine never sees the
+            // array the pin builds. `no_sensor` takes the empty-argument arm
+            // below with no pusher: the pin posts it with `new object[0]`
+            // (`SensorRepeat.cs` 208 and 239) and its handler declares nothing, the
+            // array it holds being for `NoSensorDetect`'s bot record and not an
+            // argument.
+            result = script->callEventHandler(event, push_object_count_args, &head);
         } else if (event != Luau::LSLEvent::None) {
             result = script->callEventHandler(event, nullptr);
         } else {
@@ -13988,6 +14344,48 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                session.posted_owed || head.kind != FERROAN_HEAD_NONE ||
                !session.record.lane_events.empty() || !session.record.url_events.empty();
     out.finished = !out.more;
+    // A head still queued when the cap ended the drive, with a handler in
+    // flight when it began: that handler ran to its end on the drive's last
+    // slice and the head waited behind it (Q875). The condition below
+    // tests neither of those two facts and the drive's own shape guarantees
+    // both. This tail is reached only where the slice loop ran out, every
+    // other way out of it returning, and every arm that takes the head off
+    // the queue has gone before here — REPLACED and DROPPED return, and
+    // DELIVERED clears `head.kind` — so a kind that is not NONE is the head
+    // the queue still holds, and a head this drive delivered is not one. A
+    // carry cannot therefore be re-recorded at the tail for a head the
+    // drive has already taken, the orphan a second write here would leave
+    // standing over the queue's next entry.
+    //
+    // The head's event was posted against a script that was not idle, so
+    // its delivery is the pin's drain's and samples nothing, and the next
+    // drive — which finds the script idle and would read the delivery as
+    // the pop — is told so here. A drive that began with no handler in
+    // flight is not recorded, which is narrower than the pin's rule for the
+    // reason the field's own comment above gives: the pin decides at the
+    // post, the post carries no state, and a head posted while an idle-entry
+    // drive's own handler ran cannot be told apart here from one posted to
+    // an idle script.
+    //
+    // A TIMER head this drive's own timer request dooms is retired, not
+    // carried. The host applies that request right after the drive and
+    // removes the queued timer with it — SetTimer's RemovePendingTimerEvent
+    // (PhloxExecutionScheduler.cs 1248 at Pin10) runs while the handler is
+    // in flight, before any delivery — exactly as the head's own pick would
+    // have at the REPLACED branch above, which the cap ended before reaching.
+    // The carry's head is therefore gone before any later drive reaches it,
+    // and a carry left standing here would suppress the boundary fold at the
+    // next head the queue does deliver: the cancelled-timer case the review
+    // found, where a touch arms a timer, parks, hoards and cancels it on the
+    // drive's last slice, and the first idle event after the touch samples
+    // nothing. Any carry an earlier cap left is retired with it, the decision
+    // dying with the entry it was about, as the pick's own read-and-clear
+    // above does.
+    if (head.kind == FERROAN_HEAD_TIMER && session.record.timer_requested) {
+        session.head_carried = false;
+    } else if (head.kind != FERROAN_HEAD_NONE && handler_in_flight) {
+        session.head_carried = true;
+    }
     return 0;
 }
 
@@ -16428,7 +16826,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         head_kind != FERROAN_HEAD_DAMAGE && head_kind != FERROAN_HEAD_HTTP_RESPONSE &&
         head_kind != FERROAN_HEAD_HTTP_REQUEST && head_kind != FERROAN_HEAD_OBJECT_REZ &&
         head_kind != FERROAN_HEAD_RUN_TIME_PERMISSIONS && head_kind != FERROAN_HEAD_ATTACH &&
-        head_kind != FERROAN_HEAD_TARGET_EVENT) {
+        head_kind != FERROAN_HEAD_TARGET_EVENT && head_kind != FERROAN_HEAD_SENSOR) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -16452,6 +16850,23 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     }
     if (head_kind == FERROAN_HEAD_DAMAGE && head_count < 0) {
         write_cstr(err, err_cap, "posted damage event count is negative");
+        return 1;
+    }
+    // The sensor head's event index names one of the two the row delivers
+    // (Q845), and its count the detected entities' number, which the region
+    // bounded where it built the sweep at the pin's `SensorMaxResults`
+    // (`SensorRepeat.cs` 53 and 232-233 at Pin10, the break out of the
+    // detection loop at the cap): a negative count is a caller fault refused
+    // here, as an unknown kind is, before anything runs. A `no_sensor` head
+    // carries zero whatever its detect array holds, so the count check is the
+    // event's own and not a bound the array has to satisfy.
+    if (head_kind == FERROAN_HEAD_SENSOR &&
+        (head_event != Luau::LSLEvent::Sensor && head_event != Luau::LSLEvent::NoSensor)) {
+        write_cstr(err, err_cap, "posted sensor event index is not one the row delivers");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_SENSOR && head_count < 0) {
+        write_cstr(err, err_cap, "posted sensor event count is negative");
         return 1;
     }
     // The target head must arrive with its values and its index must name one
@@ -16781,6 +17196,11 @@ extern "C" int ferroan_executor_region_handles(FerroanRegion *handle, int32_t ki
     }
     const uint64_t bit = Luau::lslEventBit(event);
     return (session->script->getEventHandlers() & bit) != 0 ? 1 : 0;
+}
+
+extern "C" int ferroan_executor_set_chat_throttle(int on) {
+    t_chat_throttle = on != 0;
+    return 0;
 }
 
 extern "C" int ferroan_executor_set_ossl_denial(const char *text, size_t len) {
