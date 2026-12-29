@@ -275,17 +275,44 @@ const REPLY_NULL_MARK: &str = "<result>null</result>";
 
 /// The console table `show hyperlinks` prints, spelled by `HandleShow`
 /// (`HypergridLinker.cs` 516-545) and already captured byte for byte by
-/// `fixtures/grid/linker.json`'s "show hyperlinks over the seeded rows":
-/// two header lines and a rule, then per row the region's name and its
-/// location left-aligned in 32 columns, one space and its UUID. With no row
-/// at all the command prints the single line below instead.
+/// `fixtures/grid/linker.json`'s "show hyperlinks over the seeded rows": the
+/// region's name over its location, left-aligned in 32 columns, one space and
+/// its UUID, behind three header lines in the pin's own order — the name
+/// header (`HypergridLinker.cs` 530), the location header (531) and the rule
+/// (532) — and one row per hyperlink. With no row at all the command prints
+/// the single line below instead.
+///
+/// The order is part of the table and not a detail of it: the two headers
+/// name two different columns, and a table that prints them the other way
+/// round labels every location as a name. [`require_table_lines`] is what
+/// keeps the two apart, because the wait that decides when the command has
+/// answered cannot: it asks whether each line's text occurs in the bytes the
+/// command wrote, and a swapped pair of lines satisfies that while printing
+/// something else.
 const SHOW_NO_HYPERLINKS: &str = "No hyperlinks";
 const SHOW_LINE_NAME: &str = "Region Name";
 const SHOW_LINE_LOCATION: &str = "Location                         Region UUID";
-/// `new string('-', 72)` (`HypergridLinker.cs` 536).
+/// `new string('-', 72)` (`HypergridLinker.cs` 532).
 const SHOW_RULE_DASHES: usize = 72;
-/// The location cell's field width, `{2,-32}` at `HypergridLinker.cs` 540.
+/// The location cell's field width, `{2,-32}` at `HypergridLinker.cs` 536.
 const SHOW_LOCATION_WIDTH: usize = 32;
+
+/// The console's prompt, as `CommandConsole.Prompt` writes it: the GridServer's
+/// own prompt (`Program.cs` 155, `"GridServer> "`) and `# `
+/// (`CommandConsole.cs` 763), written with `Console.Write` and left open, so
+/// the command's first output line continues it. Normalized away from a
+/// captured line, because it is the console's and not the command's answer.
+const CONSOLE_PROMPT: &str = "GridServer> # ";
+
+/// The six level labels the console logger writes, each padded to five columns
+/// by `OpenSimConsoleLoggerProvider.cs` 197-198
+/// (`$"{DateTime.Now:yyyy-MM-dd HH:mm:ss,fff} {LevelLabel(logLevel),-5}
+/// {message}"`, over the labels at 228-233). A line carrying one is the grid's
+/// logging and not the command's answer, and the two interleave: the logger
+/// writes to the same console the command's output goes to, and the prompt is
+/// open when it does — the run's own log carries
+/// `GridServer> # 2026-12-29 …,494 INFO  [HYPERGRID LINKER]: Link to …`.
+const LOG_LEVELS: [&str; 6] = ["TRACE", "DEBUG", "INFO ", "WARN ", "ERROR", "FATAL"];
 
 /// The `regions` table dump's statement: the column list the
 /// `grid_compare.rs` dump carries, the same `last_seen` fold, the pin's
@@ -1227,7 +1254,7 @@ fn show_hyperlinks_lines(rows: &[(String, u32, u32, String)]) -> Vec<String> {
         "-".repeat(SHOW_RULE_DASHES),
     ];
     for (name, x, y, uuid) in rows {
-        // `"{0},{1} ({2},{3})"` at 540-541: no separator inside the parentheses,
+        // `"{0},{1} ({2},{3})"` at 538: no separator inside the parentheses,
         // which is the one byte of this line `the_show_table_is_the_table_the_oracle_captured`
         // catches and a live run cannot tell you.
         let location = format!("{x},{y} ({},{})", x / REGION_SIZE, y / REGION_SIZE);
@@ -1354,14 +1381,14 @@ fn record_http_surface(
     Ok((steps, gatekeeper))
 }
 
-/// One console operation: the command on the grid's Robust console, and the
-/// wait for its output in the log bytes the command wrote. Every string in
-/// `expects` must appear in those bytes — a link answers one line, while
-/// `show hyperlinks` answers a table and the run records each of its lines,
-/// so each is waited for and each is witnessed. The elapsed time is asserted
-/// against the operation's band — a caller-timeout operation that answers
-/// fast did not hit the timeout, and an immediate one that takes seconds hit
-/// something it should not have.
+/// One console operation whose fixture field is a single expected output
+/// line: the command on the grid's Robust console and the wait for its output,
+/// with the lines the command printed dropped.
+///
+/// A one-line answer has no order to witness, so nothing is lost by dropping
+/// them here; [`console_command`] is the form that carries them, and
+/// `show hyperlinks` — the run's one table — is the only operation that
+/// records what the command printed rather than what the run asked for.
 #[cfg(target_os = "linux")]
 fn console_op(
     robust: &mut super::Proc,
@@ -1370,6 +1397,35 @@ fn console_op(
     band: Band,
     passwords: &[String],
 ) -> Result<(), String> {
+    console_command(robust, command, expects, band, passwords).map(|_| ())
+}
+
+/// One console operation: the command on the grid's Robust console, and the
+/// wait for its output in the log bytes the command wrote, answered with the
+/// lines the command printed.
+///
+/// Every string in `expects` must appear in those bytes — a link answers one
+/// line, while `show hyperlinks` answers a table and the run records each of
+/// its lines, so each is waited for and each is witnessed. The elapsed time is
+/// asserted against the operation's band — a caller-timeout operation that
+/// answers fast did not hit the timeout, and an immediate one that takes
+/// seconds hit something it should not have.
+///
+/// That wait is a test that every expected string occurs *somewhere* in the
+/// bytes, and it decides only when the command has answered: it cannot see the
+/// order the lines came in, so the answer to a table is the lines themselves
+/// in the order the console wrote them, normalized by
+/// [`console_output_lines`] and left to the caller to compare against what it
+/// asked for. A grid that printed the table's two headers the other way round
+/// satisfies this wait and answers a different question.
+#[cfg(target_os = "linux")]
+fn console_command(
+    robust: &mut super::Proc,
+    command: &str,
+    expects: &[&str],
+    band: Band,
+    passwords: &[String],
+) -> Result<Vec<String>, String> {
     let Some(&first) = expects.first() else {
         return Err(format!(
             "the console operation {command:?} waits for no output"
@@ -1418,7 +1474,10 @@ fn console_op(
                         super::tail(&robust.log, passwords)
                     ));
                 }
-                _ => return Ok(()),
+                // The bytes are the command's answer in the order it gave
+                // them, and they are read here rather than after the band
+                // check so that the capture and the wait see one read.
+                _ => return Ok(console_output_lines(&fresh)),
             }
         }
         if started.elapsed() >= Duration::from_secs(60) {
@@ -1446,6 +1505,160 @@ fn console_op(
     }
 }
 
+/// The lines one console command wrote, in the order the console wrote them:
+/// the fresh log bytes the wait read, normalized three ways and nothing else.
+///
+/// * The console's prompt is stripped, however many times it repeats at the
+///   front of a line. [`CONSOLE_PROMPT`] is written open and the command's
+///   first output continues it, and a logger record written in between leaves
+///   the prompt and the record on one line, so one line can carry two prompts
+///   — `GridServer> # GridServer> # …`, which the run's own log carries.
+/// * A logger record is dropped, because it is the grid's logging and not the
+///   command's answer, and it can land between two of the command's own lines
+///   for the same reason: the prompt is open when the logger writes.
+/// * Empty lines at the end are dropped, because `HandleShow`'s row format
+///   ends with a newline (`HypergridLinker.cs` 536) and `Output`'s own
+///   line break then leaves one empty line after the last row. That line is
+///   also the one part of the answer that can still be in flight when the
+///   wait's own condition — the last row's text present — is met, so keeping
+///   it would make the capture depend on which side of those microseconds the
+///   read landed and the run would record a table that moves with the clock.
+///   The replay reads a header of three and one row of two, so a sixth empty
+///   line is not a table it can read either.
+///
+/// Every other byte of a line stays as the console wrote it, spaces included:
+/// the location cell's padding to [`SHOW_LOCATION_WIDTH`] columns is part of
+/// the table, and the comparison is on the whole line. Nothing else is
+/// guessed at — a logger record carrying an exception writes its stack trace
+/// on lines of its own after the record, and those would land in the capture
+/// and fail the comparison rather than be dropped in silence.
+#[cfg(any(target_os = "linux", test))]
+fn console_output_lines(fresh: &str) -> Vec<String> {
+    let mut lines: Vec<String> = fresh
+        .split('\n')
+        .map(strip_console_prompt)
+        .filter(|line| !is_log_record(line))
+        .map(|line| (*line).to_owned())
+        .collect();
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
+}
+
+/// [`CONSOLE_PROMPT`] removed from the front of `line`, as many times as it
+/// repeats there. A prefix strip, so a line that does not start with the
+/// prompt comes back whole.
+#[cfg(any(target_os = "linux", test))]
+fn strip_console_prompt(line: &str) -> &str {
+    let mut rest = line;
+    while let Some(stripped) = rest.strip_prefix(CONSOLE_PROMPT) {
+        rest = stripped;
+    }
+    rest
+}
+
+/// Whether `line` is a record the console logger wrote rather than a line the
+/// command printed: the pin's own shape, `yyyy-MM-dd HH:mm:ss,fff`, a space,
+/// one of the six [`LOG_LEVELS`] in its five columns and the space the format
+/// writes after them (`OpenSimConsoleLoggerProvider.cs` 197-198).
+///
+/// The space at byte 29 is the format's own separator between the level field
+/// and the message, and requiring it keeps a line whose level field runs into
+/// its message from being read as a record. Thirty bytes at least, because the
+/// stamp, the space after it, the five level columns and that separator are
+/// exactly that long.
+///
+/// Read as bytes and never as a `str` slice: the five level columns are the
+/// one part of the shape not yet checked as ASCII when they are taken, and a
+/// multi-byte character inside them would panic a slice.
+#[cfg(any(target_os = "linux", test))]
+fn is_log_record(line: &str) -> bool {
+    /// The stamp's seventeen digits and its six fixed separators, as offsets
+    /// into `yyyy-MM-dd HH:mm:ss,fff`.
+    const DIGITS: [usize; 17] = [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18, 20, 21, 22];
+    const SEPARATORS: [(usize, u8); 6] = [
+        (4, b'-'),
+        (7, b'-'),
+        (10, b' '),
+        (13, b':'),
+        (16, b':'),
+        (19, b','),
+    ];
+    let bytes = line.as_bytes();
+    if bytes.len() < 30 {
+        return false;
+    }
+    if !DIGITS.iter().all(|&index| bytes[index].is_ascii_digit()) {
+        return false;
+    }
+    if !SEPARATORS
+        .iter()
+        .all(|(index, byte)| bytes[*index] == *byte)
+    {
+        return false;
+    }
+    if bytes[23] != b' ' || bytes[29] != b' ' {
+        return false;
+    }
+    let level = &bytes[24..29];
+    LOG_LEVELS.iter().any(|label| label.as_bytes() == level)
+}
+
+/// The captured table against the table the run asked for, line for line and
+/// in order.
+///
+/// This is the comparison the wait cannot be. `console_command`'s wait asks
+/// whether every asked-for string occurs *somewhere* in the bytes the command
+/// wrote, and a table whose two headers came out the other way round answers
+/// yes while printing `HandleShow`'s lines in an order the pin never prints —
+/// the location header labelled over the names, the names over the locations.
+/// Here the two sides are sequences of the same length, so a swap, a dropped
+/// line, a repeated one and a changed cell all refuse, and the refusal names
+/// the first line that differs and shows both tables.
+#[cfg(any(target_os = "linux", test))]
+fn require_table_lines(phase: &str, want: &[String], got: &[String]) -> Result<(), String> {
+    if want == got {
+        return Ok(());
+    }
+    let first = want
+        .iter()
+        .zip(got.iter())
+        .position(|(want, got)| want != got)
+        .unwrap_or_else(|| want.len().min(got.len()));
+    let shown = |lines: &[String], index: usize| match lines.get(index) {
+        Some(line) => format!("{line:?}"),
+        None => "<no line at all>".to_owned(),
+    };
+    Err(format!(
+        "the linking grid's `show hyperlinks` {phase} printed {} line(s) and not the {} the run \
+         asked for; the first difference is line {}: printed {}, asked for {}\n\
+         the table the command printed:\n{}\n\
+         the table the run asked for:\n{}\n\
+         the wait cannot see this: it asks whether each asked-for line occurs somewhere in the \
+         bytes the command wrote, and two lines the other way round satisfy it",
+        got.len(),
+        want.len(),
+        first + 1,
+        shown(got, first),
+        shown(want, first),
+        numbered_lines(got),
+        numbered_lines(want),
+    ))
+}
+
+/// The lines as `  1: "…"` rows, so a refusal carries the whole table and not
+/// only the place its first difference starts.
+#[cfg(any(target_os = "linux", test))]
+fn numbered_lines(lines: &[String]) -> String {
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| format!("  {}: {line:?}", index + 1))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// One phase of the linking grid's story (Q906): the three region lookups
 /// over the grid's private port and the console table beside them, recorded
 /// together because the row's proof is that they move together — a link the
@@ -1455,8 +1668,17 @@ fn console_op(
 /// `show` is the table the run expects and waits for, line by line: each line
 /// is a single line of the log, so the wait is a substring test on the bytes
 /// the command wrote and never a test on a line the run cannot see the whole
-/// of. The recorded lines are the same strings tokenized, which is what the
-/// replay compares against.
+/// of.
+///
+/// What is recorded is not `show` but what the command printed. The wait says
+/// only that each expected line arrived somewhere in the bytes the command
+/// wrote, so it passes on a table whose lines came out in an order the pin
+/// never prints — the two headers the other way round label every location a
+/// name and answer the substring test. [`require_table_lines`] compares the
+/// captured lines against `show` in order and refuses on any difference, and
+/// only the captured lines, tokenized for the assigned port, are stored: the
+/// replay at `crates/ferroan-services/src/grid/hypergrid_linker/tests.rs`
+/// compares against what the grid actually wrote.
 ///
 /// `found` is what the phase owes the two lookups that read the store: true at
 /// the after-link phase and false at the other two. Every reply is measured
@@ -1500,13 +1722,17 @@ fn record_hyperlink_phase(
     }
     println!("live: {phase}: the three region lookups answered on 127.0.0.1:{private}");
     let expects: Vec<&str> = show.iter().map(String::as_str).collect();
-    console_op(
+    let captured = console_command(
         robust,
         "show hyperlinks",
         &expects,
         Band::Immediate,
         passwords,
     )?;
+    // Ordered, line for line, against what the run asked for: the wait above
+    // only says every expected line arrived somewhere in the bytes the command
+    // wrote.
+    require_table_lines(phase, show, &captured)?;
     println!("live: {phase}: the console table read");
     Ok(obj(vec![
         ("phase", json!(phase)),
@@ -1519,7 +1745,8 @@ fn record_hyperlink_phase(
                 (
                     "lines",
                     Value::Array(
-                        show.iter()
+                        captured
+                            .iter()
                             .map(|line| json!(ports.tokenize(line)))
                             .collect(),
                     ),
@@ -3971,6 +4198,363 @@ mod tests {
             "Location                         Region UUID"
         );
         assert_eq!(SHOW_RULE_DASHES, 72);
+    }
+
+    /// The ports of a run whose assigned numbers are all far from the tokens,
+    /// the shape the recorder's own tests use.
+    fn recording_ports() -> Ports {
+        Ports {
+            a_public: 26130,
+            a_private: 26131,
+            a_region: 26132,
+            b_public: 26133,
+            b_private: 26134,
+            b_region: 26135,
+            stall: 26136,
+            dead: 26137,
+        }
+    }
+
+    /// A line the console logger wrote, in the pin's own shape: the stamp, the
+    /// level in its five columns, a space and the message
+    /// (`OpenSimConsoleLoggerProvider.cs` 197-198).
+    fn log_record(level: &str, message: &str) -> String {
+        format!("2026-12-29 12:25:05,709 {level:<5} {message}")
+    }
+
+    /// The review's probe, offline: the two headers the other way round.
+    ///
+    /// The review swapped the two `Output` calls at `HypergridLinker.cs` 530
+    /// and 531 in a private copy of the built server and repeated the live
+    /// comparison, and the comparison passed. The wait inside `console_command`
+    /// asks whether every asked-for string occurs *somewhere* in the bytes the
+    /// command wrote, and a swap answers yes — asserted below, so this test
+    /// carries the vacuity it guards against and not only the repair for it.
+    /// What must fail is the ordered comparison, and it does:
+    /// [`require_table_lines`] refuses the table below, and refuses it on the
+    /// swap alone, every other byte of it as `HandleShow` spells it.
+    #[test]
+    fn the_swapped_headers_fail_the_ordered_comparison() {
+        let ports = recording_ports();
+        let asked = show_hyperlinks_lines(&[(
+            format!(
+                "http://127.0.0.1:{}/ {}",
+                ports.b_public, PARTNER_REGION_NAME
+            ),
+            LINK_WORLD_X,
+            LINK_WORLD_Y,
+            PARTNER_REGION_UUID.to_owned(),
+        )]);
+        assert_eq!(asked.len(), 5, "a header of three and one row of two");
+
+        let mut swapped = asked.clone();
+        swapped.swap(0, 1);
+
+        // The bytes a swapped server writes, as the log carries them: the
+        // location header on the first line and the name header on the second,
+        // behind the open prompt and with the blank line after the row.
+        let mut bytes = String::from(CONSOLE_PROMPT);
+        for line in &swapped {
+            bytes.push_str(line);
+            bytes.push('\n');
+        }
+        bytes.push('\n');
+        assert!(
+            asked.iter().all(|line| bytes.contains(line)),
+            "the swapped table still carries every asked-for line, which is why the wait \
+             passes on it and why the wait cannot be the comparison"
+        );
+        // The normalization keeps the order it was handed and drops only the
+        // console's own bytes, so the capture is the swapped table and not the
+        // asked-for one.
+        assert_eq!(console_output_lines(&bytes), swapped);
+
+        let refusal = require_table_lines("after the link", &asked, &swapped)
+            .expect_err("a swapped pair of headers labels every location a name");
+        assert!(
+            refusal.contains("line 1"),
+            "the refusal names the first differing line: {refusal}"
+        );
+        // Both tables travel with it, so a reader sees what came out and what
+        // was asked for without a second live run.
+        assert!(refusal.contains(SHOW_LINE_NAME), "{refusal}");
+        assert!(refusal.contains(SHOW_LINE_LOCATION), "{refusal}");
+
+        // The other half of the FIX: the assigned port is normalized and
+        // nothing else is, so the recorded row still says what the grid was
+        // given, in the fixture's token.
+        let row = &swapped[3];
+        assert!(
+            row.contains(&format!("http://127.0.0.1:{}/", ports.b_public)),
+            "the captured row carries the port the grid was actually assigned: {row}"
+        );
+        let tokenized = ports.tokenize(row);
+        assert!(
+            tokenized.contains(&format!("http://127.0.0.1:{TOKEN_B_PUBLIC}/")),
+            "and the recorded row carries the token instead: {tokenized}"
+        );
+        assert_eq!(
+            tokenized,
+            format!("http://127.0.0.1:{TOKEN_B_PUBLIC}/ {PARTNER_REGION_NAME}")
+        );
+    }
+
+    /// What the run's own log carries, normalized into the lines the fixture
+    /// stores: the open prompt, a logger record written into it, a repeated
+    /// prompt where the previous command wrote nothing, the table's five lines
+    /// in the pin's order and the blank line after the last row.
+    ///
+    /// The fragment is the shape of a pair run's log at the after-link phase,
+    /// with the port the grid was actually assigned rather than the fixture's
+    /// token, so the recorded lines below are compared against the committed
+    /// fixture and not against a second copy of it. The two normalization
+    /// cases are the two the log carries: `GridServer> # 2026-… WARN  [BASE
+    /// HTTP SERVER]: …` — a record written while the prompt was open, so the
+    /// prompt and the record share a line — and `GridServer> # GridServer> # …`
+    /// — the prompt repeated because nothing was written between them.
+    #[test]
+    fn the_console_lines_come_from_the_bytes_the_command_wrote() {
+        let ports = recording_ports();
+        // The port the linking grid was actually assigned, which is the number
+        // the row carries and the token the fixture stores.
+        let assigned = ports.b_public;
+        let cell = format!(
+            "{LINK_WORLD_X},{LINK_WORLD_Y} ({},{})",
+            LINK_WORLD_X / REGION_SIZE,
+            LINK_WORLD_Y / REGION_SIZE
+        );
+        let dashes = "-".repeat(SHOW_RULE_DASHES);
+        let record = log_record("WARN ", "[BASE HTTP SERVER]: Fail to decode XMLRPC request");
+        let width = SHOW_LOCATION_WIDTH;
+        let bytes = format!(
+            "{CONSOLE_PROMPT}{CONSOLE_PROMPT}{record}\n\
+             {CONSOLE_PROMPT}{SHOW_LINE_NAME}\n\
+             {SHOW_LINE_LOCATION}\n\
+             {dashes}\n\
+             http://127.0.0.1:{assigned}/ {PARTNER_REGION_NAME}\n\
+             {cell:<width$} {PARTNER_REGION_UUID}\n\
+             \n"
+        );
+
+        let lines = console_output_lines(&bytes);
+        assert_eq!(
+            lines,
+            show_hyperlinks_lines(&[(
+                format!("http://127.0.0.1:{assigned}/ {}", PARTNER_REGION_NAME),
+                LINK_WORLD_X,
+                LINK_WORLD_Y,
+                PARTNER_REGION_UUID.to_owned(),
+            )]),
+            "the normalization leaves the command's own lines and drops only the console's"
+        );
+        // The console writes its next prompt as soon as the command has
+        // answered, and a read can end inside it. The prompt strips to
+        // nothing, so the capture is the same five lines whether the read
+        // stopped at the row's blank line or at the prompt after it.
+        assert_eq!(
+            console_output_lines(&format!("{bytes}{CONSOLE_PROMPT}")),
+            lines
+        );
+
+        // The recorded lines are these lines tokenized, and the committed
+        // fixture carries exactly them: the capture and the fixture are one
+        // document, not two that happen to agree today.
+        let recorded: Vec<Value> = lines
+            .iter()
+            .map(|line| json!(ports.tokenize(line)))
+            .collect();
+        let baseline = read_fixture(FIXTURE_FILE, "hg-pair").expect("the pair fixture reads");
+        let phases = baseline["grids"][0]["hyperlink"]["phases"]
+            .as_array()
+            .expect("the phases");
+        let linked = phases
+            .iter()
+            .find(|phase| phase["phase"] == json!("after the link"))
+            .expect("the after-link phase");
+        assert_eq!(linked["show"]["lines"], Value::Array(recorded));
+
+        // The port is the one normalization the recorded row carries: the
+        // capture holds the number the grid was given and the fixture holds
+        // the token for it, and nothing else in the row moves.
+        assert!(
+            lines[3].contains(&format!("http://127.0.0.1:{assigned}/")),
+            "the captured row carries the port the grid was actually assigned: {}",
+            lines[3]
+        );
+        assert_eq!(
+            ports.tokenize(&lines[3]),
+            format!("http://127.0.0.1:{TOKEN_B_PUBLIC}/ {PARTNER_REGION_NAME}"),
+            "and the recorded one carries the fixture's token for it"
+        );
+    }
+
+    /// The prompt, stripped as often as it repeats and left alone when it does
+    /// not: `CONSOLE_PROMPT` is written with `Console.Write` and left open, so
+    /// the command's first output continues it and a logger record written in
+    /// between leaves the prompt and the record on one line.
+    #[test]
+    fn the_prompt_is_stripped_as_often_as_it_repeats() {
+        assert_eq!(
+            strip_console_prompt(&format!("{CONSOLE_PROMPT}Region Name")),
+            "Region Name"
+        );
+        assert_eq!(
+            strip_console_prompt(&format!(
+                "{CONSOLE_PROMPT}{CONSOLE_PROMPT}2026-12-29 12:25:05,709 WARN  x"
+            )),
+            "2026-12-29 12:25:05,709 WARN  x"
+        );
+        // A line the command wrote with no prompt in front of it comes back
+        // whole, and a line that only starts like the prompt is not a prompt.
+        assert_eq!(strip_console_prompt("Location    x"), "Location    x");
+        assert_eq!(
+            strip_console_prompt("GridServer> # Region Name"),
+            "Region Name",
+            "the prompt is a prefix and nothing more"
+        );
+        // The prompt the console writes is the whole string, its trailing
+        // space included, so a prompt left open at the end of a read strips to
+        // nothing. A partial prompt is not one and stays where it is: a line
+        // the capture cannot explain makes the comparison refuse rather than
+        // pass.
+        assert_eq!(strip_console_prompt(CONSOLE_PROMPT), "");
+        assert_eq!(strip_console_prompt("GridServer> #"), "GridServer> #");
+        // The prompt is the GridServer's own, `Program.cs` 155 and
+        // `CommandConsole.cs` 763, and it is spelled here once.
+        assert_eq!(CONSOLE_PROMPT, "GridServer> # ");
+    }
+
+    /// A logger record is told from a line the command printed, on the pin's
+    /// own shape and nothing looser: the stamp's seventeen digits and six
+    /// separators, a space, and one of the six level labels in its five
+    /// columns.
+    #[test]
+    fn a_logger_record_is_told_from_a_command_line() {
+        for level in LOG_LEVELS {
+            assert!(
+                is_log_record(&log_record(level, "[BASE HTTP SERVER]: Fail to decode")),
+                "{level:?} is a record"
+            );
+            // The record is recognized whatever follows its level, and with a
+            // message long enough to run past the level field.
+            assert!(
+                is_log_record(&log_record(level, "")),
+                "{level:?} and nothing else"
+            );
+        }
+        // Every label the pin's `LevelLabel` returns, in the five columns the
+        // format pads it to (`OpenSimConsoleLoggerProvider.cs` 228-233).
+        assert_eq!(
+            LOG_LEVELS,
+            ["TRACE", "DEBUG", "INFO ", "WARN ", "ERROR", "FATAL"]
+        );
+
+        // The table's own lines are not records, however they start.
+        let dashes = "-".repeat(SHOW_RULE_DASHES);
+        let row = format!("http://127.0.0.1:{TOKEN_B_PUBLIC}/ {PARTNER_REGION_NAME}");
+        for line in [
+            SHOW_LINE_NAME,
+            SHOW_LINE_LOCATION,
+            dashes.as_str(),
+            row.as_str(),
+            SHOW_NO_HYPERLINKS,
+            "",
+            "2026-12-29",
+        ] {
+            assert!(!is_log_record(line), "{line:?} is a command's line");
+        }
+        // The shape, taken apart: a wrong separator in the stamp, a digit run
+        // that is not digits, no space between the stamp and the level, a
+        // level that is not one of the six, and a line too short to carry the
+        // stamp and the level field at all.
+        assert!(!is_log_record("2026/12/29 12:25:05,709 WARN  x"));
+        assert!(!is_log_record("2026-12-2x 12:25:05,709 WARN  x"));
+        assert!(!is_log_record("2026-12-29 12:25:05,709WARN  x"));
+        assert!(!is_log_record("2026-12-29 12:25:05,709 JNFO  x"));
+        assert!(!is_log_record("2026-12-29 12:25:05,709"));
+        // The space the format writes between the level field and the message
+        // is part of the shape, so a line whose level field runs into its
+        // message without it is not one the pin's logger wrote.
+        assert!(!is_log_record("2026-12-29 12:25:05,709 INFO \tx"));
+        // The level field is read as bytes, so a line carrying a multi-byte
+        // character where the label goes is not a record and does not panic a
+        // slice.
+        assert!(!is_log_record("2026-12-29 12:25:05,709 WARNÉ x"));
+        assert!(!is_log_record("2026-12-29 12:25:05,709 世界世界 x"));
+        // A record whose stamp is right and whose level is a table's word is
+        // still a record, and a table's word in the stamp's place is not.
+        assert!(is_log_record(&log_record("INFO ", SHOW_LINE_NAME)));
+        assert!(!is_log_record(&format!(
+            "{SHOW_LINE_NAME} 12:25:05,709 WARN  x"
+        )));
+    }
+
+    /// The ordered comparison, every way it can refuse and the way it accepts.
+    #[test]
+    fn the_ordered_comparison_refuses_a_changed_cell_and_a_changed_length() {
+        // The table the run asks for at the after-link phase, spelled the way
+        // `HandleShow` spells it and read from the same constants, so the
+        // padding below is the width the pin pads to and not a number typed
+        // here.
+        let location = format!(
+            "{LINK_WORLD_X},{LINK_WORLD_Y} ({},{})",
+            LINK_WORLD_X / REGION_SIZE,
+            LINK_WORLD_Y / REGION_SIZE
+        );
+        let width = SHOW_LOCATION_WIDTH;
+        let asked = vec![
+            SHOW_LINE_NAME.to_owned(),
+            SHOW_LINE_LOCATION.to_owned(),
+            "-".repeat(SHOW_RULE_DASHES),
+            format!("http://127.0.0.1:{TOKEN_B_PUBLIC}/ {PARTNER_REGION_NAME}"),
+            format!("{location:<width$} {PARTNER_REGION_UUID}"),
+        ];
+        assert_eq!(
+            require_table_lines("after the link", &asked, &asked),
+            Ok(()),
+            "the table the run asked for is the table it accepts"
+        );
+
+        // A changed cell: one digit of the UUID.
+        let mut changed = asked.clone();
+        changed[4] = changed[4].replace("a3c5", "a3c6");
+        // One space less of the location cell's padding. The cell is part of
+        // the table, and a comparison that trimmed each line would not see a
+        // table printed at another width.
+        let mut narrow = asked.clone();
+        narrow[4] = narrow[4].replacen("        ", "       ", 1);
+        for (label, got) in [("a changed cell", changed), ("a narrower cell", narrow)] {
+            let refusal = require_table_lines("after the link", &asked, &got).expect_err(label);
+            assert!(
+                refusal.contains("line 5"),
+                "{label}: the refusal names the line it differs on: {refusal}"
+            );
+        }
+
+        // A row that never arrived, and a line the run did not ask for: the
+        // row's trailing blank, which the capture drops and the comparison
+        // would otherwise carry into the fixture as a sixth line.
+        let refusal = require_table_lines("after the link", &asked, &asked[..4])
+            .expect_err("a table of four is not a table of five");
+        assert!(refusal.contains("printed 4 line(s)"), "{refusal}");
+        assert!(
+            refusal.contains("<no line at all>"),
+            "the refusal says which side ran out: {refusal}"
+        );
+        let mut extra = asked.clone();
+        extra.push(String::new());
+        let refusal = require_table_lines("after the link", &asked, &extra)
+            .expect_err("a trailing blank is not part of the table");
+        assert!(refusal.contains("printed 6 line(s)"), "{refusal}");
+        assert!(refusal.contains("line 6"), "{refusal}");
+
+        // The two empty-table phases: one line each, and nothing else.
+        let none = vec![SHOW_NO_HYPERLINKS.to_owned()];
+        assert_eq!(require_table_lines("before the link", &none, &none), Ok(()));
+        assert!(
+            require_table_lines("before the link", &none, &asked).is_err(),
+            "a table where the run asked for one line is a difference"
+        );
     }
 
     /// The linking section rides on the linking grid alone, and it is the
