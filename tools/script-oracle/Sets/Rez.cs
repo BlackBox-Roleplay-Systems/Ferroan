@@ -29,6 +29,22 @@
 //   of each coordinate and its bare comma between them. It also holds the absence
 //   of the three questions: `CanRezObject`, `BypassPermissions` and
 //   `PropagatePermissions` are all asked after that read, so `noasset` asks none.
+// - scripted (Q450e): the same call, but the stored object asset carries an LSL
+//   item, so `Scene.RezObject` 3472's `CreateScriptInstances(param, true, ...)`
+//   starts it inside the rezzed object. The recording holds `rez scripts 1`, the
+//   rezzed object's own script line, and the four `said` lines in the order the
+//   pin delivered them. The pin creates the instances first and the caller's
+//   `object_rez` still arrives last, because the two take different routes to a
+//   script: `RezObjectInternal` posts it at `LSLSystemAPI.cs` 6443 into
+//   `PhloxEngine.PostObjectEvent` (1968-2016), which hops to a thread-pool work
+//   item per prim before it reaches any script queue, while the inner script's
+//   load is queued straight to the scheduler (`PhloxEngine.OnRezScript` 789-831
+//   posts a `PhloxLoadRequest`, and the scheduler compiles and runs it over later
+//   passes). So the inner script's `state_entry` and `on_rez` — the second
+//   carrying the call's parameter — are delivered before the caller's
+//   `object_rez`. The other five sections hold no script item and the three that
+//   reach a placement record `rez scripts 0`, which is why this one exists: a
+//   port that dropped the list would match all five of them.
 //
 // The scene that can rez is the first deliverable of the row, and the reason
 // this set exists is that the harness scene already answers it. Every path that
@@ -75,6 +91,9 @@ internal static partial class Program
             // The same script and the same item name as `rez`: only the asset id
             // the item names changes, so the run reaches the rez and fails there.
             AppendScriptRez(sb, yengine, "noasset", RezSource, fullPerm: true, bypass: true, voidEdge: false, storeAsset: false);
+            // Q450e: the stored object carries a script item, so the rez starts one
+            // inside the object it rezzes.
+            AppendScriptRez(sb, yengine, "scripted", RezSource, fullPerm: true, bypass: true, voidEdge: false, storeAsset: true, scripted: true, said: 4);
             return sb.ToString();
         }
 
@@ -83,19 +102,41 @@ internal static partial class Program
             {
                 ("script-rez.lsl", RezSource),
                 ("script-rez-missing.lsl", MissingSource),
+                ("script-rez-inner.lsl", RezScriptSource),
             };
     }
 
-    // The object item the four runs that call the helper store, by name and id.
-    // The asset id is the helper's own (`TestHelpers.ParseTail(0x10)`,
+    // The object item every run of this helper stores, by name and id. The asset
+    // id is the helper's own for four of the six (`TestHelpers.ParseTail(0x10)`,
     // TaskInventoryHelpers.cs 204), fixed because each run stores one item in one
-    // harness.
+    // harness: `scripted` names its own below and `noasset` replaces it further
+    // down still.
     private const string ItemName = "box";
     private static readonly UUID RezItemId = new("00000000-0000-0000-0000-000000004501");
 
     // The `noasset` run replaces the item's asset id with one nothing was stored
     // under, so its asset read answers null.
     private static readonly UUID UnstoredAssetId = new("00000000-0000-0000-0000-000000004502");
+
+    // The `scripted` run's three keys (Q450e). The loader's bytecode cache is a
+    // file keyed on the *script* asset id under a folder every harness of this
+    // assembly shares, so the inner script's asset id has to be one no other
+    // section of any set stores under — the rule the tool's README names after
+    // Q546's first generate run. The object asset gets its own id for the same
+    // reason in the other direction: this section's stored document is not the
+    // other five's, and naming the same id for two documents is the sort of
+    // thing a later section would inherit by accident. `00004511`-`00004513`
+    // follow the Q450b and Q450c sets' `0000450b`-`00004510`
+    // (`OnRez.cs` 136-137, `ObjectRez.cs` 162-171) without meeting them.
+    private static readonly UUID ScriptedAssetId = new("00000000-0000-0000-0000-000000004511");
+    private static readonly UUID InnerScriptAssetId = new("00000000-0000-0000-0000-000000004512");
+    private static readonly UUID InnerScriptItemId = new("00000000-0000-0000-0000-000000004513");
+
+    // The name of the LSL item inside the stored object. `TaskInventoryItem.
+    // ResetIDs` (`TaskInventoryItem.cs` 163-170) re-keys the item and leaves the
+    // name and the asset id alone, so the rezzed object's task inventory carries
+    // this name and the recording can say which script started.
+    private const string InnerScriptName = "note";
 
     /// <summary>
     /// One run of a script rez. <paramref name="fullPerm"/> gives the stored item
@@ -105,6 +146,18 @@ internal static partial class Program
     /// script asks, inside the 10 m rule of `RezChecked` 6466-6469.
     /// <paramref name="storeAsset"/> false leaves the item naming an asset the
     /// service holds nothing under, which is the `noasset` run.
+    /// <paramref name="scripted"/> stores an object whose own task inventory
+    /// carries one LSL item, which is the Q450e run: the six-argument
+    /// `AddSceneObject` (`TaskInventoryHelpers.cs` 169-198) serialises the group
+    /// it is handed through `AssetHelpers.CreateAsset` →
+    /// `SceneObjectSerializer.ToOriginalXmlFormat`, and `WriteTaskInventory`
+    /// (1891-1955) writes the task inventory unconditionally, so a script added
+    /// to that group before the call rides into the stored document.
+    /// <paramref name="said"/> is how many lines the section's scripts and the
+    /// engine put on the chat channel together: two for every section here — the
+    /// calling script's marker and then either its `object_rez` line or the
+    /// engine's own refusal shout on DEBUG_CHANNEL — and four for `scripted`,
+    /// whose rezzed object adds a script that says two of its own.
     /// </summary>
     private static void AppendScriptRez(
         StringBuilder sb,
@@ -114,7 +167,9 @@ internal static partial class Program
         bool fullPerm,
         bool bypass,
         bool voidEdge,
-        bool storeAsset)
+        bool storeAsset,
+        bool scripted = false,
+        int said = 2)
     {
         using var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
         RequireEngines(h, yengine);
@@ -136,7 +191,10 @@ internal static partial class Program
         h.Scene.AddNewSceneObject(group, false);
         group.AbsolutePosition = PrimAt;
 
-        var item = TaskInventoryHelpers.AddSceneObject(h.Scene.AssetService, part, ItemName, RezItemId, Owner);
+        TaskInventoryItem item = scripted
+            ? TaskInventoryHelpers.AddSceneObject(
+                h.Scene.AssetService, part, ItemName, RezItemId, ScriptedObject(h), ScriptedAssetId)
+            : TaskInventoryHelpers.AddSceneObject(h.Scene.AssetService, part, ItemName, RezItemId, Owner);
         // The helper leaves every permission field at the pin's full mask
         // (`TaskInventoryItem.cs` 118-122, the constant at 40), so each section
         // states what the item carries rather than inheriting it. The second is
@@ -193,11 +251,36 @@ internal static partial class Program
         // from a thread pool work item per prim (PhloxEngine.PostObjectEvent), and
         // a pass that ran it before the tap wrapped its Completed would stop the
         // run at CheckRunning.
-        if (!tap.PumpGroupUntil(new[] { tap }, () => h.SaidOn.Count >= 2 && h.RunStateOf(rezItem) == "Waiting", Cap))
+        //
+        // Q450e: the `scripted` section waits for four lines rather than two. Its
+        // object carries an LSL item, so the rez also starts a script inside the
+        // object, and that script's two lines are the row's evidence — the start
+        // parameter it reads in `on_rez`, and where in the order it lands beside
+        // the caller's `object_rez` line. The recording's order is what the two
+        // routes to a script give: the inner script's `state_entry` and `on_rez`
+        // first and the caller's `object_rez` last, because the post hops to a
+        // pool work item (above) while the load goes straight to the scheduler.
+        // Its item id is the random one `ResetIDs` gave
+        // (`SceneObjectPartInventory.cs` 1265, before `CreateScriptInstances` at
+        // 3472), so no key can be named here; what the script says can, and its
+        // `on_rez` is its last event with `llSay` reaching the scene on the
+        // script's own thread before the handler returns, so four lines is the
+        // whole of the run. The tap stays the caller's: `CheckRunning` inspects
+        // only its own item (`EventTap.CheckRunning`), so the inner script running
+        // between passes is not an event the tap missed.
+        if (!tap.PumpGroupUntil(new[] { tap }, () => h.SaidOn.Count >= said && h.RunStateOf(rezItem) == "Waiting", Cap))
             throw new InvalidOperationException("the " + section + " rez script did not finish: " + h.Diagnose(rezItem));
         tap.PumpFor(TimeSpan.FromMilliseconds(500));
         if (h.RunStateOf(rezItem) != "Waiting")
             throw new InvalidOperationException("the " + section + " rez script is " + h.RunStateOf(rezItem));
+        // The lines a section says are part of what the recording holds, so a
+        // fifth — a runtime error on DEBUG_CHANNEL, or a line this section's
+        // scripts do not say — stops the run here rather than landing in the
+        // file as a difference the next generate would chase.
+        if (h.SaidOn.Count != said)
+            throw new InvalidOperationException(
+                "the " + section + " rez said " + h.SaidOn.Count.ToString(CultureInfo.InvariantCulture)
+                + " lines, not " + said.ToString(CultureInfo.InvariantCulture));
 
         var added = h.Scene.GetSceneObjectGroups().Where(g => !before.Contains(g.UUID)).ToArray();
 
@@ -264,13 +347,49 @@ internal static partial class Program
         // without a client; `ScheduleGroupForUpdate` at the end of the rez does
         // not (SceneObjectGroup.cs 4100-4101 returns while the scene has none).
         Line(sb, "rez group-changed " + sog.HasGroupChanged.ToString(CultureInfo.InvariantCulture).ToLowerInvariant());
-        Line(sb, "rez scripts " + sog.Parts.Count(p => p.Inventory.GetInventoryItems()
-                       .Any(i => i.InvType == (int)InventoryType.LSL)).ToString(CultureInfo.InvariantCulture));
+        var scripts = sog.Parts.SelectMany(p => p.Inventory.GetInventoryItems())
+            .Where(i => i.InvType == (int)InventoryType.LSL).ToArray();
+        Line(sb, "rez scripts " + scripts.Length.ToString(CultureInfo.InvariantCulture));
+        // Q450e: the count alone says an object holds a script and not which one.
+        // `ResetIDs` re-keys the item and leaves its name (`TaskInventoryItem.cs`
+        // 163-170), so the name is what a port reading the stored document has to
+        // carry through: the list Ferroan's `script_items`
+        // (`crates/ferroan-scene/src/script_rez.rs`) walks is named here, and a
+        // port that collected the wrong row, or collected none, differs on this
+        // line and not only on the count. The three sections that place an object
+        // holding none write `rez scripts 0` and no line here, so their recording
+        // does not move.
+        foreach (TaskInventoryItem script in scripts)
+            Line(sb, "rez script " + Hex(Encoding.UTF8.GetBytes(script.Name)));
+    }
+
+    /// <summary>
+    /// The object the `scripted` section rezzes: one part whose task inventory
+    /// carries one LSL item, stored as the object asset under
+    /// <see cref="ScriptedAssetId"/>.
+    ///
+    /// The script is added to the group *before* the group is serialised, which is
+    /// the order the pin's own test helper relies on: the six-argument
+    /// `AddSceneObject` (`TaskInventoryHelpers.cs` 169-198) calls
+    /// `AssetHelpers.CreateAsset(soAssetId, soToAdd)`, which serialises through
+    /// `SceneObjectSerializer.ToOriginalXmlFormat` → `SOPToXml2`, and
+    /// `WriteTaskInventory` (1891-1955) writes the task inventory unless it is
+    /// empty. Adding the script afterwards would store a document with no script
+    /// in it and the section would record `rez scripts 0` beside four said lines
+    /// from a script nothing started.
+    /// </summary>
+    private static SceneObjectGroup ScriptedObject(SchedulerHarness h)
+    {
+        SceneObjectGroup group = SceneHelpers.CreateSceneObject(1, Owner);
+        TaskInventoryHelpers.AddScript(
+            h.Scene.AssetService, group.RootPart, InnerScriptItemId, InnerScriptAssetId,
+            InnerScriptName, RezScriptSource);
+        return group;
     }
 
     private static string Num(float value) => value.ToString("R", CultureInfo.InvariantCulture);
 
-    // The two scripts. Every one says a marker first, so the run's pump has a
+    // The three scripts. Every one says a marker first, so the run's pump has a
     // line to wait for before the rez answers; the success runs say a second
     // line from `object_rez`, which is the pin's own proof that the rezzed root's
     // key reached the calling script (LSLSystemAPI.cs 6413-6420).
@@ -299,6 +418,51 @@ internal static partial class Program
             {
                 llSay(0, "start");
                 llRezObject("nowhere", <12.5, 40.0, 23.0>, ZERO_VECTOR, ZERO_ROTATION, 7);
+            }
+        }
+        """;
+
+    // Q450e: the script stored *inside* the rezzed object. `Scene.RezObject` 3472
+    // hands the call's parameter to `group.CreateScriptInstances(param, true,
+    // DefaultScriptEngine, 3)`, the `true` being `postOnRez`, and Phlox stores it
+    // as `ScriptState.StartParameter` (`PhloxExecutionScheduler.cs` 368) and posts
+    // `on_rez` with it (542-549). So the number this script says is the parameter
+    // the caller's `llRezObject` passed — 7 — and the two lines it says are the
+    // recording's evidence that the rezzed object's scripts started, with the
+    // parameter, before the caller had its `object_rez`: the load goes straight to
+    // the scheduler while `PostObjectEvent` hops to a pool work item
+    // (`PhloxEngine.cs` 1979-2014), so the pin's creation order is not its
+    // delivery order.
+    //
+    // `on_rez` is this script's last event, which is what lets the section wait on
+    // the four said lines rather than on an item key it cannot name.
+    //
+    // Its first line is the pin's engine first-line rule naming Phlox
+    // (`//Phlox:lsl`), and here it is load-bearing where it is not for the five
+    // sections above. Those reach the engine through `SchedulerHarness.RezScript`
+    // and `RezScriptInto`, which invoke `OnRezScript` with `Engine.Name` themselves
+    // (`SchedulerHarness.cs` 298-318); this one reaches it through the scene's own
+    // door, `CreateScriptInstances(param, true, DefaultScriptEngine, 3)`, and the
+    // harness scene resolves no engine of its own: Scene reads DefaultScriptEngine
+    // from a config `SetupScene` never hands it, so the name is empty,
+    // `ResolveScriptEngine("")` answers nothing, and `PhloxEngine.OnRezScript`
+    // disowns a load whose first line names no engine (`PhloxEngine.cs` 800,
+    // `PhloxEngineHeader.Owner` 101-115). The production ini sets
+    // DefaultScriptEngine, where no header is needed; `RemoteLoad.cs` 50-52 carries
+    // the same line for the same gap. Measured: without it the rezzed object's item
+    // is in the group with no script error stored and the engine loads nothing.
+    private static readonly string RezScriptSource = """
+        //Phlox:lsl
+        // Q450e: the script of an object rezzed by a script.
+        default
+        {
+            state_entry()
+            {
+                llSay(0, "inner start");
+            }
+            on_rez(integer p)
+            {
+                llSay(0, "inner onrez " + (string)p);
             }
         }
         """;
