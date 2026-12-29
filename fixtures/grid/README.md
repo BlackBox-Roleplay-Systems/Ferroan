@@ -106,6 +106,30 @@ rewrites it on the runtime at hand, and
 [docs/found/Q29d.md](../../docs/found/Q29d.md) records the encoding and the row
 format.
 
+`host-uri.txt` is the host URI's recording: 46 `URI` rows of `new OSHHTPHost(url)`
+at [Pin10](../../docs/REFERENCES.md) `7dbaf74dd6d4c520d31875b7e37a31fade29323a`
+on .NET 10.0.15, each the case's label, the arriving text as hex-encoded UTF-8,
+what `GridInfo.cs` 202's `url.ToLowerInvariant()` answered for it, whether the
+constructor kept it, the `.URI` it built at 240 and 253-256, and the `IdnHost`
+the runtime reads back off that `URI` — every field `-` when empty — under
+`RUNTIME`, `PIN` and `ROWS` header lines. Unlike `host-names.txt` this reader
+needs the reference checkout, because the answer is the pinned constructor's and
+not the BCL's alone; `cargo xtask grid host-uri-generate` checks the pin out
+under `.scratch/oracle-sources` and builds against that clone.
+`the_invariant_mapping_is_the_pins` in `crates/ferroan-config/src/grid_info.rs`
+reads the lower-casing column and compares `to_lower_invariant` against every
+row, and `the_recording_reaches_the_endpoint_unchanged` in
+`crates/ferroan-region/src/profile_writes.rs` drives the same rows through
+`HostUri::parse_with_host_gate` under the pin's own host gate and compares the
+verdict and the `URI`. `cargo xtask grid host-uri-verify` regenerates the file
+through the committed case list in `xtask/src/host_uri.rs` and the reader in
+[tools/host-uri-oracle](../../tools/host-uri-oracle/README.md) and compares it
+byte for byte. The case list carries the sigma contexts the final-sigma rule
+turns on, the twenty-one code points .NET 10.0.15's invariant table carries no
+mapping for and the shapes the grammar already answers, and
+[docs/found/Q861.md](../../docs/found/Q861.md) records the review's finding and
+the sweep that found the twenty-one.
+
 `linker.json` is the hypergrid linker's operator surface at the same pin: the
 five `AddCommand` registrations `HypergridLinker.cs` 118–130 makes and the four
 commands `CommandConsole` collapses them to, every `link-region` and
