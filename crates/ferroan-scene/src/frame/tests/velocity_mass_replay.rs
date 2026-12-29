@@ -613,6 +613,33 @@ fn velocity_mass_recording() -> VelocityMassRecording {
         "the recording holds ten sections, not {}",
         sections.len()
     );
+    // The runs every section carries, in the recording's order, as a partition
+    // and not a bare count: a section whose runs grew and whose test did not
+    // would otherwise replay a subset unseen, which is the gap
+    // `the_body_section_matches_the_phlox_recording`'s own name partition names
+    // for one section and this closes for all ten. The four Q465 sections are
+    // counted here too, their tests not being the place their totals are stated.
+    let carried: Vec<(&str, usize)> = sections
+        .iter()
+        .map(|section| (section.name.as_str(), section.runs.len()))
+        .collect();
+    assert_eq!(
+        carried,
+        [
+            ("rest", 3),
+            ("body", 3),
+            ("linkset", 1),
+            ("weight", 1),
+            ("worn", 1),
+            ("worn-link", 1),
+            ("worn-seated", 1),
+            ("worn-child", 1),
+            ("worn-gone", 1),
+            ("worn-no-actor", 2),
+        ],
+        "the recording's sections and their run counts are not the ten Q465 and \
+         Q465a recorded: {carried:?}"
+    );
     VelocityMassRecording { sections }
 }
 
@@ -1427,7 +1454,7 @@ fn velocity_mass_seat_part() -> ObjectPart {
 /// (15410) before any read could take it; and a tick in between would rewrite it
 /// from the stand-in, except that `Body::steps` is
 /// `!seated && !object_seat && !child && actor` (`motion.rs` 1403-1405) and the
-/// login hold sets that last one false at 13833. A presence that has logged in
+/// login hold sets that last one false at 13834. A presence that has logged in
 /// and not landed is also the state the pin's own rig is in: `MakeRootAgent` adds
 /// the avatar's actor at rest and the stand-in replaces it after
 /// (`VelocityMass.cs` 497-503), so neither side has the wearer moving under its
@@ -1628,7 +1655,9 @@ fn assert_recorded_worn_lines(run: &VelocityMassRun, wearer_mass: f32) {
 /// stated as a note line beside the wearer's mass and the two are different
 /// numbers in the same run. A handler that answered the group for a worn group —
 /// which is what every one of the four sections above answers — fails here on
-/// `mass` and on `om-wearer` and on nothing else.
+/// `mass` and on `mks`, its hundredfold, and on nothing else: `om-wearer` asks
+/// the wearer's own key, which names no part, so it takes the presence arm of
+/// `llGetObjectMass` whatever the group's worn state is.
 #[test]
 fn the_worn_section_matches_the_phlox_recording() {
     let recording = velocity_mass_recording();
@@ -2014,6 +2043,27 @@ fn worn_gone_the_presence_absent_state() {
     assert!(
         scene.objects.is_attachment(root),
         "the group is not marked worn, so the section proves nothing"
+    );
+    // The three handlers below reach the attachment branch and not their
+    // null-group zeros: `describe` is the read each of them makes first, after
+    // the owner resolves, and its `attachment` is the flag each one branches on.
+    // Without this the section would pass on a scene that answered zero for the
+    // wrong reason, and the contrast that makes it a witness — `the_worn_section`
+    // and its four siblings answer `1.954922` to the same three calls on a rig
+    // whose worn id **does** resolve — would be beside the point.
+    let facts = scene
+        .objects
+        .describe(root)
+        .expect("the worn group is described");
+    assert!(
+        facts.attachment,
+        "the group is not described as an attachment, so the three handlers \
+         answer their null-group zeros and this section proves nothing"
+    );
+    assert_eq!(
+        facts.root_local_id, root,
+        "the described part is not the group's root, which is what the pin's \
+         `group.AttachedAvatar` names"
     );
     assert!(
         scene.presences.is_empty(),
