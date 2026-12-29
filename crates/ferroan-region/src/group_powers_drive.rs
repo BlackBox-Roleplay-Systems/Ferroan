@@ -178,6 +178,131 @@ mod tests {
         );
     }
 
+    /// A frame with one viewer attached, which is what leaves the arrival's own
+    /// copy behind: `Scene::note_group_powers`' viewer guard stores it, and on a
+    /// default `DeleteRights` what it stores is empty. The arrival's packets are
+    /// not what the cases below read.
+    async fn attached_frame(agent: Uuid) -> Arc<TerrainFrame> {
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame"));
+        let feed = frame.new_feed();
+        let link = ferroan_scene::ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "First".to_owned(),
+                last_name: "Last".to_owned(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![4],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+            god: ferroan_scene::GodController::default(),
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        frame
+    }
+
+    /// One viewer's copy, read back through the frame's own door.
+    ///
+    /// The read is a later request than the worker's post on the frame's FIFO
+    /// channel, so its answer says the post was served first and no wait of its
+    /// own is needed.
+    async fn copy_of(frame: &TerrainFrame, agent: Uuid) -> Option<BTreeMap<Uuid, u64>> {
+        frame
+            .group_powers_seen(agent)
+            .expect("the frame is running")
+            .wait()
+            .await
+            .expect("the read is answered")
+    }
+
+    /// The worker's own two halves are on the tested path (Q876).
+    ///
+    /// The two cases above call [`memberships`], the helper the drain loop is
+    /// built from, and the scene's cases answer the frame's request with a post
+    /// they build themselves, so nothing reached [`run`]: deleting the fetch or
+    /// the post-back inside it left every test in the workspace green. These two
+    /// drive `run` over a real frame. The first hands it one job naming the copy
+    /// that asked, against a groups client that answers the pin's empty map, and
+    /// reads the copy back: the group the push wrote is gone and nothing else
+    /// replaced it, so both the fetch and the post-back ran.
+    ///
+    /// The generation is counted and not read, because no public seam carries
+    /// it: `Scene::next_group_powers_generation` pre-increments a scene-wide
+    /// counter from zero, a fresh frame's arrival write is its 1 and the push
+    /// below is its 2. The assertion before the worker runs is what makes the
+    /// count a measurement rather than an assumption — if the push had not
+    /// landed, or had landed on a copy another write had already stamped, the
+    /// case is red before it reaches the job.
+    #[tokio::test]
+    async fn the_worker_fetches_the_answer_and_posts_it_onto_the_copy_that_asked() {
+        let agent = Uuid::from_u128(0x876_2001);
+        let frame = attached_frame(agent).await;
+        let pushed = BTreeMap::from([(Uuid::from_u128(0xea57), 7u64)]);
+        frame.group_powers_updated(agent, pushed.clone()).unwrap();
+        assert_eq!(
+            copy_of(&frame, agent).await,
+            Some(pushed.clone()),
+            "the (386) push did not land, so nothing below witnesses the worker"
+        );
+
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        tx.send(GroupPowersJob {
+            agent,
+            generation: 2,
+        })
+        .await
+        .unwrap();
+        drop(tx);
+        run(Arc::clone(&frame), rx, GroupsClient::default()).await;
+
+        assert_eq!(
+            copy_of(&frame, agent).await,
+            Some(BTreeMap::new()),
+            "the worker neither read the service nor posted what it read: the copy \
+             still carries the group the push wrote, and `GroupsClient::default` \
+             answers the pin's empty map for Source::None (groups.rs 382-384)"
+        );
+    }
+
+    /// A job whose generation the copy has moved past lands nothing (Q876's
+    /// third review round, second finding).
+    ///
+    /// The worker still fetches and still posts, and the frame drops the answer,
+    /// which is the whole of the tie: a (386) push that outran the fetch is the
+    /// newer answer, and letting the older one replace the copy would undo a
+    /// revocation and restart the sixty-second lifetime on top of it. The job
+    /// names 1, the generation the arrival's copy carried before the push
+    /// superseded it, so the case is red whichever write above it moved the
+    /// counter to. With the tie gone the copy comes back empty and this is red.
+    #[tokio::test]
+    async fn a_job_naming_a_superseded_generation_lands_nothing() {
+        let agent = Uuid::from_u128(0x876_2002);
+        let frame = attached_frame(agent).await;
+        let pushed = BTreeMap::from([(Uuid::from_u128(0xea57), 7u64)]);
+        frame.group_powers_updated(agent, pushed.clone()).unwrap();
+
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        tx.send(GroupPowersJob {
+            agent,
+            generation: 1,
+        })
+        .await
+        .unwrap();
+        drop(tx);
+        run(Arc::clone(&frame), rx, GroupsClient::default()).await;
+
+        assert_eq!(
+            copy_of(&frame, agent).await,
+            Some(pushed),
+            "an answer whose generation the copy no longer carries landed on it"
+        );
+    }
+
     /// A groups client whose remote connector points at a port nothing listens
     /// on. `remote_memberships` turns the connect error into `Err`
     /// (`groups.rs`), which is one of the two arms this seam maps: a refused

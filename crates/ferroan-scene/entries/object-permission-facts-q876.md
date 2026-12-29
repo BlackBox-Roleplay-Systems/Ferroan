@@ -30,7 +30,11 @@ the twelve gates' bodies; `src/frame/scene_state.rs` (627) carries the
 the three initialisers it feeds and (874–877) hands the receiver to the region,
 and `src/frame/inbound.rs` (1443, 1449) carries the second stamp, on the
 `Inbound::DeleteRights` arm. The queue is `src/group_powers.rs` and its worker
-is `ferroan-region`'s `src/group_powers_drive.rs`. Its tests are
+is `ferroan-region`'s `src/group_powers_drive.rs`, which carries four cases of
+its own: the two shapes the read maps, one that drives the drain loop over a
+frame with a viewer attached and reads the copy back through
+`group_powers_seen` below, and one that hands the loop a job naming a generation
+the copy has moved past. This crate's tests are
 `src/frame/tests/permission_facts.rs`.
 
 `src/frame.rs` carries one more pair the second review's second finding added:
