@@ -284,19 +284,19 @@ impl Scene {
     /// newest thing the service has said. Ferroan's frame posts the ask and keeps
     /// serving the copy while the fetch runs (D39), and the region's (386)
     /// handler reads the service on its own and pushes what it got, so a push can
-    /// land inside the flight. That push is the newer answer — it is what the
-    /// service said later — and letting the older one replace it would undo a
-    /// revocation and restart the sixty-second lifetime on top of it, which is
-    /// the finding this method answers.
+    /// land inside the flight, and this method is the finding that answers it.
+    /// The tie is not safe because the push is the newer answer: two independent
+    /// reads land in delivery order, not in the order the service was asked, so a
+    /// push that read earlier and landed later wins. D-Q876 records the residual.
     ///
     /// So the job carries the generation of the copy it was asked for
     /// ([`GroupPowersJob`]) and this writes only while the copy still carries
     /// it. A mismatch means the copy was replaced since the ask, by a push or by
     /// a refresh that landed first, and the answer is dropped: the frame keeps
-    /// the newer copy, whose replacing write already cleared `asked`, so the next
-    /// read past the age asks again. Dropping is the safe direction — it can
-    /// cost freshness for one cache life and it cannot resurrect a grant the
-    /// service has withdrawn.
+    /// the copy that stands, whose replacing write already cleared `asked`, so
+    /// the next read past the age asks again. Dropping is the safe direction for
+    /// the half the pin's key hold also covers; for its mirror, where the push
+    /// read earlier, it is not, and D-Q876 names that residual.
     ///
     /// No viewer guard is needed here and none is wanted, for a stronger reason
     /// than the push's: a departure drops the copy, so a refresh for an agent who
