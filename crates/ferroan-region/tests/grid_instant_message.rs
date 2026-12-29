@@ -1127,16 +1127,16 @@ async fn the_messaging_gate_decides_which_mount_answers_the_name() {
     );
 }
 
-/// `startup.rs` 2791-2794 merges `CapsRegistry::router` into the app and hands
-/// that app to [`grid_instant_message::attach`], so the region's own root answers
-/// are the ones a registration has to leave alone. `BaseHttpServer.HandleRequest`
-/// is one dispatch and not a route table: `OPTIONS` is answered at 622-637 before
-/// the path is tested and on any path, and the root check at 639 encloses the
-/// content-type switch at 659, so a JSON object posted to `/` reaches
-/// `HandleJsonRpcRequests` and not the XML-RPC branch. A merge of
-/// `Router::new().route("/", post(root))` takes `/` out of that dispatch and
-/// answers 405 for the first and 404 for the second, neither of which the port
-/// gave before the module existed.
+/// `startup.rs` 2854-2858 merges `CapsRegistry::router` into the app and
+/// 2996-3003 hands that app to [`grid_instant_message::attach`], so the region's
+/// own root answers are the ones a registration has to leave alone.
+/// `BaseHttpServer.HandleRequest` is one dispatch and not a route table:
+/// `OPTIONS` is answered at 622-637 before the path is tested and on any path,
+/// and the root check at 639 encloses the content-type switch at 659, so a JSON
+/// object posted to `/` reaches `HandleJsonRpcRequests` and not the XML-RPC
+/// branch. A merge of `Router::new().route("/", post(root))` takes `/` out of
+/// that dispatch and answers 405 for the first and 404 for the second, neither
+/// of which the port gave before the module existed.
 ///
 /// The registry is the real one and the app the real shape, so the fallback below
 /// is the production one and not a stand-in. Both answers are read twice, once
