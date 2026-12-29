@@ -115,14 +115,16 @@
 //!   to different vectors first, so the velocity field cannot stand in for the
 //!   spin field on the omega half.
 //!
-//! The last fifteen are Q889's, the spin of a physical root reaching its body.
+//! The last sixteen are Q889's, the spin of a physical root reaching its body.
 //! They sit here rather than in a file of their own because the rig above is
 //! the whole of what they need: a placed body, a settled worker, and the one
-//! scene call the pin's `PrimTargetOmega` reaches from. Nine of the fifteen
+//! scene call the pin's `PrimTargetOmega` reaches from. Ten of the sixteen
 //! answer a review's FIX: the two below are the first round's refused-physics
 //! and two-stop findings, the next five its owed-spin finding, and the last two
-//! the second round's. Those last seven are the only ones here that read a body
-//! **after** a synchronization: [`VelocityMassRig::resync`] is that pass.
+//! the second round's. The sixteenth is this repository's own self-review's, and
+//! answers the owe an **earlier** rule queued in the same arm the fifteenth's
+//! FIX added. Those last eight are the only ones here that read a body **after**
+//! a synchronization: [`VelocityMassRig::resync`] is that pass.
 //!
 //! - `a_physical_root_spin_reaches_its_body_and_its_part`: the physical branch
 //!   (11220-11222) and the setter's actor write (1115-1119) on one call. A
@@ -206,6 +208,15 @@
 //!   second request writes Z=1. A read that answered the requested value while
 //!   placement was pending suppresses that second write and leaves the body at
 //!   rest under a part that reads as spinning.
+//! - `an_owed_spin_an_earlier_rule_queued_is_the_figure_the_read_answers`: the
+//!   self-review's, in the arm the bullet above turns on. The flag rule comes
+//!   **first** here, so the first omega rule queues `<0,0,1>` and leaves it in
+//!   the store, and the second, equal one skips 1081 with a `queued` local that
+//!   is its own call's alone and cannot see it. The pin's actor already holds the
+//!   spin from 1118, so 11225's read over 1104 answers `<0,0,1>`; a read-back
+//!   that answered the fresh actor's zero leaves the part at zero under a body
+//!   the synchronization is about to turn, and hands the next equal request a
+//!   cache the actor does not hold.
 
 use super::*;
 
@@ -545,7 +556,7 @@ fn velocity_mass_linkset_child_bit_clear() -> crate::ObjectGroup {
 ///
 /// The child's bit goes with the root's because a flag edit is a group edit:
 /// `apply_flag_edit` runs `prim_flags::apply_group` over every member
-/// (`stored_scene.rs` 8408), and the pin's `UpdatePrimFlags` turns the whole
+/// (`stored_scene.rs` 8420), and the pin's `UpdatePrimFlags` turns the whole
 /// linkset's actors the same way, so a rig that cleared one bit and not the
 /// other would be a state no rule produces.
 fn velocity_mass_linkset_static() -> crate::ObjectGroup {
@@ -2679,6 +2690,93 @@ fn an_equal_visual_spin_does_not_suppress_two_successive_physical_writes() {
     rig.resync();
     assert_turned(
         "the body after the synchronization, under two equal physical requests",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 1.0],
+    );
+}
+
+/// Q889's self-review finding of the third round (29 December): an owe an
+/// **earlier** rule queued is the figure the placement will hand this root's
+/// body, and 11225's read must answer that and not the fresh actor's zero.
+///
+/// [`an_equal_visual_spin_does_not_suppress_two_successive_physical_writes`]
+/// covers the review's own probe, where the physics rule comes **after** the
+/// visual spin, so nothing is owed when the first physical request skips and the
+/// actor the placement makes really is a fresh one holding zero. This list puts
+/// the flag rule **first**, which is what makes both omega rules physical: the
+/// first queues `<0,0,1>` and leaves it in the store, and the second, equal one
+/// skips 1081's gate with a `queued` local that is this call's alone. The owe is
+/// still there when [`VelocityMassRig::resync`] places the body and hands it
+/// `<0,0,1>`, so a read-back answering zero leaves the part reading zero under a
+/// body that is turning, and the next equal request would then compare against a
+/// figure the actor does not hold — the stale cache the pin's `Stop()` path
+/// clears, reached from the other direction.
+///
+/// At the pin the actor exists from the flag rule's `RecreateBody`
+/// (`JoltPrim.cs` 1399) and holds the spin the first omega rule wrote at 1118,
+/// so the second rule's read at `LSLSystemAPI.cs` 11225 — the getter at
+/// `SceneObjectPart.cs` 1104, refreshing from the actor and not from the
+/// branch's product — answers `<0,0,1>` and the cache keeps it. **The
+/// expectation is those three figures and not one computed here**: the part's
+/// cache, the record's `omega` and the body all agree at `<0,0,1>`.
+#[test]
+fn an_owed_spin_an_earlier_rule_queued_is_the_figure_the_read_answers() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(false, [0.0, 0.0, 0.0, 1.0])]);
+    settle(&rig);
+    assert_turned(
+        "the static body before the one call",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+
+    let call = params(
+        rig.root,
+        vec![
+            // The flag rule first, which is what makes both omega rules physical.
+            ListValue::Int(crate::prim_params::PRIM_PHYSICS),
+            ListValue::Int(1),
+            // 11222's branch twice, both products `<0,0,1>`: the first queues the
+            // owe, the second compares equal to the cache and skips 1081's gate.
+            ListValue::Int(crate::prim_params::PRIM_OMEGA),
+            ListValue::Vector([0.0, 0.0, 1.0]),
+            ListValue::Float(2.0),
+            ListValue::Float(0.5),
+            ListValue::Int(crate::prim_params::PRIM_OMEGA),
+            ListValue::Vector([0.0, 0.0, 1.0]),
+            ListValue::Float(2.0),
+            ListValue::Float(0.5),
+        ],
+    );
+    assert_void(
+        "llSetPrimitiveParams with physics, then the same physical spin twice",
+        &rig.ask(&call),
+    );
+    assert!(
+        rig.scene.objects.actor_is_physical(rig.root),
+        "the actor is not physical, so both omega rules took 11223 and this is \
+         not the owed-spin case"
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 1.0],
+        "the part did not keep the spin the pin's actor holds after 1118, so \
+         1104's refresh has no figure to answer on the second rule"
+    );
+    let set = rig
+        .scene
+        .objects
+        .omega_set(rig.root)
+        .expect("the second omega rule recorded no omega entry");
+    assert_eq!(
+        set.omega,
+        [0.0, 0.0, 1.0],
+        "11225's read did not answer the figure the placement will hand the body, \
+         so the part reads zero under a body the synchronization is about to turn"
+    );
+
+    rig.resync();
+    assert_turned(
+        "the body after the synchronization, under an owe an earlier rule queued",
         rig.motion(rig.root).1,
         [0.0, 0.0, 1.0],
     );

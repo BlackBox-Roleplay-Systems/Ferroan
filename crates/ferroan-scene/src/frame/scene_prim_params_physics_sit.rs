@@ -834,24 +834,34 @@ impl Scene {
         } else if physical && facts.is_root && !queued {
             // Q889's review FIX 2 (29 December, second round): the gate skipped
             // **and** the placement is still pending, so this call queued no spin
-            // and the actor the placement makes is a fresh one — the pin's
-            // `AddToPhysics` at `SceneObjectPart.cs` 4992 where 4982 took the old
-            // one away, or `JoltPrim.IsPhysical`'s `RecreateBody` (1399) building
-            // from a `_rotationalVelocity` nothing wrote. Its spin is zero, and
-            // 11225's read is the getter (1101-1105), which refreshes the part's
-            // cache **from the actor** and not from the branch's product.
+            // and the figure the placement hands this root's body is whatever the
+            // store already holds for it. The pin's getter (1101-1105) refreshes
+            // the part's cache **from the actor**, and the actor is the one
+            // `SceneObjectPart.cs` 4992's `AddToPhysics` — where 4982 took the old
+            // one away — or `JoltPrim.IsPhysical`'s `RecreateBody` (1399) makes,
+            // built from a `_rotationalVelocity` nothing wrote **except** an
+            // earlier rule's spin, which sits in the store and goes to the body at
+            // the same synchronization.
             //
-            // Recording the requested value here is what let two equal physical
-            // requests both skip: the first left the cache holding the figure the
-            // second then compared against, so neither ever reached 1118 and the
-            // body the synchronization placed stood at rest under a part that
-            // read as spinning. The zero is the actor's own and not a figure this
-            // computed, and a gate that admitted leaves `queued` set and keeps the
+            // So the read answers the owed figure when one is owed, and the fresh
+            // actor's zero when none is. That second case is the whole of FIX 2:
+            // recording the requested value instead let two equal physical requests
+            // both skip, the first leaving the cache holding the figure the second
+            // then compared against, so neither ever reached 1118 and the body the
+            // synchronization placed stood at rest under a part that reads as
+            // spinning. A gate that admitted leaves `queued` set and keeps the
             // branch's product above, which is the figure the actor will hold once
-            // the placement hands it the owed value. The cache assignment is the
-            // getter's (1104) and nothing more, for the reason the arm above
-            // gives: no CRC step, no properties and no offer.
-            recorded = [0.0, 0.0, 0.0];
+            // the placement hands it the owed value — the same reasoning, and the
+            // owe an **earlier** rule queued is the third round's self-review
+            // finding, which this call's own `queued` local cannot see. Neither
+            // figure is one this call computed: both are what the store or the
+            // fresh actor holds. The cache assignment is the getter's (1104) and
+            // nothing more, for the reason the arm above gives: no CRC step, no
+            // properties and no offer.
+            recorded = self
+                .objects
+                .peek_owed_spin(local_id)
+                .unwrap_or([0.0, 0.0, 0.0]);
             let _ = self.objects.apply_script_field(
                 local_id,
                 &crate::stored_scene::ScriptFieldEdit::AngularVelocity { angular: recorded },

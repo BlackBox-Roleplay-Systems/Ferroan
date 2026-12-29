@@ -4917,6 +4917,18 @@ impl StoredScene {
         self.runtime().owed_spin.remove(&local_id)
     }
 
+    /// The spin owed to `local_id` **without** taking it, or `None` when nothing
+    /// is owed. The pin's counterpart is the actor the getter at 1104 refreshes
+    /// from: a root whose placed body is still the static one has no actor to
+    /// read yet, and this store is what the placement will hand it, so a read
+    /// answering a gate that skipped must answer the figure the body is about to
+    /// hold and not the fresh actor's zero. Taking stays [`take_owed_spin`]'s and
+    /// this is not: the frame's synchronization is the store's one reader, and a
+    /// second consumer would leave the body without the spin it was owed.
+    pub(crate) fn peek_owed_spin(&self, local_id: u32) -> Option<[f32; 3]> {
+        self.runtime().owed_spin.get(&local_id).copied()
+    }
+
     // ── The Q467 look-at and spin writes ─────────────────────────────────
     //
     // The pin's bodies these run: `SceneObjectPart.RotLookAt` (3329-3359 at
