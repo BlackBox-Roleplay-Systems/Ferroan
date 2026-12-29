@@ -5968,14 +5968,14 @@ mod tests {
     /// at 1201-1213 answers on its *parsed* name, so the scan has to agree with
     /// that and not with a byte string: the first two rows are the grid call the
     /// leg exists for, and the rest carry [`super::GRID_METHOD_ELEMENT`] without
-    /// naming the method — escaped in a parameter, in a CDATA section, in a
-    /// comment, in a declaration's internal subset — or name a method of their
-    /// own. A row the scan reads as `true` hands that body to a handler the pin
-    /// would have answered itself.
+    /// naming the method — escaped in a parameter, as a raw element inside one,
+    /// in a CDATA section, in a comment, in a declaration's internal subset — or
+    /// name a method of their own. A row the scan reads as `true` hands that body
+    /// to a handler the pin would have answered itself.
     #[test]
     fn the_staging_scan_reads_the_name_and_not_the_body() {
         let element = super::GRID_METHOD_ELEMENT;
-        let cases: [(&str, bool); 9] = [
+        let cases: [(&str, bool); 10] = [
             (
                 "<methodCall><methodName>grid_instant_message</methodName><params><param>",
                 true,
@@ -6002,6 +6002,16 @@ mod tests {
                 &format!(
                     "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string>&lt;methodName&gt;grid_instant_message&lt;/methodName&gt;"
                 ),
+                false,
+            ),
+            (
+                // The element as a raw element inside a parameter, which is
+                // well-formed XML and no valid XML-RPC value, and which carries
+                // no markup a document holds bytes in: only the boundary at
+                // `<params` refuses it. What the pin's deserializer boxes for the
+                // body is not recorded, so this row witnesses the narrowing and
+                // not a divergence.
+                "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct><member><name>x</name><value><methodName>grid_instant_message</methodName>",
                 false,
             ),
             (
