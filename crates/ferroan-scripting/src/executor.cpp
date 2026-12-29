@@ -2145,9 +2145,9 @@ constexpr const char kZeroKeyText[] = "00000000-0000-0000-0000-000000000000";
 // is: the guard is raised and lowered on the one thread that runs the handler.
 thread_local bool t_plain_shout = false;
 
-/// `shout_error`'s hold on the transport: the chat pause is off for as long as
-/// the guard lives and back to whatever it was when the guard dies. Not
-/// copyable and not movable, so a guard is one call's and one call's only.
+/// A site's hold on the transport: the chat pause is off for as long as the
+/// guard lives and back to whatever it was when the guard dies. Not copyable,
+/// not movable, and held around a protected call — see `scene_answer_pause`.
 struct PlainShoutOnly {
     bool outer;
     PlainShoutOnly() : outer(t_plain_shout) {
@@ -3520,16 +3520,16 @@ struct ScenePauseCtx {
 // found it: each shout's global and its field are popped, the say's two
 // arguments go with its call frame, and no value is returned.
 //
-// The guard takes `ll_start_say`'s chat pause off, so the sleep below is the
-// whole pause and the answer's `sleep_ms` its only writer: the pin's bare
+// The caller holds `PlainShoutOnly` over this entry's protected call, taking
+// `ll_start_say`'s chat pause off for the whole pause, so the sleep below is
+// the whole pause and the answer's `sleep_ms` its only writer: the pin's bare
 // `ShoutError` (658-663) sends and returns, `ScriptShoutError` (269-273) runs
 // `ChatSleep` (257-261) after, and the frame classified each shout when it
-// wrote the answer. A guard, not an assignment: no destructor runs across a
-// longjmp here, and `drive_region_start` clears the flag at its entry.
+// wrote the answer. The guard is the caller's and not this entry's because a
+// refusal in the loop is the VM's jump to the setjmp inside that call.
 int scene_pause_entry(lua_State *L) {
     const auto *ctx = static_cast<const ScenePauseCtx *>(lua_touserdata(L, 1));
     FerroanSceneResult *result = ctx->result;
-    PlainShoutOnly plain;
     for (size_t index = 0; index < result->shout_count; index++) {
         const FerroanSceneShout *shout = result->shouts + index;
         lua_getglobal(L, "ll");
@@ -3584,7 +3584,17 @@ void scene_answer_pause(lua_State *L, int top, FerroanSceneResult *result) {
     }
     ScenePauseCtx ctx{result};
     lua_pushlightuserdata(L, &ctx);
-    int paused = lua_pcall(L, 1, 0, 0);
+    // The guard is this frame's and its scope these four lines because the
+    // engine's setjmp is inside `lua_pcall` (`VM/src/ldo.cpp` 55-61 at the
+    // pin, the jump at 69) and not in the entry: a refusal in the loop above —
+    // the shout text's push at the script's memory ceiling — lands below this
+    // frame, which survives it, and returns a status here, so the guard dies
+    // and the flag is back before the handling below can longjmp across it.
+    int paused;
+    {
+        PlainShoutOnly plain;
+        paused = lua_pcall(L, 1, 0, 0);
+    }
     if (paused != 0) {
         // The refusal left the VM's error object on the stack. Read its text,
         // drop it, the context and both closures with the stack restore, free
@@ -5465,14 +5475,20 @@ int format_invoke(lua_State *L, int32_t func) {
         // another's.
         char shout[512];
         if (ferroan_format_over_limit_shout(shout, sizeof(shout)) == 0) {
-            PlainShoutOnly plain;
             lua_getglobal(L, "ll");
             if (lua_istable(L, -1)) {
                 lua_rawgetfield(L, -1, "Say");
                 if (lua_isfunction(L, -1)) {
                     luaSL_pushnativeinteger(L, kDebugChannel);
                     lua_pushlstring(L, shout, std::strlen(shout));
-                    int shouted = lua_pcall(L, 2, 0, 0);
+                    // Around the call and not the push above or the raise
+                    // below: both longjmp, and a destructor does not run across
+                    // one. `scene_answer_pause` says why in full.
+                    int shouted;
+                    {
+                        PlainShoutOnly plain;
+                        shouted = lua_pcall(L, 2, 0, 0);
+                    }
                     if (shouted != 0) {
                         raise_format_refusal(L, top, out, "format over-limit shout failed");
                     }
@@ -12361,8 +12377,8 @@ int ll_start_say(lua_State *L) {
     // Pin10) sends without `ChatSleep` while `ScriptShoutError` (269-272) sends
     // with it. The pause is written here because the pin writes it in the chat
     // call's body, so a caller that is not a chat call has to say so:
-    // `shout_error` and `scene_pause_entry` raise the flag for the length of
-    // their own say, and the bare-form diagnostics — `ll_adjust_damage`'s
+    // `shout_error`, `scene_answer_pause` and the over-limit shout raise the
+    // flag for their own say; the bare-form diagnostics — `ll_adjust_damage`'s
     // denial, the four `osAES` refusals through `FERROAN_PURE_SHOUT_PLAIN`,
     // the regex timeout and its invalid-pattern sibling — leave the script
     // unparked, as does a deferred scene shout whose pause is its answer's
@@ -13984,15 +14000,16 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // A kill marker from an earlier drive does not carry over: this drive's
     // `handler_killed` reads only a kill this drive raised (Q353).
     t_host_kill.clear();
-    // The same for `shout_error`'s hold on the chat pause. Its guard restores
-    // the flag on the way out, and a guard's destructor does not run across a
-    // longjmp — `raise_format_refusal` and `scene_answer_pause`'s refusal both
-    // re-raise the VM's error through `luaL_error`, and an unprotected say at
-    // the script's memory ceiling propagates the same way. Every one of those
-    // ends the drive, so nothing on this thread reads the flag again before
-    // the next drive's entry, but the clear is what makes that a fact and not
-    // an argument: a stale `true` here would take `ChatSleep`'s 15 off the
-    // next script's real chat for the rest of the thread's life.
+    // The same for the chat pause's hold. Both guards that wrap a protected
+    // call restore the flag before their refusal re-raises the VM's error, so
+    // `raise_format_refusal` and `scene_answer_pause`'s refusal leave it alone
+    // now. One path still does not: `shout_error`'s say is an unprotected
+    // `lua_call`, and a memory refusal in it longjmps past its guard's
+    // destructor with the flag raised. That ends the drive too, so nothing on
+    // this thread reads the flag again before the next drive's entry, but the
+    // clear is what makes that a fact and not an argument: a stale `true` here
+    // would take `ChatSleep`'s 15 off the next script's real chat for the rest
+    // of the thread's life.
     t_plain_shout = false;
     for (int slice = 0; slice < kRegionStartSlices; slice += 1) {
         // A sleep the host has not served parks the script: beginRunWindow
