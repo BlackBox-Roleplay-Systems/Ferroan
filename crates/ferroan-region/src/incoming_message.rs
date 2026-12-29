@@ -644,10 +644,12 @@ mod tests {
     ///
     /// The release is witnessed with one slot let go. The delivery takes the last
     /// and posts, and a presence read posted after it runs after it on the
-    /// frame's FIFO request channel (`frame.rs` 12135), so its answer says the
-    /// packet was applied and the delivery's slot went back with it. The count
-    /// then stands at the slot this test still holds and not at zero, which is
-    /// what tells a delivery that charged and released from one that charged
+    /// frame's request channel, which admits one thread's posts in order —
+    /// `TerrainFrame::request` at `frame.rs` 12742-12744 sends on the
+    /// `std::sync::mpsc::Sender<Request>` the frame holds at 6312 — so its answer
+    /// says the packet was applied and the delivery's slot went back with it. The
+    /// count then stands at the slot this test still holds and not at zero, which
+    /// is what tells a delivery that charged and released from one that charged
     /// nothing at all: a permit whose drop gave nothing back leaves the count one
     /// high, and one taken twice leaves it two.
     #[tokio::test]
