@@ -281,7 +281,7 @@ The evidence is [fixtures/hg-baseline](../../fixtures/hg-baseline/README.md), re
 
 ### Authorization and authentication
 
-Authorization reads `POST /authorization` with the pure-Rust `xml` event reader (MIT) to distinguish text, CDATA and namespaced elements under the HTTP size and depth limits. It opens no database. Web-key authentication clears the matching principal and key in one database update before issuing a token (D79).
+Authorization reads `POST /authorization` with the pure-Rust `xml` event reader (MIT) to distinguish text, CDATA and namespaced elements under the HTTP size and depth limits. It opens no database. Web-key authentication clears the matching principal and key in one database update before issuing a token (D79). A `setauthinfo` post writes only the columns the request named, in one update whose column names are this store's own four, so a key a login consumes while the handler holds the row stays spent; the pin's handler stores the whole row it read and writes that key back (TB136).
 
 ### Inventory stores
 

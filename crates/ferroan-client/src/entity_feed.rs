@@ -364,6 +364,40 @@ pub enum AvatarPacket {
     /// `Experience` block is a separate template group the encoder writes
     /// always, which `fixtures/oracle/packet/ScriptQuestion.bin` measures.
     ScriptQuestion(Box<ferroan_protocol::msgs::ScriptQuestion>),
+    /// `SendScriptRunningReply` (Q846, `LLClientView.cs` 3694–3717): the
+    /// `ScriptRunningReply` (244) a viewer's (243) `GetScriptRunning` — the
+    /// Running checkbox's read — answers, with the object and item ids the
+    /// viewer asked about and whether the script runs. C# writes it through
+    /// `LLClientView.OutPacket` on the `Task` category (3706), the template
+    /// marks 244 `Unencoded` (`message_template.msg` 5464) and the pin's own
+    /// capture of it carries flag byte 64 — `PacketFlags::RELIABLE` with
+    /// `ZEROCODED` (128) off — so the circuit writes it reliable and plain, as
+    /// it does `ScriptQuestion` above. The packet carries no `AgentData`, so
+    /// there is no session to stamp. The pin's other answer form,
+    /// `IEventQueue.ScriptRunningEvent` (`EventQueueGetHandlers.cs` 409–435),
+    /// is the one a default region reaches, and Q846 delivers it: the region
+    /// installs a sink over `CapsRegistry::enqueue_raw_for`, the frame queues
+    /// the element through it and this feed carries nothing
+    /// (`crates/ferroan-scene/src/frame/scene_script_control.rs` 222–236).
+    /// The element's `Engine` and `EngineChoice` pair
+    /// (`EventQueueGetHandlers.cs` 427–431) is delivered for both widths: it
+    /// rides `WantsScriptEngines` (`LLClientView.cs` 3719–3724), which asks the
+    /// region's caps module per reply whether this viewer listed `SetScriptEngine`
+    /// in its seed request — `BunchOfCaps.cs` 322–323 latches
+    /// `Caps.CapsFlags.ScriptEngineChoice`, the 0x4000 bit `Caps.cs` 129–130
+    /// names — so the region installs the question as a probe beside the sink
+    /// above and a viewer with no registration is told no script's engines, as
+    /// the pin's null caps module tells none. The bit has no place in the caps
+    /// **word**, which is what `crates/ferroan-scene/src/light_share.rs` records,
+    /// and its reader is that probe and not the word. The element's bytes are a
+    /// recording and not literals of the test's own:
+    /// `tools/script-control-oracle` runs the pin's own `StartEvent`,
+    /// `EndEventToBytes` and `ScriptRunningEvent` over libomv's `LLSDxmlEncode2`
+    /// at 1.2.9 and writes `fixtures/script-control/cases.txt`, whose sha256 and
+    /// pin line the scene's test holds, over ten element cases — the pin's three
+    /// compile targets, the stopped state, one and two zero ids and the four
+    /// engine states (`docs/testing/oracles/script-control-oracle.md`).
+    ScriptRunningReply(Box<ferroan_protocol::msgs::ScriptRunningReply>),
     /// `SendRemoveInventoryItem` (270, Q571d): the worn item a ground detach
     /// dropped leaves the viewer's inventory
     /// (`AttachmentsModule.cs` 892 at Pin10). The pin's sender sets

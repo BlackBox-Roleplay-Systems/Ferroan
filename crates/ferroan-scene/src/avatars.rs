@@ -235,6 +235,15 @@ pub enum AvatarPacket {
     /// circuit carries it reliable and plain. It carries no `AgentData`, so
     /// there is no session for the circuit to stamp either.
     TelehubInfo(Box<ferroan_protocol::msgs::TelehubInfo>),
+    /// `SendScriptRunningReply` (Q846): the answer to the (243)
+    /// `GetScriptRunning`, and the only form the pin sends when the region
+    /// holds no `IEventQueue` (`LLClientView.cs` 3694–3717 at Pin10). It
+    /// carries no `AgentData`, so there is no session for the circuit to
+    /// stamp; the template marks Low 244 `Unencoded` and the pin's capture of
+    /// it carries flag byte 64, `PacketFlags::RELIABLE` with `ZEROCODED` off,
+    /// so the circuit carries it reliable and plain like `EstateCovenantReply`
+    /// above.
+    ScriptRunningReply(Box<ferroan_protocol::msgs::ScriptRunningReply>),
     /// `SendEstateList` (Q617): one chunk of the estate access list reply —
     /// the `setaccess` method of the estate owner message — built by
     /// [`crate::estate::estate_list_packets`]. C# writes it with `OutPacket`
