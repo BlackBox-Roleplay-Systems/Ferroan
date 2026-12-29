@@ -10232,7 +10232,10 @@ async fn the_land_bucket_refuses_a_map_block_reply_past_the_window() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    assert_eq!(first, 1, "the worker never answered, so nothing below is a refusal");
+    assert_eq!(
+        first, 1,
+        "the worker never answered, so nothing below is a refusal"
+    );
 
     // Phase two: fill the bucket with the hop's writer, one datagram a command,
     // and require that not one of them was refused on the way. The bucket stops
