@@ -634,9 +634,9 @@ static class Program
         // No ids at all: 270 with no `InventoryData`, 276 with no `FolderData`
         // and 284 with neither list. The handlers build their list outside the
         // `foreach` and raise the event whatever the packet carried, so the pin
-        // still makes the call — with no ids in it. Ferroan makes none; the
-        // divergence is recorded here, in docs/found/Q855.md and in
-        // docs/limits/inventory.remove-nil-folder.md, and the replay asserts it.
+        // and Ferroan both spend the request each raised event costs, with no
+        // list term in either. What is left is the argument and the answer the
+        // rig's fake supplies (1257-1282); docs/found/Q855.md records the rest.
         new("remove-no-ids", [], []),
     ];
 
