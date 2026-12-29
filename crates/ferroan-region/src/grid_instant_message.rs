@@ -249,10 +249,13 @@ impl Handler {
         let address = caller.address;
         // `im.grid-inbound-body`, on the body as it arrives here. The route
         // mount has already read no more than the cap (see [`MAX_REQUEST_BODY`]),
-        // so this leg is free there; it is the shared-server mount that needs
-        // it, because `RemoteAdmin::handle` hands over a body its own 250 MiB
-        // admin bound admitted and this handler would otherwise parse one that
-        // wide with only the per-field caps to stop it.
+        // so this leg is free there. On the shared-server mount
+        // `RemoteAdmin::handle_caller` reads the body's opening first, sees this
+        // method's name in it and finishes the inflate under this cap before
+        // handing it over, so this leg is the bound that answers there too and
+        // the parse below never runs on a body over it; it is what stops one the
+        // staged leg did not name, which the admin's parse reaches through the
+        // dictionary lookup and hands over whole.
         if body.len() > MAX_REQUEST_BODY {
             refuse_body(body.len());
             return Reply::TooLarge;

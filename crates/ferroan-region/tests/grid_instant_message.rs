@@ -674,11 +674,14 @@ fn oversized() -> String {
 }
 
 /// `im.grid-inbound-body` on both mounts. The layer mount reads no more than the
-/// cap off the socket; the shared-server mount is handed whatever the admin's
-/// wider cap admitted, so the handler bounds what it is given as well. A leg
-/// missing from either answers something other than 413, and the body's own
+/// cap off the socket; the shared-server mount names the method from the body's
+/// opening and bounds the rest under the same cap before it parses anything, so
+/// the handler's own leg is what refuses here and not the admin's wider one. A
+/// leg missing from either answers something other than 413, and the body's own
 /// message is over `im.message-bytes` so a 413 says the bound ran before the
-/// parse and not the field cap after it.
+/// parse and not the field cap after it. The order that leg has to run in is
+/// [`the_shared_mount_bounds_a_grid_body_before_it_parses_it`], over a body this
+/// one's parse would answer 404 for.
 #[tokio::test]
 async fn an_oversized_body_is_refused_before_it_is_parsed() {
     let frame = region().await;
@@ -715,6 +718,135 @@ async fn an_oversized_body_is_refused_before_it_is_parsed() {
             .await
             .is_none(),
         "a body refused before the parse delivered nothing"
+    );
+}
+
+/// A body compressed the way `HandleXmlRpcRequests` 1155-1163 selects one: the
+/// wire only, since it is the `Content-Encoding` header that selects the stream
+/// and not the bytes.
+fn gzipped(body: &str) -> Vec<u8> {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder
+        .write_all(body.as_bytes())
+        .expect("the encoder takes the body");
+    encoder.finish().expect("the stream completes")
+}
+
+/// [`oversized`] cut short before the document closes: it still names the method
+/// in its opening and still runs past the cap, and the deserializer now refuses
+/// it. The two properties are what tells the orders of the shared-server mount
+/// apart, and [`the_shared_mount_bounds_a_grid_body_before_it_parses_it`] is the
+/// test that uses it.
+fn over_cap_and_unparseable() -> String {
+    let mut body = oversized();
+    let cut = body
+        .rfind("</methodCall>")
+        .expect("the sample closes the document");
+    body.truncate(cut);
+    body
+}
+
+/// `im.grid-inbound-body` answers **before** the shared-server mount's parse and
+/// its inflate, and not only after them.
+///
+/// The body names the grid method in its opening and runs past the cap, but it is
+/// cut short before the document closes, so the deserializer refuses it. A reader
+/// that parses first — the order this mount had before the read was staged —
+/// answers the 404 that 1176-1189 gives a body it could not decode and never
+/// reaches a bound at all; a reader that names the method from the opening bounds
+/// what follows under `im.grid-inbound-body` and answers 413. The status is the
+/// witness for the order and not `ferroan_diag`'s counter: that counter is
+/// process-global and `an_oversized_body_is_refused` in `tests/remote_admin.rs`
+/// raises the same id from another thread of the same binary, so a delta would be
+/// a race rather than a proof.
+///
+/// The gzip post is the half that isolates the inflate. The wire is a couple of
+/// kilobytes, so the mount's own read of raw frames admits it whatever bound that
+/// read runs under; only the stream's length is at issue, and only the staged
+/// read can choose the cap on it before spending the admin's 250 MiB.
+///
+/// The last two posts are the control. A well-formed message under the cap still
+/// runs through the staged read and, compressed, through the staged inflate, and
+/// still answers the presence search's `TRUE` — which is what tells a bound that
+/// fires from a read that no longer delivers.
+#[tokio::test]
+async fn the_shared_mount_bounds_a_grid_body_before_it_parses_it() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let handler = handler(&frame);
+    let mounts = [
+        ("the layer mount", layer_listener(handler.clone()).await),
+        (
+            "the shared mount",
+            shared_listener(
+                Arc::new(RemoteAdmin::new(&settings()).expect("a listener")),
+                handler,
+            )
+            .await,
+        ),
+    ];
+    let cut = over_cap_and_unparseable();
+    assert!(
+        cut.len() > grid_instant_message::MAX_REQUEST_BODY,
+        "the sample is not over the cap"
+    );
+    assert!(
+        cut.starts_with("<methodCall><methodName>grid_instant_message</methodName>"),
+        "the sample must name the method in its opening"
+    );
+    let client = reqwest::Client::new();
+    let whole = call("AA==", "AA==", &seconds().to_string(), RECIPIENT);
+
+    for (mount, base) in mounts {
+        for (shape, wire) in [
+            ("plain", Vec::from(cut.as_bytes())),
+            ("gzip", gzipped(&cut)),
+        ] {
+            let mut request = client
+                .post(&base)
+                .header(reqwest::header::CONTENT_TYPE, "text/xml");
+            if shape == "gzip" {
+                request = request.header(reqwest::header::CONTENT_ENCODING, "gzip");
+            }
+            let posted = request.body(wire).send().await.expect("the root answers");
+            assert_eq!(
+                posted.status().as_u16(),
+                413,
+                "{mount}, {shape}: a body over the cap is refused before the parse \
+                 that would answer 404 for it"
+            );
+            assert!(
+                posted.bytes().await.expect("the reply").is_empty(),
+                "{mount}, {shape}: a refusal carries no body"
+            );
+        }
+
+        for (shape, body) in [("plain", whole.clone()), ("gzip", whole.clone())] {
+            let mut request = client
+                .post(&base)
+                .header(reqwest::header::CONTENT_TYPE, "text/xml");
+            let wire = if shape == "gzip" {
+                request = request.header(reqwest::header::CONTENT_ENCODING, "gzip");
+                gzipped(&body)
+            } else {
+                Vec::from(body.as_bytes())
+            };
+            let posted = request.body(wire).send().await.expect("the root answers");
+            assert_eq!(posted.status().as_u16(), 200, "{mount}, {shape}");
+            assert_eq!(
+                String::from_utf8_lossy(&posted.bytes().await.expect("the reply")),
+                reply_word(true),
+                "{mount}, {shape}: the staged read still delivers what it bounds"
+            );
+        }
+    }
+    assert!(
+        wait_for_message(&feed, Instant::now() + ARRIVAL)
+            .await
+            .is_some(),
+        "the control post reached the seated viewer"
     );
 }
 

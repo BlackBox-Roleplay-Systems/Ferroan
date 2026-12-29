@@ -536,6 +536,26 @@ pub struct AdminServices {
 /// has no cap, so this bound is the pin's HTTP-layer one and nothing tighter.
 pub const MAX_REQUEST_BODY: usize = 250 * 1024 * 1024;
 
+/// Bytes of a request body the first stage of [`RemoteAdmin::handle_caller`]'s
+/// read takes, in order to name the method and so choose the bound the second
+/// stage runs under.
+///
+/// This is not a limit and carries no id of its own, for the reason
+/// [`ferroan_diag`]'s excerpt and error caps are not limits either: it refuses
+/// nothing. It only bounds how much of a body is read and inflated before the
+/// name in it is known. The element it has to hold is
+/// [`GRID_METHOD_ELEMENT`], 43 bytes, and the opening of a document carries
+/// nothing ahead of the root element but a declaration and whitespace, so 8 KiB
+/// is the margin over that; a wider window costs an allocation per request rather
+/// than a bound. A name buried past it is not seen here, and [`RemoteAdmin::dispatch`]'s
+/// parse finds it and reaches the same handler — only after this row's wider
+/// bound has been spent on the body.
+const IDENTIFY_WINDOW: usize = 8 * 1024;
+
+/// The element an XML-RPC document carries the grid method's name in, verbatim:
+/// [`crate::grid_instant_message::METHOD`] inside `<methodName>`.
+const GRID_METHOD_ELEMENT: &[u8] = b"<methodName>grid_instant_message</methodName>";
+
 /// The password the shipped `RegionServerDefaults.ini` sets (1893).
 ///
 /// Section 5 item 4 refuses to bind while the configured password is this word,
@@ -896,40 +916,97 @@ impl RemoteAdmin {
         if body.is_empty() {
             return Reply::NotFound;
         }
+        // The read is staged, because the bound that applies to the rest of a body
+        // is chosen by the name in its opening. Stage one takes
+        // [`IDENTIFY_WINDOW`] bytes of it and, for a gzip one, that many bytes of
+        // the stream once inflated — which is why the inflate is staged rather than
+        // run whole, and why a body that is not gzip fails below rather than here.
+        let mut decoder = gzip.then(|| GzDecoder::new(body));
+        let opening: Cow<[u8]> = match decoder.as_mut() {
+            Some(stream) => {
+                let mut window = Vec::new();
+                // `take` stops at the window and reads no further, and a stream
+                // shorter than the window ends here. A decode failure inside the
+                // window is left to the stage below, which reports it as 1176–1189's.
+                let _ = stream.take(IDENTIFY_WINDOW as u64).read_to_end(&mut window);
+                Cow::Owned(window)
+            }
+            None => Cow::Borrowed(&body[..body.len().min(IDENTIFY_WINDOW)]),
+        };
+        // 1209-1213: the dictionary lookup runs before `InvokeXmlRpcMethod`, so a
+        // name a region-wide module registered is answered by that module and by no
+        // password or address check of the plugin's. The handler bounds what it is
+        // given under `im.grid-inbound-body` and parses it itself, so the body is
+        // handed over here and the parse below never runs on it. Without this leg
+        // the whole body would be inflated and parsed under this row's 250 MiB and
+        // the handler's own cap would refuse only what was already spent on it,
+        // which is the order `docs/limits/im.grid-inbound-body.md` says does not
+        // happen on either mount.
+        if names_grid_method(&opening)
+            && let Some(grid) = self.grid_instant_message.read().await.clone()
+        {
+            return match decoder.as_mut() {
+                // The stream is finished here under the handler's cap and handed
+                // over plain: `Handler::reply` inflates only a body it is told is
+                // compressed, and reading one byte past the cap is what makes its
+                // own bound fire and charge `im.grid-inbound-body` rather than this
+                // row's.
+                Some(stream) => {
+                    let finished = inflate_rest(
+                        stream,
+                        &opening,
+                        crate::grid_instant_message::MAX_REQUEST_BODY,
+                    );
+                    match finished {
+                        Ok(plain) => grid.reply(&plain, caller, false).await,
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "ferroan::remote-admin",
+                                "Fail to decode XMLRPC request from {}: {error}",
+                                caller.address
+                            );
+                            Reply::NotFound
+                        }
+                    }
+                }
+                None => grid.reply(body, caller, false).await,
+            };
+        }
+        // 1155–1163 wraps the stream when either header says gzip, and the
+        // catch at 1164–1173 covers only that construction, which reads nothing.
+        // A body that is not gzip therefore fails inside the deserialize block at
+        // 1176–1189, whose catch logs and leaves the request null, so the answer
+        // is the 404 set at 1137 and not a 400. `http.json` records both halves: a
+        // gzip body runs the method, and a body that is not gzip answers 404 with
+        // no body. The reason here is flate2's and not .NET's, which the pin logs
+        // instead.
         let plain;
-        let body: &[u8] = if gzip {
-            let mut decoder = GzDecoder::new(body);
-            let mut inflated = Vec::new();
-            // The reader stops one byte past the cap, so the buffer can never
-            // grow past it. Checking the length after `read_to_end` would admit
-            // a few hundred KiB of gzip that expands to gigabytes and allocate
-            // all of it first; the declared `Content-Length` check above says
-            // nothing about what the stream holds.
-            let mut bounded = (&mut decoder).take(MAX_REQUEST_BODY as u64 + 1);
-            // 1155–1163 wraps the stream when either header says gzip, and the
-            // catch at 1164–1173 covers only that construction, which reads nothing.
-            // A body that is not gzip therefore fails inside the deserialize
-            // block at 1176–1189, whose catch logs and leaves the request null,
-            // so the answer is the 404 set at 1137 and not a 400. `http.json`
-            // records both halves: a gzip body runs the method, and a body that
-            // is not gzip answers 404 with no body. The reason here is flate2's
-            // and not .NET's, which the pin logs instead.
-            if let Some(error) = bounded.read_to_end(&mut inflated).err() {
-                tracing::warn!(
-                    target: "ferroan::remote-admin",
-                    "Fail to decode XMLRPC request from {}: {error}",
-                    caller.address
-                );
-                return Reply::NotFound;
+        let body: &[u8] = if let Some(stream) = decoder.as_mut() {
+            // The reader stops one byte past the cap, so the buffer can never grow
+            // past it. Checking the length after `read_to_end` would admit a few
+            // hundred KiB of gzip that expands to gigabytes and allocate all of it
+            // first; the declared `Content-Length` check above says nothing about
+            // what the stream holds.
+            match inflate_rest(stream, &opening, MAX_REQUEST_BODY) {
+                Ok(inflated) => {
+                    // One byte past the cap means the stream held more than the cap,
+                    // and it is refused before it is parsed.
+                    if inflated.len() > MAX_REQUEST_BODY {
+                        refuse_body(inflated.len());
+                        return Reply::TooLarge;
+                    }
+                    plain = inflated;
+                    &plain
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "ferroan::remote-admin",
+                        "Fail to decode XMLRPC request from {}: {error}",
+                        caller.address
+                    );
+                    return Reply::NotFound;
+                }
             }
-            // One byte past the cap means the stream held more than the cap,
-            // and it is refused before it is parsed.
-            if inflated.len() > MAX_REQUEST_BODY {
-                refuse_body(inflated.len());
-                return Reply::TooLarge;
-            }
-            plain = inflated;
-            &plain
         } else {
             body
         };
@@ -974,9 +1051,16 @@ impl RemoteAdmin {
         }
         // 1209-1213: the dictionary lookup runs before `InvokeXmlRpcMethod`, so
         // a name a region-wide module registered is answered by that module and
-        // by no password or address check of the plugin's. The body is already
-        // plain here — `handle` inflated it above — so the handler's own gzip
-        // leg belongs to the layer mount, which reads the body itself.
+        // by no password or address check of the plugin's.
+        //
+        // [`RemoteAdmin::handle_caller`] reaches this arm for the same name ahead
+        // of the parse, from the staged opening, and that is the leg that bounds
+        // the body under `im.grid-inbound-body` before it is spent. This one is
+        // the rest: a name the window did not see, which the parse found instead.
+        // The handler bounds what it is given either way, so the answer is the
+        // same and only the order differs. The body is already plain here — the
+        // inflate ran above — so the handler's own gzip leg belongs to the layer
+        // mount, which reads the body itself.
         if name == crate::grid_instant_message::METHOD
             && let Some(grid) = self.grid_instant_message.read().await.clone()
         {
@@ -4303,6 +4387,51 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
         .handle_caller(&collected, caller, gzip)
         .await
         .into_response()
+}
+
+/// Whether the opening of a body names the grid method.
+///
+/// The search is for [`GRID_METHOD_ELEMENT`] and not for the name alone, and it
+/// is exact about the bytes around it, because the pin's lookup at 1209-1213 is a
+/// dictionary hit on the raw string the deserializer produced: the padded-name
+/// cases `http.json` records settle that ` grid_instant_message ` does not
+/// dispatch but faults with the caller's own spaces inside the brackets, and a
+/// scan that trimmed would hand that body to a handler the pin would have faulted.
+/// An unescaped occurrence of the element cannot sit inside a parameter of a
+/// well-formed document either, since a parameter's text is escaped, so an admin
+/// body that merely carries the grid method's name as a value does not match and
+/// keeps the bound it would have had anyway.
+///
+/// A `false` costs the staging and nothing more: the parse in
+/// [`RemoteAdmin::dispatch`] finds the name and reaches the same handler through
+/// the arm at the dictionary lookup, which bounds the body under
+/// `im.grid-inbound-body` as well. A `true` is therefore never wrong about the
+/// answer, only about how much of the body was read before it.
+fn names_grid_method(opening: &[u8]) -> bool {
+    opening
+        .windows(GRID_METHOD_ELEMENT.len())
+        .any(|window| window == GRID_METHOD_ELEMENT)
+}
+
+/// Finish a gzip stream whose first `prefix` bytes stage one of
+/// [`RemoteAdmin::handle_caller`] already read, under `bound` bytes in all.
+///
+/// One byte past the bound is read and the stream stopped, so a caller tells a
+/// stream that held more from one that did not by the length alone: checking the
+/// length after `read_to_end` would admit a few hundred KiB of gzip that expands
+/// to gigabytes and allocate all of it first. The error is the stream's own, which
+/// 1176–1189 logs and answers 404, and a stream that ends inside the bound is
+/// returned whole.
+fn inflate_rest(
+    stream: &mut impl Read,
+    prefix: &[u8],
+    bound: usize,
+) -> Result<Vec<u8>, std::io::Error> {
+    let mut all = Vec::with_capacity(bound.min(prefix.len() + 1));
+    all.extend_from_slice(prefix);
+    let room = bound.saturating_sub(all.len()) as u64 + 1;
+    stream.take(room).read_to_end(&mut all)?;
+    Ok(all)
 }
 
 /// `HandleXmlRpcRequests` 1158: either header saying `gzip` selects the
