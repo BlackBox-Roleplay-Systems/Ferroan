@@ -1,0 +1,103 @@
+Q694d's remote-admin update user follows Tranquillity
+`Source/OpenSim.ApplicationPlugins.RemoteController/RemoteAdminPlugin.cs`
+(`XmlRpcUpdateUserAccountMethod` 1345–1459, the `ChangeUserPassword` helper behind
+its password step 2637–2663, and the one name `admin_update_user` 147 registered to
+the method) at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` (BSD-3-Clause,
+copyright OpenSimulator contributors).
+`crates/ferroan-region/src/update_user.rs` is a new file derived from the pin and
+retains that notice with those paths and that revision; the paths it names beside
+the plugin include `Source/OpenSim.Region.Framework/Scenes/Scene.cs`, whose four
+service getters the file's comments cite for the two that throw where no module
+registered (636–670) and the two that answer null (713 and 731), and
+`Source/OpenSim.Framework/Util.cs` for `RegionToWorldLoc` (450–453), the
+`regionCoord << 8` the position lookup shifts by. `RemoteAdminPlugin.cs` joins the
+source the entries
+[q688-remote-admin-listener.md](q688-remote-admin-listener.md),
+[q689-remote-admin-create-region.md](q689-remote-admin-create-region.md),
+[q690-remote-admin-region-lifecycle.md](q690-remote-admin-region-lifecycle.md),
+[q692-remote-admin-shutdown-and-restart.md](q692-remote-admin-shutdown-and-restart.md),
+[q693-remote-admin-agents-and-teleport.md](q693-remote-admin-agents-and-teleport.md),
+[q694a-remote-admin-exists-user.md](q694a-remote-admin-exists-user.md) and
+[q694c-remote-admin-create-user.md](q694c-remote-admin-create-user.md) already
+carry for the listener and its method bodies. This row adds the update body into
+the listener's dispatch and records it in its own crate entry
+[remote-admin.md](../crates/ferroan-region/entries/remote-admin.md) rather than by
+editing an earlier row's entry or the shared [NOTICE.md](../NOTICE.md) list, which
+[docs/PORTING.md](../docs/PORTING.md) 69 forbids; the crate entry rests on
+[D-Q790](../docs/decisions/D-Q790-docs-one-file-per-entry.md) and
+[D-Q797](../docs/decisions/D-Q797-architecture-testing-and-oracle-entry-files.md),
+which leave `ARCHITECTURE.md`'s generated table to `cargo xtask fold-entries`.
+
+The interfaces the header names beside the plugin, and
+`Source/OpenSim.Framework/Util.cs`, are read at the same revision for the
+behaviour the body reproduces and port little of their text:
+`Source/OpenSim.Services.Interfaces/IUserAccountService.cs` (the by-name lookup's
+contract 203–205, and the account the reply's `avatar_uuid` carries), which joins
+the entries
+[q689-remote-admin-create-region.md](q689-remote-admin-create-region.md),
+[q813a-user-account-service-oracle.md](q813a-user-account-service-oracle.md),
+[q694a-remote-admin-exists-user.md](q694a-remote-admin-exists-user.md) and
+[q694c-remote-admin-create-user.md](q694c-remote-admin-create-user.md) already
+carry; `Source/OpenSim.Services.Interfaces/IGridService.cs` (`GridRegion`'s
+`RegionID`, the row the position lookup answers);
+`Source/OpenSim.Services.Interfaces/IGridUserService.cs` (`SetHome`'s four
+arguments 125 and the `GridUserInfo` row), which joins
+[q482c-server-initiated-teleport.md](q482c-server-initiated-teleport.md) and
+[q694a-remote-admin-exists-user.md](q694a-remote-admin-exists-user.md); and
+`Source/OpenSim.Services.Interfaces/IAuthenticationService.cs` (`SetPassword`),
+which joins [q36b-crates-ferroan-services.md](q36b-crates-ferroan-services.md) and
+[q694b-region-authentication-client.md](q694b-region-authentication-client.md). The
+parameter checks and the two conversions the body runs — `check_strings`,
+`convert_to_u32`, `member`, `cast_string` and `NULL_REFERENCE` — are
+`create_region.rs`'s, widened to `pub(crate)` by Q694c and carrying the same
+recorded texts; none is widened further for this row.
+
+The four client calls the body makes port from connectors already in the notices
+and are region clients it reads rather than copies:
+`Source/OpenSim.Services.Connectors/UserAccounts/UserAccountServicesConnector.cs`
+(the by-name lookup 89–102 posting `ScopeID`, `FirstName` and `LastName`, and its
+catch answering a failed call a null 364–400) becomes
+`crates/ferroan-region/src/grid.rs`'s `account_principal_by_name`, which this row
+calls **twice**, at the scene's scope and then at `UUID.Zero` as 2643 does;
+`Source/OpenSim.Services.Connectors/Grid/GridServicesConnector.cs`
+(`GetRegionByPosition` 257–290, answering the connector's null from the catch at
+285–289) becomes grid.rs's `region_id_by_position`; and
+`Source/OpenSim.Services.Connectors/GridUser/GridUserServicesConnector.cs`
+(`SetHome` 128–137 over the `Set` behind it 165–205, whose catch answers a
+transport failure a `false` at 199–204) becomes grid.rs's `set_home`. Each joins
+the entries [crates-ferroan-region-ports.md](crates-ferroan-region-ports.md),
+[q694a-remote-admin-exists-user.md](q694a-remote-admin-exists-user.md),
+[q658b-tools-set-home-oracle.md](q658b-tools-set-home-oracle.md) and
+[q725-estate-connector.md](q725-estate-connector.md) already carry. The
+authentication the password step reaches is
+[q694b-region-authentication-client.md](q694b-region-authentication-client.md)'s
+and is read, not ported:
+`Source/OpenSim.Services.Connectors/Authentication/AuthenticationServicesConnector.cs`
+`SetPassword` 155–159 answers the connector's own false without posting.
+
+`crates/ferroan-region` gains the one new module `update_user.rs` and one dispatch
+arm; it adds no client, no configuration key, no new bound and no new dependency.
+The outgoing service calls carry the pin's own 30 s transport deadline, as
+[region.account-lookup-jobs](../docs/limits/region.account-lookup-jobs.md) records,
+and the request's own size stays under
+[remote-admin.request-body](../docs/limits/remote-admin.request-body.md), so no
+limit id is added. The password is the one value the pin never puts in a log, an
+error text or a call, and neither does Ferroan: `set_password` opens no socket and
+the fixture carries no password cell. The recording is new Ferroan code under the
+same [D13](../docs/DECISIONS.md) exception the listener entry records and copies no
+C# source: `tools/remote-admin-oracle` builds the pinned plugin's
+`XmlRpcUpdateUserAccountMethod` against a real pinned `Scene` whose four services
+are recording stubs or dispatch proxies, writes the twenty-three cases of
+[fixtures/remote-admin/update-user.json](../fixtures/remote-admin/update-user.json),
+and [crates/ferroan-region/tests/update_user.rs](../crates/ferroan-region/tests/update_user.rs)
+replays each through `RemoteAdmin::handle` against the recorded reply bytes, the
+members read back off the pin's hashtable, the posted form fields and the log
+lines, and drives one case from a real HTTP POST through the axum router the region
+mounts. Nothing in the fixture is generated — the body mints no principal, so the
+account's is seeded and the file carries no placeholder and no substitution — it
+carries no stack trace, and the two `UpdateUserAppearance` lines Q695 (P5.76c)
+owns are cut and counted rather than trusted. The divergences the port carries —
+`UpdateUserAppearance` 1442 left to Q695, the un-taken request lock, the two
+discarded answers, the warning with no home fallback, and the two password steps'
+disagreement about a null authentication service — are in
+[docs/found/Q694d.md](../docs/found/Q694d.md).
