@@ -172,9 +172,15 @@ var digestJson = new Dictionary<string, object>
     ["dialogs"] = dialogs,
     ["digest"] = digest,
 };
-// The sample carries every `inbound` and `deliver` case and eight of the sixteen
-// `route` ones. The six refusals the pin cannot tell apart are all in it, so a
-// reader can see the collapse rather than have to infer it from the digest.
+// The sample carries every `inbound` and `deliver` case, whose lines are the
+// observations, and eight of the sixteen `route` ones with both `wire` ones. The
+// split is asserted and not left to the digest:
+// `crates/ferroan-region/tests/instant_message_fixtures.rs` requires every kind
+// the recorder knows to appear and no `inbound` or `deliver` case to be missing,
+// so a kind cannot be added to the cases without its bytes being recorded beside
+// the digest. Which eight `route` cases the sample leaves out is not claimed
+// here, because the fixture does not say so either; the sixteen lines are all
+// under the digest and `FERROAN_IM_CANONICAL` writes them out.
 var literalIds = new HashSet<string>
 {
     "object-wire", "bits-wire", "zero-agent", "muted", "root-before-child",
