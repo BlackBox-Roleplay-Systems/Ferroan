@@ -116,8 +116,15 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
         super::leave_while_driving(harness, &mut owner, &harness.owner, &mut chat).await;
     let chat_logout = leave(harness, &mut chat, &harness.chat).await;
     result.and(owner_logout).and(chat_logout)?;
+    // The line names what `capture` enforces and nothing more: the two flag
+    // edits' echoed words and the first box's kill inside the 86 s sweep wait.
+    // The second viewer's kill and the second box's answer are recorded in the
+    // file written above and judged by `xtask/src/temp_objects.rs`, so claiming
+    // them here would be the overclaim the comparator's own pass line was
+    // corrected for — a run whose second circuit took no kill, or whose second
+    // box never answered, still reaches this line.
     Ok(
-        "temp-objects: two boxes marked temporary, the second's flag taken off, a kill on each viewer and the second still answering\nlive: run passed"
+        "temp-objects: two boxes marked temporary, the second's flag taken off and the first killed on the owner's circuit within the sweep wait\nlive: run passed"
             .into(),
     )
 }
