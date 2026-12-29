@@ -990,6 +990,29 @@ impl AttachmentList {
 pub(super) struct Avatar {
     pub(super) pose: Presence,
     pub(super) body: Body,
+    /// `ScenePresence.GetMass` (`ScenePresence.cs` 6281-6291 at Pin10
+    /// `7dbaf74dd6`): "The mass of the physics actor; while the avatar has no
+    /// actor, the last mass it had (0 if it never had one)." The actor's mass is
+    /// `JoltCharacter.Mass => _mass` (`JoltCharacter.cs` 422), and `_mass` is
+    /// written once, by the constructor at 108 — `_mass = MassFor(size)` over
+    /// the appearance's box size, which `AddToPhysicalScene` hands `AddAvatar`
+    /// at `ScenePresence.cs` 5550-5552 — and again only by the `Size` setter
+    /// (411), which no path here reaches. Ferroan's avatar size is the constant
+    /// its own character create passes (`frame/character.rs`'s `MarkerRequest`),
+    /// so [`ferroan_physics::mass_for`] of [`ferroan_physics::DEFAULT_AVATAR_SIZE`]
+    /// is the number, and [`Self::new`] writes it once.
+    ///
+    /// Nothing moves it afterwards, which is the pin's behaviour and not a
+    /// shortcut: a sit and a crossing both take the actor away
+    /// (`RemoveFromPhysicalScene` 1821-1835) and `GetMass` answers
+    /// `m_lastKnownMass` (569, 6285) from then on, the same number the actor
+    /// carried. The one place the two differ is the window before the pin makes
+    /// its actor, where a presence answers `0` and this answers the default;
+    /// [`Body::steps`] is false for a seated, object-seated and child body, so
+    /// writing this at the character create instead would leave those three
+    /// answering zero and the pin's remembered mass. `docs/found/Q465a.md`
+    /// records the window. Q465a (P4.G8.2a).
+    pub(super) mass: f32,
     /// `ScenePresence.CollisionPlane` (`ScenePresence.cs` 311 at both pins), the
     /// plane the viewer's terse and full avatar blocks carry (`LLClientView.cs`
     /// 7300-7304 and 7429 at Pin10). Its field initialiser is `Vector4.UnitW`,
@@ -1753,6 +1776,11 @@ impl Avatar {
         Self {
             body,
             pose,
+            // `JoltCharacter`'s constructor (108) over the default appearance
+            // box, the one size Ferroan's character create passes: the mass this
+            // avatar answers from the moment it is seated, and the mass its own
+            // character would carry. See the field's own comment. Q465a.
+            mass: ferroan_physics::mass_for(ferroan_physics::DEFAULT_AVATAR_SIZE),
             // `ScenePresence.cs` 311: `public Vector4 CollisionPlane =
             // Vector4.UnitW;`. Only the character leg writes anything else.
             collision_plane: crate::terse::UNIT_W,

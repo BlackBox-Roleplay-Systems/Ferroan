@@ -1,15 +1,16 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q465's nine velocity and mass readouts (the P4.G8.2 row) against the pin:
+//! Q465's nine velocity and mass readouts (the P4.G8.2 row) and Q465a's
+//! attachment branches over them (P4.G8.2a) against the pin:
 //! `fixtures/script-oracle/velocity-mass.txt`, written by `tools/script-oracle`
 //! from a real Phlox engine on the Tranquillity pin, replayed here through the
 //! frame's own region-start path — the entry the production region start runs,
 //! as the inertia and scale replays — one frame per section, save the `body`
 //! section, whose three runs need two kinds of frame and are replayed below.
 //!
-//! Three of the four sections replay **byte for byte**, and the fourth cannot,
-//! for one reason that shapes the whole recording. The oracle's harness runs no
+//! Nine of the ten sections replay **byte for byte**. The tenth, `weight`,
+//! cannot, for one reason that shapes it alone. The oracle's harness runs no
 //! live physics: it gives a part a `NullPhysicsActor` stand-in and records what
 //! the pin's getters answer from it. Three of the sections leave that stand-in
 //! at the base's own `Mass` (`0f`, `PhysicsActor.cs` 722) and its
@@ -98,17 +99,63 @@
 //!   numbers, and its mass is asserted positive: the one assertion the invented
 //!   literals cannot make and the worker can.
 //!
-//! The four `.lsl` inputs are the scripts the recording is of; every run's
+//! The six Q465a sections are the attachment and the wearer, and one script
+//! (`velocity-mass-wearer.lsl`) runs in all of them so a section's six said
+//! lines differ only where the wearer's state differs and not where the question
+//! differs. Each carries the three reads an attachment takes for its wearer —
+//! `llGetVel`, `llGetMass` and `llGetMassMKS` — beside `llGetObjectMass` of the
+//! worn root's own key, of the wearer's key and of the zero key, and each states
+//! the state it is in as note lines the replay reads back:
+//!
+//! - worn: a standing wearer whose arriving actor is swapped for a stand-in that
+//!   carries `1.954922` and a velocity of its own. All three reads answer the
+//!   wearer and not the group — `llGetMass` returns at `LSLSystemAPI.cs` 2377,
+//!   before the sum at 2378 — so the group's own zero is stated beside them as
+//!   `group-mass 0` and the wearer's mass is the pin's own
+//!   `JoltCharacter.DefaultAvatarMass` (`JoltCharacter.cs` 125), which
+//!   `ferroan_physics::mass_for` of `DEFAULT_AVATAR_SIZE` computes to the bit.
+//! - worn-link: the same rig with the script running in a linked child, which is
+//!   the row's "a linked part of the attachment". `llGetVel`'s and `llGetMass`'s
+//!   attachment branches read `m_host.ParentGroup`, the group and not the part,
+//!   so the child answers its wearer exactly as the root does, and `om-root`
+//!   from the child still answers the group's own zero and not the wearer's.
+//! - worn-seated: the same, with the wearer's `ParentPart` set to a seat part
+//!   carrying a velocity of its own. `GetWorldVelocity` (`ScenePresence.cs`
+//!   1078-1086) answers the seat's group velocity and never the wearer's, so the
+//!   recorded `vel` is `<0, 0, -1.25>` and not the wearer's `<-0.5, 0.75, 0>`,
+//!   which the section states as a note line beside it.
+//! - worn-child: the same as `worn` with the wearer's `IsChildAgent` (1001) set.
+//!   `llGetObjectMass` of the wearer answers `0.01f` (2397) and nothing
+//!   else changes: the attachment's own `llGetMass` still answers the wearer's
+//!   mass, which is the one line in the recording where the two arms of
+//!   `GetMass` disagree with `llGetObjectMass`'s child arm.
+//! - worn-gone: a group whose `AttachedAvatar` names the key the script also
+//!   asks and the scene holds no presence for — the state a wearer who has left
+//!   leaves behind. Every line is the pin's `??` fallback. **This is the one
+//!   section the frame cannot hold**, and [`worn_gone_the_presence_absent_state`]
+//!   below proves its three arms on a hand-built scene instead: every door that
+//!   marks a group worn also writes the presence-side list, and `RemoveClient`
+//!   derez's a root's worn groups before it leaves (`frame.rs` 14006-14012), so
+//!   no frame state reaches it.
+//! - worn-no-actor: the same rig with the wearer's actor taken away after one
+//!   run. `GetMass` (`ScenePresence.cs` 6281-6291) answers `m_lastKnownMass`
+//!   where it has no actor, and that field is written from the actor's own at
+//!   6289 and again at `RemoveFromPhysicalScene` 1828 — so the second run answers
+//!   the mass the wearer **last had**, `1.954922`, and not zero. Ferroan carries
+//!   one field for both arms and the two runs therefore answer the same six
+//!   lines, which is what the section records.
+//!
+//! The five `.lsl` inputs are the scripts the recording is of; every run's
 //! `script` line ties it to its input by hash, and `velocity-mass.sha256` covers
 //! the recording. Every said line's text is the recording's own LSL prelude's
 //! (`tools/script-oracle/Program.cs` `ExactText` 758-775) — a sign, a
 //! significand below 2^24 and a power of two — so `velocity_mass_exact` decodes
 //! it back to the float it names without a round trip through a formatter, while
-//! the four field lines are spelled by the harness's own C# `F` (`Program.cs`
-//! 492) and parse as plain decimals.
+//! the field lines are spelled by the harness's own C# `F` (`Program.cs` 492)
+//! and parse as plain decimals.
 
 use super::*;
-use ferroan_scripting::RegionNote;
+use ferroan_scripting::{RegionNote, SceneArgs};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const VELOCITY_MASS_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -208,6 +255,56 @@ const VELOCITY_MASS_ITEM_REST: u128 = 0x4651_0010;
 const VELOCITY_MASS_ITEM_BODY: u128 = 0x4651_0020;
 const VELOCITY_MASS_ITEM_LINKSET: u128 = 0x4651_0030;
 const VELOCITY_MASS_ITEM_WEIGHT: u128 = 0x4651_0040;
+const VELOCITY_MASS_ITEM_WORN: u128 = 0x4651_0050;
+const VELOCITY_MASS_ITEM_WORN_LINK: u128 = 0x4651_0060;
+const VELOCITY_MASS_ITEM_WORN_SEATED: u128 = 0x4651_0070;
+const VELOCITY_MASS_ITEM_WORN_CHILD: u128 = 0x4651_0080;
+const VELOCITY_MASS_ITEM_WORN_NO_ACTOR: u128 = 0x4651_0090;
+
+/// The wearer's own key (`VelocityMass.cs` 215): the key the oracle's harness
+/// makes a presence of, the key the worn group's `AttachedAvatar` names, and the
+/// key the script asks `llGetObjectMass` with — all three at once, which is what
+/// makes the section's `om-wearer` line the presence arm's answer and not a
+/// fourth key's. `46510` is free in this item's own block in the Q465 family
+/// (46500–46599), which is where Q465a's ids come from; the item takes no
+/// **binding** id, because it changes what the ids Q465 already bound answer and
+/// binds nothing of its own.
+const VELOCITY_MASS_WEARER_KEY: u128 = 0x46510;
+
+/// The seat part the `worn-seated` section sits its wearer on
+/// (`VelocityMass.cs` 220), in a group of its own and never worn: the wearer's
+/// `ParentPart`, which `GetWorldVelocity` answers before it ever asks the wearer.
+/// `46513` is free in the same block.
+const VELOCITY_MASS_SEAT_KEY: u128 = 0x46513;
+
+/// The wearer's mass, the one number in this file that a recorded literal and a
+/// computed one meet. The pin answers `JoltCharacter.DefaultAvatarMass`
+/// (`JoltCharacter.cs` 125) over the appearance box `AvatarAppearance` raises to
+/// 2.1 m, and Ferroan's [`ferroan_physics::DEFAULT_AVATAR_MASS`] is the same
+/// literal over the same box — [`ferroan_physics::mass_for`] of
+/// [`ferroan_physics::DEFAULT_AVATAR_SIZE`] is that constant times a ratio of
+/// one volume against itself, which is 1.0 and so leaves it untouched. Every
+/// test below ties the two together in both directions: the recording's own line
+/// against the literal, and Ferroan's answer against the recording, so neither
+/// side can drift alone.
+const VELOCITY_MASS_AVATAR_MASS: f32 = 1.954922;
+
+/// What `llGetObjectMass` answers a child agent's key: the `0.01f` at
+/// `LSLSystemAPI.cs` 2397, whose own comment above it quotes the LSL manual. It
+/// is a literal on the pin and a literal here, and the two are the same number
+/// because neither reads a body.
+const VELOCITY_MASS_CHILD_AGENT_MASS: f32 = 0.01;
+
+/// The two vectors the `worn-seated` section's stand-ins carry, invented as
+/// `MassScopeTests.cs`'s masses are: the pin has no body to read a velocity from
+/// either, and the harness gives each stand-in the one the section needs. Both
+/// are recorded — the wearer's as its `wearer-vel` note line and the seat's as
+/// its `seat-vel` one — and the seat's is what the replay seeds its seat part's
+/// stored velocity with, exactly as `linkset` seeds its two parts. The wearer's
+/// is seeded through the login pose, which is `m_velocity` the way Q511c's local
+/// teleport writes it (`scene_local_teleport.rs` 600).
+const VELOCITY_MASS_WEARER_VELOCITY: [f32; 3] = [-0.5, 0.75, 0.0];
+const VELOCITY_MASS_SEAT_VELOCITY: [f32; 3] = [0.0, 0.0, -1.25];
 
 /// One recorded run: its name, the script's hash, the bytes it said and the
 /// queue it left.
@@ -216,6 +313,11 @@ struct VelocityMassRun {
     script: String,
     says: Vec<Vec<u8>>,
     queue: usize,
+    /// The state lines the run is followed by, by label and as the recording
+    /// spells them after it. Q465a's six sections state the rig they are in
+    /// this way and the four above state nothing; `worn-no-actor`'s two runs each
+    /// carry their own, which is why the notes ride the run and not the section.
+    notes: Vec<(String, String)>,
 }
 
 impl VelocityMassRun {
@@ -238,6 +340,52 @@ impl VelocityMassRun {
     /// One of the run's said lines, decoded as the prelude's own number.
     fn float(&self, index: usize, label: &str) -> f32 {
         say_float(&self.says[index], label)
+    }
+
+    /// Every state line the run states, by label, in the recording's order. A
+    /// test names the whole list, so a label the recording grows and the replay
+    /// does not read fails here and not by going unnoticed.
+    fn note_labels(&self) -> Vec<&str> {
+        self.notes.iter().map(|(label, _)| label.as_str()).collect()
+    }
+
+    /// One state line, as the recording spells it after its label.
+    fn note(&self, label: &str) -> &str {
+        self.notes
+            .iter()
+            .find(|(seen, _)| seen == label)
+            .map(|(_, value)| value.as_str())
+            .unwrap_or_else(|| {
+                panic!(
+                    "the {} run states {} and holds no {label} line",
+                    self.name,
+                    self.note_labels().join(", ")
+                )
+            })
+    }
+
+    /// One state line as a plain decimal float, the harness's own C# `F` form
+    /// (`Program.cs` 492) and not the LSL prelude's.
+    fn note_float(&self, label: &str) -> f32 {
+        let text = self.note(label);
+        text.parse()
+            .unwrap_or_else(|_| panic!("the {} run's {label} line is a float: {text}", self.name))
+    }
+
+    /// One state line as a vector of those.
+    fn note_vector(&self, label: &str) -> [f32; 3] {
+        velocity_mass_decimal(self.note(label), label)
+    }
+
+    /// One state line as the pin's flag, which the rig writes as `0` or `1`.
+    fn note_flag(&self, label: &str) -> bool {
+        let text = self.note(label);
+        assert!(
+            text == "0" || text == "1",
+            "the {} run's {label} line is neither 0 nor 1: {text}",
+            self.name
+        );
+        text == "1"
     }
 }
 
@@ -285,6 +433,11 @@ impl VelocityMassRecording {
 /// The run's script: the fixture input of the run's name. The three sections
 /// that read share one script, so the same ten answers are recorded in all of
 /// them and a section's difference is the part's state and not the script's.
+///
+/// Q465a's six sections share a fifth, and so do all seven of their runs — the
+/// two of `worn-no-actor` included, which is the point of that section: one
+/// script, one rig, and the only difference between the two runs is whether the
+/// wearer holds an actor when the read lands.
 fn velocity_mass_input(name: &str) -> &'static str {
     match name {
         "read" => include_str!("../../../../../fixtures/script-oracle/velocity-mass-read.lsl"),
@@ -294,6 +447,10 @@ fn velocity_mass_input(name: &str) -> &'static str {
         }
         "weight" => {
             include_str!("../../../../../fixtures/script-oracle/velocity-mass-weight.lsl")
+        }
+        "worn" | "worn-link" | "worn-seated" | "worn-child" | "worn-gone" | "with-actor"
+        | "without-actor" => {
+            include_str!("../../../../../fixtures/script-oracle/velocity-mass-wearer.lsl")
         }
         other => panic!("the recording holds a run of unknown name {other}"),
     }
@@ -341,6 +498,7 @@ fn velocity_mass_recording() -> VelocityMassRecording {
                     script: String::new(),
                     says: Vec::new(),
                     queue: 0,
+                    notes: Vec::new(),
                 });
                 assert!(open.is_none(), "a run opens inside a run");
             }
@@ -422,6 +580,25 @@ fn velocity_mass_recording() -> VelocityMassRecording {
                     pending = [None, None, None, None];
                 }
             }
+            // Q465a's six sections state the rig they are in as lines of their
+            // own, after the run they describe. They ride the run rather than
+            // the section because `worn-no-actor` carries two, one per run, and
+            // because a state line with no run to describe is a line nobody can
+            // read it against.
+            "worn" | "seated" | "child-agent" | "presence" | "actor" | "wearer-mass"
+            | "remembered-mass" | "group-mass" | "wearer-vel" | "seat-vel" | "remembered-vel" => {
+                let section = sections.last_mut().expect("a state line outside a section");
+                let carried = section
+                    .runs
+                    .last_mut()
+                    .expect("a state line before any run in its section");
+                assert!(
+                    !carried.notes.iter().any(|(seen, _)| seen == key),
+                    "the {} run states its {key} line twice",
+                    carried.name
+                );
+                carried.notes.push((key.to_owned(), rest.to_owned()));
+            }
             other => panic!("the recording holds an unknown line {other}"),
         }
     }
@@ -432,8 +609,8 @@ fn velocity_mass_recording() -> VelocityMassRecording {
     );
     assert_eq!(
         sections.len(),
-        4,
-        "the recording holds four sections, not {}",
+        10,
+        "the recording holds ten sections, not {}",
         sections.len()
     );
     VelocityMassRecording { sections }
@@ -1159,6 +1336,753 @@ fn the_weight_section_matches_the_phlox_recording_by_relation() {
         "llGetObjectMass of the child's key answered {from_child} against the \
          group's {mass}, so the scope is a part's own and not the group's"
     );
+}
+
+// ── Q465a's worn rigs ────────────────────────────────────────────────────────
+
+/// The worn group's root: the oracle's own prim at the oracle's placement, under
+/// the key the section's `om-root` line asks with, carrying one running LSL item
+/// per entry of `items`.
+///
+/// Its owner is the **wearer** and not [`VELOCITY_MASS_OWNER`], the harness's
+/// default every one of the oracle's parts carries. The two differ because the
+/// oracle's rig never runs the gate Ferroan's door does: `VelocityMassWear`
+/// (`VelocityMass.cs` 518-527) writes `AttachedAvatar`, `IsAttachment` and
+/// `AddAttachment` by hand and the pin's `Client_OnObjectAttach` is not on that
+/// path, while [`TerrainFrame::object_attach`] is packet 112's own door and
+/// `CanTakeObject` (`PermissionsModule.cs` 1964-2003) answers true for the owner
+/// at 1977-1978 — the arm `attach.rs`'s `wearer` rides for the same reason. No
+/// recorded line witnesses an owner, nothing the script reads answers one, and
+/// so the choice is Ferroan's door's and not the pin's.
+fn velocity_mass_worn_part(items: &[u128]) -> ObjectPart {
+    let mut part = velocity_mass_part(
+        Uuid::from_u128(VELOCITY_MASS_ROOT_KEY),
+        [0.0, 0.0, 0.0, 1.0],
+        [0.0; 3],
+        [0.0; 3],
+        items,
+    );
+    part.owner_id = Uuid::from_u128(VELOCITY_MASS_WEARER_KEY);
+    part
+}
+
+/// The `worn-link` section's second part, linked into the worn group under the
+/// key the oracle's `VMWornChild` carries and holding the run's script — the
+/// state the row's "a linked part of the attachment" names, and the one the pin
+/// reaches by `LinkToGroup` at `VelocityMass.cs` 700-706. No line of the section's
+/// script asks this key: the three attachment branches read the **group**, which
+/// is what makes the section a witness of that and not of a part's own id.
+fn velocity_mass_worn_child(items: &[u128]) -> ObjectPart {
+    let mut part = velocity_mass_part(
+        Uuid::from_u128(VELOCITY_MASS_CHILD_KEY),
+        [0.0, 0.0, 0.0, 1.0],
+        [0.0; 3],
+        [0.0; 3],
+        items,
+    );
+    part.owner_id = Uuid::from_u128(VELOCITY_MASS_WEARER_KEY);
+    part.link_num = 2;
+    part.offset = [2.0, 0.0, 0.0];
+    part.group_position = [14.5, 40.0, 23.0];
+    part
+}
+
+/// The `worn-seated` section's seat: the oracle's `VMSeat` at its own key, in a
+/// group of its own and never worn, carrying the sit target a manual sit reads
+/// and the stored velocity the section records as its `seat-vel` line.
+///
+/// The pin's stand-in is physical and answers the velocity **from its actor**
+/// (`SceneObjectPart.cs` 1046-1058), which is why `SceneObjectGroup.Velocity`
+/// (2019-2024) carries it to `GetWorldVelocity`. Ferroan's nearest state with no
+/// worker behind the frame is the stored part's own cache, which [`Scene::motion`]
+/// answers where no body is held — the same worker-less fallback the `body`
+/// section's `read` run replays in, and the same one the pin's getters serve
+/// where the actor is absent or not physical.
+fn velocity_mass_seat_part() -> ObjectPart {
+    let mut part = velocity_mass_part(
+        Uuid::from_u128(VELOCITY_MASS_SEAT_KEY),
+        [0.0, 0.0, 0.0, 1.0],
+        VELOCITY_MASS_SEAT_VELOCITY,
+        [0.0; 3],
+        &[],
+    );
+    part.owner_id = Uuid::from_u128(VELOCITY_MASS_OWNER);
+    part.sit_target_position = [0.0, 0.0, 0.5];
+    part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+    part.sit_target_active = true;
+    part.sit_active_range = 0.0;
+    part
+}
+
+/// The wearer's login pose: the harness's placement and the stand-in's velocity.
+///
+/// `Request::Pose` builds the presence and keeps the pose it is handed
+/// (`frame.rs` 13824-13834), so this is the wearer's `m_velocity` from the moment
+/// the presence exists — the field [`Scene::wearer_velocity`] answers for a
+/// standing wearer, and the one Q511c's local teleport writes the same way
+/// (`scene_local_teleport.rs` 600).
+///
+/// The wearer **never arrives**, and that is the whole of the seeding. The next
+/// door, `Request::Arrive`, runs `arrive_at_rest`, which zeroes `pose.velocity`
+/// (15410) before any read could take it; and a tick in between would rewrite it
+/// from the stand-in, except that `Body::steps` is
+/// `!seated && !object_seat && !child && actor` (`motion.rs` 1403-1405) and the
+/// login hold sets that last one false at 13833. A presence that has logged in
+/// and not landed is also the state the pin's own rig is in: `MakeRootAgent` adds
+/// the avatar's actor at rest and the stand-in replaces it after
+/// (`VelocityMass.cs` 497-503), so neither side has the wearer moving under its
+/// own power.
+fn velocity_mass_wearer_pose() -> Presence {
+    let mut pose = pose_at(VELOCITY_MASS_PRIM_AT);
+    pose.velocity = VELOCITY_MASS_WEARER_VELOCITY;
+    pose
+}
+
+/// One worn rig, whole: the frame holding `groups` with the region's attachments
+/// module installed and `CollidablePrims` **off**, the wearer's viewer and
+/// presence in it, and the group at `worn` worn on the wearer at the left hand.
+///
+/// The module install is not decoration — `AttachmentsModule::default` is the
+/// region with no module at all, and `client_on_object_attach`'s first gate
+/// (`AttachmentsModule.cs` 1456) refuses every attach of every section without
+/// it, so a rig built without it would replay a region that cannot attach and
+/// answer the four sections above's zeros where the recording answers the
+/// wearer's. The worker is off for the same reason the three stand-in sections
+/// keep it off: the wearer's mass is written once at the create and lifted by
+/// nothing, and the seat's velocity is the stored cache, so a worker holding
+/// either would answer a body's own numbers over both.
+///
+/// The answer carries the worn root's local id, resolved through the store rather
+/// than assumed, as `attach.rs`'s `root_of_uuid` resolves it, and the viewer feed
+/// the link holds. The feed is returned and not made again by a caller because
+/// [`ViewerFeed::sharing`] gives every feed its own packet store (`terse.rs`
+/// 673-695): a second one over the same board sees nothing the first was sent,
+/// and a witness read through it would pass on a rig that sent nothing.
+fn velocity_mass_worn_rig(
+    groups: Vec<ObjectGroup>,
+    worn: Uuid,
+) -> (TerrainFrame, u32, Arc<ViewerFeed>) {
+    let frame = TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::new(groups),
+        None,
+        PhysicsScaleLimits::default(),
+        false,
+        true,
+        String::new(),
+        default_jolt_config().unwrap(),
+    )
+    .unwrap();
+    assert!(
+        frame
+            .set_attachments_config(
+                crate::attachments::AttachmentsModuleConfig {
+                    enabled: true,
+                    wear_replaces_all: true,
+                },
+                true,
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap(),
+        "the attachments module did not install"
+    );
+    let wearer = Uuid::from_u128(VELOCITY_MASS_WEARER_KEY);
+    let feed = frame.new_feed();
+    frame
+        .attach(
+            wearer,
+            ViewerLink {
+                feed: Arc::clone(&feed),
+                seeds_sent: Arc::new(AtomicBool::new(false)),
+                circuit_open: Arc::new(AtomicBool::new(true)),
+                look: Arc::new(AvatarLook {
+                    first_name: "Wearer".to_owned(),
+                    last_name: "Mass".to_owned(),
+                    title: String::new(),
+                    visual_params: ferroan_types::DEFAULT_VISUAL_PARAMS.to_vec(),
+                    texture: Vec::new(),
+                    height: ferroan_physics::DEFAULT_AVATAR_SIZE[2],
+                    hover: 0.0,
+                }),
+                teleport_flags: 0,
+                rights: DeleteRights::default(),
+                god: crate::GodController::default(),
+            },
+        )
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    login(&frame, wearer, velocity_mass_wearer_pose());
+    let root = frame
+        .objects
+        .root_of_uuid(worn)
+        .unwrap_or_else(|| panic!("the group {worn} is not admitted"));
+    frame
+        .object_attach(wearer, root, crate::attachments::LEFT_HAND_POINT)
+        .unwrap();
+    (frame, root, feed)
+}
+
+/// One group holding the parts named, as the frame's admission takes them.
+fn velocity_mass_group(parts: Vec<ObjectPart>) -> ObjectGroup {
+    ObjectGroup {
+        from_item_id: Uuid::nil(),
+        rez_parameter: None,
+        parts,
+    }
+}
+
+/// The six labels one worn section's run says, in the order the pin said them.
+const VELOCITY_MASS_WORN_LABELS: [&str; 6] =
+    ["vel", "mass", "mks", "om-root", "om-wearer", "om-nil"];
+
+/// One said line's label, the text before its value.
+fn say_label(message: &[u8]) -> String {
+    let text =
+        String::from_utf8(message.to_vec()).unwrap_or_else(|_| panic!("a said line is not UTF-8"));
+    text.split_once(' ')
+        .map_or_else(|| text.clone(), |(label, _)| label.to_owned())
+}
+
+/// One worn section's recorded six lines, tied before the replay is run: the
+/// labels in the pin's order, the wearer's mass and its hundredfold, the worn
+/// group's own zero and the zero key's. `wearer_mass` is the one line the six
+/// sections disagree on — `worn-child`'s `om-wearer` is the child agent's
+/// `0.01` and not the wearer's mass — so each section names what its own rig
+/// answers there.
+///
+/// The wearer's mass is the one number in this file where a recorded literal and
+/// a computed one meet, and it is tied in **both** directions: the recording's
+/// line against the literal `JoltCharacter.cs` 125 holds, and that literal
+/// against what Ferroan computes. Neither side can drift alone.
+fn assert_recorded_worn_lines(run: &VelocityMassRun, wearer_mass: f32) {
+    assert_eq!(
+        run.says.len(),
+        VELOCITY_MASS_WORN_LABELS.len(),
+        "the {} run recorded {} lines, not the six the pin's script says",
+        run.name,
+        run.says.len()
+    );
+    let labels: Vec<String> = run.says.iter().map(|line| say_label(line)).collect();
+    assert_eq!(
+        labels, VELOCITY_MASS_WORN_LABELS,
+        "the {} run's six lines are not the six the pin said, in that order",
+        run.name
+    );
+    assert_eq!(
+        run.float(1, "mass").to_bits(),
+        VELOCITY_MASS_AVATAR_MASS.to_bits(),
+        "the {} run's llGetMass is {} and not the wearer's {}",
+        run.name,
+        run.float(1, "mass"),
+        VELOCITY_MASS_AVATAR_MASS
+    );
+    assert_eq!(
+        run.float(2, "mks").to_bits(),
+        (100.0 * VELOCITY_MASS_AVATAR_MASS).to_bits(),
+        "the {} run's llGetMassMKS is {} and not a hundred times the wearer's {}",
+        run.name,
+        run.float(2, "mks"),
+        VELOCITY_MASS_AVATAR_MASS
+    );
+    assert_eq!(
+        VELOCITY_MASS_AVATAR_MASS.to_bits(),
+        ferroan_physics::mass_for(ferroan_physics::DEFAULT_AVATAR_SIZE).to_bits(),
+        "the wearer's recorded mass is not what Ferroan computes for the same \
+         box, so one side has moved off the pin's own constant"
+    );
+    assert_eq!(
+        run.float(3, "om-root").to_bits(),
+        0.0f32.to_bits(),
+        "the {} run's llGetObjectMass of the worn root is {} and not the group's \
+         own zero, which is what the pin's sum over an actor-less pair answers",
+        run.name,
+        run.float(3, "om-root")
+    );
+    assert_eq!(
+        run.float(5, "om-nil").to_bits(),
+        0.0f32.to_bits(),
+        "the {} run's llGetObjectMass of the zero key is {} and not zero",
+        run.name,
+        run.float(5, "om-nil")
+    );
+    assert_eq!(
+        run.float(4, "om-wearer").to_bits(),
+        wearer_mass.to_bits(),
+        "the {} run's llGetObjectMass of the wearer's key is {} and not {}",
+        run.name,
+        run.float(4, "om-wearer"),
+        wearer_mass
+    );
+}
+
+/// The `worn` section: a standing wearer, and the three reads an attachment takes
+/// for it. Every one of the six lines is byte for byte the pin's, the wearer's
+/// mass included — the one number in this file a recorded literal and a computed
+/// one meet, tied in both directions by [`assert_recorded_worn_lines`].
+///
+/// What the section witnesses is the **return at 2377**: `llGetMass` answers the
+/// wearer and never reaches the group's sum at 2378, so the group's own zero is
+/// stated as a note line beside the wearer's mass and the two are different
+/// numbers in the same run. A handler that answered the group for a worn group —
+/// which is what every one of the four sections above answers — fails here on
+/// `mass` and on `om-wearer` and on nothing else.
+#[test]
+fn the_worn_section_matches_the_phlox_recording() {
+    let recording = velocity_mass_recording();
+    let section = recording.section("worn");
+    let worn = Uuid::from_u128(VELOCITY_MASS_ROOT_KEY);
+    let frame = velocity_mass_worn_rig(
+        vec![velocity_mass_group(vec![velocity_mass_worn_part(&[
+            VELOCITY_MASS_ITEM_WORN,
+        ])])],
+        worn,
+    )
+    .0;
+    let run = section.run("worn");
+    run.assert_script();
+    assert_eq!(
+        run.note_labels(),
+        ["worn", "wearer-mass", "wearer-vel", "group-mass"],
+        "the worn section states a rig this test does not read"
+    );
+    assert!(
+        run.note_flag("worn"),
+        "the recording's own rig does not answer as an attachment"
+    );
+    assert_eq!(
+        run.note_float("wearer-mass").to_bits(),
+        VELOCITY_MASS_AVATAR_MASS.to_bits(),
+        "the recording's wearer-mass line is not the pin's own default avatar mass"
+    );
+    assert_eq!(run.note_vector("wearer-vel"), VELOCITY_MASS_WEARER_VELOCITY);
+    assert_eq!(
+        run.note_float("group-mass"),
+        0.0,
+        "the recording's group-mass line is not zero, so the wearer's mass and \
+         the group's would be the same number and the section would witness \
+         nothing"
+    );
+    assert_recorded_worn_lines(run, VELOCITY_MASS_AVATAR_MASS);
+
+    let (says, notes) = start_velocity_mass_script(
+        &frame,
+        worn,
+        VELOCITY_MASS_ITEM_WORN,
+        velocity_mass_input("worn"),
+    );
+    assert_run_says("worn", &says, &run.says);
+    assert_run_says("worn sink", &notes, &run.says);
+}
+
+/// The `worn-link` section: the row's "a linked part of the attachment", with the
+/// script running in a member of the worn group.
+///
+/// The three attachment branches read `m_host.ParentGroup`, the group and not the
+/// part (`LSLSystemAPI.cs` 2118-2120, 2375-2377), so the child answers its wearer
+/// exactly as the root does — and `om-root` from the child still asks a part of
+/// the same group and answers the group's mass, which for an actor-less pair is
+/// zero and **not** the wearer's. That asymmetry is the whole of the section: a
+/// handler that resolved the wearer off the calling part's own key, or that
+/// answered `llGetObjectMass` of a worn group's member with the wearer's mass,
+/// fails here on `om-root`.
+#[test]
+fn the_worn_link_section_matches_the_phlox_recording() {
+    let recording = velocity_mass_recording();
+    let section = recording.section("worn-link");
+    let worn = Uuid::from_u128(VELOCITY_MASS_ROOT_KEY);
+    let child = Uuid::from_u128(VELOCITY_MASS_CHILD_KEY);
+    let mut group = velocity_mass_group(vec![
+        velocity_mass_worn_part(&[]),
+        velocity_mass_worn_child(&[VELOCITY_MASS_ITEM_WORN_LINK]),
+    ]);
+    // The linkset's own root is the first part, as the admission reads it, and
+    // the child's link number is what makes it a member rather than a second
+    // group — the state `LinkToGroup` leaves (`VelocityMass.cs` 700-706).
+    group.parts[0].link_num = 1;
+    let (frame, _root, _feed) = velocity_mass_worn_rig(vec![group], worn);
+    let run = section.run("worn-link");
+    run.assert_script();
+    assert_eq!(
+        run.note_labels(),
+        ["worn", "wearer-mass", "group-mass"],
+        "the worn-link section states a rig this test does not read"
+    );
+    assert!(run.note_flag("worn"));
+    assert_eq!(
+        run.note_float("wearer-mass").to_bits(),
+        VELOCITY_MASS_AVATAR_MASS.to_bits()
+    );
+    assert_eq!(run.note_float("group-mass"), 0.0);
+    assert_recorded_worn_lines(run, VELOCITY_MASS_AVATAR_MASS);
+
+    let (says, notes) = start_velocity_mass_script(
+        &frame,
+        child,
+        VELOCITY_MASS_ITEM_WORN_LINK,
+        velocity_mass_input("worn-link"),
+    );
+    assert_run_says("worn-link", &says, &run.says);
+    assert_run_says("worn-link sink", &notes, &run.says);
+}
+
+/// The `worn-seated` section: the wearer's velocity is the **seat's**, and this
+/// is the one line in the six where the two candidates differ and the recording
+/// says which it is.
+///
+/// `GetWorldVelocity` (`ScenePresence.cs` 1078-1086) asks `ParentPart` first and
+/// answers `sitPart.ParentGroup.Velocity` — `SceneObjectGroup.Velocity`
+/// (2019-2024) is its root part's velocity — and reaches the wearer's own
+/// `Velocity` (875-888) only where `ParentPart` is null. The section states both
+/// as note lines: `seat-vel 0 0 -1.25` and `wearer-vel -0.5 0.75 0`. The run's
+/// `vel` line is the first.
+///
+/// So a handler that answered the wearer's own velocity — which is what the pin
+/// answers for a standing wearer, and what three of the other five sections
+/// record — fails here on `vel` alone and by name. The seat is reached through
+/// the frame's own sit door, [`TerrainFrame::sit_request`], the forwarded
+/// `AgentRequestSit` (`LLClientView.cs` 9482-9486) the pin's
+/// `PhysicsSitResponse` (3749) and the sit-target path (3923) also write
+/// `ParentPart` from; a **ground** sit is not the same state and is not this
+/// section's, because `SitGround` (1020) is a separate flag that sets no
+/// `ParentPart`.
+#[test]
+fn the_worn_seated_section_matches_the_phlox_recording() {
+    let recording = velocity_mass_recording();
+    let section = recording.section("worn-seated");
+    let worn = Uuid::from_u128(VELOCITY_MASS_ROOT_KEY);
+    let seat = Uuid::from_u128(VELOCITY_MASS_SEAT_KEY);
+    let seat_part = velocity_mass_seat_part();
+    // The seat's stored velocity is tied to the recording's own line before it
+    // is seeded, so a recording that carried the two vectors the other way round
+    // would seed the seat wrongly and fail on the same line.
+    assert_eq!(
+        section.run("worn-seated").note_vector("seat-vel"),
+        VELOCITY_MASS_SEAT_VELOCITY
+    );
+    assert_eq!(
+        seat_part.velocity, VELOCITY_MASS_SEAT_VELOCITY,
+        "the seat part is not seeded with the velocity the recording states"
+    );
+    let (frame, _root, feed) = velocity_mass_worn_rig(
+        vec![
+            velocity_mass_group(vec![seat_part]),
+            velocity_mass_group(vec![velocity_mass_worn_part(&[
+                VELOCITY_MASS_ITEM_WORN_SEATED,
+            ])]),
+        ],
+        worn,
+    );
+    let wearer = Uuid::from_u128(VELOCITY_MASS_WEARER_KEY);
+    frame.sit_request(wearer, seat, [0.0, 0.0, 0.0]).unwrap();
+    // The sit landed, witnessed by the packet `SendSitResponse` (3483-3567)
+    // answers the viewer with and by nothing else the frame puts in reach:
+    // `TerrainFrame` exposes no handle on the scene, so the presence's own `seat`
+    // record has no frame door, and the feed read is the one the link holds and
+    // not a second one over the same board, which would see nothing. The pose read
+    // is the barrier — the run loop answers a request only after it has drained
+    // every post made before the call, and `sit_request` posts one. Without the
+    // witness a sit the frame refused would answer the wearer's own velocity and
+    // fail the `vel` line below for a reason no assertion here names.
+    frame
+        .presence(wearer)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the wearer is a presence");
+    assert!(
+        feed.take_avatar_packets(usize::MAX)
+            .iter()
+            .any(|packet| matches!(packet, AvatarPacket::SitResponse(_))),
+        "the sit answered no AvatarSitResponse, so the wearer is not seated on \
+         the seat and the section's vel line would answer the wearer's own"
+    );
+    let run = section.run("worn-seated");
+    run.assert_script();
+    assert_eq!(
+        run.note_labels(),
+        ["worn", "seated", "seat-vel", "wearer-vel", "wearer-mass"],
+        "the worn-seated section states a rig this test does not read"
+    );
+    assert!(run.note_flag("worn"));
+    assert!(run.note_flag("seated"));
+    assert_eq!(run.note_vector("seat-vel"), VELOCITY_MASS_SEAT_VELOCITY);
+    assert_eq!(run.note_vector("wearer-vel"), VELOCITY_MASS_WEARER_VELOCITY);
+    assert_ne!(
+        VELOCITY_MASS_SEAT_VELOCITY, VELOCITY_MASS_WEARER_VELOCITY,
+        "the two stand-in vectors are equal, so this section's vel line would \
+         not tell the seat's read from the wearer's"
+    );
+    assert_eq!(
+        run.note_float("wearer-mass").to_bits(),
+        VELOCITY_MASS_AVATAR_MASS.to_bits()
+    );
+    assert_recorded_worn_lines(run, VELOCITY_MASS_AVATAR_MASS);
+
+    let (says, notes) = start_velocity_mass_script(
+        &frame,
+        worn,
+        VELOCITY_MASS_ITEM_WORN_SEATED,
+        velocity_mass_input("worn-seated"),
+    );
+    assert_run_says("worn-seated", &says, &run.says);
+    assert_run_says("worn-seated sink", &notes, &run.says);
+}
+
+/// The `worn-child` section: a child agent answers `0.01` to
+/// `llGetObjectMass` and nothing else changes.
+///
+/// `LSLSystemAPI.cs` 2397's `if (sp.IsChildAgent) return 0.01f;` sits **ahead of**
+/// the `sp.GetMass()` at 2398, so the child's own mass — the same `1.954922` the
+/// attachment's `llGetMass` answers two lines earlier in the same run — is never
+/// reached. The two lines together are the witness: a handler that answered the
+/// presence's mass for a child, or that answered `0.01` to `llGetMass`, or that
+/// read `Body::is_child` (which adds "or not yet arrived", `motion.rs` 645)
+/// instead of `Body::child_agent` (639), fails here on one line or the other.
+#[test]
+fn the_worn_child_section_matches_the_phlox_recording() {
+    let recording = velocity_mass_recording();
+    let section = recording.section("worn-child");
+    let worn = Uuid::from_u128(VELOCITY_MASS_ROOT_KEY);
+    let (frame, _root, _feed) = velocity_mass_worn_rig(
+        vec![velocity_mass_group(vec![velocity_mass_worn_part(&[
+            VELOCITY_MASS_ITEM_WORN_CHILD,
+        ])])],
+        worn,
+    );
+    let wearer = Uuid::from_u128(VELOCITY_MASS_WEARER_KEY);
+    frame.set_child(wearer, true).unwrap();
+    let run = section.run("worn-child");
+    run.assert_script();
+    assert_eq!(
+        run.note_labels(),
+        ["worn", "child-agent", "wearer-mass"],
+        "the worn-child section states a rig this test does not read"
+    );
+    assert!(run.note_flag("worn"));
+    assert!(run.note_flag("child-agent"));
+    assert_eq!(
+        run.note_float("wearer-mass").to_bits(),
+        VELOCITY_MASS_AVATAR_MASS.to_bits(),
+        "the recording's wearer-mass line is the wearer's mass and not the \
+         child agent's, which only llGetObjectMass answers"
+    );
+    // The child agent's own answer, which is the one line the six sections
+    // disagree on.
+    assert_recorded_worn_lines(run, VELOCITY_MASS_CHILD_AGENT_MASS);
+
+    let (says, notes) = start_velocity_mass_script(
+        &frame,
+        worn,
+        VELOCITY_MASS_ITEM_WORN_CHILD,
+        velocity_mass_input("worn-child"),
+    );
+    assert_run_says("worn-child", &says, &run.says);
+    assert_run_says("worn-child sink", &notes, &run.says);
+}
+
+/// The `worn-no-actor` section: the mass the wearer **last had**, and the two
+/// runs that say so in one rig.
+///
+/// `GetMass` (`ScenePresence.cs` 6281-6291) answers `m_lastKnownMass` where the
+/// presence holds no actor, and that field is written from the actor's own at
+/// 6289 on every read and again at `RemoveFromPhysicalScene` 1828 on the way
+/// out. The first run fills it; the actor goes between the runs; the second
+/// answers `1.954922` and not zero.
+///
+/// Ferroan carries one field for both arms — [`Avatar::mass`] is written once at
+/// the create and lifted by nothing, so there is no state in which the wearer
+/// holds an actor and a different state in which it does not — and the two runs
+/// therefore answer the same six lines. That is what the recording says, and
+/// what this test asserts of both: a handler that answered zero where the wearer
+/// has no actor, or that cleared the mass on the way out, fails on the second
+/// run and on nothing else.
+///
+/// The section is the one place the two runs share a frame, and they can: the
+/// rig's wearer never arrives and never holds an actor, so there is nothing for
+/// the second run to take away. What the two runs differ in is the **note** each
+/// states, and the notes ride the run rather than the section for exactly this.
+#[test]
+fn the_worn_no_actor_section_matches_the_phlox_recording() {
+    let recording = velocity_mass_recording();
+    let section = recording.section("worn-no-actor");
+    let worn = Uuid::from_u128(VELOCITY_MASS_ROOT_KEY);
+    let items: Vec<u128> = (0..2)
+        .map(|i| VELOCITY_MASS_ITEM_WORN_NO_ACTOR + i)
+        .collect();
+    let (frame, _root, _feed) = velocity_mass_worn_rig(
+        vec![velocity_mass_group(vec![velocity_mass_worn_part(&items)])],
+        worn,
+    );
+    let carried: Vec<&str> = section.runs.iter().map(|run| run.name.as_str()).collect();
+    assert_eq!(
+        carried,
+        ["with-actor", "without-actor"],
+        "the worn-no-actor section's runs are not the two this test replays"
+    );
+    let with = section.run("with-actor");
+    let without = section.run("without-actor");
+    assert_eq!(with.note_labels(), ["worn", "actor"]);
+    assert_eq!(
+        without.note_labels(),
+        ["actor", "remembered-mass", "remembered-vel"]
+    );
+    assert_eq!(with.note("actor"), "VelocityMassAvatar");
+    assert_eq!(
+        without.note("actor"),
+        "none",
+        "the second run's rig still holds an actor, so it witnesses nothing the \
+         first run does not"
+    );
+    assert_eq!(
+        without.note_float("remembered-mass").to_bits(),
+        VELOCITY_MASS_AVATAR_MASS.to_bits(),
+        "the pin answers the mass the wearer last had and not zero"
+    );
+    assert_eq!(
+        without.note_vector("remembered-vel"),
+        VELOCITY_MASS_WEARER_VELOCITY,
+        "the wearer's remembered velocity is not the one its stand-in carried"
+    );
+    assert_recorded_worn_lines(with, VELOCITY_MASS_AVATAR_MASS);
+    assert_recorded_worn_lines(without, VELOCITY_MASS_AVATAR_MASS);
+
+    for (ordinal, run) in [with, without].into_iter().enumerate() {
+        let item = VELOCITY_MASS_ITEM_WORN_NO_ACTOR + ordinal as u128;
+        replay_one_run(&frame, run, worn, item);
+    }
+}
+
+/// The `worn-gone` section: a group whose `AttachedAvatar` names the key the
+/// script also asks and the scene holds **no presence** for — the state a wearer
+/// who has left leaves behind, and the one section of the ten a frame cannot
+/// hold.
+///
+/// Every door that marks a group worn writes the presence-side list with it —
+/// `client_on_object_attach`'s first gate refuses an agent with no presence
+/// (`AttachmentsModule.cs` 1465-1470) and `attach_to_agent` writes both halves —
+/// and the one door that would lift the presence leaves the group instead:
+/// `RemoveClient` derez's every worn attachment of an agent that is **not** a
+/// child (`frame.rs` 14006-14012, `Scene.cs` 4081-4083), so a root's worn group
+/// is gone with its wearer and a child's is a state the pin's own logout path
+/// does not leave. [`Scene::worn_wearer`] is therefore proved here on the state
+/// the oracle's rig builds by hand — `VelocityMassWear`'s first two writes at
+/// `VelocityMass.cs` 520-521, with the third at 523 deliberately left out — and
+/// not through the frame.
+///
+/// What it witnesses is the pin's `??` on all three reads: `Vector3.Zero` at
+/// 2120, `0f` at 2377 and `0f` at 2395 for the wearer's key. The recording's own
+/// six lines are all zero, and the test ties each answer to them rather than to a
+/// constant, so the fallback is the pin's and not chosen to pass.
+#[test]
+fn worn_gone_the_presence_absent_state() {
+    let recording = velocity_mass_recording();
+    let section = recording.section("worn-gone");
+    let run = section.run("worn-gone");
+    run.assert_script();
+    assert_eq!(
+        run.note_labels(),
+        ["worn", "presence"],
+        "the worn-gone section states a rig this test does not read"
+    );
+    assert!(run.note_flag("worn"));
+    assert_eq!(
+        run.note("presence"),
+        "none",
+        "the recording's rig resolved the gone worn id to a presence"
+    );
+    let wearer_key = Uuid::from_u128(VELOCITY_MASS_WEARER_KEY);
+    let worn_key = Uuid::from_u128(VELOCITY_MASS_ROOT_KEY);
+    let nil_key = Uuid::nil();
+
+    let scene = object_scene(
+        vec![velocity_mass_group(vec![velocity_mass_worn_part(&[])])],
+        crate::culling::settings(false, false, 5000.0, 32.0),
+    );
+    let root = scene
+        .objects
+        .root_of_uuid(worn_key)
+        .expect("the worn group is admitted");
+    // The pin's first two writes and not the third: `AttachedAvatar` and
+    // `IsAttachment`, with `AddAttachment` left out because there is no wearer to
+    // hold it (`VelocityMass.cs` 513-517).
+    scene
+        .objects
+        .set_attachment(root, crate::attachments::LEFT_HAND_POINT);
+    assert!(
+        scene.objects.is_attachment(root),
+        "the group is not marked worn, so the section proves nothing"
+    );
+    assert!(
+        scene.presences.is_empty(),
+        "the scene holds a presence, and this section is the one where it holds none"
+    );
+
+    let call = |owner: Uuid, texts: Vec<Vec<u8>>| SceneCall {
+        func: 0,
+        session: SessionId::Item(Uuid::nil()),
+        owner: SceneOwner::Part(owner),
+        item: None,
+        args: SceneArgs {
+            texts,
+            ..SceneArgs::default()
+        },
+    };
+    let host = call(worn_key, Vec::new());
+    assert_eq!(
+        scene.scene_get_vel(&host, None),
+        SceneAnswer::Value(SceneValue::Vector([0.0; 3])),
+        "llGetVel answered the wearer's velocity where the worn id names no \
+         presence: the pin's `?? Vector3.Zero` at 2120"
+    );
+    assert_eq!(
+        scene.scene_get_mass(&host, None),
+        SceneAnswer::Value(SceneValue::Float(0.0)),
+        "llGetMass answered the group's sum where the worn id names no presence: \
+         the pin returns at 2377 with `?? 0f` and never reaches 2378"
+    );
+    assert_eq!(
+        scene.scene_get_mass_mks(&host, None),
+        SceneAnswer::Value(SceneValue::Float(0.0)),
+        "llGetMassMKS is a hundred times llGetMass and answers the same fallback"
+    );
+    for (key, recorded) in [
+        (worn_key, run.float(3, "om-root")),
+        (wearer_key, run.float(4, "om-wearer")),
+        (nil_key, run.float(5, "om-nil")),
+    ] {
+        assert_eq!(
+            scene.scene_get_object_mass(&call(worn_key, vec![key.to_string().into_bytes()]), None),
+            SceneAnswer::Value(SceneValue::Float(recorded)),
+            "llGetObjectMass of {} answered something other than the {} the \
+             recording says",
+            key,
+            if key == worn_key {
+                "om-root"
+            } else if key == wearer_key {
+                "om-wearer"
+            } else {
+                "om-nil"
+            }
+        );
+    }
+    // Every one of the six recorded lines is zero, which is the whole of the
+    // section and the reason the three fallbacks above are the only answers it
+    // can witness.
+    for (index, label) in VELOCITY_MASS_WORN_LABELS.iter().copied().enumerate() {
+        let want = match label {
+            "vel" => run.vector(index, label),
+            _ => [run.float(index, label); 3],
+        };
+        assert_eq!(
+            want, [0.0; 3],
+            "the recording's {label} line is not zero, so this section's {} \
+             fallbacks are not the only answers it holds",
+            label
+        );
+    }
 }
 
 fn hex_decode(text: &str) -> Vec<u8> {
