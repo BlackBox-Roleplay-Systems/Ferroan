@@ -49556,10 +49556,7 @@ mod tests {
     /// thread can reach it.
     /// `None` when no viewer carries that agent.
     fn live_is_god(frame: &TerrainFrame, agent: Uuid) -> Option<bool> {
-        frame
-            .live_god_flags()
-            .get(agent)
-            .map(|(is_god, _)| is_god)
+        frame.live_god_flags().get(agent).map(|(is_god, _)| is_god)
     }
 
     /// The rule the region installs on the parcel map, which is what
@@ -49569,9 +49566,7 @@ mod tests {
     /// flag: under both mode keys it answers false whatever the viewer's toggle
     /// does, which is the disagreement the trash decision has to survive.
     fn map_god_rule(frame: &TerrainFrame, agent: Uuid) -> bool {
-        frame
-            .parcels()
-            .is_some_and(|map| map.is_god_mode(agent))
+        frame.parcels().is_some_and(|map| map.is_god_mode(agent))
     }
 
     /// Wait for a terse update in `feed`, then read the frame counter. The
@@ -83020,10 +83015,9 @@ mod tests {
         // The recorded row this case drives, read whole rather than narrowed to
         // the two flags, so a field this case does not read cannot hide a
         // difference between it and what the controller below builds.
-        let recorded: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../fixtures/permissions/objects.json"
-        ))
-        .expect("the recorded fixture parses");
+        let recorded: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/permissions/objects.json"))
+                .expect("the recorded fixture parses");
         let case = recorded["cases"]
             .as_array()
             .expect("cases")
@@ -83053,6 +83047,13 @@ mod tests {
         assert!(
             !case["expected"]["canDelete"].as_bool().expect("canDelete"),
             "the pin refuses the presence delete at arrival"
+        );
+        assert!(
+            !case["expected"]["god"]["arrival"]["isGod"]
+                .as_bool()
+                .expect("the recorded arrival step"),
+            "the pin records the arrival step as not a god, which is the premise \
+             the two assertions below turn on"
         );
 
         // Arrival: eligible, not in god mode, on a map rule that answers no.
