@@ -437,13 +437,26 @@ pub(super) fn group_create(
                 update: None,
             }));
         }
-        // 1013: the reply, then 1016 the founder's group data.
-        let update = agent_group_update(groups, names, agent).await?;
+        // 1013: the reply, then 1016 the founder's group data. The pin sends
+        // the 340 *before* it reads the data, so a read that fails loses the
+        // 387 and not the reply: the group is stored and the charge spent by
+        // then either way, and refusing here would leave the viewer with
+        // silence about a create that took. `agent_group_update` has already
+        // logged the cause, so what is logged here is the consequence.
+        let update = match agent_group_update(groups, names, agent).await {
+            Ok(update) => Some(Box::new(update)),
+            Err(SceneRefused) => {
+                tracing::warn!(
+                    "ferroan-region: a create took but its founder's group data could not be read, so no 387 follows the 340"
+                );
+                None
+            }
+        };
         Ok(SceneReply::CreateGroup(SceneGroupReply {
             group_id,
             success: true,
             message: "Group created successfully".to_string(),
-            update: Some(Box::new(update)),
+            update,
         }))
     })
 }
@@ -593,6 +606,10 @@ mod tests {
     /// East's owner.
     const OWNER: Uuid = Uuid::from_u128(2);
     const EAST: Uuid = Uuid::from_u128(10);
+    /// The group a remote stub answers a create with: the id
+    /// `fixtures/group-bytes/group-bytes.txt` records as the created group's, so
+    /// the stub and the recording name the same group.
+    const CREATED: Uuid = Uuid::from_u128(0x12345678_12345678_12345678_12345678);
 
     fn fixture(path: &str) -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -888,6 +905,55 @@ mod tests {
         rows.sort_unstable();
         assert_eq!(rows, ["East", "New Group", "West"]);
         scratch.dir.assert_removed();
+    }
+
+    /// 1013 before 1016, and the order is the whole of the test: the pin sends
+    /// the reply and only then reads the founder's group data, so a read that
+    /// fails loses the 387 and not the 340. By then the group is stored and the
+    /// charge spent either way, and a refusal would leave the viewer with
+    /// silence about a create that took.
+    ///
+    /// The read that fails is the first of the two `agent_group_update` makes,
+    /// and it fails the way a grid whose groups server answers a membership with
+    /// an id it cannot parse makes it: a `RESULT` map whose `GroupID` is not an
+    /// id, the shape `groups.rs`'s own `an id that is not an id` row spoils a
+    /// record with. The create itself is answered by the same stub, so the
+    /// difference between this test and the one above is the one read.
+    #[tokio::test]
+    async fn a_create_whose_founder_data_cannot_be_read_still_answers_the_reply() {
+        let (groups, task) = stub_robust(|body| {
+            if body.contains("METHOD=PUTGROUP") {
+                format!(
+                    "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\"><GroupID>{CREATED}</GroupID></RESULT></ServerResponse>"
+                )
+            } else if body.contains("METHOD=GETMEMBERSHIP") {
+                "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\"><GroupID>broken</GroupID></RESULT></ServerResponse>"
+                    .to_owned()
+            } else {
+                NO_RECORD.to_owned()
+            }
+        })
+        .await;
+        let answer = group_create(
+            groups,
+            names(),
+            frame(),
+            MEMBER,
+            "New Group".to_owned(),
+            settings("The new charter"),
+        );
+        assert!(
+            matches!(
+                answer.reply().await,
+                Ok(SceneReply::CreateGroup(reply))
+                    if reply.group_id == CREATED
+                        && reply.success
+                        && reply.message == "Group created successfully"
+                        && reply.update.is_none()
+            ),
+            "1013: a create that took answered nothing because its founder data could not be read"
+        );
+        task.abort();
     }
 
     /// 1019: the service refused the create, and **its own** reason is the
