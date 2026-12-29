@@ -116,7 +116,12 @@ pub const VIEWER_SENT_TPBR: u32 = 0x40000;
 /// environment bits `BunchOfCaps.cs` 400-405 sets from the seed names,
 /// `PBR` (0x800) is `supports_pbr` and `TPBR` (0x2000) is
 /// `supports_terrain_pbr`. `ViewerBenefits` (0x1000) and `ScriptEngineChoice`
-/// (0x4000) have no bit in the word and no reader here.
+/// (0x4000) have no bit in the word: `GetViewerCaps` (13760-13786) folds no such
+/// `ViewerFlags` bit, so neither reaches a viewer's caps word from here.
+/// `ScriptEngineChoice` does have one reader, and it is not this word's — the
+/// script-control probe asks `CapsRegistry::seed_flags` for it directly
+/// (`crates/ferroan-region/src/startup.rs`, Q846), the way
+/// `LLClientView.WantsScriptEngines` (3719-3724) asks `GetCapsForUser`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ViewerCapsBits {
     pub seeds_sent: bool,
