@@ -2814,9 +2814,12 @@ pub struct ViewerLink {
     /// `CanDeleteObject` inputs for this viewer. The region sets `groups` at
     /// attach, and `friend_roots` stays unset in production, as in Pin8: the
     /// friend path is dead through TB96. The viewer's god mark is not one of
-    /// them — it is the rule the region installs on the parcel map
-    /// (`ferroan-region`'s `main.rs` 316–323), read by [`Scene::is_god_mode`],
-    /// and Q876's third review finding removed the pushed field that stood here.
+    /// them either: it is [`Self::god`]'s `is_god()`, the live `GodController`
+    /// flag the pin reads at `PermissionsModule.cs` 1272 and `Scene.Inventory.cs`
+    /// 2962, and Q876's third review finding removed the pushed field that stood
+    /// here. The rule the region installs on the parcel map
+    /// (`ferroan-region`'s `main.rs` 316–323) is a different predicate —
+    /// [`Scene::is_god_mode`] — and that method's doc names where the two part.
     pub rights: DeleteRights,
     /// The viewer's `GodController` (Q858): `ScenePresence.IsViewerUIGod`,
     /// the parcel-hide exception (`GodController.cs` 129), and the level the
@@ -2883,10 +2886,16 @@ impl LiveGodFlags {
 /// (Q876's third review finding). It had no writer in production — login left
 /// it at its default — while every gate it fed read the pin's `sp.IsGod`
 /// (`GodController.cs` 128), so each of those arms answered false in a shipped
-/// region. The mark now comes from the rule the region installs on the parcel
-/// map (`ferroan-region`'s `main.rs` 316–323), which [`Scene::is_god_mode`]
-/// reads; a second source for the same predicate is what made the dead one
-/// invisible.
+/// region. The mark now comes from the viewer's own `GodController`, read by
+/// [`Scene::presence_is_god`]; the object-permission door reads that one source
+/// for admission at `PermissionsModule.cs` 1272 and the trash decision takes
+/// the same flag at `Scene.Inventory.cs` 2962, so neither can disagree with the
+/// other. A second source for the same predicate is what made the dead one
+/// invisible, and the rule the region installs on the parcel map
+/// (`ferroan-region`'s `main.rs` 316–323) is exactly such a second source:
+/// [`Scene::is_god_mode`] answers from settings alone and does not move when a
+/// viewer toggles, which is the disagreement this review's delete finding
+/// reproduced.
 #[derive(Clone, Debug, Default)]
 pub struct DeleteRights {
     /// Group id to the powers from the login membership map.
@@ -22800,11 +22809,11 @@ impl Scene {
             return;
         }
         // Q858 FIX 3: 2398's `sp.IsGod`, read off the live controller on the
-        // viewer's link and not off the settings rule the region installs.
-        let is_god = self
-            .viewers
-            .get(&agent)
-            .is_some_and(|viewer| viewer.link.god.is_god());
+        // viewer's link and not off the settings rule the region installs. The
+        // reader is [`Self::presence_is_god`], the one the trash decision in
+        // `derez_objects` took at the review's delete regression, so the frame's
+        // two readers of the pin's one field name one source between them.
+        let is_god = self.presence_is_god(agent);
         if !is_god {
             self.send(
                 &agent,
@@ -40434,23 +40443,34 @@ impl Scene {
     /// `ScenePresence.IsGod` (`GodController.cs` 128) folded from the
     /// configuration, which is all it ever was: the constructor's value and not
     /// the live flag `UpdateGodLevels` moves at 196 on every toggle. Q858's FIX 3
-    /// took the god mark's gate at 2398 off it — `apply_god_mark` reads the
-    /// viewer's own `GodController` — and the region's pre-check reads the frame's
-    /// `LiveGodFlags` mirror of it. Three production readers are left, and all
-    /// three answer the constructor's value where the pin answers the live one.
+    /// took the god mark's gate at 2398 off it — [`Self::presence_is_god`] reads
+    /// the viewer's own `GodController` — and the region's pre-check reads the
+    /// frame's `LiveGodFlags` mirror of it. Two production readers are left, and
+    /// both answer the constructor's value where the pin answers the live one.
     /// The object-owner walk's `is_god` flag (`scene_object_owner.rs` 197, the
-    /// pin's 1214) is the one docs/found/Q858.md names and leaves. The other two
-    /// are the readers this row moved off the dead `DeleteRights.is_god` onto the
-    /// installed rule: the trash decision in `derez_objects` below (`Scene.
-    /// Inventory.cs` 2962) and the return context's `is_god`
-    /// (`PermissionsModule.cs` 1692). Q876's FIX 3 then moved the object-
-    /// permission door onto the live flag, so one delete now reads the pin's one
-    /// field from two sources. The difference is masked wherever the god arm is
-    /// what admitted the delete — a god who is not live fails `can_delete` and
-    /// never reaches the trash decision — and it is not masked for a group member
-    /// deleting another member's object without toggling, which the pin sends to
-    /// the copy path and this sends plain. docs/found/Q876.md names it and the
-    /// row's FIXes are its scope, so the move was not taken here.
+    /// pin's 1214) is the one docs/found/Q858.md names and leaves. The other is
+    /// the return context's `is_god` (`PermissionsModule.cs` 1692), which an
+    /// earlier pass of this row moved off the dead `DeleteRights.is_god` onto the
+    /// installed rule and which stays there: 1692 asks `sp.IsGod ||
+    /// IsEstateManager(sp.UUID)` beside the estate staff the context holds, and
+    /// the return path is Q657's family rather than this row's.
+    ///
+    /// A third reader, the trash decision in `derez_objects` below
+    /// (`Scene.Inventory.cs` 2962), read this too until the review's delete
+    /// regression, and it is now [`Self::presence_is_god`] like the object-
+    /// permission door. The pin reads one field at both of its sites, 1272 for
+    /// the admission and 2962 for the copy, so a handler that took the two from
+    /// two sources answered one question twice and the two answers could differ.
+    /// They did, at the first `RequestGodlikePowers`: this predicate folds the
+    /// two mode keys (`crates/ferroan-region`'s `staff.rs` 966–969) and a toggle
+    /// moves neither, so an eligible viewer on a region with both keys off was
+    /// admitted as a god by the door and then failed here, and with
+    /// `m_useTrashOnDelete` off the group joined `deleteGroups` and was removed
+    /// with no inventory copy queued. The split ran the other way too — a viewer
+    /// this predicate makes a god whose controller is not live reaches the owner
+    /// and group arms, which admit without the god flag, and then trashed where
+    /// the pin removes plain — and both halves close with the move.
+    /// docs/found/Q876.md records the regression and its two witnesses.
     /// The parcel freeze-eject gate is not one: 2562 tests the account number
     /// alone and reads `user_level`. `is_administrator` is 1731's rule and a
     /// different predicate, and the two disagree for a grid god who has not
@@ -40459,6 +40479,29 @@ impl Scene {
         self.parcels
             .as_ref()
             .is_some_and(|parcels| parcels.is_god_mode(agent))
+    }
+
+    /// `ScenePresence.IsGod` (`ScenePresence.cs` 126), the live flag:
+    /// `m_godlevel >= 200` (`GodController.cs` 128) on the `GodController` the
+    /// attach built off the viewer's link and the viewer's own
+    /// `RequestGodlikePowers` moves from there on (`UpdateGodLevels` 161–198,
+    /// reached through `RequestGodMode` 213–222). This is the field the pin reads
+    /// at `PermissionsModule.cs` 1272 for the delete admission, at 999 for the
+    /// presence overload of `GetObjectPermissions`, at 2398 for the god mark and
+    /// at `Scene.Inventory.cs` 2962 for the trash decision, and every one of
+    /// those readers has to read the one source. [`Self::is_god_mode`] is a
+    /// different predicate — the settings rule the region installs on the parcel
+    /// map, which answers the constructor's value — and its doc names where the
+    /// two part.
+    ///
+    /// An agent with no open viewer answers false, as the pin's null presence
+    /// does at 990–991, which returns before it reads the flag. The frame
+    /// publishes the same two values to [`LiveGodFlags`] at attach and at every
+    /// toggle, so the region's pre-check and this agree by construction.
+    fn presence_is_god(&self, agent: Uuid) -> bool {
+        self.viewers
+            .get(&agent)
+            .is_some_and(|viewer| viewer.link.god.is_god())
     }
 
     /// `GodController.UserLevel` (`GodController.cs` 258-262): the account
@@ -40653,22 +40696,22 @@ impl Scene {
         named_item: Option<Uuid>,
     ) -> bool {
         // The viewer guard, and nothing else it was: the rights clone this
-        // replaced carried one field, `is_god`, and the trash decision below
-        // reads the installed god rule instead (Q876's third review finding).
-        // A derez from an agent with no open viewer still answers false before
-        // any flag edit runs, as the doc above says.
+        // replaced carried one field, `is_god`, which no production writer ever
+        // set (Q876's third review finding). A derez from an agent with no open
+        // viewer still answers false before any flag edit runs, as the doc above
+        // says, and [`Self::presence_is_god`] would answer false for it too.
         if !self.viewers.contains_key(&agent) {
             return false;
         }
-        // `sp.IsGod` (`GodController.cs` 128), read here off the rule the region
-        // installs on the parcel map (`ferroan-region`'s `main.rs` 316–323) and
-        // not off the viewer's live controller, which is what the delete
-        // admission above reads since Q876's FIX 3 moved the door. One handler
-        // therefore answers the pin's one field from two sources; the doc on
-        // `is_god_mode` names where they part company and why the move was not
-        // taken. Read once here rather than per root: the frame does no I/O and
-        // the rule is a cached level.
-        let god = self.is_god_mode(agent);
+        // `sp.IsGod` (`ScenePresence.cs` 126), read off the viewer's live
+        // controller — the one source, and the one the delete admission below
+        // reads through the door since Q876's FIX 3 moved it. The pin takes both
+        // of its readers from the same presence: 1272 for the admission and
+        // `Scene.Inventory.cs` 2962 for the copy. Read once here rather than per
+        // root, as the settings rule was: nothing moves the flag inside the loop,
+        // the frame does no I/O, and a per-root read would let one delete answer
+        // the question twice within itself.
+        let god = self.presence_is_god(agent);
         let mut admitted: Vec<u32> = Vec::new();
         let mut plain: Vec<u32> = Vec::new();
         let mut denied: Vec<String> = Vec::new();
@@ -40693,9 +40736,9 @@ impl Scene {
                 // The trash decision (2962): the setting, or a god deleting
                 // another owner's object, sends the group down the copy path;
                 // a plain delete of one's own object removes without a copy.
-                // Its `sp.IsGod` is the rule this function reads once at the
-                // top, and not the mark the door reads since FIX 3 moved it;
-                // the doc on `is_god_mode` names where the two part company.
+                // Its `sp.IsGod` is the live flag this function reads once at the
+                // top, which is the mark the door reads for the admission above,
+                // so the two cannot disagree about one delete.
                 let trashes = self.use_trash_on_delete || (god && facts.owner_id != agent);
                 if action == crate::take::DerezAction::Delete && !trashes {
                     plain.push(root);
@@ -48854,18 +48897,61 @@ mod tests {
     /// `automatic_gods` fills `m_godlevel` and `m_viewergodlevel` together at the
     /// rights level (`GodController.cs` 122-126), so `is_god` reads true the way
     /// [`open_viewer_god`] makes it read true on a `Scene`. Q876's FIX 3 moved the
-    /// object-permission door onto that flag, so a test whose god must delete or
-    /// take another agent's object attaches one; the parcel rule is a second
-    /// thing to install for the two readers that still answer the constructor's
-    /// value, `derez_objects`' trash decision and the return context.
+    /// object-permission door onto that flag, and the trash decision in
+    /// `derez_objects` reads the same one since the review's delete regression,
+    /// so a test whose god must delete or take another agent's object attaches
+    /// one. The parcel rule is a second thing to install, for the one reader
+    /// still left on the constructor's value: the return context
+    /// (`PermissionsModule.cs` 1692).
     fn attach_god(frame: &TerrainFrame, agent: Uuid) -> (u32, Arc<ViewerFeed>, Arc<AtomicBool>) {
         attach_with(frame, agent, true)
+    }
+
+    /// [`attach`] for a viewer that is *eligible* for god mode and not in it:
+    /// the account level of 200 with both `implicit_gods` and `automatic_gods`
+    /// off, which is the shipped `[Permissions]` section and the fixture's
+    /// `grid-god-mode-off` row (`fixtures/permissions/objects.json`, the pair
+    /// with `grid-god-mode-on` differing in `automatic_gods` alone).
+    /// `GodController`'s constructor fills neither level under those two keys
+    /// (`GodController.cs` 116–127), so `is_god()` reads false at arrival and
+    /// only the viewer's own toggle moves it (`UpdateGodLevels` 182–195). The
+    /// parcel rule the region installs from `StaffGate::is_god_mode` answers
+    /// false for this viewer whatever its toggle does (`staff.rs` 966–969 folds
+    /// the two keys), which is the disagreement the trash decision has to
+    /// survive.
+    fn attach_god_eligible(
+        frame: &TerrainFrame,
+        agent: Uuid,
+    ) -> (u32, Arc<ViewerFeed>, Arc<AtomicBool>) {
+        attach_with_controller(
+            frame,
+            agent,
+            crate::GodController::new(crate::god_mode::GOD_LEVEL, false, false),
+        )
     }
 
     fn attach_with(
         frame: &TerrainFrame,
         agent: Uuid,
         god: bool,
+    ) -> (u32, Arc<ViewerFeed>, Arc<AtomicBool>) {
+        attach_with_controller(
+            frame,
+            agent,
+            if god {
+                crate::GodController::new(crate::god_mode::GOD_LEVEL, false, true)
+            } else {
+                crate::GodController::default()
+            },
+        )
+    }
+
+    /// [`attach`] with a controller of the caller's own choosing, for a test
+    /// that needs a configuration [`attach`] and [`attach_god`] do not build.
+    fn attach_with_controller(
+        frame: &TerrainFrame,
+        agent: Uuid,
+        god: crate::GodController,
     ) -> (u32, Arc<ViewerFeed>, Arc<AtomicBool>) {
         let feed = frame.new_feed();
         let seeds = Arc::new(AtomicBool::new(false));
@@ -48876,14 +48962,38 @@ mod tests {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            god: if god {
-                crate::GodController::new(crate::god_mode::GOD_LEVEL, false, true)
-            } else {
-                crate::GodController::default()
-            },
+            god,
         };
         let local_id = frame.attach(agent, link).unwrap().blocking_wait().unwrap();
         (local_id, feed, seeds)
+    }
+
+    /// `ScenePresence.IsGod` (`ScenePresence.cs` 126), the flag the pin reads at
+    /// `PermissionsModule.cs` 1272 for the delete admission and at
+    /// `Scene.Inventory.cs` 2962 for the trash decision. Read off the frame's
+    /// [`LiveGodFlags`] mirror, which the frame thread fills from the viewer's
+    /// own `GodController` at attach — read at 12778, published at 12796 — and
+    /// again at every toggle (`frame/scene_god_mode.rs` 114), so it carries the
+    /// same two values `viewer.link.god` holds and a test outside the frame
+    /// thread can reach it.
+    /// `None` when no viewer carries that agent.
+    fn live_is_god(frame: &TerrainFrame, agent: Uuid) -> Option<bool> {
+        frame
+            .live_god_flags()
+            .get(agent)
+            .map(|(is_god, _)| is_god)
+    }
+
+    /// The rule the region installs on the parcel map, which is what
+    /// `Scene::is_god_mode` answers and what `StaffGate::is_god_mode`
+    /// (`crates/ferroan-region`'s `staff.rs` 966–969) folds from `implicit_gods`
+    /// and `automatic_gods`. It is the constructor's value and not the live
+    /// flag: under both mode keys it answers false whatever the viewer's toggle
+    /// does, which is the disagreement the trash decision has to survive.
+    fn map_god_rule(frame: &TerrainFrame, agent: Uuid) -> bool {
+        frame
+            .parcels()
+            .is_some_and(|map| map.is_god_mode(agent))
     }
 
     /// Wait for a terse update in `feed`, then read the frame counter. The
@@ -69187,10 +69297,10 @@ mod tests {
     /// ([`Self::is_administrator`]); 2398's `sp.IsGod` is not, since Q858 FIX 3
     /// reads it off the viewer's own `GodController`, so a test that means a god
     /// attaches one with [`open_viewer_god`] and the rule installed here is what
-    /// the three readers of `is_god_mode` still read — the object-owner walk,
-    /// `derez_objects`' trash decision and the return context. The force owner's
-    /// tests keep [`god_map`], which
-    /// installs only the first, and
+    /// the two readers of `is_god_mode` still read — the object-owner walk and
+    /// the return context. `derez_objects`' trash decision left that list at the
+    /// review's delete regression and reads [`Self::presence_is_god`] now. The
+    /// force owner's tests keep [`god_map`], which installs only the first, and
     /// `the_mark_refuses_a_grid_administrator_who_has_not_toggled` keeps it on
     /// purpose: neither of that test's agents is a god at its mark.
     fn god_mark_map(
@@ -81767,14 +81877,16 @@ mod tests {
             grouped(vec![part(0x61, owner)]),
             grouped(vec![deeded]),
         ];
-        // The frame carries a parcel map because the trash decision reads the
-        // rule the region installs on one (`ferroan-region`'s `main.rs`
-        // 316–323), and the god attaches a controller for the delete check's god
-        // arm (1272): Q876's FIX 3 moved the door onto the live flag, so the two
-        // readers of the pin's `sp.IsGod` — 1272 and 2962 — take their godness
-        // from two places, and a pushed `DeleteRights.is_god` reaches neither.
+        // The frame carries a parcel map because the region always gives it one.
+        // It carries no god rule, and that is deliberate: both readers of the
+        // pin's `sp.IsGod` in this handler — the delete check's god arm at 1272
+        // and the trash decision at 2962 — read the live flag off the controller
+        // the god attaches, since Q876's FIX 3 moved the door and the review's
+        // delete regression moved the decision onto the same source. A rule
+        // installed here would answer the same question a second time; this case
+        // deletes with trash on, so it never reached either reader's answer
+        // before, and the rule was vestigial rather than witnessed.
         let parcels = crate::parcels::ParcelMap::test_cover(owner, 0);
-        parcels.set_god_mode(Arc::new(move |agent| agent == god));
         let frame = TerrainFrame::with_object_settings(
             None,
             Some(parcels),
@@ -82141,6 +82253,14 @@ mod tests {
     /// copy path even with the setting off — the item goes to the object
     /// owner's Lost and Found, and the prim leaves with the two kills on every
     /// open viewer, the god included.
+    ///
+    /// The god here arrives as one, `automatic_gods` filling both levels at the
+    /// rights level (`GodController.cs` 122–126), which is the fixture's
+    /// `grid-god-mode-on` row. The manual-toggle half of the same decision is
+    /// `a_manually_toggled_god_trashes_another_s_object_without_the_setting`
+    /// below, over the fixture's `grid-god-mode-off` row; between the two, the
+    /// flag 2962 reads is witnessed from both directions and neither case
+    /// installs a parcel rule that could answer for it.
     #[test]
     fn a_god_delete_trashes_another_s_object_even_without_the_setting() {
         use crate::ObjectGroup;
@@ -82164,12 +82284,15 @@ mod tests {
             rez_parameter: None,
             parts: vec![part],
         }];
-        // The rule installed on a parcel map, the way the region installs it
-        // (`ferroan-region`'s `main.rs` 316–323), is what 2962's trash decision
-        // reads; the delete check's god arm at 1272 reads the live flag Q876's
-        // FIX 3 moved the door onto, so the god attaches a controller too.
+        // No god rule on the parcel map, and that absence is the point. 2962's
+        // trash decision reads the viewer's live controller flag — the same flag
+        // the delete check's god arm at 1272 reads through the door — so a rule
+        // installed here would answer the same question a second time and hide
+        // the one source from the case. It did: this test passed with the rule
+        // on and the decision wrong, because the rule said true for the god and
+        // the decision read the rule. `ParcelMap`'s installed default answers
+        // false, which is the shape of the shipped `[Permissions]` section.
         let parcels = crate::parcels::ParcelMap::test_cover(owner, 0);
-        parcels.set_god_mode(Arc::new(move |agent| agent == god));
         let frame = TerrainFrame::with_object_settings(
             None,
             Some(parcels),
@@ -82188,6 +82311,17 @@ mod tests {
         for agent in [owner, watcher, god] {
             login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
         }
+        assert!(
+            !map_god_rule(&frame, god),
+            "the premise: the rule the region installs on the map answers false \
+             for this god, so the decision below cannot be reading it"
+        );
+        assert_eq!(
+            live_is_god(&frame, god),
+            Some(true),
+            "and the viewer's own controller flag reads true, which is the field \
+             2962 reads"
+        );
         frame.set_use_trash_on_delete(false).unwrap();
         let _ = frames(&frame);
         let mut inbox = frame.take_inbox().unwrap();
@@ -82197,7 +82331,192 @@ mod tests {
         let root = take_local(&frame, 0x41);
         frame.derez_delete(god, Uuid::nil(), vec![root]).unwrap();
         let _ = frames(&frame);
-        let job = inbox.try_recv().unwrap();
+        let job = match inbox.try_recv() {
+            Ok(job) => job,
+            Err(err) => panic!(
+                "a god deleting another owner's object with the trash setting off \
+                 rides the copy path (Scene.Inventory.cs 2962), but no job rode: \
+                 {err:?}, and the root {} the scene — so the delete was admitted and \
+                 taken plain, not refused",
+                if frame.objects.describe(root).is_none() {
+                    "left"
+                } else {
+                    "is still in"
+                }
+            ),
+        };
+        assert_eq!(job.agent, god);
+        assert_eq!(job.action, crate::take::DerezAction::Delete);
+        for feed in [&owner_feed, &watcher_feed, &god_feed] {
+            assert_eq!(take_kills(feed, root), (1, 1));
+        }
+        assert!(frame.objects.describe(root).is_none());
+    }
+
+    /// The manual-toggle half of the trash decision (Q876's review, the delete
+    /// regression): a viewer eligible for god mode on a region whose two mode
+    /// keys are both off turns god mode on with its own toggle, and then deletes
+    /// another owner's object with the trash setting off. The pin sends it down
+    /// the copy path and preserves the inventory copy; this sent it to
+    /// `delete_without_trash`, which removes the root and leaves the queue
+    /// empty, so the object was gone for good.
+    ///
+    /// The premise is the pin's own recorded row, not a value decoded here.
+    /// `fixtures/permissions/objects.json` carries `grid-god-mode-off` — a level
+    /// 200 agent, `automatic_gods` and `implicit_gods` both false, a stranger to
+    /// the object — and the oracle records `IsGod` false at arrival with
+    /// `canDelete` false, then true after the `on` step, the toggle
+    /// `GodController.RequestGodMode` (213–222) reaches through
+    /// `UpdateGodLevels` (182–195). Its partner `grid-god-mode-on` differs in
+    /// `automatic_gods` alone and arrives at `IsGod` true, which is the case
+    /// above. What the fixture does not record is the trash decision: that is
+    /// `Scene.Inventory.cs` 2962, `m_useTrashOnDelete || (sp.IsGod &&
+    /// grp.OwnerID.NotEqual(sp.UUID))`, over the same `sp.IsGod` the admission
+    /// at `PermissionsModule.cs` 1272 reads, and `cargo xtask permissions
+    /// verify` re-compares the fixture against the C# at Pin10 `7dbaf74dd6`.
+    ///
+    /// The parcel map carries no god rule, so the settings predicate the trash
+    /// decision used to read answers false for this viewer and would go on
+    /// answering false after the toggle: `StaffGate::is_god_mode` (`staff.rs`
+    /// 966–969) folds the two mode keys and neither is on. That is the whole of
+    /// the disagreement, and the case is the one that fails on it.
+    #[test]
+    fn a_manually_toggled_god_trashes_another_s_object_without_the_setting() {
+        use crate::ObjectGroup;
+        use crate::xml::blank_part;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(1);
+        let watcher = Uuid::from_u128(2);
+        let god = Uuid::from_u128(4);
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x41);
+        part.owner_id = owner;
+        part.last_owner_id = owner;
+        part.name = "Own Box".into();
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.shape.pcode = 9;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let parcels = crate::parcels::ParcelMap::test_cover(owner, 0);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(groups),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            true,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let owner_feed = attach(&frame, owner).1;
+        let watcher_feed = attach(&frame, watcher).1;
+        let god_feed = attach_god_eligible(&frame, god).1;
+        for agent in [owner, watcher, god] {
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+
+        // The recorded row this case drives, read whole rather than narrowed to
+        // the two flags, so a field this case does not read cannot hide a
+        // difference between it and what the controller below builds.
+        let recorded: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/permissions/objects.json"
+        ))
+        .expect("the recorded fixture parses");
+        let case = recorded["cases"]
+            .as_array()
+            .expect("cases")
+            .iter()
+            .find(|case| case["input"]["name"].as_str() == Some("grid-god-mode-off"))
+            .expect("the fixture carries grid-god-mode-off");
+        assert_eq!(
+            case["input"]["userLevel"].as_i64(),
+            Some(crate::god_mode::GOD_LEVEL as i64),
+            "the row's account level is the god level the attach builds from"
+        );
+        assert_eq!(
+            case["settings"]["automatic_gods"],
+            serde_json::Value::Bool(false),
+            "the key that decides whether arrival is a god"
+        );
+        assert_eq!(
+            case["settings"]["implicit_gods"],
+            serde_json::Value::Bool(false),
+            "and the other one"
+        );
+        assert!(
+            !case["input"]["ownsObject"].as_bool().expect("ownsObject"),
+            "the row's agent is a stranger to the object, so the god mark is the \
+             only arm the delete can turn on"
+        );
+        assert!(
+            !case["expected"]["canDelete"].as_bool().expect("canDelete"),
+            "the pin refuses the presence delete at arrival"
+        );
+
+        // Arrival: eligible, not in god mode, on a map rule that answers no.
+        assert_eq!(
+            live_is_god(&frame, god),
+            Some(false),
+            "the premise the recorded arrival row states"
+        );
+        assert!(
+            !map_god_rule(&frame, god),
+            "and the settings predicate answers false for an eligible viewer under \
+             both mode keys, whatever its toggle does"
+        );
+
+        // 5128's toggle, on: the viewer's own `RequestGodlikePowers`, through
+        // the inbound the circuit posts.
+        frame.request_godlike_powers(god, true).unwrap();
+        let _ = frames(&frame);
+        assert_eq!(
+            live_is_god(&frame, god),
+            Some(true),
+            "the recorded `on` step: IsGod true after the toggle"
+        );
+        assert!(
+            case["expected"]["god"]["on"]["isGod"]
+                .as_bool()
+                .expect("the recorded on step"),
+            "and the fixture records that step as true"
+        );
+        assert!(
+            !map_god_rule(&frame, god),
+            "the settings predicate did not move with it, which is the disagreement"
+        );
+
+        frame.set_use_trash_on_delete(false).unwrap();
+        let _ = frames(&frame);
+        let mut inbox = frame.take_inbox().unwrap();
+        for feed in [&owner_feed, &watcher_feed, &god_feed] {
+            drain_feed(feed);
+        }
+        let root = take_local(&frame, 0x41);
+        frame.derez_delete(god, Uuid::nil(), vec![root]).unwrap();
+        let _ = frames(&frame);
+        let job = match inbox.try_recv() {
+            Ok(job) => job,
+            Err(err) => panic!(
+                "a manually toggled god deleting another owner's object with the \
+                 trash setting off rides the copy path (Scene.Inventory.cs 2962 \
+                 over the sp.IsGod at 1272), but no job rode: {err:?}, and the root \
+                 {} the scene — so the delete was admitted and taken plain, not \
+                 refused, and the owner's inventory copy was never queued",
+                if frame.objects.describe(root).is_none() {
+                    "left"
+                } else {
+                    "is still in"
+                }
+            ),
+        };
         assert_eq!(job.agent, god);
         assert_eq!(job.action, crate::take::DerezAction::Delete);
         for feed in [&owner_feed, &watcher_feed, &god_feed] {
