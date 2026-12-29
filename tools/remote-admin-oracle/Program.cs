@@ -4509,9 +4509,10 @@ static class Program
     const string UpdateUserLast = "Avatar";
 
     /// <summary>
-    /// The password one case changes. It reaches <c>SetPassword</c> at 2648 and no
-    /// further: the stub answers without reading it, no line or reply member carries
-    /// it, and the fixture holds none of it.
+    /// The new password the update changes. It reaches <c>SetPassword</c> at 2648
+    /// and no further: the stub answers without reading it, and no recorded service
+    /// call, log line or reply member carries it. The recorded <c>request</c> is the
+    /// one place it does appear, and it has to — the replay posts that body.
     /// </summary>
     const string UpdateUserPassword = "alpha-avatar-new-pass";
 

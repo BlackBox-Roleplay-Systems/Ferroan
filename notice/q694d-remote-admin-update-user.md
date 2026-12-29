@@ -82,8 +82,9 @@ The outgoing service calls carry the pin's own 30 s transport deadline, as
 and the request's own size stays under
 [remote-admin.request-body](../docs/limits/remote-admin.request-body.md), so no
 limit id is added. The password is the one value the pin never puts in a log, an
-error text or a call, and neither does Ferroan: `set_password` opens no socket and
-the fixture carries no password cell. The recording is new Ferroan code under the
+error text or a service call, and neither does Ferroan: `set_password` opens no
+socket. The recorded `request` is the one place the fixture does carry it, and it
+has to — the replay posts that body. The recording is new Ferroan code under the
 same [D13](../docs/DECISIONS.md) exception the listener entry records and copies no
 C# source: `tools/remote-admin-oracle` builds the pinned plugin's
 `XmlRpcUpdateUserAccountMethod` against a real pinned `Scene` whose four services
