@@ -4090,6 +4090,24 @@ impl State {
         }
     }
 
+    /// The readout for a message the land bucket refused whole. The bucket is
+    /// the land bucket's own bound and not the outbox's, so this reports
+    /// `udp.land-admission` and not either of [`Self::refuse_whole_message`]'s
+    /// two: the two buckets are deliberately not pooled, a writer refuses
+    /// against the one it joins, and the message leaves nothing queued as it
+    /// does there. The observed value is the bucket and the unacknowledged set
+    /// together, the quantity the bound is stated over (Q884).
+    fn refuse_land_message(&self) {
+        let queued = (self.pending_land.len() + self.unacked.len()) as u64;
+        ferroan_diag::refuse(
+            UDP_LAND_ADMISSION,
+            Kind::Soft,
+            MAX_UNACKED as u64,
+            queued,
+            "udp",
+        );
+    }
+
     fn check_reliable_room(&self) -> Result<(), CircuitError> {
         if self.unacked.len() >= MAX_UNACKED {
             let count = self.unacked.len() as u64;
@@ -7572,13 +7590,44 @@ impl State {
     /// `SendAgentAlertMessage` both write on the Task category
     /// (`LLClientView.cs` 3186-3192 and 3232-3243), so each joins
     /// `pending_task`.
+    ///
+    /// Both buckets are bounded and this is the third writer of the land one.
+    /// The pin bounds neither: `EnqueueOutgoing` appends to an unbounded
+    /// `DoubleLocklessQueue<OutgoingPacket>` (`LLUDPClient.cs` 156, 513-528)
+    /// and `DequeueOutgoing` spends the category's token bucket on whatever is
+    /// already queued there (546-580), so a stall only slows the drain while
+    /// the viewer's map searches keep queueing. Two checks therefore stand
+    /// between the channel and `pending_land`, and they are the two
+    /// `take_terrain_patches` makes for the frame's own terrain: the ack gate
+    /// `drain_land` sends on, so a stalled drain consumes nothing and the
+    /// replies stay in a channel that is bounded at `REPLY_DEPTH` and reports
+    /// `region.map-block-replies` when it is full; and the room the bucket has
+    /// under the reliable window, read again for every reply, so a reply that
+    /// does not fit is refused whole with `udp.land-admission` in the shape the
+    /// alert below gives the task outbox (Q884).
     async fn drain_map_blocks(&mut self) -> Result<(), CircuitError> {
         let Some(map_blocks) = self.map_blocks.as_mut() else {
             return Ok(());
         };
+        // Past the stall nothing leaves, so taking the replies now would only
+        // grow a queue nothing drains and refuse replies that a draining bucket
+        // would have carried.
+        if self.unacked.len() > ACK_STALL {
+            return Ok(());
+        }
         for replies in map_blocks.drain() {
             for message in replies.messages {
-                self.pending_land.extend(encode_payload(&message)?);
+                // One reliable datagram per reply, admitted against the room
+                // the bucket has left rather than against a count of replies:
+                // `REPLY_DEPTH` bounds the channel and not the datagrams, and
+                // the worker packs a request's blocks into as many replies as
+                // `Packet.MTU` needs.
+                let payloads = encode_payload(&message)?;
+                if payloads.0.len() > self.land_room() {
+                    self.refuse_land_message();
+                    continue;
+                }
+                self.pending_land.extend(payloads);
             }
             for alert in replies.alerts {
                 // The same builders the other alert senders use, so the text
@@ -7656,10 +7705,21 @@ impl State {
                 Ok(())
             }
             HopCommand::Map { message, done } => {
-                // `SendMapBlock` only queues on the land category.
-                let queued = self.peer.is_some();
+                // `SendMapBlock` only queues on the land category, so this is
+                // the land bucket's fourth writer and the same bound covers it
+                // as covers `drain_map_blocks`: a reply the bucket cannot carry
+                // is refused with `udp.land-admission` and the region code is
+                // told it did not queue, which is what `done` already reports
+                // for a circuit with no peer (Q884).
+                let mut queued = self.peer.is_some();
                 if queued {
-                    self.pending_land.extend(encode_payload(&message)?);
+                    let payloads = encode_payload(&message)?;
+                    if payloads.0.len() > self.land_room() {
+                        self.refuse_land_message();
+                        queued = false;
+                    } else {
+                        self.pending_land.extend(payloads);
+                    }
                 }
                 let _ = done.send(queued);
                 Ok(())

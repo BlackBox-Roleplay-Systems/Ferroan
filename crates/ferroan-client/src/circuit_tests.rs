@@ -10019,6 +10019,297 @@ async fn a_map_name_alert_is_refused_when_the_outbox_is_already_at_its_bound() {
     );
 }
 
+/// The land bucket's ack gate holds the world map's replies instead of
+/// refusing them (Q884).
+///
+/// `drain_map_blocks` is the land bucket's third writer and it consumed
+/// everything the worker answered, whatever the bucket could carry. With
+/// `drain_land` past its ack gate nothing left `pending_land`, so a viewer
+/// whose map searches kept arriving while the acknowledgements were stuck grew
+/// the bucket without end and with no readout — the shape the dwell replies'
+/// bound closed for the feed. The pass now makes the two checks
+/// `take_terrain_patches` makes for the frame's own terrain: the ack gate
+/// `drain_land` sends on, so a stalled drain consumes nothing and the reply
+/// waits in the worker's channel, which is bounded at `REPLY_DEPTH` and reports
+/// `region.map-block-replies` when it is full; and the room the bucket has
+/// under the reliable window, read again for every reply, which the test below
+/// holds.
+///
+/// What the pin contributes here is the absence of a bound and not a figure:
+/// `EnqueueOutgoing` appends to an unbounded `DoubleLocklessQueue<OutgoingPacket>`
+/// (`LLUDPClient.cs` 156, 513-528) and `DequeueOutgoing` spends the category's
+/// token bucket on whatever is already queued there (546-580), so a stall only
+/// slows the drain. The numbers this test holds are therefore Ferroan's own —
+/// `ACK_STALL` and the resend table's 256 — and the reply's own bytes come from
+/// the real worker answering a real `MapBlockRequest` off the wire, the setup
+/// `a_map_block_request_is_answered_by_the_region_worker` already pins.
+///
+/// The gate is what makes the bound lossless rather than merely tight. Nothing
+/// is refused here, the reply waits, and the last assertion is that it still
+/// arrives once the acknowledgements open the drain: a bound that dropped it
+/// would hold the bucket's length and fail that.
+#[tokio::test]
+async fn map_block_replies_wait_in_the_channel_while_the_drain_is_stalled() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let source = Arc::new(CellsInRectangle::default());
+    let world = WorldMap::start(
+        Arc::clone(&source) as Arc<dyn crate::MapBlockSource>,
+        Arc::new(NamedRows::default()) as Arc<dyn crate::MapNameSource>,
+        Uuid::from_u128(3),
+        "Region".to_owned(),
+    );
+    state.map_blocks = Some(CircuitWorldMap::new(world, expect.agent_id));
+    let io = FakeIo::default();
+
+    // The backlog the land bucket's sibling test fills: 51 unacknowledged
+    // reliable datagrams, past `drain_land`'s gate, so nothing leaves the land
+    // bucket while they are outstanding.
+    for _ in 0..=ACK_STALL {
+        state
+            .send_payload(
+                &io,
+                peer(),
+                Payload {
+                    bytes: vec![0xff, 0xff, 0x00, 0x01, 1, 2, 3],
+                    coding: Coding::Plain,
+                    reliable: true,
+                },
+                true,
+            )
+            .await
+            .expect("a slot is left, as the sibling test names");
+    }
+    assert_eq!(state.unacked.len(), ACK_STALL + 1);
+    let backlog: Vec<u32> = io
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|bytes| parse_packet(bytes).ok())
+        .map(|packet| packet.sequence)
+        .collect();
+    io.sent.lock().unwrap().clear();
+
+    // The two-cell rectangle the sibling test proves answers with one
+    // `MapBlockReply`.
+    let mut request = ferroan_protocol::msgs::MapBlockRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.agent_data.flags = 0x10002;
+    request.position_data.min_x = 16;
+    request.position_data.max_x = 17;
+    request.position_data.min_y = 32;
+    request.position_data.max_y = 32;
+    let queries = source.0.load(std::sync::atomic::Ordering::SeqCst);
+    let bytes = wire(&request, 1, &[]);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+    io.sent.lock().unwrap().clear();
+    assert!(
+        state.unacked.len() > ACK_STALL,
+        "the request itself left the gate open, so the stall below would prove \
+         nothing"
+    );
+
+    // The stall. Sixty passes against the sibling test's two hundred, each
+    // giving the worker a turn to answer, and the bucket never takes a
+    // datagram. The counter is what makes an empty bucket a witness rather
+    // than a quiet loop: it moves while the bucket stays empty, so the worker
+    // ran the query and put its answer into a channel sixteen deep that held
+    // nothing, and `drain_map_blocks` is the only reader of that channel. An
+    // empty bucket therefore means the gate held the answer back and not that
+    // nothing was asked — which is the difference this test exists for, and
+    // the mutation that removes the gate reddens it on the first pass.
+    for pass in 0..60 {
+        state.drain_map_blocks().await.unwrap();
+        assert!(
+            state.pending_land.is_empty(),
+            "pass {pass} put {} datagrams on the land bucket while {} reliable \
+             datagrams were unacknowledged, past the ack gate's {ACK_STALL}",
+            state.pending_land.len(),
+            state.unacked.len()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        source.0.load(std::sync::atomic::Ordering::SeqCst) > queries,
+        "the worker never ran the query, so the empty bucket above witnesses a \
+         gate that was never asked to hold anything"
+    );
+
+    // The acknowledgements open the gate and the reply that waited in the
+    // channel leaves into the bucket. Nothing was dropped on the way, which is
+    // the whole point of a gate rather than a refusal.
+    state.unacked.acknowledge(backlog);
+    let mut queued = 0;
+    for _ in 0..200 {
+        state.drain_map_blocks().await.unwrap();
+        queued = state.pending_land.len();
+        if queued != 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        queued, 1,
+        "the reply the worker answered waits in the channel through the stall \
+         and joins the bucket once the gate opens"
+    );
+    let mut head = Vec::new();
+    ferroan_protocol::msgs::MapBlockReply::ID.encode(&mut head);
+    assert!(
+        state.pending_land[0].bytes.starts_with(&head),
+        "and what joined the bucket is the map block reply and not another \
+         writer's datagram"
+    );
+}
+
+/// The land bucket's room covers the world map's replies and the hop's own
+/// `SendMapBlock` alike (Q884).
+///
+/// `udp.land-admission` stated a bound over the bucket and gated only two of
+/// its writers: `take_avatar_packets` and `take_terrain_patches`. The other
+/// two measured nothing. `drain_map_blocks` appended every reply the worker
+/// answered, and `apply_hop`'s `HopCommand::Map` appended the block a teleport
+/// sends, so a full bucket kept taking datagrams with no readout — 256 is
+/// `reliability::MAX_UNACKED`, the reliable window's own depth, and a bucket
+/// past it is a window commitment no admission can carry. Both writers now read
+/// `land_room` before extending and refuse whole with `udp.land-admission`,
+/// the shape the alert beside them gives the task outbox, and the hop tells its
+/// region code the block did not queue rather than reporting a send that never
+/// happened.
+///
+/// The pin bounds neither bucket (`LLUDPClient.cs` 156, 513-528 and 546-580),
+/// so the expectation is Ferroan's own bound and its own readout and the
+/// reference's contribution is the absence of one. The first phase proves the
+/// pipeline end to end before anything is bounded, which is what keeps the
+/// refusal below from passing on a worker that never answered: the same worker,
+/// the same channel and the same `handle_packet` path deliver a reply into an
+/// empty bucket, and only then is the bucket filled. The second phase's chain
+/// is the query counter — `CellsInRectangle` counts every `range` call, so a
+/// move proves the worker ran the request — with the channel empty and sixteen
+/// deep, so a non-empty answer is accepted into it, and `drain_map_blocks` the
+/// only reader: a bucket that stayed at the window while that counter moved is
+/// a bucket that refused the reply.
+#[tokio::test]
+async fn the_land_bucket_refuses_a_map_block_reply_past_the_window() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let source = Arc::new(CellsInRectangle::default());
+    let world = WorldMap::start(
+        Arc::clone(&source) as Arc<dyn crate::MapBlockSource>,
+        Arc::new(NamedRows::default()) as Arc<dyn crate::MapNameSource>,
+        Uuid::from_u128(3),
+        "Region".to_owned(),
+    );
+    state.map_blocks = Some(CircuitWorldMap::new(world, expect.agent_id));
+    let io = FakeIo::default();
+
+    let request = |min_x: u16, max_x: u16, min_y: u16, max_y: u16| {
+        let mut request = ferroan_protocol::msgs::MapBlockRequest::default();
+        request.agent_data.agent_id = expect.agent_id;
+        request.agent_data.session_id = expect.session_id;
+        request.agent_data.flags = 0x10002;
+        request.position_data.min_x = min_x;
+        request.position_data.max_x = max_x;
+        request.position_data.min_y = min_y;
+        request.position_data.max_y = max_y;
+        request
+    };
+
+    // Phase one: an empty bucket takes the reply, so the refusal below has a
+    // pipeline to refuse through.
+    let bytes = wire(&request(16, 17, 32, 32), 1, &[]);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+    let mut first = 0;
+    for _ in 0..200 {
+        state.drain_map_blocks().await.unwrap();
+        first = state.pending_land.len();
+        if first != 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(first, 1, "the worker never answered, so nothing below is a refusal");
+
+    // Phase two: fill the bucket with the hop's writer, one datagram a command,
+    // and require that not one of them was refused on the way. The bucket stops
+    // at the window and `land_room` reads zero.
+    let mut refused_on_the_way = 0;
+    while state.land_room() > 0 {
+        let (done, answer) = oneshot::channel();
+        state
+            .apply_hop(
+                &io,
+                HopCommand::Map {
+                    message: crate::source_hop::offline_map_block(Uuid::from_u128(7), 1_000),
+                    done,
+                },
+            )
+            .await
+            .unwrap();
+        if !answer.await.unwrap() {
+            refused_on_the_way += 1;
+        }
+        assert!(
+            state.pending_land.len() + state.unacked.len() <= MAX_UNACKED,
+            "the hop writer put the bucket and the window past the {}-datagram \
+             bound while filling it",
+            MAX_UNACKED
+        );
+    }
+    assert_eq!(
+        refused_on_the_way, 0,
+        "a command refused while the bucket still had room is the bound firing \
+         where it should not"
+    );
+    assert_eq!(state.pending_land.len(), MAX_UNACKED);
+    assert_eq!(state.land_room(), 0);
+
+    // Phase three: a reply the worker answers now meets a full bucket.
+    let queries = source.0.load(std::sync::atomic::Ordering::SeqCst);
+    let before = limit_hits(UDP_LAND_ADMISSION, "refuse");
+    // Sequence 2 and not 1: the circuit's own replay window
+    // (`self.recent.note`, `circuit.rs` 4334) drops a reliable packet whose
+    // sequence this circuit has already seen, so a second request on one
+    // circuit has to carry a new one or `handle` answers `false` above the
+    // dispatch chain and the world map is never asked. A rectangle of its own
+    // as well, so the two requests are not the same query answered twice.
+    let bytes = wire(&request(40, 41, 52, 52), 2, &[]);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+    let mut refusals = before;
+    for _ in 0..200 {
+        state.drain_map_blocks().await.unwrap();
+        assert_eq!(
+            state.pending_land.len(),
+            MAX_UNACKED,
+            "the bucket grew past the window while it had no room for the reply"
+        );
+        refusals = limit_hits(UDP_LAND_ADMISSION, "refuse");
+        if refusals > before {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        refusals > before,
+        "the refusal reported udp.land-admission rather than passing in silence"
+    );
+    assert!(
+        source.0.load(std::sync::atomic::Ordering::SeqCst) > queries,
+        "the worker never ran the query, so the counter above could belong to \
+         another test and this one would witness nothing"
+    );
+    assert_eq!(
+        state.pending_land.len(),
+        MAX_UNACKED,
+        "and the reply left nothing queued, which is the policy the task \
+         outbox's own refusal follows"
+    );
+}
+
 /// The splitter stops at the window's worth of datagrams instead of allocating
 /// the excess (Q884).
 ///
