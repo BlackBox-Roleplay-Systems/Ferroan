@@ -344,13 +344,22 @@ fn default_port(scheme: &str) -> Option<u16> {
 /// file reads. The lengths the C# tests are **UTF-16 code units**, so the text
 /// is decoded to units before it is measured and sliced; a name outside the BMP
 /// is one unit pair to `Length` and one character to `chars()`.
+///
+/// `uuid` is the one of the five that leaves this file.
+/// `ForeignImporter.ConvertGroupMembersData` (`ForeignImporter.cs` 40-57) calls
+/// the same C# for every member row's `AgentID` and keeps only that output, and
+/// Q762's (366) narrowing reads it from `crates/ferroan-region/src/group_bridge.rs`.
+/// The two callers read different halves, which is why the 3965-3972 branch
+/// below went unwitnessed until Q762 needed the id: this file's own caller reads
+/// the name and the url and never the uuid, so a wrong uuid there changed nothing
+/// it does.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct UniversalUserIdentifier {
-    uuid: Uuid,
-    url: String,
-    first: String,
-    last: String,
-    secret: String,
+pub struct UniversalUserIdentifier {
+    pub uuid: Uuid,
+    pub url: String,
+    pub first: String,
+    pub last: String,
+    pub secret: String,
 }
 
 impl UniversalUserIdentifier {
@@ -365,7 +374,7 @@ impl UniversalUserIdentifier {
     }
 }
 
-fn parse_universal_user_identifier(value: &str) -> UniversalUserIdentifier {
+pub fn parse_universal_user_identifier(value: &str) -> UniversalUserIdentifier {
     let mut out = UniversalUserIdentifier::empty();
     // `secret = string.Empty;` runs before every test below, so a failure
     // leaves it empty and the id-bearing `out` values whatever they were.
@@ -406,6 +415,14 @@ fn parse_universal_user_identifier(value: &str) -> UniversalUserIdentifier {
         }
     }
     if count < 2 {
+        // 3965-3972 clears the three texts **and** writes `uuid = UUID.Zero`,
+        // so a text with a readable head and fewer than two separators answers
+        // the nil and not the head. Q762 found this while porting the (366)'s
+        // narrowing, which reads `uuid` and so could not inherit the head;
+        // `ConvertGroupMembersData` (51-54) takes the nil and keeps the row, so
+        // a member stored under such a text appears with a zero id rather than
+        // with the id its head carries. This file's own caller reads no uuid.
+        out.uuid = Uuid::nil();
         return out;
     }
 
@@ -1987,7 +2004,8 @@ fn csharp_u8(field: &Field) -> Result<u8, HgError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Field, csharp_bool, csharp_u8, same_location};
+    use super::{Field, csharp_bool, csharp_u8, parse_universal_user_identifier, same_location};
+    use uuid::Uuid;
 
     /// One case rule over one comparison. `SameLocation` (`HGGroupsService.cs`
     /// 66-67) is `string.Equals((a ?? "").TrimEnd('/'), (b ?? "").TrimEnd('/'),
@@ -2142,5 +2160,66 @@ mod tests {
         assert_eq!(csharp_u8(&field("7\0 ")).ok(), None);
         assert_eq!(csharp_u8(&field("\u{a0}7")).ok(), None);
         assert_eq!(csharp_u8(&field("256")).ok(), None);
+    }
+
+    /// The five `out` values of `Util.ParseUniversalUserIdentifier`
+    /// (`Util.cs` 3928-4009) over the texts a member row's `AgentID` can hold.
+    ///
+    /// Q762 (row P5.24b) reads `uuid` for the (366)'s narrowing, and the case
+    /// that made it read one is `one_separator`: a valid 36-unit head with a
+    /// single `;` after it. The C# clears `uuid` to `UUID.Zero` at 3970 on that
+    /// branch, so the row keeps its place in the list — `ConvertGroupMembersData`
+    /// (`ForeignImporter.cs` 51-54) never drops one — and answers a zero id,
+    /// not the head. This port kept the head until Q762, when its only caller
+    /// read the name and the url and never the id.
+    ///
+    /// The lengths are UTF-16 code units, which is why `compact` answers the nil
+    /// and not the id: 32 units is neither 36 nor 38 or more, so 3940-3947 fires.
+    #[test]
+    fn the_universal_identifier_reads_the_pins_five_outputs() {
+        const DASHED: &str = "00000000-0000-4000-8000-00000000000a";
+        let dashed = DASHED.parse::<Uuid>().expect("a dashed uuid parses");
+        let head = Uuid::nil();
+
+        // 3932-3939: a bare 36-unit id is the whole text.
+        assert_eq!(parse_universal_user_identifier(DASHED).uuid, dashed);
+        // 3940-3947: shorter than 38 units reads nothing, so a compact 32-unit
+        // id and a 37-unit text both answer the nil.
+        assert_eq!(
+            parse_universal_user_identifier("0000000000004000800000000000000a").uuid,
+            head
+        );
+        assert_eq!(
+            parse_universal_user_identifier(&format!("{DASHED}x")).uuid,
+            head
+        );
+        assert_eq!(parse_universal_user_identifier("").uuid, head);
+        assert_eq!(parse_universal_user_identifier("nope").uuid, head);
+
+        // 3949-3955: a head that is not an id answers the nil whatever follows.
+        assert_eq!(
+            parse_universal_user_identifier("zzzzzzzz-zzzz-4000-8000-00000000000a;u;A B").uuid,
+            head
+        );
+
+        // 3965-3972: a readable head and fewer than two separators.
+        assert_eq!(
+            parse_universal_user_identifier(&format!("{DASHED};Resident")).uuid,
+            head
+        );
+
+        // 3974-4008: the whole identifier. The url is trimmed and lower-cased
+        // (3976), the name splits on spaces with the empty entries removed
+        // (3997-4002), and a third separator carries the secret (3985-3995).
+        let full =
+            parse_universal_user_identifier(&format!("{DASHED}; Grid.example/ ;Ada  Lovelace"));
+        assert_eq!(full.uuid, dashed);
+        assert_eq!(full.url, "grid.example/");
+        assert_eq!(full.first, "Ada");
+        assert_eq!(full.last, "Lovelace");
+        assert_eq!(full.secret, "");
+        let secret = parse_universal_user_identifier(&format!("{DASHED};u;Ada Lovelace;s3cret"));
+        assert_eq!(secret.uuid, dashed);
+        assert_eq!(secret.secret, "s3cret");
     }
 }
