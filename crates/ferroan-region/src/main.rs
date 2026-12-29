@@ -4456,7 +4456,7 @@ mod tests {
     }
 
     fn recorded_hex(text: &str) -> Vec<u8> {
-        assert!(text.len() % 2 == 0, "an odd hex width");
+        assert!(text.len().is_multiple_of(2), "an odd hex width");
         (0..text.len() / 2)
             .map(|index| {
                 u8::from_str_radix(&text[2 * index..2 * index + 2], 16)
