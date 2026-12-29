@@ -25616,7 +25616,7 @@ fn a_rez_script_is_the_pinned_datagram() {
     block.crc = 0;
 
     let mut bytes = Vec::new();
-    build_packet(&message, 0, true, false, &[], &mut bytes);
+    build_packet(&message, 0, true, false, &[], &mut bytes).unwrap();
     assert_eq!(
         bytes, recorded,
         "304 as `message_template.msg` 6727 lays it out and as the pin received it"
