@@ -666,8 +666,8 @@ fn pps_sha256(bytes: &[u8]) -> String {
 // fails: this set's own source says the physical-actor branch
 // (`LSLSystemAPI.cs` 11220-11222) is the one "no harness prim takes"
 // (`Sets/PrimParamsPhysicsSit.cs` 57-58). Ferroan's replay region starts a real
-// worker (`frame/run.rs` 464-469) and places the flagged root's body at startup
-// (499), so 11222 runs and the gain enters the rate.
+// worker (`frame/run.rs` 504-509) and places the flagged root's body at startup
+// (539), so 11222 runs and the gain enters the rate.
 //
 // So each part's expected figure is derived here from the axis, spin rate and
 // gain **the pin's own read answered for that write**, through the pin's two
@@ -677,7 +677,7 @@ fn pps_sha256(bytes: &[u8]) -> String {
 // is what witnesses the figures are the ones the write used. Q465's module note
 // states the standing answer for a harness that runs no live physics — what the
 // worker does is proved beside the recording rather than by it
-// (`frame/scene_velocity_mass.rs` 65-69) — here by the six tests in
+// (`frame/scene_velocity_mass.rs` 68-72) — here by the fifteen tests in
 // `frame/tests/velocity_mass_worker.rs`. Closing the divergence needs the
 // harness to hold a backend, a `cargo xtask script-oracle generate` re-run over
 // every set; `docs/found/Q889.md` names the cost and the row that would carry

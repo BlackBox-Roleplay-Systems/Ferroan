@@ -36345,8 +36345,8 @@ mod tests {
     /// `ParentGroup.RootPart == this` (1115-1119): the child's copy takes the
     /// value and its actor stays at zero. The worker reaches the same place by
     /// the other door — a welded child has left `prims` for the root's child
-    /// list (4464-4488) and `set_prim_angular` takes its spin without pushing a
-    /// body (8324-8331) — so this drains the linkset and compares the root's
+    /// list (4732-4745) and `set_prim_angular` takes its spin without pushing a
+    /// body (8602-8610) — so this drains the linkset and compares the root's
     /// body before and after a child's ask. The scene rule's own root gate,
     /// which is what stops Ferroan asking for a child at all, is
     /// `a_physical_groups_child_stores_its_spin_and_writes_no_body` in

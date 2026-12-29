@@ -545,7 +545,7 @@ fn velocity_mass_linkset_child_bit_clear() -> crate::ObjectGroup {
 ///
 /// The child's bit goes with the root's because a flag edit is a group edit:
 /// `apply_flag_edit` runs `prim_flags::apply_group` over every member
-/// (`stored_scene.rs` 8276), and the pin's `UpdatePrimFlags` turns the whole
+/// (`stored_scene.rs` 8408), and the pin's `UpdatePrimFlags` turns the whole
 /// linkset's actors the same way, so a rig that cleared one bit and not the
 /// other would be a state no rule produces.
 fn velocity_mass_linkset_static() -> crate::ObjectGroup {
@@ -1703,7 +1703,7 @@ fn a_physical_root_spin_reaches_its_body_and_its_part() {
 ///
 /// The child's actor is not left alone by accident. `set_prim_angular` takes a
 /// welded child's spin and stores it on the weld record without pushing a body
-/// (`native.rs` 8324-8331), so a handler that dropped the third test would
+/// (`native.rs` 8602-8610), so a handler that dropped the third test would
 /// move `rig.motion(child)` and leave `rig.motion(root)` where it was — which
 /// is what the two zeros below tell apart, and why the root's own ask closes
 /// the test: it proves this rig's worker takes an angular write at all, so
@@ -1866,7 +1866,7 @@ fn the_primitives_param_rule_takes_the_same_branch_and_write() {
 ///
 /// This is the one place the two seams could disagree with nobody the wiser:
 /// Ferroan's angular setter refuses a value that is not a number
-/// (`native.rs` 8318-8323, carrying the guard the physics crate cites at
+/// (`native.rs` 8596-8601, carrying the guard the physics crate cites at
 /// `JoltPrim.cs` 1594-1605 at Pin9, the same setter at Pin10 1810-1821) and
 /// answers `Ok(false)`, which this row's write reads as the pin's `pa == null`
 /// arm and does nothing about. A handler that handed it the raw
@@ -1998,7 +1998,7 @@ fn physics_then_omega(host: u32, gain: f32) -> SceneCall {
 /// with a static body whether or not the region's switch was already off —
 /// `StoredScene::physics_prims` reads the part's own flags and not that switch,
 /// which only [`StoredScene::set_physical_prims`]'s reader at
-/// `track_actor_edits` (3448) consults.
+/// `track_actor_edits` (3487-3493) consults.
 #[test]
 fn a_refused_physics_change_takes_the_else_branch() {
     let mut rig = velocity_mass_rig(vec![velocity_mass_group(false, [0.0, 0.0, 0.0, 1.0])]);

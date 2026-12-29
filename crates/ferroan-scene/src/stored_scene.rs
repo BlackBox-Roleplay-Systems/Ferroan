@@ -3661,7 +3661,7 @@ impl StoredScene {
     /// leaves the actor nonphysical, and [`Self::root_uses_physics`] then
     /// answers true for a part whose actor is not. The refusal is tracked where
     /// the edit made it: `track_actor_edits`'s `current if disabled && use_physics`
-    /// arm (3485) carries the old `Actor::Nonphysical` under the new flags,
+    /// arm (3551) carries the old `Actor::Nonphysical` under the new flags,
     /// [`ActorOverrides::record`] files it in `held` (733), and
     /// [`ActorOverrides::actor`] reads `held` back (707).
     ///
@@ -3677,7 +3677,7 @@ impl StoredScene {
     /// from [`Self::holds_actor`] and the state from the record.
     ///
     /// A child is the known gap. The record covers only the parts a flag edit
-    /// changed (`flag_edit_changes`, 3469), so a child of a linkset whose own
+    /// changed (`flag_edit_changes`, 3535), so a child of a linkset whose own
     /// flags did not move carries no override and this answers what the root's
     /// flags say, where the pin's per-part actor would still say nonphysical.
     /// The root — the part a single-prim script's `PrimTargetOmega` addresses
@@ -3695,7 +3695,7 @@ impl StoredScene {
         };
         let overrides = self.actor_overrides();
         // `holds_actor` has established that an actor exists, so the `!has_actor`
-        // half of `actor`'s gate (708) is answered here and the question left to
+        // half of `actor`'s gate (709) is answered here and the question left to
         // the record is whether that actor is physical.
         matches!(
             overrides.actor(&part, true, root_flags),

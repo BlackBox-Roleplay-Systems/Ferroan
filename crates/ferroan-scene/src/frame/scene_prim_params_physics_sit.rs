@@ -623,7 +623,7 @@ impl Scene {
     /// region refuses, because `DoPhysicsPropertyUpdate` returns at
     /// `SceneObjectPart.cs` 2499-2500 with `physical_prim` off and never turns
     /// the actor physical, and the refusal is tracked where the edit made it
-    /// (`track_actor_edits`, 3485). Reading the bit instead scaled a refused
+    /// (`track_actor_edits`, 3551). Reading the bit instead scaled a refused
     /// spin by the gain the pin does not apply. A region with no worker holds no
     /// actor at all, so the choice falls to 11223 there as it does in the pin's
     /// module-less region.
