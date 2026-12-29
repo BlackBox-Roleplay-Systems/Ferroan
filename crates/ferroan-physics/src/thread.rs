@@ -4697,6 +4697,80 @@ mod tests {
         assert!(!views[0].subscribed);
     }
 
+    /// Q903: with a body armed as a target the physics thread takes the one
+    /// process-wide lock twice in a heartbeat — once inside the targeted step
+    /// and once inside the scene's own step — and the two run one after the
+    /// other. This drives both through the real heartbeat, which is the only
+    /// production caller of the targeted step. The lock is not reentrant, so a
+    /// nesting would not answer with an error: the region would stop. Returning
+    /// at all, and the body having moved, is the witness.
+    #[test]
+    fn the_targeted_step_and_the_scene_step_do_not_nest_the_one_lock() {
+        let physics = Physics::for_frame(0.0909).expect("thread");
+        // The heartbeat steps the scene only if something made it, and without
+        // the scene the second acquisition never happens and this test proves
+        // nothing about the order.
+        assert!(physics.scene_water_height().is_ok());
+        let placed = crate::PlacedBody {
+            flags: crate::FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [128.0, 128.0, 40.0],
+            half: [0.5, 0.5, 0.5],
+        };
+        assert_eq!(
+            physics.create_placed(placed),
+            Ok(BodyReply { changed: true })
+        );
+        let settings = crate::target_body::TargetSettings {
+            ground: 10.0,
+            span: crate::terrain::GroundSpan::flat(),
+            water: 30.0,
+            script_gravity: 1.0,
+            max_linear_speed: 500.0,
+            linear_damping: 0.0,
+            angular_damping: 0.05,
+            max_angular_speed: 47.12389,
+            measure: crate::targets::HoverMeasure::Ground,
+            volume_detect: false,
+        };
+        assert!(physics.arm_target(0, settings).expect("arm"));
+        // Arming alone leaves the drive unarmed, and an unarmed drive steps
+        // through the fallback that never reaches the listener. A hover command
+        // is what arms it, and it asks for the height the body already stands
+        // at, so the drive holding it there is what tells the two paths apart:
+        // the fallback would let gravity take it.
+        assert!(
+            physics
+                .command_target(
+                    0,
+                    crate::target_body::TargetCommand::Hover {
+                        height: 30.0,
+                        tau: 0.1,
+                        repel: false,
+                        water: None,
+                    }
+                )
+                .expect("hover")
+        );
+        for _ in 0..10 {
+            physics
+                .heartbeat(f64::from(0.0909f32))
+                .expect("the targeted step and the scene step both returned");
+        }
+        let views = physics.placed_views().expect("views");
+        assert_eq!(views.len(), 1);
+        assert!(
+            views[0].position[2] > 39.0,
+            "the hovered body fell instead of being held: its z is {}",
+            views[0].position[2]
+        );
+    }
+
     #[test]
     fn zero_elapsed_steps_do_not_move_the_body() {
         let ini = "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n";

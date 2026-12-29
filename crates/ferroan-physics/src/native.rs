@@ -14939,6 +14939,11 @@ impl FlagWorld {
     /// not take that lock or any lock a create, a destroy or another update
     /// holds while it does. It does: joltc's step-listener dispatch reads the
     /// process-wide system map, and that read is not a read.
+    ///
+    /// The caller must not hold that lock either. The lock is not reentrant, so
+    /// a nested acquisition does not refuse but stops the thread. This call's
+    /// one production caller is `StepOwner::drive_scene`, which the heartbeat
+    /// runs ahead of the scene's own locked step and not inside it.
     pub(crate) fn step_with_listener<F>(
         &mut self,
         dt: f32,
@@ -14999,8 +15004,10 @@ impl FlagWorld {
         // thread is in joltc's system map and the map stays single-threaded.
         // `Update2` may still call the listener on a job-pool worker. `on_slice`
         // is `Send` and must not take `system_lock`, which this thread holds and
-        // which is not reentrant. The callback must not take the locking body
-        // interface. `StepAccess` is not `Send` and its lifetime is the call.
+        // which is not reentrant; nor may the caller, because a second
+        // acquisition on one thread stops it for good rather than refusing. The
+        // callback must not take the locking body interface. `StepAccess` is not
+        // `Send` and its lifetime is the call.
         // Bounds: `slices` is at least 1. `dt` is finite and positive.
         unsafe {
             let listener =
