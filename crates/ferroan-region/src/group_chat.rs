@@ -176,22 +176,26 @@
 //! not invited yet. 582's branch and 584's are an `if` and an `else`, so for
 //! that member the invitation is the line's only carrier: 580-581's claim that
 //! `AddAgentToSession` "actually sends the message too" reduces to the
-//! invitation carrying `msg.message` at 623, and with no encoder for it that
-//! carrier does not go out. The member is invited, listed by
-//! [`agent_list_updates`], and gets nothing of the line. The packet is not what
-//! is missing — [`ferroan_client`]'s `Packet` carries every value 619-635 reads,
-//! `from_agent_name` (`crates/ferroan-client/src/group_chat.rs` 105) and
-//! `position` (122) among them — but an `InstantMessageBody` encoder (174-212)
-//! whose three `AddElem` type overloads have no recorded bytes in this tree:
-//! `Vector3` (183), `byte[]` (189), and the `uint` and `byte` forms of the
-//! integer ones (182, 195, 198). `LLSDxmlEncode2` is declared in no C# line of
-//! the pin and the assembly holding it is not checked out here
-//! (`docs/REFERENCES.md` 14), so those three are readable only from bytes a
-//! capture records. Q753's row, P5.23c, named the two elements Ferroan does
-//! build and handed a session line to this one; P5.23g's own closing clause —
-//! "a session message delivered to an online member in this process" — covers
-//! that member on a plain reading, which is why the gap is recorded here and
-//! not left for a reader to find.
+//! invitation carrying `msg.message` at 623, and with Ferroan holding no
+//! encoder for it that carrier does not go out. The member is invited, listed
+//! by [`agent_list_updates`], and gets nothing of the line. The packet is not
+//! what is missing — [`ferroan_client`]'s `Packet` carries every value
+//! 619-635 reads, `from_agent_name` (`crates/ferroan-client/src/group_chat.rs`
+//! 105) and `position` (122) among them — and neither is the encoder, which is
+//! the pin's own and complete: `EventQueueGetHandlers.cs` 174-212, called by
+//! `ChatterboxInvitation` at 225. The five `AddElem` lines 182, 183, 189, 195
+//! and 198 are that file's and not a Rust file's; this crate's `group_chat.rs`
+//! is 127 lines and holds none of them, an earlier pass of this header having
+//! cited it for 174-212. The overloads are readable in `libopenmetaverse` at
+//! the revision `docs/REFERENCES.md` 14 pins, and the assembly is in this
+//! host's NuGet cache — the package the pin's `Directory.Build.props` 32 names,
+//! which `tools/group-event-oracle` compiles against. Two of the shapes are
+//! recorded here already, `crates/ferroan-scene/src/iar/push.rs` 398-409 and
+//! 411-426. The gap costs the port and not a capture. Q753's row, P5.23c, named
+//! the two elements Ferroan does build and handed a session line to this one;
+//! P5.23g's own closing clause — "a session message delivered to an online
+//! member in this process" — covers that member on a plain reading, which is
+//! why the gap is recorded here and not left for a reader to find.
 //!
 //! The grid forward at 389-411 — the half of `SendMessageToGroup` (289-427)
 //! that reaches a member on another region — is P5.23h's and is not built, so a
@@ -601,25 +605,34 @@ impl OnlineCache {
     /// read at 309 answers from that cache's index and not from the entry's own
     /// deadline. A group's answer can therefore stay visible past its 20 seconds
     /// until the next purge lands, and the pin re-asks presence later than this
-    /// does; [`PRESENCE_CACHE_SECONDS`] is the deadline, not the window the pin
-    /// serves it for.
+    /// does; [`PRESENCE_CACHE_SECONDS`] is the deadline, and the pin serves an
+    /// answer for that deadline plus at most one second of purge.
     ///
-    /// The purge's own lines are **not** read here and cannot be. `ExpiringCache`
-    /// is declared in no line of the pin's tree under any file type and by no
-    /// alias — the token appears only as a used type, at this file's 74 and 112
-    /// and at fifteen lines in ten other files — and the module reaches it through
-    /// `using OpenMetaverse;` (30) or `using OpenMetaverse.StructuredData;` (31),
-    /// neither of which is in the tree either. Its class is therefore in the
-    /// OpenMetaverse build `docs/REFERENCES.md` 14 pins at
-    /// `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b` as a porting source, and that
-    /// revision is not checked out on this host, the reference folder carrying
-    /// `OpenSim-Tranquillity` alone. So the open half stays open rather than being
-    /// guessed at: whether the read **refreshes** the deadline, which would let an
-    /// answer outlive 20 seconds for as long as a group keeps being read the way
-    /// `ExpiringCacheOS`'s `TryGetValue` does for the pin's own caches
-    /// (`notice/q825-login-endpoint-resolution.md`), is not known, and the
-    /// periodic-purge reading above rests on 112's missing argument and not on a
-    /// line of the class.
+    /// The purge's own lines are read here, and they settle the half above.
+    /// `ExpiringCache` is declared in no line of the pin's tree under any file
+    /// type and by no alias — the token appears only as a used type, at this
+    /// file's 74 and 112 and at fifteen lines in ten other files — and the module
+    /// reaches it through `using OpenMetaverse;` (30) or
+    /// `using OpenMetaverse.StructuredData;` (31), neither of which is in the
+    /// tree either. Its class is in the OpenMetaverse build `docs/REFERENCES.md`
+    /// 14 pins at `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`, a porting source
+    /// which an earlier pass of this doc recorded as a revision this host does
+    /// not carry; `docs/REFERENCES.md` 5 provides for a task-owned clone of it,
+    /// and the answer is `OpenMetaverse.Types/ExpiringCache.cs` at that revision.
+    /// `TryGetValue` (268-291) removes the entry's key, calls `Accessed()`
+    /// at 281 and re-adds it, but `Accessed()` (62-66) slides only when
+    /// `slidingExpiration` is set, and the `Add` 313 uses builds that key at
+    /// 119 through the `DateTime` constructor (47-52), which sets it false at
+    /// 50. So the read does **not** refresh the deadline, and the pin's answer
+    /// does not outlive its 20 seconds however often a group keeps being read —
+    /// unlike `ExpiringCacheOS`'s `TryGetValue` for the caches the pin does
+    /// declare (`notice/q825-login-endpoint-resolution.md`). What ends it is
+    /// `PurgeCache` (394-419) on the timer `CACHE_PURGE_HZ = 1.0` (78) arms at
+    /// 90, which marks a key once `ExpirationDate < signalTime` (415). Expiring
+    /// an entry on the first read at or after the deadline is therefore this
+    /// port's own and a divergence from the pin, taken because a read that only
+    /// reads serves a room that keeps talking a snapshot frozen at its first
+    /// line, and not recorded as a match.
     fn prune(&mut self) {
         let now = Instant::now();
         let ttl = Duration::from_secs(PRESENCE_CACHE_SECONDS);
@@ -669,10 +682,16 @@ struct Member {
 /// url nor a name reads as no uuid at all. This answers `None` for all three.
 /// For the first and the third the pin agrees by a different route: it keeps the
 /// member and 319's filter drops it, because no presence answer names the zero
-/// id. The second is the one this host cannot read through — `UUID.TryParse` is
-/// `UUID`'s, and `struct UUID` is declared in no C# line of the pin's tree — so
-/// what the pin's `uuid` holds after a failed head parse is not known here, and
-/// the agreement is claimed only where the two lines above say `UUID.Zero`.
+/// id. The second is the one an earlier pass of this doc called unreadable, on
+/// the ground that `UUID.TryParse` is `UUID`'s and `struct UUID` is declared in
+/// no C# line of the pin's tree. Both are true and neither is an obstacle:
+/// `OpenMetaverse.Types/UUID.cs` at the revision `docs/REFERENCES.md` 14 pins
+/// carries it. `TryParse` sets `result = new UUID()` at 853, its first statement
+/// and before any test, and every failure path returns false after it; 3949-3955
+/// assigns nothing itself, so that default is what 52's `out` holds — and
+/// `UUID.Zero` is declared `new()` at 1259, the same expression. The second
+/// refusal therefore leaves the zero id too, and all three take this route
+/// rather than two of them.
 ///
 /// The form's **bool** is not what the converter reads, and the difference is
 /// one refusal this answers `Some` for. `ForeignImporter.cs` 52 discards the
