@@ -523,7 +523,7 @@ async fn a_dialog_the_viewer_does_not_show_reaches_nobody() {
     let refused = handler
         .reply(
             call("+g==", "AA==", &STAMP.to_string(), RECIPIENT).as_bytes(),
-            outsider(),
+            outsider().into(),
             false,
         )
         .await;
@@ -541,7 +541,7 @@ async fn a_dialog_the_viewer_does_not_show_reaches_nobody() {
     let answered = handler
         .reply(
             call("AA==", "AA==", &STAMP.to_string(), RECIPIENT).as_bytes(),
-            outsider(),
+            outsider().into(),
             false,
         )
         .await;
@@ -554,6 +554,102 @@ async fn a_dialog_the_viewer_does_not_show_reaches_nobody() {
         .expect("the gate is not on dialog 0");
     assert_eq!(message.message_block.dialog, 0);
     assert_eq!(message.message_block.to_agent_id, RECIPIENT);
+}
+
+/// The script marker, carried from the HTTP boundary to the privilege gate on
+/// both mounts.
+///
+/// `ScriptRequestEndPoint.Of` (`ScriptRequestEndPoint.cs` 47-53) wraps the
+/// caller in a marker when the request carries `X-SecondLife-Shard` and leaves
+/// it alone when it does not, and `ControlPlaneAccess.IsTrustedCaller` 216-219
+/// refuses a marked caller with `remote is not ScriptRequestEndPoint` — ahead of
+/// and independently of `IsTrustedAddress` 133, which trusts loopback at 139.
+/// So loopback, which the socket here does present and an untrusted address does
+/// not, still answers `"FALSE"` on dialog 250 once the marker is on the request.
+/// The reply is the only observable: 250 is not one of the five `OnInstantMessage`
+/// 146-156 passes, so neither caller raises a packet and the difference is at
+/// 304's `FailureResponse()` and not at the viewer's feed.
+///
+/// Both mounts are covered because each builds the classification itself: the
+/// route mount in its own `root` handler and the shared one in
+/// `RemoteAdmin::root_with`, which `RemoteAdmin::middleware` calls. A marker
+/// dropped on either would leave that mount answering as though `IsTrustedCaller`
+/// had no first clause, and the other would still pass.
+#[tokio::test]
+async fn the_script_marker_refuses_a_dialog_the_loopback_address_would_trust() {
+    let frame = region().await;
+    let feed = frame.new_feed();
+    seat(&frame, RECIPIENT, &feed).await;
+    let mounts = [
+        (
+            "the route mount",
+            route_listener(Handler::new(
+                Some(Arc::clone(&frame)),
+                ControlPlaneAccess::default(),
+                String::new(),
+                true,
+            ))
+            .await,
+        ),
+        (
+            "the shared mount",
+            shared_listener(
+                Arc::new(RemoteAdmin::new(&settings()).expect("a listener")),
+                Handler::new(
+                    Some(Arc::clone(&frame)),
+                    ControlPlaneAccess::default(),
+                    String::new(),
+                    true,
+                ),
+            )
+            .await,
+        ),
+    ];
+    let client = reqwest::Client::new();
+
+    for (mount, base) in mounts {
+        // Unmarked: loopback is in the trusted set, so 221-226 passes the dialog
+        // through to 303's address test and the presence search finds the
+        // recipient seated here. The reply is true and the dialog filter is the
+        // reason nothing reaches the feed.
+        let plain = client
+            .post(&base)
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(call("+g==", "AA==", &STAMP.to_string(), RECIPIENT))
+            .send()
+            .await
+            .expect("the root answers");
+        assert_eq!(plain.status().as_u16(), 200, "{mount}");
+        assert_eq!(
+            String::from_utf8_lossy(&plain.bytes().await.expect("the reply")),
+            reply_word(true),
+            "{mount}: 139 trusts loopback and the marker is not on the request"
+        );
+
+        // Marked: the same address, the same body, and 216-218's first clause
+        // refuses it before 139 is ever read. 304 returns `FailureResponse()`,
+        // which is 436-438's `InstantMessageResponse(false)`.
+        let marked = client
+            .post(&base)
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .header("X-SecondLife-Shard", "inworld")
+            .body(call("+g==", "AA==", &STAMP.to_string(), RECIPIENT))
+            .send()
+            .await
+            .expect("the root answers");
+        assert_eq!(marked.status().as_u16(), 200, "{mount}");
+        assert_eq!(
+            String::from_utf8_lossy(&marked.bytes().await.expect("the reply")),
+            reply_word(false),
+            "{mount}: ScriptRequestEndPoint is refused on a privileged dialog"
+        );
+        assert!(
+            wait_for_message(&feed, Instant::now() + QUIET)
+                .await
+                .is_none(),
+            "{mount}: 304 returned before the object was built"
+        );
+    }
 }
 
 /// A body over the cap, whose `message` is also over `im.message-bytes`. The two
@@ -901,7 +997,7 @@ async fn a_message_no_built_subscription_takes_is_answered_and_reported() {
     let reply = handler
         .reply(
             body.as_bytes(),
-            std::net::IpAddr::from([127, 0, 0, 1]),
+            std::net::IpAddr::from([127, 0, 0, 1]).into(),
             false,
         )
         .await;

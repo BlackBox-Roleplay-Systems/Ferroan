@@ -874,10 +874,23 @@ impl RemoteAdmin {
     /// oneshot, and the wait runs on the caller's task (`Pending::wait`, never
     /// `blocking_wait`, which panics on a tokio worker).
     ///
-    /// `caller` is the address the pin compares against the list, which is
-    /// `remoteClient.Address.ToString()` (228). `gzip` is true when either
+    /// `caller` is the address the plugin compares against the list
+    /// (`remoteClient.Address.ToString()`, 228) with no script marker on it,
+    /// which is every caller but a script's own `llHTTPRequest` to this host's
+    /// address. The HTTP boundary reads that marker off the request and uses
+    /// [`Self::handle_caller`] for it. `gzip` is true when either
     /// `Content-Encoding` or `X-Content-Encoding` says `gzip` (1158).
     pub async fn handle(&self, body: &[u8], caller: IpAddr, gzip: bool) -> Reply {
+        self.handle_caller(body, caller.into(), gzip).await
+    }
+
+    /// [`Self::handle`] for a caller the boundary classified from the request
+    /// headers, the way `BaseHttpServer.cs` 1219 and 1358 build one with
+    /// `ScriptRequestEndPoint.Of(request)` and hand it over as Param[1]: the
+    /// address the plugin compares against the list, and the script marker that
+    /// makes `ControlPlaneAccess.IsTrustedCaller` 216-219 refuse it for a
+    /// privileged dialog.
+    pub async fn handle_caller(&self, body: &[u8], caller: HttpCaller, gzip: bool) -> Reply {
         // 1140–1153: an unreadable or empty body is 404 with no body and the
         // connection closed.
         if body.is_empty() {
@@ -904,7 +917,8 @@ impl RemoteAdmin {
             if let Some(error) = bounded.read_to_end(&mut inflated).err() {
                 tracing::warn!(
                     target: "ferroan::remote-admin",
-                    "Fail to decode XMLRPC request from {caller}: {error}"
+                    "Fail to decode XMLRPC request from {}: {error}",
+                    caller.address
                 );
                 return Reply::NotFound;
             }
@@ -923,7 +937,7 @@ impl RemoteAdmin {
     }
 
     /// The dispatch once the body is plain text.
-    async fn dispatch(&self, body: &[u8], caller: IpAddr) -> Reply {
+    async fn dispatch(&self, body: &[u8], caller: HttpCaller) -> Reply {
         let request = match MethodCall::parse(body) {
             Ok(request) => request,
             Err(error) => {
@@ -939,7 +953,8 @@ impl RemoteAdmin {
                 ferroan_diag::log_malformed("remote-admin", body, &error);
                 tracing::warn!(
                     target: "ferroan::remote-admin",
-                    "Fail to decode XMLRPC request from {caller}: {error}"
+                    "Fail to decode XMLRPC request from {}: {error}",
+                    caller.address
                 );
                 return Reply::NotFound;
             }
@@ -980,7 +995,7 @@ impl RemoteAdmin {
             };
         }
         Reply::Xml {
-            body: self.invoke(name, &request, caller).await,
+            body: self.invoke(name, &request, caller.address).await,
             cors: true,
         }
     }
@@ -4228,6 +4243,9 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
         );
         return Reply::NotFound.into_response();
     };
+    // `BaseHttpServer.cs` 1219 builds the caller out of the request and not out
+    // of the address alone, and the script marker is half of it.
+    let caller = HttpCaller::of(request.headers(), caller);
     // HttpRequest.cs 327-328 refuses on the declared Content-Length before any
     // handler runs, so that is the check first; the frame loop below then covers
     // a body with no header at all, which a chunked request has.
@@ -4261,7 +4279,8 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
             Some(Err(error)) => {
                 tracing::warn!(
                     target: "ferroan::remote-admin",
-                    "the request body from {caller} could not be read: {error}"
+                    "the request body from {} could not be read: {error}",
+                    caller.address
                 );
                 return Reply::NotFound.into_response();
             }
@@ -4280,7 +4299,10 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
             }
         }
     }
-    admin.handle(&collected, caller, gzip).await.into_response()
+    admin
+        .handle_caller(&collected, caller, gzip)
+        .await
+        .into_response()
 }
 
 /// `HandleXmlRpcRequests` 1158: either header saying `gzip` selects the
@@ -4297,6 +4319,55 @@ pub(crate) fn is_gzip(headers: &axum::http::HeaderMap) -> bool {
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|value| value == "gzip")
         })
+}
+
+/// The caller an XML-RPC handler is to see: `ScriptRequestEndPoint.Of`
+/// (`ScriptRequestEndPoint.cs` 47-53), which wraps `request.RemoteIPEndPoint`
+/// in a `ScriptRequestEndPoint` when the request carries the script HTTP marker
+/// and leaves it alone when it does not. `BaseHttpServer.cs` 1219 and 1358
+/// build it for every method they dispatch and hand it over as Param[1], so a
+/// handler that asks whether a caller is trusted is asking about the marker and
+/// not only about the address.
+///
+/// The marker is what a script's `llHTTPRequest` to this host's own public
+/// address leaves behind: an address the host may trust, from a caller the host
+/// must not trust with a privileged dialog. `ControlPlaneAccess.IsTrustedCaller`
+/// 216-219 says so — `remote is not ScriptRequestEndPoint` ahead of
+/// `IsTrustedAddress` — and `AuthorizePrivilegedInstantMessage` 221-227 is the
+/// one method that asks, for dialogs 250 and 25. The same marker is refused
+/// outright on a control-plane endpoint (`ControlPlaneAccess.Authorize`
+/// 100-107), which is a different door and not this value's business.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HttpCaller {
+    /// `request.RemoteIPEndPoint.Address`: what the published set and loopback
+    /// are compared against.
+    pub address: IpAddr,
+    /// The request carried `ScriptRequestEndPoint.MarkerHeader` 40.
+    pub script: bool,
+}
+
+impl HttpCaller {
+    /// `ScriptRequestEndPoint.Of` for the two halves an HTTP boundary has. A
+    /// header name is not case-sensitive and `HeaderMap` folds it, as it does
+    /// for [`is_gzip`]; the value is the pin's test too, present or not and
+    /// never what it says.
+    pub fn of(headers: &axum::http::HeaderMap, address: IpAddr) -> Self {
+        Self {
+            address,
+            script: headers.contains_key("x-secondlife-shard"),
+        }
+    }
+}
+
+impl From<IpAddr> for HttpCaller {
+    /// A caller with no marker, which is every caller but a script's
+    /// `llHTTPRequest` to this host's own address.
+    fn from(address: IpAddr) -> Self {
+        Self {
+            address,
+            script: false,
+        }
+    }
 }
 
 /// One parsed `methodCall`.

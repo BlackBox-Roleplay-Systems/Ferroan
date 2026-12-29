@@ -88,7 +88,7 @@
 use std::collections::BTreeSet;
 use std::future::poll_fn;
 use std::io::Read;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -107,7 +107,9 @@ use ferroan_scene::TerrainFrame;
 
 use crate::incoming_message::{Admission, Dispatch, TextSubscriber};
 use crate::instant_message::{InboundFields, MessageTransfer, RemoteCaller, SceneAgent};
-use crate::remote_admin::{MethodCall, RemoteAdmin, Reply, Value, is_gzip, response, sample};
+use crate::remote_admin::{
+    HttpCaller, MethodCall, RemoteAdmin, Reply, Value, is_gzip, response, sample,
+};
 
 /// The name `MessageTransferModule.PostInitialise` 108 registers, and the name
 /// `SendGridInstantMessageViaXMLRPCAsync` 489-602 posts. `god_kill.rs` carries
@@ -215,11 +217,16 @@ impl Handler {
     /// `processXMLRPCGridInstantMessage` 213-434 for one body, with the
     /// delivery `InstantMessageModule` 141-204 makes of the message it raises.
     ///
-    /// `caller` is the address the pin compares against the published set,
-    /// which is `remoteClient.Address` (303). `gzip` is true when either
-    /// `Content-Encoding` or `X-Content-Encoding` says `gzip` (1158); the body
-    /// has already been inflated when it reaches here.
-    pub async fn reply(&self, body: &[u8], caller: IpAddr, gzip: bool) -> Reply {
+    /// `caller` is what the pin builds at `BaseHttpServer.cs` 1219 out of the
+    /// request: the address it compares against the published set, which is
+    /// `remoteClient.Address` (303), and the script marker
+    /// `ControlPlaneAccess.IsTrustedCaller` 216-219 refuses for a privileged
+    /// dialog even from a trusted address. [`HttpCaller`] carries both halves;
+    /// `From<std::net::IpAddr>` gives a caller with no marker. `gzip` is true
+    /// when either `Content-Encoding` or `X-Content-Encoding` says `gzip`
+    /// (1158); the body has already been inflated when it reaches here.
+    pub async fn reply(&self, body: &[u8], caller: HttpCaller, gzip: bool) -> Reply {
+        let address = caller.address;
         // `im.grid-inbound-body`, on the body as it arrives here. The route
         // mount has already read no more than the cap (see [`MAX_REQUEST_BODY`]),
         // so this leg is free there; it is the shared-server mount that needs
@@ -243,7 +250,7 @@ impl Handler {
             if let Some(error) = bounded.read_to_end(&mut inflated).err() {
                 tracing::warn!(
                     target: TARGET,
-                    "Fail to decode XMLRPC request from {caller}: {error}"
+                    "Fail to decode XMLRPC request from {address}: {error}"
                 );
                 return Reply::NotFound;
             }
@@ -264,7 +271,8 @@ impl Handler {
     }
 
     /// The dispatch once the body is plain text.
-    async fn dispatch(&self, body: &[u8], caller: IpAddr) -> Reply {
+    async fn dispatch(&self, body: &[u8], caller: HttpCaller) -> Reply {
+        let address = caller.address;
         // 1176-1189: a body the deserializer refuses is logged and answered 404
         // with no body. The error text goes into the warning, which carries no
         // cap of its own, so the record takes the body's length alone and the
@@ -275,7 +283,7 @@ impl Handler {
                 ferroan_diag::log_malformed("grid-instant-message", body, &error);
                 tracing::warn!(
                     target: TARGET,
-                    "Fail to decode XMLRPC request from {caller}: {error}",
+                    "Fail to decode XMLRPC request from {address}: {error}",
                     error = sample(&error)
                 );
                 return Reply::NotFound;
@@ -294,7 +302,7 @@ impl Handler {
         let Some(Value::Struct(members)) = request.params.first() else {
             tracing::warn!(
                 target: TARGET,
-                "A grid instant message from {caller} carried no parameter struct"
+                "A grid instant message from {address} carried no parameter struct"
             );
             return refusal();
         };
@@ -306,7 +314,7 @@ impl Handler {
         if cast_fault(members, !self.message_key.is_empty()) {
             tracing::warn!(
                 target: TARGET,
-                "A grid instant message from {caller} carried a member the cast at 267-383 refuses"
+                "A grid instant message from {address} carried a member the cast at 267-383 refuses"
             );
             return refusal();
         }
@@ -348,18 +356,20 @@ impl Handler {
         // `IsPrivilegedInstantMessageDialog` 229-232 does not name and otherwise
         // asks `IsTrustedCaller` 216-219. That is where the pin's own guard for a
         // script's request lives — `remote is not ScriptRequestEndPoint` at 218 —
-        // and Ferroan carries it as this `script` flag, false because the
-        // endpoint this transport arrives on is another region's server and never
-        // a script's.
+        // and the marker the HTTP boundary read is what Ferroan's `script` flag
+        // carries: a script's `llHTTPRequest` to this host's own public address
+        // arrives from an address the host may trust and is refused for dialogs
+        // 250 and 25 all the same. [`crate::instant_message::authorize`] is the
+        // test, and it reads the flag before it reads the set.
         let remote = RemoteCaller {
-            address: caller.to_string(),
-            script: false,
+            address: address.to_string(),
+            script: caller.script,
         };
         // `IsTrustedAddress` is consulted only for dialogs 250 and 25, and the
         // answer is used nowhere else, so the call costs a cached lookup on
         // every request and no behaviour on any of them.
-        let trusted = if self.control_plane.allows(caller).await {
-            BTreeSet::from([normalize_address(caller)])
+        let trusted = if self.control_plane.allows(address).await {
+            BTreeSet::from([normalize_address(address)])
         } else {
             BTreeSet::new()
         };
@@ -378,7 +388,7 @@ impl Handler {
             Err(error) => {
                 tracing::warn!(
                     target: TARGET,
-                    "A grid instant message from {caller} was refused at {:?} with {observed} bytes",
+                    "A grid instant message from {address} was refused at {:?} with {observed} bytes",
                     error.bound,
                     observed = error.observed
                 );
@@ -523,7 +533,9 @@ async fn root(State(handler): State<Arc<Handler>>, request: Request<Body>) -> Re
         tracing::error!(target: TARGET, "A grid instant message arrived with no connect info");
         return Reply::NotFound.into_response();
     };
-    let caller = address.ip();
+    // `BaseHttpServer.cs` 1219 builds the caller out of the request and not out
+    // of the address alone, and the script marker is half of it.
+    let caller = HttpCaller::of(request.headers(), address.ip());
     // `HttpRequest.cs` 327-328 refuses on the declared `Content-Length` before
     // any handler runs; the loop below then covers a body with no header at all,
     // which a chunked request has.
@@ -553,7 +565,8 @@ async fn root(State(handler): State<Arc<Handler>>, request: Request<Body>) -> Re
             Some(Err(error)) => {
                 tracing::warn!(
                     target: TARGET,
-                    "the request body from {caller} could not be read: {error}"
+                    "the request body from {} could not be read: {error}",
+                    caller.address
                 );
                 return Reply::NotFound.into_response();
             }
@@ -673,9 +686,10 @@ fn bind(members: &[(String, Value)]) -> InboundFields {
 
 #[cfg(test)]
 mod tests {
-    use super::{ControlPlaneAccess, Handler, IpAddr, TerrainFrame, refusal};
+    use super::{ControlPlaneAccess, Handler, TerrainFrame, refusal};
     use crate::incoming_message::GRID_INFLIGHT;
     use ferroan_scene::ObjectGroup;
+    use std::net::IpAddr;
     use std::sync::Arc;
 
     /// Q868's finding 6: the handler's own frame round trip is inside the bound,
@@ -711,7 +725,7 @@ mod tests {
                     <param><value><struct></struct></value></param></params></methodCall>";
         assert_eq!(
             handler
-                .reply(body.as_bytes(), IpAddr::from([127, 0, 0, 1]), false)
+                .reply(body.as_bytes(), IpAddr::from([127, 0, 0, 1]).into(), false)
                 .await,
             refusal(),
             "the bound turned the request away and the pin's answer is false"
