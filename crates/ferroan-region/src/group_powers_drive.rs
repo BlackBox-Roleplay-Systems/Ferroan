@@ -36,9 +36,9 @@
 //! 385-387 and released at 400-405), so nothing else can write the entry while
 //! this worker's fetch runs; Ferroan's frame posts the ask and keeps serving the
 //! copy, and the region's (386) handler reads the service on its own and pushes
-//! what it got, so a push can land inside this flight. That push is the newer
-//! answer, and letting this one replace the copy would undo a revocation and
-//! restart the sixty-second lifetime on top of it.
+//! what it got, so a push can land inside this flight and supersede this one.
+//! That is the direction the tie covers: a revocation the push carried is not
+//! undone. It orders deliveries, not reads; D-Q876's fourth gap names the mirror.
 //!
 //! A failed fetch posts `None`, which is the pin's `finally` at 400-405: the key
 //! leaves `m_ActiveRequests` whether the delegate answered or threw, the entry
@@ -234,10 +234,12 @@ mod tests {
     /// The generation is counted and not read, because no public seam carries
     /// it: `Scene::next_group_powers_generation` pre-increments a scene-wide
     /// counter from zero, a fresh frame's arrival write is its 1 and the push
-    /// below is its 2. The assertion before the worker runs is what makes the
-    /// count a measurement rather than an assumption — if the push had not
-    /// landed, or had landed on a copy another write had already stamped, the
-    /// case is red before it reaches the job.
+    /// below is its 2. That count is the one figure here no assertion witnesses:
+    /// the assertion before the worker runs reads the copy's memberships and not
+    /// its generation, so a fresh frame whose arrival had stamped twice would
+    /// still pass it and then drop this job's answer for a generation the copy
+    /// no longer carries. The count is of the writes above this job and not a
+    /// measured value, and the message below names both readings of a red.
     #[tokio::test]
     async fn the_worker_fetches_the_answer_and_posts_it_onto_the_copy_that_asked() {
         let agent = Uuid::from_u128(0x876_2001);
@@ -265,7 +267,10 @@ mod tests {
             Some(BTreeMap::new()),
             "the worker neither read the service nor posted what it read: the copy \
              still carries the group the push wrote, and `GroupsClient::default` \
-             answers the pin's empty map for Source::None (groups.rs 382-384)"
+             answers the pin's empty map for Source::None (groups.rs 382-384). \
+             The other reading is the generation literal above: the copy may \
+             carry a generation 2 does not name, because the arrival's stamp \
+             count is counted and not read back"
         );
     }
 
@@ -273,12 +278,15 @@ mod tests {
     /// third review round, second finding).
     ///
     /// The worker still fetches and still posts, and the frame drops the answer,
-    /// which is the whole of the tie: a (386) push that outran the fetch is the
-    /// newer answer, and letting the older one replace the copy would undo a
-    /// revocation and restart the sixty-second lifetime on top of it. The job
-    /// names 1, the generation the arrival's copy carried before the push
-    /// superseded it, so the case is red whichever write above it moved the
-    /// counter to. With the tie gone the copy comes back empty and this is red.
+    /// which is the whole of the tie: a (386) push that landed while this fetch
+    /// was out supersedes it, and letting this one replace the copy would undo a
+    /// revocation the push carried and restart the sixty-second lifetime on top
+    /// of it. That the push carries the newer answer is not decided here — the
+    /// tie orders deliveries and not reads, and D-Q876's fourth gap names the
+    /// mirror — and this case does not turn on it. The job names 1, the
+    /// generation the arrival's copy carried before the push superseded it, so
+    /// the case is red whichever write above it moved the counter to. With the
+    /// tie gone the copy comes back empty and this is red.
     #[tokio::test]
     async fn a_job_naming_a_superseded_generation_lands_nothing() {
         let agent = Uuid::from_u128(0x876_2002);

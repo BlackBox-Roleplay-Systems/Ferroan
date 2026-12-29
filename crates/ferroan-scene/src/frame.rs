@@ -3965,13 +3965,13 @@ pub(crate) enum Request {
     /// (Q876). One producer posts it: the region's (386) `AgentDataUpdateRequest`
     /// handler, whose read fills the pin's cache as a side effect of the lookup
     /// `GroupsModule.SendDataUpdate` (`GroupsModule.cs` 1608-1650) makes anyway.
-    /// It always lands, because nothing asked for it and what the service said
-    /// when the region read it for the reply is newer than any copy the frame
-    /// holds; the frame stamps it with a fresh generation, which supersedes any
-    /// revalidation in flight. A revalidation answers through
-    /// [`Self::GroupPowersRevalidated`] and not here, because it must land only on
-    /// the copy that asked for it. No answer: the producer does not wait on the
-    /// delivery.
+    /// It always lands, because nothing asked for it: the frame stamps it with a
+    /// fresh generation, which supersedes any revalidation in flight. That the
+    /// push carries a newer answer is not decided here, because the tie orders
+    /// deliveries and not reads; D-Q876's fourth gap names the direction it
+    /// leaves. A revalidation answers through [`Self::GroupPowersRevalidated`]
+    /// and not here, because it must land only on the copy that asked for it. No
+    /// answer: the producer does not wait on the delivery.
     GroupPowersUpdated {
         agent: Uuid,
         powers: BTreeMap<Uuid, u64>,
@@ -9069,12 +9069,12 @@ impl TerrainFrame {
     /// (Q876). One caller: the (386) `AgentDataUpdateRequest` handler behind
     /// [`Self::group_title`]'s own module (`ferroan-region`'s `agent_data_update`,
     /// `main.rs`), whose read of the agent's memberships is the pin's cache fill
-    /// (`GroupsModule.SendDataUpdate`, 1608–1650). It always lands, because
-    /// nothing asked for it and what the service said when the region read it for
-    /// the reply is newer than any copy the frame holds; the frame stamps it with
-    /// a fresh generation, which supersedes any revalidation in flight. A
-    /// revalidation answers through [`Self::group_powers_revalidated`] and not
-    /// here. A stopped frame refuses the post.
+    /// (`GroupsModule.SendDataUpdate`, 1608–1650). It always lands, because nothing
+    /// asked for it: the frame stamps it with a fresh generation, which supersedes
+    /// any revalidation in flight. That the push carries a newer answer is not
+    /// decided here — the tie orders deliveries and not reads, and D-Q876's fourth
+    /// gap names it. A revalidation answers through [`Self::group_powers_revalidated`]
+    /// and not here. A stopped frame refuses the post.
     pub fn group_powers_updated(
         &self,
         agent: Uuid,
@@ -9089,9 +9089,9 @@ impl TerrainFrame {
     /// the job named. `None` is a failed fetch: the frame clears its one-fetch
     /// mark so the next read asks again, and marks the entry, so a read that finds
     /// it past its age answers nothing until a fetch does. An answer whose
-    /// generation the copy no longer carries is dropped, because a push landed
-    /// inside the flight and is the newer answer. A stopped frame refuses the
-    /// post.
+    /// generation the copy no longer carries is dropped: a push landed inside the
+    /// flight and the tie orders deliveries, not reads. A stopped frame refuses
+    /// the post.
     pub fn group_powers_revalidated(
         &self,
         agent: Uuid,
