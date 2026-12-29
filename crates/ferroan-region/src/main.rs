@@ -125,7 +125,7 @@ use ferroan_region::region_restart;
 use scene_call::scene_call;
 use startup::start_region;
 #[cfg(test)]
-use startup::{serve, start_config};
+use startup::{build_admin_region, build_admin_services, build_admin_startup, serve, start_config};
 
 #[derive(Debug, thiserror::Error)]
 enum RunError {
@@ -12145,6 +12145,523 @@ mod tests {
             loopback,
             "an empty policy address falls back to the region's own"
         );
+    }
+
+    /// The `fixtures/remote-admin/update-user.json` recording, read and checked
+    /// against the pin it was taken at, the way `tests/update_user.rs` reads it.
+    fn update_user_fixture() -> serde_json::Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/remote-admin/update-user.json"
+        );
+        let text =
+            std::fs::read_to_string(path).unwrap_or_else(|error| panic!("read {path}: {error}"));
+        let value: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|error| panic!("parse {path}: {error}"));
+        assert_eq!(
+            value["revision"].as_str(),
+            Some("7dbaf74dd6d4c520d31875b7e37a31fade29323a"),
+            "{path} is recorded at Pin10"
+        );
+        value
+    }
+
+    /// The one recorded case whose label names `needle`.
+    fn recorded_case<'a>(cases: &'a [serde_json::Value], needle: &str) -> &'a serde_json::Value {
+        let found: Vec<&serde_json::Value> = cases
+            .iter()
+            .filter(|case| case["label"].as_str().unwrap_or_default().contains(needle))
+            .collect();
+        assert_eq!(found.len(), 1, "exactly one recorded case names {needle:?}");
+        found[0]
+    }
+
+    /// Every `service_calls` line of a recorded case that begins with `prefix`,
+    /// in the order the pin made them.
+    fn recorded_calls<'a>(case: &'a serde_json::Value, prefix: &str) -> Vec<&'a str> {
+        case["service_calls"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the recorded case carries no service calls"))
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|line| line.starts_with(prefix))
+            .collect()
+    }
+
+    /// The one `service_calls` line of a recorded case that begins with `prefix`.
+    fn recorded_call(case: &serde_json::Value, prefix: &str) -> String {
+        let found = recorded_calls(case, prefix);
+        assert_eq!(
+            found.len(),
+            1,
+            "exactly one recorded {prefix:?} call, got {}: {:?}",
+            found.len(),
+            found
+        );
+        found[0].to_owned()
+    }
+
+    /// The marker the oracle appends to a recorded call its connector answered
+    /// from its own cache and posted no form for.
+    const CACHED: &str = " (cached)";
+
+    /// The one recorded name lookup of a case the pin put on the wire. Case 22
+    /// asks twice and the second is a cache hit, so it carries no posted form to
+    /// compare a form against; the two counts together are FIX 2's premise read
+    /// off the fixture rather than assumed.
+    fn posted_lookup(case: &serde_json::Value) -> String {
+        let calls = recorded_calls(case, "GetUserAccount ");
+        let posted: Vec<&str> = calls
+            .iter()
+            .copied()
+            .filter(|line| !line.ends_with(CACHED))
+            .collect();
+        let cached = calls.len() - posted.len();
+        assert_eq!(posted.len(), 1, "exactly one recorded lookup posted a form");
+        assert!(cached <= 1, "a case cached more than one lookup: {calls:?}");
+        posted[0].to_owned()
+    }
+
+    /// The text of one recorded call's cell between two markers.
+    fn cell(text: &str, from: &str, to: &str, label: &str) -> String {
+        let after = text
+            .split_once(from)
+            .unwrap_or_else(|| panic!("{label}: {text:?} has no {from:?}"))
+            .1;
+        after
+            .split_once(to)
+            .unwrap_or_else(|| panic!("{label}: {text:?} has no {to:?} after {from:?}"))
+            .0
+            .to_owned()
+    }
+
+    /// The forms a stub took that came to `path` carrying `METHOD=<method>`, in
+    /// arrival order.
+    fn posted_method(
+        traffic: &StubTraffic,
+        path: &str,
+        method: &str,
+    ) -> Vec<Vec<(String, String)>> {
+        traffic
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .filter(|(came_to, _)| came_to == path)
+            .map(|(_, fields)| fields.clone())
+            .filter(|fields| {
+                fields
+                    .iter()
+                    .any(|(key, value)| key == "METHOD" && value == method)
+            })
+            .collect()
+    }
+
+    /// One posted field's value, or the empty text when the body carried no such
+    /// field.
+    fn field_of<'a>(fields: &'a [(String, String)], name: &str) -> &'a str {
+        fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map_or("", |(_, value)| value.as_str())
+    }
+
+    /// `application/x-www-form-urlencoded`: `+` for a space and `%XX` per octet,
+    /// the encoding the pin's `SynchronousRestFormsRequester` posts.
+    fn decode_form(body: &str) -> Vec<(String, String)> {
+        body.split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                (unquote_form(name), unquote_form(value))
+            })
+            .collect()
+    }
+
+    fn unquote_form(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if byte == b'+' {
+                out.push(b' ');
+                index += 1;
+            } else if byte == b'%' && index + 2 < bytes.len() {
+                // Read as bytes and then as text, so an escape that is not one
+                // stands as written instead of slicing a character in half.
+                let decoded = std::str::from_utf8(&bytes[index + 1..index + 3])
+                    .ok()
+                    .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+                match decoded {
+                    Some(byte) => {
+                        out.push(byte);
+                        index += 3;
+                    }
+                    None => {
+                        out.extend_from_slice(&bytes[index..index + 3]);
+                        index += 3;
+                    }
+                }
+            } else {
+                out.push(byte);
+                index += 1;
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// The traffic a loopback service took: every request's path and its decoded
+    /// form fields, in arrival order.
+    type StubTraffic = Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>;
+
+    /// One service on its own loopback port: every request recorded, and every
+    /// one answered with `answer`. Axum's and not a hand-written listener, for
+    /// the reason `profile_stub` above gives — the body cap, the headers and the
+    /// connection handling are then a real service's, and `tests/update_user.rs`'s
+    /// raw socket stub is the replay's and not the mount's.
+    async fn service_stub(answer: String) -> (String, StubTraffic, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let base = format!(
+            "http://{}",
+            listener.local_addr().expect("the bound address")
+        );
+        let traffic: StubTraffic = Arc::new(Mutex::new(Vec::new()));
+        let serving_traffic = Arc::clone(&traffic);
+        let serving = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |path: axum::http::Uri, body: String| {
+                let traffic = Arc::clone(&serving_traffic);
+                let answer = answer.clone();
+                async move {
+                    traffic
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .push((path.path().to_owned(), decode_form(&body)));
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                        answer,
+                    )
+                }
+            });
+            axum::serve(listener, app).await.expect("the stub serves");
+        });
+        (base, traffic, serving)
+    }
+
+    /// One posted `sethome` form and the recorded call it must carry: the
+    /// principal, the home, and the two fixed vectors the pin passes at 1435.
+    fn assert_sethome(fields: &[(String, String)], written: &str, want: &str) {
+        assert_eq!(
+            field_of(fields, "UserID"),
+            cell(written, "userID=", " home=", want)
+        );
+        assert_eq!(
+            field_of(fields, "RegionID"),
+            cell(written, "home=", " position=", want)
+        );
+        assert_eq!(
+            field_of(fields, "Position"),
+            format!("<{}>", cell(written, "position=(", ") lookAt=", want))
+        );
+        assert_eq!(
+            field_of(fields, "LookAt"),
+            format!("<{}>", cell(written, "lookAt=(", ") -> ", want))
+        );
+    }
+
+    /// One posted `getaccount` form and the recorded lookup it must carry: the
+    /// two name cells and the scope the pin asked under.
+    fn assert_lookup(fields: &[(String, String)], asked: &str, want: &str) {
+        let names = cell(asked, "name=", " scope=", want);
+        let (first, last) = names
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("{want}: the recorded name is not two words: {names:?}"));
+        assert_eq!(field_of(fields, "FirstName"), first);
+        assert_eq!(field_of(fields, "LastName"), last);
+        assert_eq!(
+            field_of(fields, "ScopeID"),
+            cell(asked, " scope=", " -> ", want)
+        );
+    }
+
+    /// The production mount run end to end (Q694d's FIX 4).
+    ///
+    /// `tests/update_user.rs` drives `RemoteAdmin::handle` over an
+    /// `AdminServices` it builds by hand and its own test socket, and
+    /// `startup.rs`'s wiring checks read source text; neither runs the builders
+    /// the process runs. This one does. A region parsed out of an ini file, the
+    /// admin built by the three functions `serve`'s stage calls, mounted by the
+    /// same `dedicated_admin_mount` and served on a real socket, and the
+    /// recording's own request posted to that socket. The four service URIs are
+    /// the four the ini names, each standing over a loopback service that
+    /// records what it was asked for, so a builder that dropped a URI, built a
+    /// client from a literal or left a field unattached reddens here and not
+    /// only in a replay: the mutation the review ran — the grid-user client
+    /// built from `""` — passes every one of those and fails here.
+    ///
+    /// Two recorded cases are posted. Case 8 asks for the position the configured
+    /// region itself holds, FIX 1's local destination, so the grid service must
+    /// receive nothing at all and the home written must be the region the ini
+    /// names. Case 22 carries a password and asks for a position only the grid
+    /// holds, so FIX 2's second name lookup is answered from the memo and the
+    /// account service receives one form and not two, and FIX 3's `SetPassword`
+    /// runs through the production client, which answers the pin's bare false
+    /// over no socket and so leaves the authentication service undialed.
+    ///
+    /// Case 22's `SetHome` is the one the grid-user service refuses in the
+    /// recording and the stub here answers every `sethome` as a success. The
+    /// reply is the pin's bytes either way — the method answers success and only
+    /// logs the refusal — and the refusal itself is the replay's, not this
+    /// mount's.
+    ///
+    /// A full `serve` is not run: it binds the region's UDP socket, starts the
+    /// frame thread and registers the region with the grid, none of which the
+    /// update body reads. `docs/found/Q694d.md` records that boundary.
+    #[tokio::test]
+    async fn the_configured_region_mount_runs_the_recorded_update() {
+        let recorded = update_user_fixture();
+        let cases = recorded["cases"].as_array().expect("the recorded cases");
+        let local = recorded_case(cases, "the destination the region hosts itself");
+        let remote = recorded_case(cases, "the home the grid user service refuses");
+        let local_label = "the local destination case";
+        let remote_label = "the grid's destination case";
+
+        // The scene the recording ran, and the four configuration values the ini
+        // must carry for the mount to be the recording's region: its id, the
+        // location its handle packs from, its scope and the avatar the reply
+        // names. Nothing here is a literal the fixture does not also carry.
+        let scene_region = recorded["scene"]["region_id"]
+            .as_str()
+            .expect("the scene's region id")
+            .to_owned();
+        let handle = recorded["scene"]["region_handle"]
+            .as_str()
+            .expect("the scene's handle")
+            .parse::<u64>()
+            .expect("the handle as a number");
+        let location_x = (handle >> 32) / 256;
+        let location_y = (handle & 0xffff_ff00) / 256;
+        // The two cells the inversion rests on: the recording's handle is the
+        // location's two coordinates scaled by 256 and packed, which is what
+        // `IGridService.cs` 496-498 says and `RegionConfig::handle` does.
+        assert_eq!(
+            location_x * 256,
+            handle >> 32,
+            "the handle's x cell is a whole number of regions"
+        );
+        assert_eq!(
+            location_y * 256,
+            handle & 0xffff_ff00,
+            "the handle's y cell is a whole number of regions"
+        );
+        let scope = recorded["scope_id"]
+            .as_str()
+            .expect("the recording's scope")
+            .to_owned();
+        let avatar = recorded["avatar"]["principal"]
+            .as_str()
+            .expect("the recording's avatar")
+            .to_owned();
+
+        // The four services, each on its own port and each answering what the
+        // recording's own connector answers: the account row, the region the grid
+        // holds at the asked position, an accepted home, and nothing dialled.
+        let (accounts_base, accounts_posts, accounts_serving) = service_stub(format!(
+            "<ServerResponse><result type=\"List\"><PrincipalID>{avatar}</PrincipalID></result></ServerResponse>"
+        ))
+        .await;
+        let grid_region = cell(
+            &recorded_call(remote, "GetRegionByPosition "),
+            "region ",
+            " HomeRegion",
+            "the recorded region",
+        );
+        let (grid_base, grid_posts, grid_serving) = service_stub(format!(
+            "<ServerResponse><result type=\"List\"><uuid>{grid_region}</uuid></result></ServerResponse>"
+        ))
+        .await;
+        let (grid_user_base, grid_user_posts, grid_user_serving) =
+            service_stub("<ServerResponse><result>Success</result></ServerResponse>".to_owned())
+                .await;
+        let (auth_base, auth_posts, auth_serving) =
+            service_stub("<ServerResponse/>".to_owned()).await;
+
+        // A port for the dedicated listener, found by binding one. The policy
+        // reads it from the configuration, so it has to be in the ini before the
+        // ini is parsed; the window between the probe and the mount's own bind is
+        // the only race and a lost one fails the bind loudly.
+        let probe = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let admin_port = probe.local_addr().expect("the probe's address").port();
+        drop(probe);
+
+        let server = ferroan_config::Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.1\n\
+             [GridService]\nGridServerURI={grid_base}\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI={grid_user_base}\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [UserAccountService]\nUserAccountServerURI={accounts_base}\n\
+             [AuthenticationService]\nAuthenticationServerURI={auth_base}\n\
+             [RemoteAdmin]\nenabled=true\naccess_password=s3cret-pass\n\
+             enabled_methods=all\nbind_ip_address=127.0.0.1\nport={admin_port}\n"
+        ))
+        .unwrap();
+        let regions = ferroan_config::Config::parse(&format!(
+            "[UpdateUserFixture]\nRegionUUID={scene_region}\n\
+             Location={location_x},{location_y}\nInternalAddress=127.0.0.9\n\
+             InternalPort=9200\nExternalHostName=update.example.test\n\
+             ScopeID={scope}\n"
+        ))
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+
+        // The configuration is the recording's region, and the handle the update
+        // body's local branch compares against is the one the recording packed.
+        assert_eq!(
+            config.name, "UpdateUserFixture",
+            "the configured region's name"
+        );
+        assert_eq!(
+            config.id.to_string(),
+            scene_region,
+            "the configured region id"
+        );
+        assert_eq!(config.scope_id.to_string(), scope, "the configured scope");
+        assert_eq!(config.handle(), handle, "the configured location's handle");
+
+        // The admin `serve` builds, with the create context its `Listen` branch
+        // attaches too. No `[EstateDataStore]` is configured, so the context
+        // carries no pool and there is nothing to close.
+        let stop_slot = Arc::new(ferroan_region::remote_admin::StopSlot::new());
+        let admin = Arc::new(
+            RemoteAdmin::new(&config.remote_admin)
+                .expect("a listener")
+                .with_create_context(Some(Arc::new(build_create_context(&config).await)))
+                .with_region(build_admin_region(&config, &None, &stop_slot))
+                .with_services(build_admin_services(&config))
+                .with_startup(build_admin_startup(&config)),
+        );
+        let (listener, service) = match RemoteAdmin::bind_policy(
+            &config.remote_admin,
+            config.http_bind.port(),
+        ) {
+            ferroan_region::remote_admin::BindPolicy::Listen { address, port } => {
+                dedicated_admin_mount(admin, address, port, config.http_bind.ip())
+                    .await
+                    .expect("the dedicated listener binds")
+            }
+            other => {
+                panic!(
+                    "the configured [RemoteAdmin] must take the dedicated listener's policy, not {other:?}"
+                )
+            }
+        };
+        let bound = listener.local_addr().expect("the bound address");
+        let serving = tokio::spawn(async move {
+            axum::serve(listener, service)
+                .await
+                .expect("the listener serves");
+        });
+
+        let client = reqwest::Client::new();
+        for (case, want) in [(local, local_label), (remote, remote_label)] {
+            let posted = client
+                .post(format!("http://{bound}/"))
+                .header(reqwest::header::CONTENT_TYPE, "text/xml")
+                .body(
+                    case["request"]
+                        .as_str()
+                        .expect("the recorded request")
+                        .to_owned(),
+                )
+                .send()
+                .await
+                .expect("the mount answers");
+            assert_eq!(
+                posted.status().as_u16(),
+                200,
+                "{want}: the mount carried the root to the dispatch"
+            );
+            let reply = posted.bytes().await.expect("the reply");
+            assert_eq!(
+                reply.as_ref(),
+                fixture_unhex(case["reply_hex"].as_str().expect("the recorded reply")).as_slice(),
+                "{want}: the reply is not the bytes the pin's serializer wrote"
+            );
+        }
+        serving.abort();
+
+        // The home write the review asks for: both cases' `sethome`, in the order
+        // they were posted, each carrying the recorded principal, home and the two
+        // vectors. Case 8's home is the region the ini names and case 22's is the
+        // one the grid holds, so a mount that homed every account on its own
+        // region — or on one a builder had left unattached — fails here.
+        let homes = posted_method(&grid_user_posts, "/griduser", "sethome");
+        assert_eq!(homes.len(), 2, "the grid-user service received both homes");
+        assert_sethome(&homes[0], &recorded_call(local, "SetHome "), local_label);
+        assert_sethome(&homes[1], &recorded_call(remote, "SetHome "), remote_label);
+
+        // FIX 1 through the production mount: the grid service is asked once, for
+        // case 22's position and nothing else. Before this round the body asked
+        // for every destination and warned past a failure.
+        let positions = posted_method(&grid_posts, "/grid", "get_region_by_position");
+        assert_eq!(
+            positions.len(),
+            1,
+            "only the destination the grid holds asks the grid service; the region \
+             hosts the other one itself"
+        );
+        let asked = recorded_call(remote, "GetRegionByPosition ");
+        assert_eq!(
+            field_of(&positions[0], "SCOPEID"),
+            cell(&asked, "scope=", " x=", "the grid lookup")
+        );
+        assert_eq!(
+            field_of(&positions[0], "X"),
+            cell(&asked, " x=", " y=", "the grid lookup")
+        );
+        assert_eq!(
+            field_of(&positions[0], "Y"),
+            cell(&asked, " y=", " -> ", "the grid lookup")
+        );
+
+        // FIX 2 through the production mount: one posted form per request. The
+        // pin's connector answers the second name lookup from its own cache and
+        // posts nothing for it, and a stub keyed by path and method alone would
+        // answer a zero-scope form all the same.
+        let lookups = posted_method(&accounts_posts, "/accounts", "getaccount");
+        assert_eq!(lookups.len(), 2, "the two cases each posted one form");
+        assert_eq!(
+            recorded_calls(remote, "GetUserAccount ")
+                .iter()
+                .filter(|line| line.ends_with(CACHED))
+                .count(),
+            1,
+            "the recording's second name lookup is the cache hit FIX 2 answers"
+        );
+        assert_lookup(&lookups[0], &posted_lookup(local), local_label);
+        assert_lookup(&lookups[1], &posted_lookup(remote), remote_label);
+
+        // FIX 3 through the production mount: case 22 carries a password, the
+        // configured authentication service is the one `build_admin_services`
+        // attaches, and nothing was dialled — the pin's connector's own bare
+        // false over no socket.
+        let dialled = auth_posts
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        assert!(
+            dialled.is_empty(),
+            "the authentication service was posted to: {dialled:?}"
+        );
+
+        accounts_serving.abort();
+        grid_serving.abort();
+        grid_user_serving.abort();
+        auth_serving.abort();
     }
 
     /// The binary's own wiring, driven the way `serve` drives it (Q689's
