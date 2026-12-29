@@ -181,6 +181,14 @@ pub enum AvatarPacket {
     /// nil; this side stamps the circuit's own session, which is what
     /// `SessionId` is.
     EstateAccessList(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
+    /// `SendEstateExperiences` (Q720): the whole `setexperience` reply — the
+    /// estate's three Experience lists in one packet, never chunked. C# writes
+    /// it with `OutPacket` on the `Task` category (`LLClientView.cs`
+    /// 6617–6618), so it is reliable and, as the template marks 260,
+    /// zero-coded. The frame builds the packet and leaves `AgentData.SessionID`
+    /// nil; this side stamps the circuit's own session, which is what
+    /// `SessionId` is.
+    EstateExperienceList(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
     /// `SendRegionHandshake` (Q621): the region handshake the estate terrain
     /// write resends to every open client, built by the region's installed
     /// builder for this viewer and carrying that viewer's post-write terrain.

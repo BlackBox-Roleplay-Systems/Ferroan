@@ -15,11 +15,15 @@
 //! one door; and the access delta worker's idle flush at 871, which the frame's
 //! `EstateAccessDelta` arm answers with a single admission once every branch —
 //! the manager commit the region's staff gate runs before the frame included —
-//! has run. The pin runs the first two on whichever thread the request arrived
-//! on and the third on a `WorkManager` thread-pool thread (834, 839). Ferroan
-//! answers all three from the frame thread, which runs on its own thread and not
-//! as an async task (D6), holds the scene while circuits do the I/O (D39), and
-//! for which Q803's settings save is this shape for the same reason.
+//! has run. Q720's experience delta worker is the fourth and rides the same
+//! door: its frame arm admits one write from the same `changed` flag the access
+//! arm's does, so a row the store holds never disagrees with the model on the
+//! three Experience lists. The pin runs the first two on whichever thread the
+//! request arrived on and the third and fourth on a `WorkManager` thread-pool
+//! thread (834, 839, 1339). Ferroan answers all of them from the frame thread,
+//! which runs on its own thread and not as an async task (D6), holds the scene
+//! while circuits do the I/O (D39), and for which Q803's settings save is this
+//! shape for the same reason.
 //!
 //! The job carries the **whole row** and not a patch, because that is what the
 //! pin stores: one live `EstateSettings` object, mutated in place by the
@@ -29,17 +33,23 @@
 //!
 //! [`estate_row_for_write`] is therefore an overlay and not a merge of two
 //! competing sources. The live model carries twenty-five of the row's
-//! twenty-eight columns and four of its seven lists; the other three columns
-//! (`UseGlobalTime`, `FixedSun`, `SunPosition`) and the other three lists
-//! (`EstateAllowedExperiences`, `EstateKeyExperiences`,
-//! `EstateBlockedExperiences`) have no field on [`EstateInfo`] at all, so
-//! [`crate::region_info::EstateInfo::from_stored`] drops them at load and
-//! nothing in the frame writes them. Building the job from the model alone
-//! would store zeroes and empty lists for all six, which is the one way this
-//! row could have been wrong in a way no viewer sees: the estate floater reads
-//! none of them. The base row the region loaded at startup supplies them, and
-//! every field the model *does* carry is overlaid on top, so each column has
-//! exactly one source and the two never have to agree.
+//! twenty-eight columns and all seven of its lists since Q720; the other three
+//! columns (`UseGlobalTime`, `FixedSun`, `SunPosition`) have no field on
+//! [`EstateInfo`] at all, so [`crate::region_info::EstateInfo::from_stored`]
+//! drops them at load and nothing in the frame writes them. Building the job
+//! from the model alone would store zeroes for all three, which is the one way
+//! this row could have been wrong in a way no viewer sees: the estate floater
+//! reads none of them. The base row the region loaded at startup supplies them,
+//! and every field the model *does* carry is overlaid on top, so each column
+//! has exactly one source and the two never have to agree.
+//!
+//! The three Experience lists moved from the base's side to the model's when
+//! Q720's delta worker began writing them (`execExpDeltaRequests` 1312, store
+//! 1339, the call site this module's opening paragraph already names): a list
+//! the frame had changed and the overlay left on the base would be stored back
+//! as it was loaded, so the change would vanish at the next write of any kind.
+//! `from_stored` reads them and the overlay takes the model's, which is what
+//! the pin's one live `EstateSettings` object does for its own three lists.
 //!
 //! `regions` is the read side of `estate_map` and is not written by
 //! [`write_estate`](crate::estate_store) at all — that table is
@@ -73,6 +83,17 @@ pub const ESTATE_WRITE_JOBS: usize = 8;
 pub struct EstateWriteJob {
     /// The row to store, settings and all seven lists.
     pub row: StoredEstate,
+    /// Whether the region's writer raises the pin's `TriggerEstateInfoChange`
+    /// once this row is stored (Q720). The experience delta's flush does
+    /// (`EstateManagementModule.cs` 1341, after the store loop at 1338-1339) and
+    /// no other of this crate's three admits does: the flag write's raiser lives
+    /// on the caller's side, which raises it once the frame has answered
+    /// (`crates/ferroan-region/src/estate_change_info.rs`, the pin's 2275 and
+    /// 2304), and the access delta's flush has no raiser of its own yet (Q719's,
+    /// the pin's 873). A store that throws skips the pin's raiser — the
+    /// exception leaves the loop before 1341 — so the writer raises it only
+    /// where its own store succeeded.
+    pub notify: bool,
 }
 
 /// The queue the region's estate writer drains. Handed out once by
@@ -100,9 +121,9 @@ pub(crate) fn estate_write_channel() -> (tokio::sync::mpsc::Sender<EstateWriteJo
 /// [`write_estate`](crate::estate_store) refuses `EstateID` 0 before it writes,
 /// so Ferroan stores nothing at all here.
 ///
-/// The overlay is total over the twenty-five columns and four lists
+/// The overlay is total over the twenty-five columns and all seven lists
 /// [`EstateInfo`] carries, `estate_id` included, and leaves the other three
-/// columns, the other three lists and `regions` on the base.
+/// columns and `regions` on the base.
 pub fn estate_row_for_write(base: &StoredEstate, live: &EstateInfo) -> StoredEstate {
     let mut row = base.clone();
     row.estate_id = live.estate_id;
@@ -134,6 +155,9 @@ pub fn estate_row_for_write(base: &StoredEstate, live: &EstateInfo) -> StoredEst
     row.users = live.allowed.clone();
     row.groups = live.groups.clone();
     row.bans = live.bans.clone();
+    row.allowed_experiences = live.allowed_experiences.clone();
+    row.key_experiences = live.key_experiences.clone();
+    row.blocked_experiences = live.blocked_experiences.clone();
     row
 }
 
@@ -142,10 +166,13 @@ mod tests {
     use super::*;
     use uuid::Uuid;
 
-    /// The six columns and lists the live model does not carry keep the base
-    /// row's values, and the twenty-five it does carry take the model's. A
-    /// write built from the model alone would zero all six, and no viewer reads
-    /// any of them, so this is the assertion the module's document exists for.
+    /// The three columns the live model does not carry keep the base row's
+    /// values, and the twenty-five columns and seven lists it does carry take
+    /// the model's. A write built from the model alone would zero the three,
+    /// and no viewer reads any of them, so this is the assertion the module's
+    /// document exists for. The three Experience lists joined the model's side
+    /// in Q720: a delta the frame committed and the overlay left on the base
+    /// would be stored back as it was loaded.
     #[test]
     fn the_overlay_keeps_every_column_the_live_model_does_not_carry() {
         let base = StoredEstate {
@@ -190,14 +217,22 @@ mod tests {
         live.estate_name = "changed".to_owned();
         live.allow_voice = false;
         live.managers.push(Uuid::from_u128(9));
+        // Q720: the three Experience lists are the model's, so a change the
+        // delta worker committed and a list the model emptied both reach the
+        // row, and the base's copies of neither.
+        live.allowed_experiences.push(Uuid::from_u128(21));
+        live.key_experiences.clear();
 
         let row = estate_row_for_write(&base, &live);
 
         assert_eq!(row.sun_position, 0.75, "SunPosition has no model field");
         assert!(row.use_global_time, "UseGlobalTime has no model field");
         assert!(row.fixed_sun, "FixedSun has no model field");
-        assert_eq!(row.allowed_experiences, vec![Uuid::from_u128(5)]);
-        assert_eq!(row.key_experiences, vec![Uuid::from_u128(6)]);
+        assert_eq!(
+            row.allowed_experiences,
+            vec![Uuid::from_u128(5), Uuid::from_u128(21)]
+        );
+        assert!(row.key_experiences.is_empty(), "the model emptied it");
         assert_eq!(row.blocked_experiences, vec![Uuid::from_u128(8)]);
         assert_eq!(row.regions, vec![Uuid::from_u128(7)]);
         assert_eq!(row.estate_id, 120);
@@ -231,9 +266,11 @@ mod frame_tests {
     use crate::region_info::RegionInfoModel;
     use uuid::Uuid;
 
-    /// A base row whose six model-less columns and lists are all off the fresh
-    /// defaults, so a write built from the model alone reddens every assert below
-    /// instead of matching what a zeroed row would carry.
+    /// A base row whose three model-less columns and whose seven lists are all
+    /// off the fresh defaults, so a write built from the model alone reddens
+    /// every assert below instead of matching what a zeroed row would carry. The
+    /// lists are the model's since Q720, so `frame_with` hands them to the model
+    /// and the base keeps its own copies to be told apart from.
     fn base() -> StoredEstate {
         let mut row = default_stored(120);
         row.regions = vec![Uuid::from_u128(7)];
@@ -311,12 +348,29 @@ mod frame_tests {
     /// `EstateManagementModule.cs` 2268 — admits one row carrying the nine flags
     /// the write assigned and every column and list the live model does not
     /// carry. This is the row's own closing case seen from the frame's side: the
-    /// viewer's change reaches the store, and the three columns and three lists
-    /// no viewer reads survive it.
+    /// viewer's change reaches the store, and the three columns no viewer reads
+    /// survive it.
     #[test]
     fn a_viewer_flag_change_admits_one_row_carrying_the_change_and_the_base_s_columns() {
         let base = base();
         let (frame, mut inbox) = frame_with(&base);
+        // The model a Q720 delta has committed onto, which is not the one the
+        // region loaded: each of the three Experience lists differs from the
+        // base's, so an overlay that left them on the base reddens the asserts
+        // below instead of matching what they were loaded with.
+        frame
+            .set_region_info_model(RegionInfoModel {
+                estate: EstateInfo {
+                    allowed_experiences: vec![Uuid::from_u128(21)],
+                    key_experiences: vec![Uuid::from_u128(22), Uuid::from_u128(23)],
+                    blocked_experiences: Vec::new(),
+                    ..EstateInfo::from_stored(&base)
+                },
+                ..Default::default()
+            })
+            .expect("the model posts")
+            .blocking_wait()
+            .expect("the model installs");
 
         flag_change(&frame);
 
@@ -333,14 +387,20 @@ mod frame_tests {
         assert!(job.row.deny_transacted);
         assert!(!job.row.allow_voice);
         assert!(job.row.deny_minors);
-        // The six the model does not carry, and `regions`, which no write moves.
+        // The three the model does not carry, and `regions`, which no write moves.
         assert_eq!(job.row.sun_position, 1.0 / 3.0);
         assert!(job.row.use_global_time);
         assert!(job.row.fixed_sun);
-        assert_eq!(job.row.allowed_experiences, vec![Uuid::from_u128(5)]);
-        assert_eq!(job.row.key_experiences, vec![Uuid::from_u128(6)]);
-        assert_eq!(job.row.blocked_experiences, vec![Uuid::from_u128(8)]);
         assert_eq!(job.row.regions, vec![Uuid::from_u128(7)]);
+        // The three Experience lists, which the model carries since Q720 and
+        // which therefore arrive as the installed model holds them and not as
+        // the base was loaded.
+        assert_eq!(job.row.allowed_experiences, vec![Uuid::from_u128(21)]);
+        assert_eq!(
+            job.row.key_experiences,
+            vec![Uuid::from_u128(22), Uuid::from_u128(23)]
+        );
+        assert!(job.row.blocked_experiences.is_empty());
         // And the rest of the row, which the model does carry.
         assert_eq!(job.row.estate_id, 120);
         assert_eq!(job.row.name, " North Estate ");
