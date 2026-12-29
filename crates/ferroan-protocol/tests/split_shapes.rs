@@ -18,11 +18,16 @@
 //! `Packet.MTU` that decodes back to the whole message. Dropping either clause
 //! in `build.rs` reddens one of them.
 //!
-//! The last test carries the list past the count byte, which is where the
-//! default splitter's own bound is: a message with no packing to answer it
-//! refuses instead of writing the count wrapped, and the circuit reports that
-//! refusal as `udp.count-byte`
-//! (`crates/ferroan-client/src/circuit.rs`, `split_refusal`).
+//! Two tests carry a list past the bounds the splitter holds. The first is the
+//! count byte, which is where the default splitter's own bound is: a message
+//! with no packing to answer it refuses instead of writing the count wrapped,
+//! and the circuit reports that refusal as `udp.count-byte`
+//! (`crates/ferroan-client/src/circuit.rs`, `split_refusal`). The last is the
+//! parcel access reply, whose rows the datagram budget bounds and, above that,
+//! the section count bounds: both are reachable from a stored row rather than
+//! being shapes no region can produce, and a section is now encoded as the
+//! packing takes its blocks, so a refusal costs what the budget carries and not
+//! the whole section (Q884).
 
 // Integration tests are a test crate; the production lints stay on the library.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -139,5 +144,110 @@ fn a_list_past_the_count_byte_is_refused_on_the_default_splitter() {
             count: 256,
         },
         "the default splitter refuses the list instead of writing the wrapped count"
+    );
+}
+
+/// The parcel access reply's rows are bounded twice, and the review's input
+/// reaches the second bound (Q884).
+///
+/// The rule is the pin's own, applied to the pin's own constants.
+/// `Packet.ToBytesMultiple` packs while `fixedLength + variableLength +
+/// blockLength + acksLength <= Packet.MTU` (`_Packets_.cs` 185-246), so a
+/// datagram carries `Packet.MTU` (1200) less the fixed part — the header, the
+/// message number, the 28-byte `Data` Single and the section's count byte,
+/// which `split::pack` counts as
+/// `crate::packet::HEADER_SIZE + prefix.len() + sections.len()` — and a row of
+/// the template's layout (`parcel_access_list_reply::List`: a `UUID` and two
+/// 4-byte fields) is 24 bytes. That is 48 rows a datagram, 37 + 48 × 24 = 1189
+/// under the MTU where the 49th reaches 1213, and at the 256-datagram budget
+/// 12,288 rows. Both bounds are reachable from a stored row rather than being
+/// shapes no region can produce: the stored parcel cap is 65,536
+/// (`crates/ferroan-scene/src/parcels/access.rs` `MAX_PARCEL_ACCESS`), which is
+/// past the 12,288 the budget carries and under the 65,280
+/// (`split::MAX_SECTION_BLOCKS`, 256 × 255) the count bound carries.
+///
+/// The review's 65,000 rows sit between them, and that is the case the eager
+/// copy got wrong: the generated splitter materialised every section before
+/// packing it, so all 65,000 rows were encoded into separate buffers —
+/// 1,560,000 payload bytes — and only then did the packing refuse the message.
+/// The section is now encoded as the packing takes its blocks, so the refusal
+/// costs what 256 datagrams carry and no more; the count of blocks a refusal
+/// encodes is witnessed on the same `pack` the generated code calls, with a
+/// counting section, by `a_refusal_encodes_only_what_the_budget_carries` in
+/// `crates/ferroan-protocol/src/split.rs`. What is witnessed here is the
+/// boundary on the real message: the rows that leave, the row that refuses, and
+/// the count bound above them.
+#[test]
+fn the_access_reply_is_bounded_before_it_encodes_what_it_cannot_send() {
+    let reply = |count: usize| {
+        let mut message = ferroan_protocol::msgs::ParcelAccessListReply::default();
+        message.list.extend((0..count).map(|index| {
+            ferroan_protocol::msgs::parcel_access_list_reply::List {
+                id: Default::default(),
+                time: index as i32,
+                flags: 1,
+            }
+        }));
+        message
+    };
+
+    // The budget's own arithmetic, so the constant below is the pin's rule and
+    // not a figure read off a run.
+    let per_datagram = (split::PACKET_MTU - 37) / 24;
+    assert_eq!(per_datagram, 48, "48 rows a datagram, as the rule gives");
+    let budget = per_datagram * split::MAX_DATAGRAMS;
+    assert_eq!(budget, 12_288, "256 datagrams carry this many rows");
+
+    let under = reply(budget)
+        .split_datagrams()
+        .expect("12,288 rows are exactly what the budget carries");
+    assert_eq!(
+        under.len(),
+        split::MAX_DATAGRAMS,
+        "the budget's rows leave as the budget's datagrams, not fewer"
+    );
+    for (index, datagram) in under.iter().enumerate() {
+        assert!(
+            datagram.len() <= split::PACKET_MTU,
+            "datagram {index} is {} bytes, past the {} the packing packs to",
+            datagram.len(),
+            split::PACKET_MTU
+        );
+    }
+
+    assert_eq!(
+        reply(budget + 1)
+            .split_datagrams()
+            .expect_err("one row past the budget needs a 257th datagram"),
+        split::SplitError::TooManyDatagrams {
+            max: split::MAX_DATAGRAMS
+        },
+        "the row the budget cannot carry refuses the message"
+    );
+
+    // The review's own input, inside the section bound and past the datagram
+    // budget: the rows the eager copy encoded before refusing.
+    assert_eq!(
+        reply(65_000)
+            .split_datagrams()
+            .expect_err("65,000 rows are past the 256-datagram budget"),
+        split::SplitError::TooManyDatagrams {
+            max: split::MAX_DATAGRAMS
+        },
+        "the input the finding names refuses, as it did before"
+    );
+
+    // And the bound above it, which the generated splitter checks on the count
+    // alone: 65,281 rows are past `split::MAX_SECTION_BLOCKS`, so no block is
+    // encoded at all and the whole-body fast path never runs on them.
+    assert_eq!(
+        reply(65_281)
+            .split_datagrams()
+            .expect_err("65,281 rows are past the section bound"),
+        split::SplitError::SectionTooLong {
+            count: 65_281,
+            max: split::MAX_SECTION_BLOCKS,
+        },
+        "the count bound refuses on the count, ahead of any encoding"
     );
 }

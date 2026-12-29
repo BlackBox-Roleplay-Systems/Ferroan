@@ -974,17 +974,53 @@ fn split_method_code(s: &mut String, m: &Message) -> BuildResult<()> {
         s,
         "    fn split_datagrams(&self) -> Result<Vec<Vec<u8>>, crate::split::SplitError> {{"
     )?;
-    writeln!(s, "        let mut w = crate::Writer::new();")?;
-    writeln!(s, "        Self::ID.encode(&mut w.buf);")?;
-    writeln!(s, "        self.encode_body(&mut w);")?;
-    writeln!(s, "        if w.cut().is_none()")?;
+    // The section bound is spent first, ahead of the whole-body fast path: a
+    // section the budget cannot carry is refused on its count, with no block of
+    // it encoded and no pass over the rows that would then be thrown away
+    // (Q884).
+    let variable: Vec<&Block> = m
+        .blocks
+        .iter()
+        .filter(|block| block.count == Count::Variable)
+        .collect();
+    for block in &variable {
+        let field = member(&block.name);
+        writeln!(
+            s,
+            "        crate::split::check_section(self.{field}.len())?;"
+        )?;
+    }
+    // A section past the count byte cuts the whole-body encode, and the fast
+    // path cannot be taken with a cut set, so the encode is skipped rather than
+    // written into a buffer that is then dropped. The pin's own packing writes
+    // each block straight into the datagram it fits and never makes that copy
+    // (`List[i].ToBytes(packet, ref length)`, Q884).
+    let under_count: Vec<String> = variable
+        .iter()
+        .map(|block| {
+            format!(
+                "self.{}.len() <= crate::split::COUNT_MAX",
+                member(&block.name)
+            )
+        })
+        .collect();
+    if under_count.is_empty() {
+        writeln!(s, "        {{")?;
+    } else {
+        writeln!(s, "        if {} {{", under_count.join(" && "))?;
+    }
+    writeln!(s, "            let mut w = crate::Writer::new();")?;
+    writeln!(s, "            Self::ID.encode(&mut w.buf);")?;
+    writeln!(s, "            self.encode_body(&mut w);")?;
+    writeln!(s, "            if w.cut().is_none()")?;
     writeln!(
         s,
-        "            && w.buf.len() + crate::packet::HEADER_SIZE + crate::split::TRIGGER_MARGIN"
+        "                && w.buf.len() + crate::packet::HEADER_SIZE + crate::split::TRIGGER_MARGIN"
     )?;
-    writeln!(s, "                <= crate::packet::MTU")?;
-    writeln!(s, "        {{")?;
-    writeln!(s, "            return Ok(vec![w.buf]);")?;
+    writeln!(s, "                    <= crate::packet::MTU")?;
+    writeln!(s, "            {{")?;
+    writeln!(s, "                return Ok(vec![w.buf]);")?;
+    writeln!(s, "            }}")?;
     writeln!(s, "        }}")?;
     writeln!(s, "        let mut prefix = Vec::new();")?;
     writeln!(s, "        Self::ID.encode(&mut prefix);")?;
@@ -1010,25 +1046,30 @@ fn split_method_code(s: &mut String, m: &Message) -> BuildResult<()> {
         writeln!(s, "            prefix.extend_from_slice(&w.buf);")?;
         writeln!(s, "        }}")?;
     }
-    writeln!(s, "        let sections = [")?;
-    for block in &m.blocks {
-        if block.count == Count::Variable {
-            let field = member(&block.name);
-            // The section bound is spent before the copy, and the datagram
-            // bound after it: a section the budget cannot carry is refused
-            // with no block encoded, and one that fits the section bound but
-            // needs more than `MAX_DATAGRAMS` datagrams is refused with at
-            // most that many allocated (Q884).
-            writeln!(
-                s,
-                "            crate::split::section_bytes(&self.{field}, crate::split::MAX_SECTION_BLOCKS, |block, bw| block.encode(bw))?,"
-            )?;
-        }
+    // Each section encodes its blocks as the packing takes them, so the work a
+    // refusal costs is bounded by the budget and not by the section's length
+    // (Q884).
+    for (index, block) in variable.iter().enumerate() {
+        let field = member(&block.name);
+        let ty = format!("{module}::{}", block.name);
+        writeln!(
+            s,
+            "        let section{index} = crate::split::OnDemand::new(&self.{field},"
+        )?;
+        writeln!(
+            s,
+            "            &|block: &{ty}, bw: &mut crate::Writer| block.encode(bw));"
+        )?;
     }
-    writeln!(s, "        ];")?;
+    let sections: Vec<String> = variable
+        .iter()
+        .enumerate()
+        .map(|(index, _)| format!("&section{index}"))
+        .collect();
     writeln!(
         s,
-        "        crate::split::pack(&prefix, &sections, crate::split::MAX_DATAGRAMS)"
+        "        crate::split::pack(&prefix, &[{}], crate::split::MAX_DATAGRAMS)",
+        sections.join(", ")
     )?;
     writeln!(s, "    }}")?;
     Ok(())

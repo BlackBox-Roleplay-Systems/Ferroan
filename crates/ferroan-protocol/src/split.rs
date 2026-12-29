@@ -81,6 +81,11 @@
 //! [`SplitError::TooManyDatagrams`] instead of C#'s as-many-datagrams-as-the-
 //! message-needs, so the excess is never allocated (Q884).
 //!
+//! A section is encoded as the packing takes its blocks ([`Blocks`]), as the
+//! pin writes each block straight into the datagram it fits
+//! (`List[i].ToBytes(packet, ref length)`), so the work a refusal costs is the
+//! work the budget can carry and not the whole section (Q884).
+//!
 //! [`Msg::split_datagrams`]: crate::Msg::split_datagrams
 
 use crate::Writer;
@@ -112,8 +117,9 @@ pub const MAX_DATAGRAMS: usize = crate::reliability::MAX_UNACKED;
 /// The most blocks one Variable section may hold for [`MAX_DATAGRAMS`]
 /// datagrams to be worth encoding: every datagram writes one count byte per
 /// section and caps it at [`COUNT_MAX`], so a section longer than this can
-/// never leave in the budget and is refused before a block is copied. The
-/// number is the budget's, not a second bound of its own (Q884).
+/// never leave in the budget and [`check_section`] refuses it before any of
+/// its blocks is encoded. The number is the budget's, not a second bound of
+/// its own (Q884).
 pub const MAX_SECTION_BLOCKS: usize = MAX_DATAGRAMS * COUNT_MAX;
 
 /// Why a message does not become datagrams.
@@ -142,32 +148,84 @@ pub enum SplitError {
     SectionTooLong { count: usize, max: usize },
 }
 
-/// One variable section as C# holds it: each block's bytes, template order.
+/// Refuse a section the budget cannot carry, before any of its blocks is
+/// encoded.
 ///
-/// `max` is [`MAX_SECTION_BLOCKS`], and a section past it is
-/// [`SplitError::SectionTooLong`] before a block is encoded: the copy is the
-/// work the budget has to bound, and a section the budget cannot carry would
-/// only be refused later by [`pack`], after every block of it had been
-/// allocated (Q884).
-pub(crate) fn section_bytes<T>(
-    blocks: &[T],
-    max: usize,
-    mut encode: impl FnMut(&T, &mut Writer),
-) -> Result<Vec<Vec<u8>>, SplitError> {
-    if blocks.len() > max {
+/// The count bound is the one [`pack`] can answer without encoding: every
+/// datagram writes one count byte per section and caps it at [`COUNT_MAX`], so
+/// a section longer than [`MAX_SECTION_BLOCKS`] needs more datagrams than
+/// [`MAX_DATAGRAMS`] and [`SplitError::TooManyDatagrams`] is certain. The
+/// generated splitter calls this ahead of the whole-body fast path, so the
+/// refusal costs no encode at all rather than one pass over the rows that are
+/// then thrown away (Q884).
+pub(crate) fn check_section(len: usize) -> Result<(), SplitError> {
+    if len > MAX_SECTION_BLOCKS {
         return Err(SplitError::SectionTooLong {
-            count: blocks.len(),
-            max,
+            count: len,
+            max: MAX_SECTION_BLOCKS,
         });
     }
-    Ok(blocks
-        .iter()
-        .map(|block| {
-            let mut w = Writer::new();
-            encode(block, &mut w);
-            w.buf
-        })
-        .collect())
+    Ok(())
+}
+
+/// One variable section, whose blocks [`pack`] encodes as it takes them.
+///
+/// The pin writes each block straight into the datagram it fits
+/// (`List[i].ToBytes(packet, ref length)`, `_Packets_.cs` 231) and never holds
+/// a copy of the section. Ferroan's first splitter materialised one, so a
+/// section the budget could not carry was still encoded block by block — 65,000
+/// buffers and 1,560,000 payload bytes for the parcel access reply's 24-byte
+/// rows — before [`pack`] refused the message (Q884). A section is therefore
+/// asked for one block at a time, and only for the blocks the datagrams it
+/// answers actually take: the work the refusal bounds is the work the budget
+/// can carry.
+pub(crate) trait Blocks {
+    /// How many blocks the section holds.
+    fn len(&self) -> usize;
+
+    /// Whether the section holds no block, which leaves its count byte zero in
+    /// every datagram, as C# does.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Encode block `at` by appending to `out`. The caller notes `out`'s length
+    /// before the call and truncates back to it when the block does not fit,
+    /// and to the last block the count byte carries when the section is past
+    /// [`COUNT_MAX`] — measured, then left out, exactly as the eager copy left
+    /// it out.
+    fn write_block(&self, at: usize, out: &mut Vec<u8>);
+}
+
+/// A section encoded on demand from the message's own rows.
+pub(crate) struct OnDemand<'a, T> {
+    rows: &'a [T],
+    encode: &'a dyn Fn(&T, &mut Writer),
+}
+
+impl<'a, T> OnDemand<'a, T> {
+    /// One variable section over `rows`, each block written by `encode`.
+    pub(crate) fn new(rows: &'a [T], encode: &'a dyn Fn(&T, &mut Writer)) -> Self {
+        Self { rows, encode }
+    }
+}
+
+impl<T> Blocks for OnDemand<'_, T> {
+    fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn write_block(&self, at: usize, out: &mut Vec<u8>) {
+        // A row's encoder writes a `Writer`, so the block lands in a scratch
+        // buffer of its own and is copied into the datagram. One block is
+        // encoded at a time and the buffer goes with it, which is the bound the
+        // eager copy did not have: the blocks past the budget are never
+        // encoded, and the ones inside it are encoded once each per datagram
+        // that takes them.
+        let mut w = Writer::new();
+        (self.encode)(&self.rows[at], &mut w);
+        out.extend_from_slice(&w.buf);
+    }
 }
 
 /// `Packet.ToBytesMultiple` for one message. `prefix` is the message number
@@ -187,9 +245,16 @@ pub(crate) fn section_bytes<T>(
 /// as many datagrams as it needs and the caller then allocates all of them;
 /// Ferroan stops at the budget with [`SplitError::TooManyDatagrams`] instead,
 /// and at most `max` datagrams are ever allocated (Q884).
+///
+/// The sections are [`Blocks`], so the packing encodes a block only when a
+/// datagram takes it and the refusal's work is bounded by what `max` datagrams
+/// can carry rather than by the section's length: 256 datagrams of the parcel
+/// access reply's 24-byte rows take 12,288 blocks and 294,912 payload bytes,
+/// where the copy this replaced encoded all 65,000 rows and 1,560,000 bytes
+/// before refusing (Q884).
 pub(crate) fn pack(
     prefix: &[u8],
-    sections: &[Vec<Vec<u8>>],
+    sections: &[&dyn Blocks],
     max: usize,
 ) -> Result<Vec<Vec<u8>>, SplitError> {
     // C# `fixedLength`: the 6-byte header, the message number, the Singles
@@ -207,21 +272,37 @@ pub(crate) fn pack(
         packet.extend_from_slice(prefix);
         let mut variable = 0usize;
         for (section, start) in sections.iter().zip(&mut starts) {
+            // The count byte goes down before the blocks whose number is not
+            // known until the loop has taken them, so it is a placeholder
+            // filled in after. `carried` is where the blocks the clamped count
+            // covers end: the blocks past [`COUNT_MAX`] are encoded and then
+            // truncated back out, and `variable` still counts them, exactly as
+            // the eager copy did — the count byte the datagram carries and the
+            // room the next section of the same datagram finds are both the
+            // pin's, and Q884's bound on the copy is not a licence to change
+            // either.
+            let count_at = packet.len();
+            packet.push(0);
+            let mut carried = packet.len();
             let mut count = 0usize;
             while fixed + variable < PACKET_MTU && *start + count < section.len() {
-                let block = &section[*start + count];
-                if fixed + variable + block.len() <= PACKET_MTU || count == 0 {
-                    variable += block.len();
+                let mark = packet.len();
+                section.write_block(*start + count, &mut packet);
+                let taken = packet.len() - mark;
+                if fixed + variable + taken <= PACKET_MTU || count == 0 {
+                    variable += taken;
                     count += 1;
+                    if count <= COUNT_MAX {
+                        carried = packet.len();
+                    }
                 } else {
+                    packet.truncate(mark);
                     break;
                 }
             }
             count = count.min(COUNT_MAX);
-            packet.push(count as u8);
-            for block in &section[*start..*start + count] {
-                packet.extend_from_slice(block);
-            }
+            packet[count_at] = count as u8;
+            packet.truncate(carried);
             *start += count;
         }
         out.push(packet);
@@ -245,6 +326,7 @@ pub(crate) fn pack(
 mod tests {
     use super::*;
     use crate::Msg;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// One 12-byte block tagged for the assertions.
     fn block(tag: u8) -> Vec<u8> {
@@ -264,13 +346,22 @@ mod tests {
         out
     }
 
+    /// One section of blocks the packing writes as it takes them, the shape
+    /// [`OnDemand`] gives a message's own rows.
+    fn encoded<'a>(rows: &'a [Vec<u8>]) -> OnDemand<'a, Vec<u8>> {
+        OnDemand::new(rows, &|block: &Vec<u8>, w: &mut Writer| {
+            w.buf.extend_from_slice(block)
+        })
+    }
+
     #[test]
     fn one_datagram_while_the_blocks_fit() {
         let prefix = vec![0xAA; 100];
-        let sections = vec![vec![block(1), block(2)]];
+        let blocks = vec![block(1), block(2)];
+        let section = encoded(&blocks);
         // fixed = 6 + 100 + 1 = 107; 107 + 24 = 131 < 1200.
-        let out = pack(&prefix, &sections, MAX_DATAGRAMS).unwrap();
-        assert_eq!(out, vec![datagram(&prefix, &sections)]);
+        let out = pack(&prefix, &[&section], MAX_DATAGRAMS).unwrap();
+        assert_eq!(out, vec![datagram(&prefix, &[blocks])]);
         assert_eq!(out[0].len(), 100 + 1 + 24);
     }
 
@@ -279,8 +370,9 @@ mod tests {
         let prefix = vec![0u8; 100];
         // fixed = 107. 91 blocks of 12 = 1092; 107 + 1092 = 1199 < 1200, and
         // the 92nd would reach 1211.
-        let section: Vec<Vec<u8>> = (0..92).map(|i| block(i as u8 + 1)).collect();
-        let out = pack(&prefix, &[section], MAX_DATAGRAMS).unwrap();
+        let rows: Vec<Vec<u8>> = (0..92).map(|i| block(i as u8 + 1)).collect();
+        let section = encoded(&rows);
+        let out = pack(&prefix, &[&section], MAX_DATAGRAMS).unwrap();
         assert_eq!(out.len(), 2);
         assert_eq!(out[0][100], 91);
         assert_eq!(out[1][100], 1);
@@ -297,7 +389,9 @@ mod tests {
         let prefix = vec![0u8; 100];
         let first: Vec<Vec<u8>> = (0..91).map(|i| block(i as u8 + 1)).collect();
         let second = vec![block(200), block(201)];
-        let out = pack(&prefix, &[first.clone(), second.clone()], MAX_DATAGRAMS).unwrap();
+        let first_section = encoded(&first);
+        let second_section = encoded(&second);
+        let out = pack(&prefix, &[&first_section, &second_section], MAX_DATAGRAMS).unwrap();
         // fixed = 6 + 100 + 2 = 108. The first section takes 91 blocks
         // (108 + 1092 = 1200, and `not < 1200` stops the next), the second
         // its zero count; the next datagram takes what is left.
@@ -317,10 +411,14 @@ mod tests {
         // budget (11 + 300 < 1200), so the cap — not the budget — is what
         // splits: C# writes the count wrapped to 44 in one datagram,
         // Ferroan carries 255 and continues.
-        let section: Vec<Vec<u8>> = (0..300).map(|i| vec![i as u8]).collect();
-        let out = pack(&prefix, &[section], MAX_DATAGRAMS).unwrap();
+        let rows: Vec<Vec<u8>> = (0..300).map(|i| vec![i as u8]).collect();
+        let section = encoded(&rows);
+        let out = pack(&prefix, &[&section], MAX_DATAGRAMS).unwrap();
         assert_eq!(out.len(), 2);
         assert_eq!(out[0][4], 255);
+        // The 45 blocks past the count byte are encoded and then truncated
+        // back out, so the datagram is the 255 the count byte carries and not
+        // the 300 the loop took (Q884).
         assert_eq!(out[0].len(), 4 + 1 + 255);
         assert_eq!(out[1][4], 45);
         let carried: usize = out.iter().map(|d| usize::from(d[4])).sum();
@@ -330,17 +428,20 @@ mod tests {
     #[test]
     fn an_empty_section_keeps_its_zero_count_in_every_datagram() {
         let prefix = vec![0u8; 100];
-        let second: Vec<Vec<u8>> = (0..92).map(|i| block(i as u8 + 1)).collect();
+        let empty: Vec<Vec<u8>> = Vec::new();
+        let first_section = encoded(&empty);
+        let rows: Vec<Vec<u8>> = (0..92).map(|i| block(i as u8 + 1)).collect();
+        let second_section = encoded(&rows);
         // fixed = 6 + 100 + 2 = 108. As C# does, the empty first section
         // writes its zero count byte in both datagrams.
-        let out = pack(&prefix, &[vec![], second], MAX_DATAGRAMS).unwrap();
+        let out = pack(&prefix, &[&first_section, &second_section], MAX_DATAGRAMS).unwrap();
         assert_eq!(out.len(), 2);
         assert_eq!(out[0][100], 0);
         assert_eq!(out[0][101], 91);
         assert_eq!(out[1][100], 0);
         assert_eq!(out[1][101], 1);
         // A single empty section ends after its one zero-count datagram.
-        let out = pack(&prefix, &[vec![]], MAX_DATAGRAMS).unwrap();
+        let out = pack(&prefix, &[&first_section], MAX_DATAGRAMS).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0][100], 0);
     }
@@ -348,12 +449,16 @@ mod tests {
     #[test]
     fn a_fixed_prefix_at_the_split_size_is_refused() {
         let prefix = vec![0u8; 1193];
+        let rows = vec![block(1)];
+        let section = encoded(&rows);
         // fixed = 6 + 1193 + 1 = 1200, at the MTU: C# would spin.
-        let err = pack(&prefix, &[vec![block(1)]], MAX_DATAGRAMS).unwrap_err();
+        let err = pack(&prefix, &[&section], MAX_DATAGRAMS).unwrap_err();
         assert_eq!(err, SplitError::PrefixTooLarge { fixed: 1200 });
         // All sections empty, the same prefix answers the one datagram C#
         // would write: prefix and the zero count.
-        let out = pack(&prefix, &[vec![]], MAX_DATAGRAMS).unwrap();
+        let empty: Vec<Vec<u8>> = Vec::new();
+        let none = encoded(&empty);
+        let out = pack(&prefix, &[&none], MAX_DATAGRAMS).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].len(), 1193 + 1);
         assert_eq!(out[0][1193], 0);
@@ -405,8 +510,9 @@ mod tests {
         let prefix = vec![0u8; 4];
         // fixed = 6 + 4 + 1 = 11, so each datagram carries 1189 one-byte
         // blocks under the 1200 split size and this section needs three.
-        let section: Vec<Vec<u8>> = (0..3 * (PACKET_MTU - 11) + 1).map(|_| vec![0u8]).collect();
-        let err = pack(&prefix, &[section], 2).unwrap_err();
+        let rows: Vec<Vec<u8>> = (0..3 * (PACKET_MTU - 11) + 1).map(|_| vec![0u8]).collect();
+        let section = encoded(&rows);
+        let err = pack(&prefix, &[&section], 2).unwrap_err();
         assert_eq!(err, SplitError::TooManyDatagrams { max: 2 });
         // The budget is the reliable window's, so nothing the packing
         // allocates past it is a datagram any admission can take.
@@ -415,20 +521,66 @@ mod tests {
     }
 
     #[test]
-    fn a_section_past_the_budget_is_refused_before_its_blocks_are_copied() {
-        // The copy is the work the budget has to bound, so the refusal comes
-        // before it rather than after `pack` has allocated the datagrams that
-        // would carry the section.
-        let blocks = vec![vec![0u8]; MAX_SECTION_BLOCKS + 1];
-        let encoded = section_bytes(&blocks, MAX_SECTION_BLOCKS, |block, w| {
-            w.buf.extend_from_slice(block)
-        });
+    fn a_section_past_the_budget_is_refused_on_its_count_alone() {
+        // The count is what the budget can answer without encoding anything:
+        // every datagram caps a section at `COUNT_MAX`, so a longer one needs
+        // more datagrams than the budget carries. The generated splitter calls
+        // this ahead of the whole-body fast path, so neither pass runs on a
+        // section it refuses (Q884).
         assert_eq!(
-            encoded,
+            check_section(MAX_SECTION_BLOCKS + 1),
             Err(SplitError::SectionTooLong {
                 count: MAX_SECTION_BLOCKS + 1,
                 max: MAX_SECTION_BLOCKS,
             })
         );
+        assert_eq!(check_section(MAX_SECTION_BLOCKS), Ok(()));
+        assert_eq!(check_section(0), Ok(()));
+    }
+
+    /// What a refusal costs: the blocks the budget carries, and not the section.
+    ///
+    /// 65,000 rows of the parcel access reply's 24-byte layout are reachable —
+    /// the stored parcel cap is 65,536 rows (`crates/ferroan-scene/src/parcels/
+    /// access.rs` `MAX_PARCEL_ACCESS`) — and past the 256-datagram budget,
+    /// which at a `fixed` of 37 and a 24-byte row carries 48 blocks a datagram
+    /// (37 + 48 × 24 = 1189, under `Packet.MTU`; the 49th would reach 1213).
+    /// The eager copy this replaced encoded all 65,000 rows and 1,560,000
+    /// payload bytes before refusing. The 49th block per datagram is the one
+    /// the packing measures and then truncates back out, so the counts below are
+    /// the budget's own and no more (Q884).
+    #[test]
+    fn a_refusal_encodes_only_what_the_budget_carries() {
+        let rows: Vec<[u8; 24]> = (0..65_000u32)
+            .map(|index| {
+                let mut row = [0u8; 24];
+                row[..4].copy_from_slice(&index.to_le_bytes());
+                row
+            })
+            .collect();
+        let encoded_blocks = AtomicUsize::new(0);
+        let encoded_bytes = AtomicUsize::new(0);
+        let count = |row: &[u8; 24], w: &mut Writer| {
+            encoded_blocks.fetch_add(1, Ordering::Relaxed);
+            encoded_bytes.fetch_add(row.len(), Ordering::Relaxed);
+            w.buf.extend_from_slice(row);
+        };
+        let section = OnDemand::new(&rows, &count);
+        check_section(section.len()).expect("the count is inside the budget");
+        // The message number and the Single block of 216: two bytes plus 28.
+        let mut prefix = Vec::new();
+        prefix.extend_from_slice(&216u16.to_le_bytes());
+        prefix.extend_from_slice(&[0u8; 28]);
+        let refused = pack(&prefix, &[&section], MAX_DATAGRAMS)
+            .expect_err("65,000 rows need more datagrams than the budget carries");
+        assert_eq!(refused, SplitError::TooManyDatagrams { max: MAX_DATAGRAMS });
+        assert_eq!(encoded_blocks.load(Ordering::Relaxed), MAX_DATAGRAMS * 49);
+        let bytes = encoded_bytes.load(Ordering::Relaxed);
+        assert_eq!(bytes, MAX_DATAGRAMS * 49 * 24);
+        // Inside the budget's own byte bound, the 256 datagrams' 307,200.
+        assert!(bytes <= MAX_DATAGRAMS * PACKET_MTU);
+        // And a fifth of what the eager copy encoded for the same rows.
+        assert_eq!(rows.len() * 24, 1_560_000);
+        assert!(bytes * 5 < rows.len() * 24);
     }
 }
