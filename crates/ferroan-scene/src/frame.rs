@@ -42112,24 +42112,20 @@ mod tests {
         let pose = stored.blocking_wait().unwrap();
         assert_eq!(pose.draw_distance, 16.0);
         assert_eq!(scene.presences[&agent].body.view().draw_distance, 16.0);
-        // `MakeRootAgent` has run, so `Update` no longer returns for a child.
-        // The movement check still waits for the `SendInitialData` stamp. It
-        // writes both halves of that: the flag at `ScenePresence.cs` 1484 and
-        // the actor through `AddToPhysicalScene` (1628, 1633), and the pose
-        // door leaves the constructor's `IsChildAgent = true` (1185) standing
-        // until it does.
-        scene
-            .presences
-            .get_mut(&agent)
-            .unwrap()
-            .body
-            .set_child(false);
-        scene
-            .presences
-            .get_mut(&agent)
-            .unwrap()
-            .body
-            .set_actor(true);
+        // The arrival runs through the door that runs it, not through the two
+        // fields it writes. `arrive_at_rest` (15542) is what `Request::Arrive`
+        // calls at 12532: `MakeRootAgent` clearing the constructor's
+        // `IsChildAgent` (`ScenePresence.cs` 1185, cleared at 1484) and
+        // `AddToPhysicalScene` adding the actor (1628, 1633) — the stage the
+        // pin's own rig reaches at `SceneHelpers.cs` 558. Both halves are
+        // load-bearing here. `consider_culling` returns for `Body::is_child`,
+        // the flag **or** a missing actor (`motion.rs` 652), so a presence
+        // still at the pose door withholds the update below as well, and the
+        // assertion would pass for a reason its message does not name.
+        // `the_login_hold_is_a_child_agent_until_the_arrival_promotes_it` in
+        // `frame/tests/velocity_mass_replay.rs` is the test that reads the flag
+        // across the door.
+        arrive_at_rest(scene.presences.get_mut(&agent).unwrap());
         consider_culling(&mut scene);
         assert!(
             feed.take_update().is_none(),
@@ -67608,11 +67604,11 @@ mod tests {
             no_physics(),
             None,
         ));
-        {
-            let avatar = scene.presences.get_mut(&agent).unwrap();
-            avatar.body.set_actor(true);
-            avatar.body.set_child(false);
-        }
+        // `send_parcel_at` returns for `Body::is_child` (21158), so the pose
+        // door's constructor child has to go before the send. It goes through
+        // `arrive_at_rest` (15542), the door `Request::Arrive` calls at 12532,
+        // and not through the two fields it writes.
+        arrive_at_rest(scene.presences.get_mut(&agent).unwrap());
         scene.send_parcel_at(agent);
         let xml = String::from_utf8(sent.lock().unwrap()[0].clone()).unwrap();
         assert!(
