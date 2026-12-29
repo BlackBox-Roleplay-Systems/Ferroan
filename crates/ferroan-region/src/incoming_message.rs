@@ -626,10 +626,30 @@ mod tests {
 
     /// The other half of the same bound: a delivery's slot is held until the
     /// frame **consumes** the post and not until the caller made it, which is
-    /// what makes the count a measure of outstanding frame work. A presence read
-    /// posted after the delivery runs after it on the frame's FIFO request
-    /// channel (`frame.rs` 12135), so its answer witnesses the packet was
-    /// applied and the slot went back.
+    /// what makes the count a measure of outstanding frame work.
+    ///
+    /// Neither half is read off the count while the post is in the channel. The
+    /// frame drains it on its own thread and drops the permit there, so a count
+    /// taken between the trigger and the read is the frame's schedule and not
+    /// this bound: on a loaded host the post can be gone before the next line
+    /// runs, and the test would pass on a machine and fail on another. What is
+    /// read instead is the two ends, each of which the frame's clock cannot move.
+    ///
+    /// The ask is witnessed with the bound full. Every slot is held here, the
+    /// delivery asks for one and is turned away, and the refusal under
+    /// `im.grid-inflight` is the only record that it asked — the post never
+    /// reaches the frame, so nothing else can move that counter. The two reads
+    /// around it are adjacent on purpose, as in the bound's own test above, and
+    /// the count says a turned-away delivery holds nothing.
+    ///
+    /// The release is witnessed with one slot let go. The delivery takes the last
+    /// and posts, and a presence read posted after it runs after it on the
+    /// frame's FIFO request channel (`frame.rs` 12135), so its answer says the
+    /// packet was applied and the delivery's slot went back with it. The count
+    /// then stands at the slot this test still holds and not at zero, which is
+    /// what tells a delivery that charged and released from one that charged
+    /// nothing at all: a permit whose drop gave nothing back leaves the count one
+    /// high, and one taken twice leaves it two.
     #[tokio::test]
     async fn a_delivery_holds_its_slot_until_the_frame_consumes_it() {
         let frame = Arc::new(
@@ -646,15 +666,35 @@ mod tests {
             dialog: 0,
             ..GridInstantMessage::new(Uuid::nil(), Uuid::nil())
         };
+        let mut held = Vec::new();
+        for index in 0..GRID_INFLIGHT {
+            let permit = admission.admit();
+            assert!(
+                permit.is_some(),
+                "slot {index} of {GRID_INFLIGHT} had room and was refused"
+            );
+            held.push(permit);
+        }
+        let before = limit_refusals(IM_GRID_INFLIGHT);
         assert!(
             dispatch.trigger(&mut message).taken,
             "dialog 0 is one of the five, so the text subscription took it"
         );
+        let after = limit_refusals(IM_GRID_INFLIGHT);
+        assert!(
+            after > before,
+            "the delivery asked for a slot the bound had none to give, and the \
+             refusal stood at {before} before the trigger and {after} after it; \
+             the readout was\n{}",
+            ferroan_diag::metrics()
+        );
         assert_eq!(
             admission.outstanding(),
-            1,
-            "the post is queued and the frame has not consumed it"
+            GRID_INFLIGHT,
+            "a delivery the bound turned away holds nothing"
         );
+        held.pop();
+        assert!(dispatch.trigger(&mut message).taken);
         frame
             .presence_rows()
             .expect("a running frame answers a read")
@@ -663,8 +703,12 @@ mod tests {
             .expect("the read");
         assert_eq!(
             admission.outstanding(),
-            0,
-            "the frame consumed the post and gave the slot back"
+            GRID_INFLIGHT - 1,
+            "the frame consumed the post and gave the delivery's slot back, so \
+             the {} this test still holds are the whole count",
+            held.len()
         );
+        drop(held);
+        assert_eq!(admission.outstanding(), 0);
     }
 }
