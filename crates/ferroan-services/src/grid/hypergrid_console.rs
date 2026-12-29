@@ -87,6 +87,8 @@
 //! either.
 
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::Mutex;
@@ -99,7 +101,8 @@ use crate::library::{self, Config, LibraryError};
 use crate::regions::RegionStore;
 
 use ferroan_diag::{
-    self, HYPERGRID_LINKFILE_BYTES, HYPERGRID_LINKFILE_ENTRIES, HYPERGRID_LINKFILE_SECONDS, Kind,
+    self, HYPERGRID_LINKFILE_BYTES, HYPERGRID_LINKFILE_ENTRIES, HYPERGRID_LINKFILE_IO,
+    HYPERGRID_LINKFILE_SECONDS, Kind,
 };
 
 /// Bytes one link file may hold, read or fetched (`LoadXmlLinkFile` 697).
@@ -239,6 +242,10 @@ pub struct HypergridConsole<D: RegionStore + ?Sized> {
     /// behaviour the figure does not change: the allowance, the id and the readout
     /// are the same at any figure, and only the moment the expiry lands differs.
     linkfile_deadline: Duration,
+    /// This console's one link-file read slot and the worker that performs it,
+    /// so a stalled open or read is outside the runtime and cannot hold server
+    /// shutdown open past [`LINKFILE_SECONDS`]. See [`ReadSlot`].
+    reads: Arc<ReadSlot>,
 }
 
 impl<D: RegionStore + ?Sized> HypergridConsole<D> {
@@ -280,6 +287,7 @@ impl<D: RegionStore + ?Sized> HypergridConsole<D> {
                 }
             },
             linkfile_deadline,
+            reads: Arc::new(ReadSlot::new()),
         }
     }
 
@@ -465,15 +473,15 @@ impl<D: RegionStore + ?Sized> HypergridConsole<D> {
         // 569: the address is the third word, taken as written.
         let server_uri = args[2];
         // 570–571: the words behind the address joined with one space, and `null`
-        // when there are none. The port carries the empty string for that null:
+        // when there are none. The null stays a null all the way to the wire:
         // `TryCreateLinkImpl` 319 tests `remoteRegionName != string.Empty`, which
-        // a null passes and sets `RegionName` to null, and every path that reads
-        // the name afterwards either normalises it with `unwrap_or_default` in
-        // `finish_link` or overwrites it from the reply (223–226, 399–402), so
-        // the two agree on every answer and on every stored row.
-        // The one place they could differ is the outbound request's `region_name`
-        // member, and `fixtures/grid/linker.json` records the raw body the pin
-        // sends for this form.
+        // a null passes and sets `RegionName` to null, and 84 of the connector
+        // assigns that null into the request, where the writer spells it
+        // `<value />`. `fixtures/grid/linker.json` steps 13 and 19 record exactly
+        // that body for this form, against the sixteen `<string />` bodies the
+        // deprecated form and the link-file sections produce (Q37a2b's finding
+        // 4); carrying the empty string across for the null made all eighteen
+        // differ in that one member.
         let remote_name = (args.len() > 3).then(|| args[3..].join(" "));
         let mut reason = String::new();
         match self
@@ -482,7 +490,7 @@ impl<D: RegionStore + ?Sized> HypergridConsole<D> {
                 Uuid::nil(),
                 xloc,
                 yloc,
-                remote_name.as_deref().unwrap_or(""),
+                remote_name.as_deref(),
                 0,
                 None,
                 Some(server_uri),
@@ -553,8 +561,10 @@ impl<D: RegionStore + ?Sized> HypergridConsole<D> {
                 // 663: `string.Empty`, not null, and no address: the host name
                 // and the port go as the two they are, through the
                 // eight-argument overload at 276–279, whose null `serverURI` at
-                // 278 is this `None`.
-                "",
+                // 278 is this `None`. The empty string is not the null the
+                // preferred form's omission leaves, and the two spell differently
+                // on the wire — `<string />` here, `<value />` there.
+                Some(""),
                 port,
                 Some(args[2]),
                 None,
@@ -689,8 +699,9 @@ impl<D: RegionStore + ?Sized> HypergridConsole<D> {
                 Uuid::nil(),
                 xloc,
                 yloc,
-                // 769: `string.Empty`, as the deprecated form's.
-                "",
+                // 769: `string.Empty`, as the deprecated form's, and so the
+                // `<string />` spelling and not the preferred form's null.
+                Some(""),
                 external_port,
                 Some(&external_host),
                 None,
@@ -782,11 +793,11 @@ impl<D: RegionStore + ?Sized> HypergridConsole<D> {
                 let path = parsed
                     .to_file_path()
                     .map_err(|_| LinkFileError::Unreadable(source.to_owned()))?;
-                read_bounded(&path).await
+                self.reads.read(&path).await
             }
             // A relative path, a Windows path and a text `new Uri` refuses all
             // land here, and so does a scheme this reader has no arm for.
-            _ => read_bounded(std::path::Path::new(source)).await,
+            _ => self.reads.read(std::path::Path::new(source)).await,
         }
     }
 
@@ -806,6 +817,17 @@ impl<D: RegionStore + ?Sized> HypergridConsole<D> {
             .send()
             .await
             .map_err(|error| LinkFileError::Fetch(error.to_string()))?;
+        // The status is read before the body, which is the pin's own order: 697
+        // hands the URI to `XmlReader.Create`, and a server answering 404 throws
+        // there rather than at the parse, so no section of a document the server
+        // refused runs. The body of an error response is the server's error page
+        // and not the operator's file, and reading it would spend the deadline on
+        // bytes the pin never parses. Measured at the pin over loopback with one
+        // valid document served twice, once as 200 and once as 404: the 200 read
+        // its section and the 404 threw before any of it ran.
+        if !response.status().is_success() {
+            return Err(LinkFileError::Status(response.status().as_u16()));
+        }
         // The declared length is checked before a byte is read, and that is the
         // arm which catches a server declaring a body past the allowance: the
         // refusal names the declared figure and none of the body is read.
@@ -849,10 +871,18 @@ pub enum LinkFileError {
     Unreadable(String),
     #[error("the link file could not be fetched: {0}")]
     Fetch(String),
+    #[error("the server answered the link file with {0}")]
+    Status(u16),
     #[error("the link file is larger than the {LINKFILE_BYTES}-byte allowance")]
     TooLarge,
     #[error("the link file took longer than the {LINKFILE_SECONDS}-second allowance")]
     Timeout,
+    /// A read is already outstanding on the one worker, or the worker cannot be
+    /// handed one. Ferroan's own refusal and not the pin's: the pin's console is
+    /// one thread and has no such slot. It lands in the same `catch` at
+    /// 733–736 as every other read failure, which logs and writes nothing.
+    #[error("another link file read is still outstanding")]
+    Busy,
     #[error("the link file names {0} sections, more than the {LINKFILE_ENTRIES} allowed")]
     Entries(usize),
     #[error("the document is not the Nini XML this reader reads")]
@@ -950,19 +980,174 @@ fn refuse_bytes(observed: u64) {
     );
 }
 
-/// Read at most [`LINKFILE_BYTES`], reporting the refusal at the byte that
-/// crossed it rather than after the whole file.
-async fn read_bounded(path: &std::path::Path) -> Result<Vec<u8>, LinkFileError> {
-    use tokio::io::AsyncReadExt;
-    let mut file = tokio::fs::File::open(path)
-        .await
-        .map_err(|error| LinkFileError::Unreadable(error.to_string()))?;
+/// Link-file reads one console may have outstanding at once,
+/// [`HYPERGRID_LINKFILE_IO`].
+const LINKFILE_IO_SLOTS: u64 = 1;
+
+/// One console's slot for its link-file read, and the worker that performs it.
+///
+/// Per console and not per process. The server builds one console
+/// (`crates/ferroan-robust/src/console_wiring.rs` 97), so in production this is
+/// one thread either way; per console, a read stalled in one console cannot
+/// refuse the reads of another, which is what makes the stall below testable in a
+/// suite whose other cases read link files from paths.
+///
+/// Dropping the console drops the worker's end of the channel, the loop ends and
+/// the thread exits. A read the worker is inside when that happens finishes,
+/// releases its slot and sends its answer to a receiver that is gone.
+struct ReadSlot {
+    /// Held from the moment a read is handed to the worker until that read
+    /// returns.
+    ///
+    /// Not until the caller gives up: an expired [`LINKFILE_SECONDS`] deadline
+    /// releases the caller and leaves the worker where it is, and the slot is
+    /// what keeps a stalled path from being retried into a read per attempt.
+    held: Arc<AtomicBool>,
+    /// The worker's end of the channel, started on the first read.
+    worker: OnceLock<std::sync::mpsc::Sender<ReadJob>>,
+}
+
+impl ReadSlot {
+    fn new() -> Self {
+        Self {
+            held: Arc::new(AtomicBool::new(false)),
+            worker: OnceLock::new(),
+        }
+    }
+
+    /// Read at most [`LINKFILE_BYTES`] through this console's worker, reporting
+    /// the refusal at the byte that crossed it rather than after the whole file.
+    ///
+    /// The caller's deadline is [`HypergridConsole::load_link_document`]'s, and it
+    /// bounds this wait: when it expires the caller returns and the worker carries
+    /// on holding the slot, which is the isolation the worker exists for.
+    async fn read(&self, path: &std::path::Path) -> Result<Vec<u8>, LinkFileError> {
+        let Some(guard) = self.try_hold() else {
+            refuse_read_slot();
+            return Err(LinkFileError::Busy);
+        };
+        let (reply, answer) = tokio::sync::oneshot::channel();
+        let job = (path.to_path_buf(), guard, reply);
+        let handed = match self.worker_tx() {
+            Ok(tx) => tx.send(job).is_ok(),
+            // The thread could not be started. `job` is dropped here, which
+            // releases the slot it holds.
+            Err(_) => false,
+        };
+        if !handed {
+            refuse_read_slot();
+            return Err(LinkFileError::Busy);
+        }
+        match answer.await {
+            Ok(result) => result,
+            // The worker ended between the hand-off and the answer.
+            Err(_) => {
+                refuse_read_slot();
+                Err(LinkFileError::Busy)
+            }
+        }
+    }
+
+    fn try_hold(&self) -> Option<ReadGuard> {
+        if self
+            .held
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            Some(ReadGuard {
+                held: Arc::clone(&self.held),
+            })
+        } else {
+            None
+        }
+    }
+
+    /// This console's one worker thread, started on the first read.
+    ///
+    /// It sits outside the runtime on purpose. A read through `tokio::fs` runs on
+    /// the runtime's blocking pool, and the pool's `Drop` joins every worker
+    /// (`tokio-1.54.1/src/runtime/blocking/pool.rs`, `BlockingPool::shutdown`), so
+    /// one operator's path on a stalled mount would hold server shutdown open past
+    /// [`LINKFILE_SECONDS`] — the bound whose whole job is to end the wait. On its
+    /// own thread the operating system's open and read are the runtime's business
+    /// no longer, and shutdown completes with the read still outstanding.
+    ///
+    /// What that costs is named rather than hidden: a read that never returns keeps
+    /// this one thread until the console is dropped, because bounding a blocking
+    /// call with no way to cancel it is not possible from safe code. The thread is
+    /// one per console, the slot refuses every read behind it under
+    /// [`HYPERGRID_LINKFILE_IO`], and the process reclaims the descriptor and the
+    /// memory when it exits.
+    fn worker_tx(&self) -> Result<&std::sync::mpsc::Sender<ReadJob>, LinkFileError> {
+        if let Some(tx) = self.worker.get() {
+            return Ok(tx);
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<ReadJob>();
+        std::thread::Builder::new()
+            .name("ferroan-hg-linkfile".to_owned())
+            .spawn(move || {
+                while let Ok((path, guard, reply)) = rx.recv() {
+                    let result = read_bounded_sync(&path);
+                    // Released before the answer is attempted, so a caller whose
+                    // deadline already expired does not hold the slot either.
+                    drop(guard);
+                    // A caller that gave up has dropped its end; the read still
+                    // happened and the slot is already released.
+                    let _ = reply.send(result);
+                }
+            })
+            .map_err(|_| LinkFileError::Busy)?;
+        // A racing starter keeps the stored sender; dropping this one ends the
+        // spare thread, which then sees a closed channel and returns.
+        if let Err(spare) = self.worker.set(tx) {
+            drop(spare);
+        }
+        self.worker.get().ok_or(LinkFileError::Busy)
+    }
+}
+
+/// Holds one console's read slot until the read it stands for ends, however the
+/// read ended.
+struct ReadGuard {
+    held: Arc<AtomicBool>,
+}
+
+impl Drop for ReadGuard {
+    fn drop(&mut self) {
+        self.held.store(false, Ordering::Release);
+    }
+}
+
+/// Report the slot refusal, which is also the answer for a read the worker
+/// cannot be handed at all.
+fn refuse_read_slot() {
+    ferroan_diag::refuse(
+        HYPERGRID_LINKFILE_IO,
+        Kind::Hard,
+        LINKFILE_IO_SLOTS,
+        LINKFILE_IO_SLOTS.saturating_add(1),
+        "hypergrid",
+    );
+}
+
+/// One read: the path, the slot it holds, and where the answer goes.
+type ReadJob = (
+    std::path::PathBuf,
+    ReadGuard,
+    tokio::sync::oneshot::Sender<Result<Vec<u8>, LinkFileError>>,
+);
+
+/// The bounded read itself, on the worker's own thread and with the standard
+/// library's blocking calls: nothing here is the runtime's to wait for.
+fn read_bounded_sync(path: &std::path::Path) -> Result<Vec<u8>, LinkFileError> {
+    use std::io::Read;
+    let mut file =
+        std::fs::File::open(path).map_err(|error| LinkFileError::Unreadable(error.to_string()))?;
     let mut held = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
         let read = file
             .read(&mut chunk)
-            .await
             .map_err(|error| LinkFileError::Unreadable(error.to_string()))?;
         if read == 0 {
             break;

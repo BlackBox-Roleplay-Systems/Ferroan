@@ -2901,6 +2901,20 @@ pub const HYPERGRID_LINKFILE_SECONDS: &str = "hypergrid.linkfile-seconds";
 /// configuration. A refusal writes no console line.
 pub const HYPERGRID_LINKFILE_ENTRIES: &str = "hypergrid.linkfile-entries";
 
+/// Link-file reads one console may have outstanding at once.
+///
+/// The pin has one console worker and so no such slot: a read that stalls holds
+/// that worker and nothing else. Ferroan's console is async, and a read through
+/// `tokio::fs` runs on the runtime's blocking pool, whose `Drop` joins every
+/// worker — so one operator's path on a stalled mount would hold server shutdown
+/// open past `hypergrid.linkfile-seconds`, the bound that is supposed to end the
+/// wait. The read therefore runs on one long-lived worker thread outside the
+/// runtime, and a second read that arrives while that thread is still inside an
+/// open or a read is refused here rather than queued. The server builds one
+/// console, so this is one slot per process in production. A refusal writes no
+/// console line, as a reader that throws does not.
+pub const HYPERGRID_LINKFILE_IO: &str = "hypergrid.linkfile-io";
+
 /// Characters a money-store id may hold, one `varchar(36)` cell
 /// (`money.uuid-chars`, Q38a). Every `balances.user`, every `transactions.UUID`,
 /// `sender`, `receiver`, `objectUUID`, `regionHandle`, `regionUUID` and `secure`,

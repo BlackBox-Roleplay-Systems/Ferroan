@@ -941,15 +941,18 @@ async fn a_file_past_the_section_allowance_is_refused() {
 }
 
 #[tokio::test]
-async fn read_bounded_refuses_a_file_past_the_allowance() {
+async fn the_bounded_read_refuses_a_file_past_the_allowance() {
     // The bound is on the bytes read, not on the document: a file one byte over
-    // is refused and reports.
+    // is refused and reports. The read goes through a slot of its own rather than
+    // a console's, because the bound and its id are what this witnesses and the
+    // worker is the same code either way.
     let mut path = std::env::temp_dir();
     path.push(format!("ferroan-q37a2b-bound-{}.bin", std::process::id()));
     std::fs::write(&path, vec![b'x'; LINKFILE_BYTES + 1]).expect("the file writes");
     let _diag = diag().await;
     let before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
-    let refused = read_bounded(&path)
+    let refused = ReadSlot::new()
+        .read(&path)
         .await
         .expect_err("the file is past the allowance");
     let after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
@@ -1158,6 +1161,19 @@ fn ok_chunked(chunks: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
+/// A `404 Not Found` head carrying `body` at its own declared length: what a
+/// server with no such path answers, and the shape the pin's reader throws on
+/// rather than parses.
+fn not_found_with_length(body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::from(
+        "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: ".as_bytes(),
+    );
+    out.extend_from_slice(body.len().to_string().as_bytes());
+    out.extend_from_slice(b"\r\nConnection: close\r\n\r\n");
+    out.extend_from_slice(body);
+    out
+}
+
 /// The document the loopback server answers with: one section whose host name no
 /// word of the command carries, so the console line that names it witnesses bytes
 /// that arrived over the socket and not a refusal.
@@ -1175,6 +1191,7 @@ fn rig_without_http_client() -> (HypergridConsole<ConsoleStore>, Arc<ConsoleStor
         auto: tokio::sync::Mutex::new(AutoMapping::default()),
         http: None,
         linkfile_deadline: console.linkfile_deadline,
+        reads: Arc::clone(&console.reads),
     };
     (without, store)
 }
@@ -1207,6 +1224,50 @@ async fn a_link_file_served_over_http_links_its_section() {
     assert!(
         head.to_ascii_lowercase().contains("host: 127.0.0.1:"),
         "the fetch did not name the host it dialled: {head:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_document_served_with_an_error_status_runs_no_section() {
+    // The status check, and the case that showed it was missing: the same valid
+    // document the test above links served once as `200` and once as `404`. At
+    // the pin 697 hands the URI to `XmlReader.Create`, which throws on the error
+    // status before it reads a byte of the body, so the throw lands in the `catch`
+    // at 733–736 and nothing is written and nothing is linked. Without the check
+    // the section below ran: the console line named `served.example`, a host the
+    // command never carried, and a successful gatekeeper reply would have stored a
+    // hyperlink for a document the server had refused.
+    //
+    // The body is a well-formed document of the shape the `200` case serves, so
+    // what decides the answer is the status and not the bytes. The byte refusal
+    // is asserted unmoved as well: the check is before the read, and an
+    // implementation that parsed first would spend the deadline on the error page
+    // and report `hypergrid.linkfile-seconds` instead.
+    let server = Loopback::start(Answer::Bytes(not_found_with_length(&served_document())));
+    let (console, store) = rig();
+    let _diag = diag().await;
+    let before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
+    let out = console.run(Command::LinkRegion, &[server.url()]).await;
+    let after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
+    assert!(
+        out.is_empty(),
+        "the error status takes the place of the exception at 697 and lands in the \
+         same catch at 733-736, which logs and writes nothing: {out:?}"
+    );
+    assert!(
+        store.rows().is_empty(),
+        "no section of a refused document may link: {:?}",
+        store.rows()
+    );
+    assert_eq!(
+        server.served(),
+        1,
+        "the request was made and its status read"
+    );
+    assert_eq!(
+        after.saturating_sub(before),
+        0,
+        "the status was checked before the body, so the byte bound never saw it"
     );
 }
 
@@ -1245,6 +1306,104 @@ async fn a_server_that_accepts_and_never_answers_expires_the_deadline() {
         server.served(),
         1,
         "the deadline expired on a connection the console made"
+    );
+}
+
+/// A stalled local open releases the caller at the deadline and leaves the
+/// runtime nothing to wait for.
+///
+/// `hypergrid.linkfile-io`, and the half of Q37a2b's review finding 5 the
+/// deadline cannot reach: the bound ends the *wait*, and what the expired read
+/// leaves behind has to be somewhere the runtime is not waiting. A named pipe
+/// with no writer is the stall a local path can produce — `open` on it blocks
+/// until a writer arrives — and through `tokio::fs` that open runs on the
+/// runtime's blocking pool, whose `Drop` joins every worker
+/// (`tokio-1.54.1/src/runtime/blocking/pool.rs`, `BlockingPool::shutdown`). The
+/// runtime could not be dropped at all and server shutdown would not complete.
+///
+/// The runtime is therefore this test's own and not `#[tokio::test]`'s, and it is
+/// dropped on another thread behind a bounded wait: the failure this witnesses is
+/// a drop that never returns, and a test that hangs is not a test that fails. The
+/// writer arrives after both witnesses are taken, so the worker is still inside
+/// the open at each of them and is released afterwards rather than left holding
+/// its slot for the rest of the suite's run.
+#[cfg(unix)]
+#[test]
+fn a_stalled_path_read_releases_the_caller_and_leaves_the_runtime_free() {
+    let mut path = std::env::temp_dir();
+    path.push(format!("ferroan-q37a2b-{}-stall.fifo", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    match std::process::Command::new("mkfifo").arg(&path).status() {
+        Ok(status) if status.success() => {}
+        _ => {
+            eprintln!("mkfifo is not available; the stalled-path case was not run");
+            return;
+        }
+    }
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("the runtime builds");
+    // Half a second: the allowance the expiry witnesses is a constructor figure
+    // here and not the production ten, for the reason `rig_at` records, and the
+    // wait below is one this suite can afford where ten would not be.
+    let (console, _store) = rig_at(&[], Duration::from_millis(500));
+
+    let source = path.to_string_lossy().into_owned();
+    let io_before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_IO);
+    let started = std::time::Instant::now();
+    let out = runtime.block_on(console.run(Command::LinkRegion, &[source.as_str()]));
+    let waited = started.elapsed();
+
+    // The slot is still held. The expiry released the caller and not the worker,
+    // and a second read is refused rather than queued behind the first.
+    let second = runtime.block_on(console.reads.read(&path));
+    let io_after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_IO);
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        drop(runtime);
+        let _ = done_tx.send(());
+    });
+    if done_rx.recv_timeout(Duration::from_secs(10)).is_err() {
+        panic!(
+            "the runtime did not shut down within ten seconds of the deadline \
+             expiring: a link-file read is still on the runtime's blocking pool, \
+             which its Drop joins"
+        );
+    }
+
+    // Released now, after both witnesses: the writer's arrival ends the worker's
+    // open, the read reaches its end and the slot goes back.
+    let releaser = path.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(200));
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&releaser) {
+            drop(file);
+        }
+        let _ = std::fs::remove_file(&releaser);
+    });
+
+    assert!(
+        out.is_empty(),
+        "the expiry takes the place of the exception at 697 and lands in the same \
+         catch at 733-736, which logs and writes nothing: {out:?}"
+    );
+    assert!(
+        waited >= Duration::from_millis(500),
+        "the deadline expired rather than the open returning: {waited:?}"
+    );
+    assert!(
+        matches!(second, Err(LinkFileError::Busy)),
+        "the slot is held by the read that is still outstanding: {second:?}"
+    );
+    assert_eq!(
+        io_after.saturating_sub(io_before),
+        1,
+        "one refusal under `hypergrid.linkfile-io`, for the second read and not \
+         for the first"
     );
 }
 

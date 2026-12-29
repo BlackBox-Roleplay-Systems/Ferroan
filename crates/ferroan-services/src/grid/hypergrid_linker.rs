@@ -401,7 +401,9 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
                 scope,
                 xloc,
                 yloc,
-                &region_name,
+                // 265 hands the descriptor's name part on as a string, empty
+                // among them, and never as a null.
+                Some(region_name.as_str()),
                 0,
                 None,
                 Some(&server_uri),
@@ -432,7 +434,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         scope: Uuid,
         xloc: i32,
         yloc: i32,
-        remote_region_name: &str,
+        remote_region_name: Option<&str>,
         external_port: u32,
         external_host_name: Option<&str>,
         server_uri: Option<&str>,
@@ -516,7 +518,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         scope: Uuid,
         xloc: i32,
         yloc: i32,
-        remote_region_name: &str,
+        remote_region_name: Option<&str>,
         external_port: u32,
         external_host_name: Option<&str>,
         server_uri: Option<&str>,
@@ -534,7 +536,9 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
                     external_port
                 ),
             },
-            remote_region_name,
+            // 296: the name as the pin's format writes it, and a null formats
+            // as the empty string.
+            remote_region_name.unwrap_or(""),
             world_to_region_loc(xloc),
             world_to_region_loc(yloc)
         );
@@ -562,9 +566,21 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
                 }
             }
         }
-        if !remote_region_name.is_empty() {
-            // 319–320.
-            region.region_name = Some(remote_region_name.to_owned());
+        // 319–320: `remoteRegionName != string.Empty`, which a **null** passes
+        // and an empty string does not. The blank row above carries
+        // `string.Empty` for the name — the pin's field initialiser, and the
+        // reason the empty string leaves it alone — so the three cases are the
+        // three below, and the null is not the empty string: the connector sends
+        // `info.RegionName` whatever it holds (84), and
+        // `fixtures/grid/linker.json` records the two spellings the writer gives
+        // them, `<value />` for this null (steps 13 and 19) and `<string />` for
+        // the empty one (the sixteen deprecated-form and link-file bodies).
+        match remote_region_name {
+            // 319's comparison is false, so the blank's empty string stands.
+            Some("") => {}
+            Some(name) => region.region_name = Some(name.to_owned()),
+            // 319's comparison is true for a null, and it assigns null.
+            None => region.region_name = None,
         }
         region.region_loc_x = xloc;
         region.region_loc_y = yloc;
@@ -647,11 +663,16 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         // `m_serverURI` is empty that is the generated
         // `http://<host>:<port>/`, not the empty string.
         let server_uri = region.server_uri_text();
-        let remote_name = region.region_name.clone().unwrap_or_default();
+        // 84 assigns `info.RegionName` whatever it holds, null included, and the
+        // writer gives the two cases different spellings. The `unwrap_or_default`
+        // this replaced carried the null across as the empty string, so the
+        // preferred `link-region` form's request differed from the capture's in
+        // that one member (Q37a2b's finding 4).
+        let remote_name = region.region_name.clone();
         let report: LinkReport = crate::grid::gatekeeper_connector::link_region(
             &*self.sender,
             &server_uri,
-            &remote_name,
+            remote_name.as_deref(),
         )
         .await?;
         // The seven outs as they stand when the call answered, whose two size

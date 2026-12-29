@@ -63,38 +63,43 @@
 //! `HandleShow` 523 asks the store directly, so every `show hyperlinks` step would
 //! answer nothing.
 //!
-//! # Three differences between the capture and the port
+//! # The difference between the capture and the port
 //!
-//! All three are asserted rather than absorbed, each with its own count at the
-//! foot of the test, and none is fixed here by editing the crate that produces the
-//! bytes.
+//! It is asserted rather than absorbed, with its own count at the foot of the
+//! test, and is not fixed here by editing the crate that produces the bytes.
 //!
-//! 1. **A null `region_name` becomes an empty one.** Steps 13 and 19 — `link-region`
-//!    with a URL or a `host:port` address and no region name — record
-//!    `<member><name>region_name</name><value /></member>`, the C# `null` the pin's
-//!    `RunLinkRegionCommand` 570–571 leaves in `remoteName`. The port carries the
-//!    empty string for that null on purpose, the reason documented at
-//!    `hypergrid_console.rs` 417–427, so its body carries the empty member instead.
-//!    The substitution is allowed at exactly those two steps and fails loudly,
-//!    naming the step, at any other.
-//! 2. **An empty `region_name` is spelled differently.** Every other empty name —
-//!    the deprecated four-word form and all 15 link-file sections — records
-//!    `<value><string /></value>`, the pin's request writer self-closing an empty
-//!    string the way its response writer does. `ferroan_http::serialize_call` takes
-//!    the empty string as text and its request writer spells it
-//!    `<string></string>`, so all 16 of those bodies differ in that one member and
-//!    nowhere else. This is the same member as the first difference and a different
-//!    cause: the port sends one spelling for both, and the capture carries two.
-//! 3. **`show hyperlinks` over a malformed `flags` cell answers instead of
-//!    throwing.** Step 92, the recording's last, records `KeyNotFoundException` and
-//!    no line: the pin's `GetHyperlinks` converts every row's `flags` cell and the
-//!    two rows seeded immediately before it — steps 88 and 89, one carrying no
-//!    `flags` cell, one carrying `abc` — take the whole scan with them. The Rust
-//!    store's five flag lists read a missing or unparseable cell as the column
-//!    default instead (D161, `regions/mod.rs` 1085–1097), so the read succeeds, the
-//!    handler writes its table, and the rows it writes are the ones step 87's probe
-//!    recorded with neither malformed row among them. That is what this step
-//!    asserts, against the header bytes and the row set the capture carries.
+//! **`show hyperlinks` over a malformed `flags` cell answers instead of
+//! throwing.** Step 92, the recording's last, records `KeyNotFoundException` and
+//! no line: the pin's `GetHyperlinks` converts every row's `flags` cell and the
+//! two rows seeded immediately before it — steps 88 and 89, one carrying no
+//! `flags` cell, one carrying `abc` — take the whole scan with them. The Rust
+//! store's five flag lists read a missing or unparseable cell as the column
+//! default instead (D161, `regions/mod.rs` 1085–1097), so the read succeeds, the
+//! handler writes its table, and the rows it writes are the ones step 87's probe
+//! recorded with neither malformed row among them. That is what this step
+//! asserts, against the header bytes and the row set the capture carries.
+//!
+//! ## The two `region_name` spellings, now matched
+//!
+//! This file used to carry two further differences and a substitution for each,
+//! and Q37a2b's review finding 4 named the substitution as the defect: making the
+//! port match required eighteen of the recording's twenty-three bodies to differ,
+//! and the test then asserted the difference instead of refusing it. Both are
+//! fixed at the source and the bodies are now compared whole.
+//!
+//! The capture carries the `region_name` member two ways. Steps 13 and 19 —
+//! `link-region` with a URL or a `host:port` address and no region name — record
+//! `<member><name>region_name</name><value /></member>`, the C# `null` the pin's
+//! `RunLinkRegionCommand` 570–571 leaves in `remoteName`, which `TryCreateLinkImpl`
+//! 319's `!= string.Empty` passes and 84 of the connector puts in the request.
+//! Every other empty name — the deprecated four-word form at 662–663 and all 15
+//! link-file sections at 768–769 — records
+//! `<value><string /></value>`, the request writer self-closing an empty string
+//! the way its response writer does. The port carried the empty string for the
+//! null and one spelling for both, and `ferroan_http`'s request writer spelled an
+//! empty string `<string></string>`; it now writes the null as `XmlValue::Nil`
+//! and self-closes both, so all twenty-three match. The counts at the foot read
+//! the two spellings off the recording and require two and sixteen of them.
 //!
 //! The step counts below are the recording's own, asserted rather than assumed: a
 //! regenerated recording reddens this file until the replay covers whatever it
@@ -137,25 +142,15 @@ const FAULT_NAME: &str = "Fault Probe";
 const FAULT_CODE: i32 = -32603;
 const FAULT_MESSAGE: &str = "Stub refuses this name";
 
-/// The recorded member for the C# `null` `remoteName` at steps 13 and 19.
+/// The member the recording carries for the C# `null` `remoteName` at steps 13
+/// and 19, counted below and not substituted: the port writes this spelling too.
 const RECORDED_NULL_MEMBER: &str = "<member><name>region_name</name><value /></member>";
 
-/// The recorded member for the `string.Empty` the deprecated four-word form and
-/// every link-file section send.
+/// The member the recording carries for the `string.Empty` the deprecated
+/// four-word form and every link-file section send, counted below and not
+/// substituted: the port writes this spelling too.
 const RECORDED_EMPTY_MEMBER: &str =
     "<member><name>region_name</name><value><string /></value></member>";
-
-/// The member the port writes for both of those: `serialize_call` takes the empty
-/// string as text, and `xmlrpc.rs`'s request writer spells an empty string
-/// `<string></string>` rather than self-closing it.
-const PORT_EMPTY_MEMBER: &str =
-    "<member><name>region_name</name><value><string></string></value></member>";
-
-/// The steps whose recorded body carries the null member: `link-region` with a URL
-/// or a `host:port` address and no region name. Numbered as the recording numbers
-/// them, counting from one, which is how every sentence in this file counts; the
-/// loop below converts to the array index it walks with.
-const NULL_NAME_STEPS: [usize; 2] = [13, 19];
 
 /// The steps this replay was written against, one count per kind: the one
 /// registrations step, the seven seeds, the console commands, the probes and the
@@ -246,9 +241,12 @@ struct Tally {
     link_files_written: usize,
     link_file_delegations: usize,
     link_file_steps: usize,
+    /// Recorded bodies the port reproduced byte for byte.
     bodies_exact: usize,
-    bodies_null_name: usize,
-    bodies_empty_name: usize,
+    /// Of those, the ones whose recorded body carries the C# null member.
+    bodies_null_member: usize,
+    /// Of those, the ones whose recorded body carries the empty-string member.
+    bodies_empty_member: usize,
 }
 
 /// The three header lines a populated `show hyperlinks` writes, taken from the one
@@ -532,7 +530,6 @@ async fn the_hypergrid_linker_console_matches_the_pin() {
     let console = HypergridConsole::new(Arc::new(linker), store.clone());
 
     let mut tally = Tally::default();
-    let mut null_name_steps: Vec<usize> = Vec::new();
     let mut last_probe: Vec<Value> = Vec::new();
 
     for (index, step) in steps.iter().enumerate() {
@@ -774,43 +771,27 @@ async fn the_hypergrid_linker_console_matches_the_pin() {
                     let got = String::from_utf8(body.clone()).unwrap_or_else(|error| {
                         panic!("{label}: the sent body is not UTF-8: {error}")
                     });
-                    if want == got {
-                        tally.bodies_exact += 1;
-                        continue;
-                    }
+                    // Compared whole, with no substitution. The capture carries
+                    // two spellings of the `region_name` member — `<value />` for
+                    // the C# null the preferred `link-region` form's omitted name
+                    // leaves, `<value><string /></value>` for the empty string the
+                    // deprecated form and every link-file section send — and the
+                    // port writes both, so all twenty-three bodies match byte for
+                    // byte. The two counts at the foot of the test say how many of
+                    // the recording's bodies carried each spelling; they are read
+                    // off the capture and not off what the port sent, because the
+                    // point of the comparison is that the port reproduced it.
+                    assert_eq!(
+                        want, got,
+                        "{label} (step {number}): the recorded body and the sent body differ"
+                    );
                     if want.contains(RECORDED_NULL_MEMBER) {
-                        assert!(
-                            NULL_NAME_STEPS.contains(&number),
-                            "{label} (step {number}): the recorded body carries the pin's null \
-                             `region_name` member, and this replay allows that substitution at \
-                             steps {NULL_NAME_STEPS:?} and nowhere else"
-                        );
-                        assert_eq!(
-                            want.replace(RECORDED_NULL_MEMBER, PORT_EMPTY_MEMBER),
-                            got,
-                            "{label} (step {number}): the pin sent the C# null remote name and the \
-                             port sent its empty string, and the two bodies differ anywhere else \
-                             than in that member"
-                        );
-                        null_name_steps.push(number);
-                        tally.bodies_null_name += 1;
-                        continue;
+                        tally.bodies_null_member += 1;
                     }
                     if want.contains(RECORDED_EMPTY_MEMBER) {
-                        assert_eq!(
-                            want.replace(RECORDED_EMPTY_MEMBER, PORT_EMPTY_MEMBER),
-                            got,
-                            "{label} (step {number}): the pin's request writer self-closes an empty \
-                             `region_name` and the port's does not, and the two bodies differ \
-                             anywhere else than in that member"
-                        );
-                        tally.bodies_empty_name += 1;
-                        continue;
+                        tally.bodies_empty_member += 1;
                     }
-                    panic!(
-                        "{label} (step {number}): the recorded body and the sent body differ and \
-                         no named substitution covers them\nrecorded: {want}\nsent:     {got}"
-                    );
+                    tally.bodies_exact += 1;
                 }
             }
             "probe" => {
@@ -978,9 +959,8 @@ async fn the_hypergrid_linker_console_matches_the_pin() {
         .map(|list| list.len())
         .sum();
     assert_eq!(
-        tally.bodies_null_name + tally.bodies_empty_name + tally.bodies_exact,
-        recorded_bodies,
-        "the request bodies compared do not add up to the {} the recording carries",
+        tally.bodies_exact, recorded_bodies,
+        "every one of the {} bodies the recording carries was compared whole",
         recorded_bodies
     );
     assert_eq!(
@@ -989,19 +969,21 @@ async fn the_hypergrid_linker_console_matches_the_pin() {
         "the stub's own call count against the {} bodies it received",
         recorded_bodies
     );
+    // The two spellings of the `region_name` member, counted off the capture.
+    // They add to eighteen of the twenty-three; the other five carry a name the
+    // command was given and match under either writer.
     assert_eq!(
-        null_name_steps,
-        NULL_NAME_STEPS.to_vec(),
-        "the steps whose recorded body carries the pin's null `region_name`"
-    );
-    assert_eq!(tally.bodies_null_name, 2, "the null-name bodies");
-    assert_eq!(
-        tally.bodies_exact, 5,
-        "the bodies that matched byte for byte"
+        tally.bodies_null_member, 2,
+        "the recorded bodies carrying the C# null `region_name` member"
     );
     assert_eq!(
-        tally.bodies_empty_name, 16,
-        "the bodies whose only difference is the empty-string spelling"
+        tally.bodies_empty_member, 16,
+        "the recorded bodies carrying the empty-string `region_name` member"
+    );
+    assert_eq!(
+        tally.bodies_null_member + tally.bodies_empty_member + 5,
+        recorded_bodies,
+        "the named members and the five named steps account for every recorded body"
     );
 
     temp.assert_removed();
