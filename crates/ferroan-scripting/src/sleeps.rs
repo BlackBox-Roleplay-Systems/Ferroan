@@ -21,13 +21,41 @@
 //! the three custom-header refusals the pin answers without a pause at all.
 //! `sleeps.lsl` holds the scripts behind the marker lines.
 //!
-//! PR #513 re-scoped the oracle rows: this row records and verifies the C#
-//! side, and the full Rust match against the file — the same source run on
-//! Ferroan's bound engine with an injected clock, the run compared to the
-//! recording — is the pass rule of P4.23 (Q275), the row that implements the
-//! sleep numbers. Ferroan's engine environment has none of these functions yet
-//! (`crates/ferroan-scripting/src/executor.cpp` registers only Say, the region
-//! stats and the memory functions), so the recording has no run to match here.
+//! PR #513 re-scoped the oracle rows: P4.19o recorded and verified the C#
+//! side, and P4.23 (Q275) is the row that implements the sleep numbers and
+//! runs the compare against this file. The engine environment carries the
+//! functions the recording names now. The five chat calls the scene answers —
+//! `llWhisper`, `llShout`, `llOwnerSay`, `llRegionSay` and `llRegionSayTo` —
+//! take `ChatSleep`'s 15 ms on the answer their handler gives, the three pose
+//! writes take their 200 ms, and `llMessageLinked`'s back-pressure takes its
+//! 50 ms under `[InWorldz.Phlox] LinkMessageThrottle`; the other six sections'
+//! numbers landed with their own rows, each beside the const its module doc
+//! names in `crates/ferroan-scene/src/sleeps.rs`. `llSay` is the one call the
+//! native binding serves rather than the scene, and its 15 ms is carried at the
+//! call rather than where the host drains the outbox: `executor.cpp`'s
+//! `ll_start_say` packs the say as before and then adds the sleep and marks the
+//! host asleep, under a `t_chat_throttle` the shim holds and
+//! `ferroan_executor_set_chat_throttle` sets from `ScriptThread::set_engine_throttles`
+//! — the same install `frame/run.rs` 510 runs before any script, so a region
+//! reads the operator's ini and a bare thread, which is the pin's CLI harness,
+//! reads the harness's own off. The pin parks the handler there too
+//! (`LSLSystemAPI.cs` 248-249 with `PhloxExecutionScheduler.cs` 1458 and
+//! 1492-1495), so the compare in `ferroan-scene`'s `frame/tests/sleeps_run.rs`
+//! reads the `say` section's wake of 15 and state of `Sleeping` and not a
+//! completed run. `docs/found/Q275.md` records the shape and the one divergence
+//! from it.
+//!
+//! The pause belongs to the pin's wrapper and not to the transport both halves
+//! share. `ScriptShoutError` (`LSLSystemAPI.cs` 269-272 at Pin10) is
+//! `ShoutError` plus `ChatSleep`; the bare `ShoutError` (658-662) sends the same
+//! line on `DEBUG_CHANNEL` and sleeps nothing, so the script's own next line
+//! runs at once. `executor.cpp` has an emitter for each — `script_shout_error`
+//! and `shout_error` — over the one transport, and `ll_start_say`'s park is gated
+//! on `t_chat_throttle` and on the bare form's hold of it being off. A
+//! diagnostic the pin raises bare therefore parks nothing: `llAdjustDamage`'s
+//! denial (20148), the two regex catches (15649-15653 and 12423-12424) and the
+//! four `osAES` refusals (11888-11889) among them.
+//!
 //! The test below is the recording side: the digest covers the file, the
 //! script hashes tie it to `sleeps.lsl`, the recorded revision is the
 //! project's Pin10 (docs/REFERENCES.md), the engine is the pin's Phlox, every
@@ -39,8 +67,9 @@
 //! with the chat throttle off, and the three custom-header refusals the pin
 //! answers with no pause at all — each is recorded as none.
 //!
-//! Q275 adds the run compare against this file; its expected values are the
-//! recording, not the C# lines the plan cites.
+//! The run compare is `crates/ferroan-scene/src/frame/tests/sleeps_run.rs`,
+//! which drives `sleeps.lsl`'s own scripts on the frame's injected clock and
+//! reads its expected figures off this file rather than off a literal.
 
 #![cfg(test)]
 
@@ -94,8 +123,8 @@ mod tests {
     /// P4.19o's recording against the row: every sleep the row names, its wake
     /// on the frozen clock and the run state behind it, and the four controls
     /// that rule a wrong implementation out. The expected values are the
-    /// recording; the run-side compare is Q275's (P4.23), the row that
-    /// implements the sleep numbers.
+    /// recording; the run-side compare is `frame/tests/sleeps_run.rs` in
+    /// `ferroan-scene`, which reads these same lines off the same file.
     #[test]
     fn the_sleeps_recording_matches_the_p4_19o_row() {
         let text = include_str!("../../../fixtures/script-oracle/sleeps.txt");

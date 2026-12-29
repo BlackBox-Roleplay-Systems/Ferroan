@@ -323,7 +323,13 @@ mod tests {
                 text == NO_WORKING_SET_READER,
                 "the throw is not the gap's own text: {text}"
             ),
-            Outcome::Shout(text) => panic!("the allowed call shouted: {text}"),
+            // Both shout variants are named rather than left to a catch-all:
+            // the gate's answer is a kill, so either of them means the body
+            // ran past its gate line, and the two differ in nothing the
+            // message here carries.
+            Outcome::Shout(text) | Outcome::ShoutPlain(text) => {
+                panic!("the allowed call shouted: {text}")
+            }
             Outcome::Str(_) => panic!("the allowed call answered text"),
         }
         match os_console_command(b"anything") {
@@ -333,7 +339,9 @@ mod tests {
             ),
             Outcome::Int(one) => panic!("the false line let the call answer {one}"),
             Outcome::Throw(text) => panic!("the false line let the call throw: {text}"),
-            Outcome::Shout(text) => panic!("the false line let the call shout: {text}"),
+            Outcome::Shout(text) | Outcome::ShoutPlain(text) => {
+                panic!("the false line let the call shout: {text}")
+            }
             Outcome::Str(_) => panic!("the false line let the call answer text"),
         }
         set_ossl_gate_state(None);
@@ -355,7 +363,9 @@ mod tests {
                 Outcome::Int(one) => assert_eq!(one, 1, "the console answer is not 1"),
                 Outcome::Kill(text) => panic!("the allowed console call died: {text}"),
                 Outcome::Throw(text) => panic!("the allowed console call threw: {text}"),
-                Outcome::Shout(text) => panic!("the allowed console call shouted: {text}"),
+                Outcome::Shout(text) | Outcome::ShoutPlain(text) => {
+                    panic!("the allowed console call shouted: {text}")
+                }
                 Outcome::Str(_) => panic!("the allowed console call answered text"),
             }
         }

@@ -2328,6 +2328,17 @@ pub const SCRIPT_OPEN_AGENT_REQUESTS: &str = "script.open-agent-requests";
 /// the script-supplied text another boundary copies. Ferroan's own bound —
 /// the pin's `llMessageLinked` caps no text — refused before the copy.
 pub const SCRIPT_LINK_MESSAGE_POST: &str = "script.link-message-bytes";
+/// The items one `llMessageLinked` call may reach (Q275): the fan-out's own
+/// count bound beside that text bound's bytes — the region's held-script
+/// capacity times the events one held script queues, the same figure
+/// `script.linkset-data-fanout` carries for the other event of this shape.
+/// Ferroan's own bound: the pin's `ScriptItemsIn` builds its receiver list
+/// uncapped (`LSLSystemAPI.cs` 326-338 at Pin10), and Ferroan's two factor
+/// bounds — `region.linkset-prims` 10,000 parts and `object.task-items`
+/// 10,000 items — cap neither their product nor the list it makes. Refused
+/// before the first post, so one call cannot walk a linkset wider than the
+/// region can serve, and the message is dropped rather than cut.
+pub const SCRIPT_LINK_MESSAGE_FANOUT: &str = "script.link-message-fanout";
 /// The bytes a posted `linkset_data` event's name and value may carry, each
 /// (Q440): the script-chunk buffer bound, the number the other
 /// script-supplied-text bounds reuse. Ferroan's own bound — the pin's
