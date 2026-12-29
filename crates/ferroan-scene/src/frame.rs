@@ -3826,6 +3826,29 @@ pub(crate) enum Request {
         agent: Uuid,
         reply: oneshot::Sender<bool>,
     },
+    /// A revalidation's answer for one viewer, tied to the copy that asked for it
+    /// (Q876). One producer posts it: the group-powers worker fetching a copy the
+    /// frame found past `GROUP_POWERS_MAX_AGE`, carrying the generation the job
+    /// named. `None` is a failed fetch: the pin's cache entry is left as it was,
+    /// the frame clears its one-fetch mark, which is
+    /// `RemoteConnectorCacheWrapper.cs` 400-405's `finally` removing the key from
+    /// `m_ActiveRequests` whether the delegate answered or threw, and it marks the
+    /// entry, so a read that finds it past its age answers nothing until a fetch
+    /// answers. That second half is the pin's own: an entry it purged is a miss
+    /// (378), the miss runs the fetch (396), a throw leaves nothing `Put` (397),
+    /// and the exception reaches `GroupsModule.GetMembershipData` (933-940) as
+    /// null. The pin needs no tie and this variant carries one because the pin's
+    /// read *is* the fetch and holds the cache key for the whole flight
+    /// (`m_ActiveRequests`, 52, held at 385-387 and released at 400-405), so only
+    /// one answer is ever in flight for one agent; Ferroan's frame posts the ask
+    /// and keeps serving while it runs (D39), so a push can land inside the flight
+    /// and an answer whose generation the copy no longer carries is dropped. No
+    /// answer: the worker does not wait on the delivery.
+    GroupPowersRevalidated {
+        agent: Uuid,
+        generation: u64,
+        powers: Option<BTreeMap<Uuid, u64>>,
+    },
     /// The memberships one viewer's group-powers copy holds, read back
     /// (Q876). `None` is no entry for the agent, which for an attached viewer
     /// means its arrival has not been served. A read and not a post: the copy
@@ -3850,29 +3873,6 @@ pub(crate) enum Request {
     GroupPowersUpdated {
         agent: Uuid,
         powers: BTreeMap<Uuid, u64>,
-    },
-    /// A revalidation's answer for one viewer, tied to the copy that asked for it
-    /// (Q876). One producer posts it: the group-powers worker fetching a copy the
-    /// frame found past `GROUP_POWERS_MAX_AGE`, carrying the generation the job
-    /// named. `None` is a failed fetch: the pin's cache entry is left as it was,
-    /// the frame clears its one-fetch mark, which is
-    /// `RemoteConnectorCacheWrapper.cs` 400-405's `finally` removing the key from
-    /// `m_ActiveRequests` whether the delegate answered or threw, and it marks the
-    /// entry, so a read that finds it past its age answers nothing until a fetch
-    /// answers. That second half is the pin's own: an entry it purged is a miss
-    /// (378), the miss runs the fetch (396), a throw leaves nothing `Put` (397),
-    /// and the exception reaches `GroupsModule.GetMembershipData` (933-940) as
-    /// null. The pin needs no tie and this variant carries one because the pin's
-    /// read *is* the fetch and holds the cache key for the whole flight
-    /// (`m_ActiveRequests`, 52, held at 385-387 and released at 400-405), so only
-    /// one answer is ever in flight for one agent; Ferroan's frame posts the ask
-    /// and keeps serving while it runs (D39), so a push can land inside the flight
-    /// and an answer whose generation the copy no longer carries is dropped. No
-    /// answer: the worker does not wait on the delivery.
-    GroupPowersRevalidated {
-        agent: Uuid,
-        generation: u64,
-        powers: Option<BTreeMap<Uuid, u64>>,
     },
     /// One agent's activated group title (Q758), posted by the region's
     /// groups module behind `ActivateGroup` (`GroupsModule.cs` 788–799). The
@@ -13402,22 +13402,6 @@ fn answer(
         Request::GivePresent { agent, reply } => {
             let _ = reply.send(scene.presences.contains_key(&agent));
         }
-        Request::GroupPowersSeen { agent, reply } => {
-            // The memberships the gates read for this viewer. `None` is no
-            // entry, which for an attached viewer means its arrival has not
-            // been served.
-            let _ = reply.send(scene.group_powers_memberships(agent));
-        }
-        Request::GroupPowersUpdated { agent, powers } => {
-            // The pin's cache write: `Put(cacheKey, memberships, …)` at
-            // `RemoteConnectorCacheWrapper.cs` 397, which replaces the agent's
-            // whole entry and so re-stamps its age, issues it a fresh generation
-            // and clears its in-flight mark and its failure mark. Nothing asked
-            // for this push, so it lands whatever generation the copy carries and
-            // supersedes any revalidation in flight.
-            let copy: HashMap<Uuid, u64> = powers.into_iter().collect();
-            scene.note_group_powers(agent, &copy);
-        }
         Request::GroupPowersRevalidated {
             agent,
             generation,
@@ -13442,6 +13426,22 @@ fn answer(
             // refuse rights the service did answer for.
             None => scene.note_group_powers_failed(agent, generation),
         },
+        Request::GroupPowersSeen { agent, reply } => {
+            // The memberships the gates read for this viewer. `None` is no
+            // entry, which for an attached viewer means its arrival has not
+            // been served.
+            let _ = reply.send(scene.group_powers_memberships(agent));
+        }
+        Request::GroupPowersUpdated { agent, powers } => {
+            // The pin's cache write: `Put(cacheKey, memberships, …)` at
+            // `RemoteConnectorCacheWrapper.cs` 397, which replaces the agent's
+            // whole entry and so re-stamps its age, issues it a fresh generation
+            // and clears its in-flight mark and its failure mark. Nothing asked
+            // for this push, so it lands whatever generation the copy carries and
+            // supersedes any revalidation in flight.
+            let copy: HashMap<Uuid, u64> = powers.into_iter().collect();
+            scene.note_group_powers(agent, &copy);
+        }
         Request::GroupTitle { agent, title } => {
             scene.group_title(agent, title);
         }
