@@ -1270,6 +1270,112 @@ mod tests {
         );
     }
 
+    /// The recorded run's rows, parsed once: the stored height, the box Z and
+    /// the seat Z the pin's own `SetSize` answered. Shared by the two tests
+    /// below so neither can read a column the other did not.
+    fn pinned_height_rows() -> Vec<(f32, f32, f32)> {
+        let fixture = include_str!("../../../fixtures/sit-height/heights.txt");
+        let mut rows = Vec::new();
+        for line in fixture.lines() {
+            if line.starts_with('#') || line.trim().is_empty() {
+                continue;
+            }
+            let mut columns = line.split(' ');
+            let mut field = |name: &str| -> f32 {
+                columns
+                    .next()
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or_else(|| panic!("the {name} column of {line:?}"))
+            };
+            let row = (field("height"), field("box"), field("seat"));
+            assert!(
+                columns.next().is_none(),
+                "the row carries three columns: {line:?}"
+            );
+            rows.push(row);
+        }
+        assert!(
+            rows.len() >= 10,
+            "the fixture carries {} rows, the grid has ten",
+            rows.len()
+        );
+        rows
+    }
+
+    /// [`avatar_box_for_height`] against the same recorded run as the seat
+    /// height above, and against **every column of it** rather than the half of
+    /// the box Z the seat is: the width and the depth the appearance carries,
+    /// and the Z the pin's `SetSize` (488-514) answered.
+    ///
+    /// This is the test that makes the clamp band, the `AVBOXMINZ` floor and
+    /// the zero default of the box red-able. `sit_seat_height` carries the same
+    /// chain in its own body, so a mutation confined to this function — a wider
+    /// clamp, a dropped `.max(AVBOXMINZ)`, an arrival that skipped
+    /// `seated_avatar_height` — left every test above green while the box
+    /// `AddToPhysicalScene` hands `AddAvatar` (`ScenePresence.cs` 5550-5552)
+    /// and the one [`Avatar::add_actor`] scales the actor's mass over drifted
+    /// from the pin's. The grid reaches each branch: 0.05 and 0.1 at and below
+    /// the 0.1 clamp (499-503), 0.5, 0.99 and 1.0 under the 1.2 floor
+    /// (511-512), 1.7, 1.9 and 2.5 across the linear span, 32 at the upper
+    /// clamp and 40 past it.
+    ///
+    /// The zero and non-finite arms are witnessed by the fixture's own 1.9 row
+    /// and not by a row of their own, which is the pin's code and not a
+    /// convenience: `AddToPhysicalScene` takes a zero stored height by calling
+    /// `SetSize(new Vector3(0.45f, 0.6f, 1.9f))` (5540-5542), so the box the
+    /// pin answers for a zero height *is* that row's box, bit for bit. The
+    /// oracle's grid carries no zero row because `SetSize` alone answers 1.2
+    /// for one — the substitution belongs to the caller, at `ScenePresence`. A
+    /// non-finite height takes the same default here and not at the pin, which
+    /// carries its NaN through (D210), and is asserted against the same row.
+    #[test]
+    fn the_avatar_box_matches_a_pinned_run() {
+        let mut default_box: Option<[f32; 3]> = None;
+        for (height, box_z, _seat) in pinned_height_rows() {
+            assert_eq!(
+                avatar_box_for_height(height),
+                [0.45, 0.6, box_z],
+                "avatar_box_for_height({height}) disagrees with the pinned run's box"
+            );
+            if height == 1.9 {
+                default_box = Some([0.45, 0.6, box_z]);
+            }
+        }
+        // The default row is in the grid, so the two arms below compare
+        // against a figure the pin recorded and not against a constant this
+        // file wrote.
+        let default_box = default_box.expect("the grid carries the pin's 1.9 row");
+        assert_eq!(
+            default_box,
+            ferroan_physics::DEFAULT_AVATAR_SIZE,
+            "the pin's default box is not the size Ferroan's mass scales over"
+        );
+        assert_eq!(
+            avatar_box_for_height(0.0),
+            default_box,
+            "a zero stored height does not take the pin's 1.9 default (5540-5542)"
+        );
+        assert_eq!(
+            avatar_box_for_height(f32::NAN),
+            default_box,
+            "a non-finite stored height does not take the 1.9 default (D210)"
+        );
+        // The clamp's lower bound is not separately observable in the box Z,
+        // because the floor masks it for every height under 1.0: 0.05 clamps to
+        // 0.1, the box would be 0.3 and floors at 1.2, which is what the 0.1,
+        // 0.5 and 0.99 rows all answer. Asserted so the masking is a recorded
+        // fact and not something a reader has to re-derive from the grid.
+        let floored: Vec<[f32; 3]> = [0.05, 0.1, 0.5, 0.99]
+            .iter()
+            .map(|height| avatar_box_for_height(*height))
+            .collect();
+        assert!(
+            floored.windows(2).all(|pair| pair[0] == pair[1]),
+            "the four heights under the floor do not agree: {floored:?}"
+        );
+        assert_eq!(floored[0], [0.45, 0.6, 1.2], "the floored box is not 1.2");
+    }
+
     /// Q198: the pin's recorded explicit-target seat pose, exact.
     /// `tools/sit-pose-oracle` drove a real TestScene presence onto a real
     /// sit target through the pin's `HandleAgentRequestSit` and recorded the

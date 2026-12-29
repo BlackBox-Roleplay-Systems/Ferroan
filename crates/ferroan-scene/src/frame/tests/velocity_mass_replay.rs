@@ -2413,6 +2413,206 @@ fn the_non_default_actor_mass_survives_the_removal() {
     );
 }
 
+/// The same door at every branch of the box a wearer's height builds, each
+/// figure read out of the pin's own recorded run rather than recomputed.
+///
+/// [`the_non_default_actor_mass_survives_the_removal`] arrives one wearer at
+/// 1.50 m, which lies in the linear span of `AvatarAppearance.SetSize` and
+/// reaches neither its clamp nor its floor, and the two `arrive_at_rest(.., 0.0)`
+/// call sites in `frame.rs` are a culling test and a parcel test that assert
+/// nothing about mass. This walks the branches the review named — at and below
+/// the 0.1 clamp, under the 1.2 floor, the linear span, the upper clamp and a
+/// height past it, and the zero and non-finite arms — through the same
+/// production path, so each answers the mass its own box gives and not the
+/// default a create ignoring the height writes for every wearer.
+///
+/// The expected box is the pin's. `fixtures/sit-height/heights.txt` is written
+/// by `tools/sit-height-oracle`, which compiles the pin's `AvatarAppearance`
+/// and runs its `SetSize` over that grid at the revision the fixture header
+/// names (Pin10, `7dbaf74dd6`); the C# is `AvatarAppearance.cs` 488-514 over
+/// `ScenePresence.cs` 5540-5542 and 5550-5552. The step from that box to a
+/// mass is [`ferroan_physics::mass_for`], the port of `JoltCharacter.MassFor`
+/// (`JoltCharacter.cs` 134-138 over `DefaultAvatarMass` 125), which
+/// `crates/ferroan-physics/src/character_oracle.rs` pins hex for hex against
+/// the twelve `MassFor` figures `fixtures/jolt-file/character/result.txt`
+/// records, the default avatar box among them. Both links are therefore the
+/// pin's and neither is a figure this file transcribed; what is left to this
+/// test is the composition — that [`Avatar::add_actor`] scales over the box the
+/// wearer's stored height builds, and that the three reads answer it.
+///
+/// The zero and non-finite arms answer the recording's own literal,
+/// [`VELOCITY_MASS_AVATAR_MASS`]: the pin substitutes 1.9 (5540-5542), whose
+/// box is `DEFAULT_AVATAR_SIZE`, whose mass is the `wearer-mass 1.954922` line
+/// `fixtures/script-oracle/velocity-mass.txt` records from compiled Pin10 C#
+/// through the worn-attachment branch of `llGetMass`. A non-finite height takes
+/// that default here and not at the pin, which carries its NaN through (D210).
+#[test]
+fn the_wearer_mass_follows_the_box_at_every_branch_of_the_clamp() {
+    /// The scene, the worn group, the wearer and its viewer at `height`, the
+    /// constructor stage, and the arrival through the door `Request::Arrive`
+    /// uses: the three reads the wearer's mass reaches, each through the
+    /// handler the script's call arrives at, as the test above takes them.
+    fn arrived_mass_at(height: f32) -> [f32; 3] {
+        let wearer = Uuid::from_u128(VELOCITY_MASS_WEARER_KEY);
+        let worn = Uuid::from_u128(VELOCITY_MASS_ROOT_KEY);
+        let mut scene = object_scene(
+            vec![velocity_mass_group(vec![velocity_mass_worn_part(&[])])],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let root = scene
+            .objects
+            .root_of_uuid(worn)
+            .expect("the worn group is admitted");
+        // `AttachmentsModule.cs` 1144-1152's three writes, as the test above
+        // makes them: two on the group, the third on the wearer's list, which
+        // is what [`Scene::wearer_of`] reads.
+        scene
+            .objects
+            .set_attachment(root, crate::attachments::LEFT_HAND_POINT);
+        scene.presences.insert(
+            wearer,
+            Avatar::new(wearer, pose_at([128.0, 128.0, 25.0]), false),
+        );
+        scene
+            .presences
+            .get(&wearer)
+            .expect("the wearer's presence")
+            .attachments
+            .add(PresenceAttachment {
+                root_local_id: root,
+                uuid: worn,
+                point: crate::attachments::LEFT_HAND_POINT,
+            });
+        open_stored_viewer_with_height(&mut scene, wearer, height);
+
+        let call = |texts: Vec<Vec<u8>>| SceneCall {
+            func: 0,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(worn),
+            item: None,
+            args: SceneArgs {
+                texts,
+                ..SceneArgs::default()
+            },
+        };
+        let by_key = call(vec![wearer.to_string().into_bytes()]);
+        let reads = |scene: &Scene| -> [f32; 3] {
+            let float = |answer: SceneAnswer| match answer {
+                SceneAnswer::Value(SceneValue::Float(mass)) => mass,
+                other => panic!("the read answered something other than a float: {other:?}"),
+            };
+            [
+                float(scene.scene_get_mass(&call(Vec::new()), None)),
+                float(scene.scene_get_mass_mks(&call(Vec::new()), None)),
+                float(scene.scene_get_object_mass(&by_key, None)),
+            ]
+        };
+        // The constructor stage, which is what `Request::Pose` leaves behind: a
+        // child with no actor, `ScenePresence.cs` 1185.
+        {
+            let avatar = scene.presences.get_mut(&wearer).expect("the wearer");
+            avatar.body.set_child(true);
+            avatar.body.set_actor(false);
+        }
+        let (reply, _pose) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent: wearer,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: VELOCITY_MASS_LOOK_AT,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        reads(&scene)
+    }
+
+    // The pin's recorded grid, height to box Z, read at run time rather than
+    // transcribed: the same file `tools/sit-height-oracle` writes and
+    // `cargo xtask sit-height verify` compares against the pin.
+    let fixture = include_str!("../../../../../fixtures/sit-height/heights.txt");
+    let pinned: Vec<(f32, f32)> = fixture
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        .map(|line| {
+            let mut columns = line.split(' ');
+            let mut number = |name: &str| -> f32 {
+                columns
+                    .next()
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or_else(|| panic!("the {name} column of {line:?}"))
+            };
+            let height = number("height");
+            let box_z = number("box");
+            (height, box_z)
+        })
+        .collect();
+    let box_of = |height: f32| -> [f32; 3] {
+        let (_, box_z) = pinned
+            .iter()
+            .find(|(row, _)| *row == height)
+            .unwrap_or_else(|| panic!("the pin's grid carries no {height} row"));
+        [0.45, 0.6, *box_z]
+    };
+
+    // The branches the review named. Each answers the mass its own recorded
+    // box gives; the comment says which branch the row is in, so a figure that
+    // stops being the one the branch produces fails here by name.
+    for (height, why) in [
+        (0.05, "below the 0.1 clamp, so the 1.2 floor masks it"),
+        (0.1, "at the 0.1 clamp"),
+        (0.5, "under the 1.2 floor"),
+        (2.5, "in the linear span"),
+        (32.0, "at the 32 clamp"),
+        (40.0, "past the 32 clamp"),
+    ] {
+        let box_size = box_of(height);
+        let expected = ferroan_physics::mass_for(box_size);
+        assert_eq!(
+            arrived_mass_at(height),
+            [expected, 100.0 * expected, expected],
+            "a {height} m wearer ({why}) did not answer the mass its recorded \
+             box {box_size:?} gives"
+        );
+    }
+
+    // The zero and non-finite arms: the pin's 1.9 default, whose box is
+    // `DEFAULT_AVATAR_SIZE` and whose mass is the recording's literal.
+    for height in [0.0, f32::NAN] {
+        assert_eq!(
+            arrived_mass_at(height),
+            [
+                VELOCITY_MASS_AVATAR_MASS,
+                100.0 * VELOCITY_MASS_AVATAR_MASS,
+                VELOCITY_MASS_AVATAR_MASS
+            ],
+            "a {height} m wearer did not take the pin's 1.9 default (5540-5542)"
+        );
+    }
+    assert_eq!(
+        ferroan_physics::mass_for(ferroan_physics::DEFAULT_AVATAR_SIZE),
+        VELOCITY_MASS_AVATAR_MASS,
+        "the recording's literal is not the default box's mass, so the two \
+         witnesses above are not the same number"
+    );
+
+    // The mass under test is not the default's in either direction the clamp
+    // reaches, or a create ignoring the wearer's height would answer it and
+    // pass every row above.
+    for (box_z, why) in [(1.2, "the floored box"), (32.2, "the clamped box")] {
+        assert_ne!(
+            ferroan_physics::mass_for([0.45, 0.6, box_z]),
+            VELOCITY_MASS_AVATAR_MASS,
+            "{why} answers the default mass, so that branch is not witnessed"
+        );
+    }
+}
+
 /// The login hold: the window between the constructor and `CompleteMovement`,
 /// and the one of this item's two FIXes that is about a flag and not a mass.
 ///
