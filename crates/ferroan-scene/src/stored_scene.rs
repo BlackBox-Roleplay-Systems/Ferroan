@@ -16753,6 +16753,8 @@ mod inertia_tests {
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
                 angular: [0.0; 3],
+                // Q465b: nothing drains a fake worker's body, so it answers the zero.
+                acceleration: [0.0; 3],
                 mass: 10.0,
                 body_mass: 10.0,
                 center_of_mass: [40.5, 39.75, 30.25],
@@ -16815,6 +16817,8 @@ mod inertia_tests {
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
                 angular: [0.0; 3],
+                // Q465b: nothing drains a fake worker's body, so it answers the zero.
+                acceleration: [0.0; 3],
                 mass: 3.0,
                 body_mass: 3.0,
                 center_of_mass: [14.0, 20.0, 30.0],
@@ -16829,6 +16833,8 @@ mod inertia_tests {
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
                 angular: [0.0; 3],
+                // Q465b: nothing drains a fake worker's body, so it answers the zero.
+                acceleration: [0.0; 3],
                 mass: 1.0,
                 body_mass: 1.0,
                 center_of_mass: [18.0, 20.0, 30.0],
@@ -16866,6 +16872,8 @@ mod inertia_tests {
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
                 angular: [0.0; 3],
+                // Q465b: nothing drains a fake worker's body, so it answers the zero.
+                acceleration: [0.0; 3],
                 mass: 0.0,
                 body_mass: 0.0,
                 center_of_mass: [1.0, 2.0, 3.0],
@@ -16918,6 +16926,8 @@ mod inertia_tests {
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
                 angular: [0.0; 3],
+                // Q465b: nothing drains a fake worker's body, so it answers the zero.
+                acceleration: [0.0; 3],
                 mass: 0.0,
                 body_mass: 0.0,
                 center_of_mass: position,
@@ -16947,6 +16957,8 @@ mod inertia_tests {
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
                 angular: [0.0; 3],
+                // Q465b: nothing drains a fake worker's body, so it answers the zero.
+                acceleration: [0.0; 3],
                 mass: 0.0,
                 body_mass: 0.0,
                 center_of_mass: position,
@@ -17235,6 +17247,8 @@ mod inertia_tests {
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
                 angular: [0.0; 3],
+                // Q465b: nothing drains a fake worker's body, so it answers the zero.
+                acceleration: [0.0; 3],
                 mass: 3.0,
                 body_mass: 3.0,
                 center_of_mass: [14.0, 20.0, 30.0],
@@ -17249,6 +17263,8 @@ mod inertia_tests {
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 velocity: [0.0; 3],
                 angular: [0.0; 3],
+                // Q465b: nothing drains a fake worker's body, so it answers the zero.
+                acceleration: [0.0; 3],
                 mass: 1.0,
                 body_mass: 1.0,
                 center_of_mass: [18.0, 20.0, 30.0],

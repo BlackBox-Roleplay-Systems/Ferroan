@@ -1,0 +1,3044 @@
+{
+  "pin": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "suite": "grid-linker",
+  "gatekeeper": {
+    "own": "http://127.0.0.2:@@PORT@@/",
+    "stub": "http://127.0.0.1:@@PORT@@/",
+    "host": "127.0.0.1",
+    "ownHost": "127.0.0.2",
+    "portToken": "@@PORT@@",
+    "tempToken": "@temp@@",
+    "note": "The gatekeeper this grid is configured with and the stub one links to are the same allocated port on two loopback addresses. OSHHTPHost.Equals (GridInfo.cs 338-345) compares host and port, so IsLocalGrid answers false between them and the links below are not the same-grid refusal."
+  },
+  "config": [
+    [
+      "GridService",
+      "LocalServiceModule",
+      "OpenSim.Services.GridService.dll:GridService"
+    ],
+    [
+      "GridService",
+      "StorageProvider",
+      "OpenSim.Data.Null.dll"
+    ],
+    [
+      "GridService",
+      "Realm",
+      "regions"
+    ],
+    [
+      "GridService",
+      "HypergridLinker",
+      "true"
+    ],
+    [
+      "GridService",
+      "MapTileDirectory",
+      ""
+    ],
+    [
+      "Hypergrid",
+      "GatekeeperURI",
+      "http://127.0.0.2:@@PORT@@/"
+    ],
+    [
+      "Hypergrid",
+      "GridName",
+      "Ferroan Linker Oracle"
+    ]
+  ],
+  "serviceRegistrations": [
+    "deregister region id",
+    "show regions",
+    "show region name",
+    "show region at",
+    "show grid size",
+    "set region flags"
+  ],
+  "registrations": [
+    {
+      "module": "Hypergrid",
+      "shared": false,
+      "command": "link-region",
+      "help": "link-region \u003CXloc\u003E \u003CYloc\u003E \u003CServerURI\u003E [\u003CRemoteRegionName\u003E]",
+      "longHelp": "Link a HyperGrid Region. Examples for \u003CServerURI\u003E: http://grid.net:8002/ or http://example.org/path/foo.php",
+      "description": "",
+      "delegates": 1
+    },
+    {
+      "module": "Hypergrid",
+      "shared": false,
+      "command": "link-region",
+      "help": "link-region \u003CXloc\u003E \u003CYloc\u003E \u003CRegionIP\u003E \u003CRegionPort\u003E [\u003CRemoteRegionName\u003E]",
+      "longHelp": "Link a hypergrid region (deprecated)",
+      "description": "",
+      "delegates": 1
+    },
+    {
+      "module": "Hypergrid",
+      "shared": false,
+      "command": "unlink-region",
+      "help": "unlink-region \u003Clocal name\u003E",
+      "longHelp": "Unlink a hypergrid region",
+      "description": "",
+      "delegates": 1
+    },
+    {
+      "module": "Hypergrid",
+      "shared": false,
+      "command": "link-mapping",
+      "help": "link-mapping [\u003Cx\u003E \u003Cy\u003E]",
+      "longHelp": "Set local coordinate to map HG regions to",
+      "description": "",
+      "delegates": 1
+    },
+    {
+      "module": "Hypergrid",
+      "shared": false,
+      "command": "show hyperlinks",
+      "help": "show hyperlinks",
+      "longHelp": "List the HG regions",
+      "description": "",
+      "delegates": 1
+    }
+  ],
+  "collapsedRegistrations": [
+    {
+      "module": "Hypergrid",
+      "shared": false,
+      "command": "link-region",
+      "help": "link-region \u003CXloc\u003E \u003CYloc\u003E \u003CServerURI\u003E [\u003CRemoteRegionName\u003E]",
+      "longHelp": "Link a HyperGrid Region. Examples for \u003CServerURI\u003E: http://grid.net:8002/ or http://example.org/path/foo.php",
+      "description": "",
+      "delegates": 1
+    },
+    {
+      "module": "Hypergrid",
+      "shared": false,
+      "command": "unlink-region",
+      "help": "unlink-region \u003Clocal name\u003E",
+      "longHelp": "Unlink a hypergrid region",
+      "description": "",
+      "delegates": 1
+    },
+    {
+      "module": "Hypergrid",
+      "shared": false,
+      "command": "link-mapping",
+      "help": "link-mapping [\u003Cx\u003E \u003Cy\u003E]",
+      "longHelp": "Set local coordinate to map HG regions to",
+      "description": "",
+      "delegates": 1
+    },
+    {
+      "module": "Hypergrid",
+      "shared": false,
+      "command": "show hyperlinks",
+      "help": "show hyperlinks",
+      "longHelp": "List the HG regions",
+      "description": "",
+      "delegates": 1
+    }
+  ],
+  "steps": [
+    {
+      "label": "the five registrations the linker\u0027s constructor made",
+      "kind": "registrations",
+      "count": 5,
+      "afterService": 11,
+      "commands": [
+        "link-region",
+        "link-region",
+        "unlink-region",
+        "link-mapping",
+        "show hyperlinks"
+      ]
+    },
+    {
+      "label": "show hyperlinks with no hyperlink row at all",
+      "kind": "console",
+      "cmd": [
+        "show",
+        "hyperlinks"
+      ],
+      "outputs": [
+        "No hyperlinks"
+      ]
+    },
+    {
+      "label": "show hyperlinks with an extra word",
+      "kind": "console",
+      "cmd": [
+        "show",
+        "hyperlinks",
+        "extra"
+      ],
+      "outputs": [
+        "Syntax: show hyperlinks"
+      ]
+    },
+    {
+      "label": "seed the west hyperlink",
+      "kind": "seed",
+      "id": "dddddddd-dddd-4000-8000-000000000011",
+      "scope": "00000000-0000-0000-0000-000000000000",
+      "name": "West Link",
+      "x": 7936,
+      "y": 7936,
+      "sizeX": 256,
+      "sizeY": 256,
+      "data": {
+        "uuid": "dddddddd-dddd-4000-8000-000000000011",
+        "locX": "31",
+        "locY": "31",
+        "sizeX": "256",
+        "sizeY": "256",
+        "regionName": "West Link",
+        "serverIP": "10.1.0.1",
+        "serverHttpPort": "9000",
+        "serverURI": "http://10.1.0.1:9000/",
+        "serverPort": "8002",
+        "regionMapTexture": "00000000-0000-0000-0000-000000000000",
+        "parcelMapTexture": "00000000-0000-0000-0000-000000000000",
+        "access": "13",
+        "regionSecret": "seed-secret",
+        "owner_uuid": "00000000-0000-4000-8000-0000000000ff",
+        "Token": "token-West-Link",
+        "regionHandle": "133143986207",
+        "last_seen": "1700000000",
+        "flags": "524"
+      },
+      "result": true
+    },
+    {
+      "label": "seed the east hyperlink",
+      "kind": "seed",
+      "id": "dddddddd-dddd-4000-8000-000000000012",
+      "scope": "00000000-0000-0000-0000-000000000000",
+      "name": "East Link",
+      "x": 8192,
+      "y": 7936,
+      "sizeX": 256,
+      "sizeY": 256,
+      "data": {
+        "uuid": "dddddddd-dddd-4000-8000-000000000012",
+        "locX": "32",
+        "locY": "31",
+        "sizeX": "256",
+        "sizeY": "256",
+        "regionName": "East Link",
+        "serverIP": "10.1.0.1",
+        "serverHttpPort": "9000",
+        "serverURI": "http://10.1.0.1:9000/",
+        "serverPort": "8002",
+        "regionMapTexture": "00000000-0000-0000-0000-000000000000",
+        "parcelMapTexture": "00000000-0000-0000-0000-000000000000",
+        "access": "13",
+        "regionSecret": "seed-secret",
+        "owner_uuid": "00000000-0000-4000-8000-0000000000ff",
+        "Token": "token-East-Link",
+        "regionHandle": "137438953503",
+        "last_seen": "1700000000",
+        "flags": "516"
+      },
+      "result": true
+    },
+    {
+      "label": "seed the ordinary row",
+      "kind": "seed",
+      "id": "dddddddd-dddd-4000-8000-000000000013",
+      "scope": "00000000-0000-0000-0000-000000000000",
+      "name": "Plain Region",
+      "x": 1024,
+      "y": 1024,
+      "sizeX": 256,
+      "sizeY": 256,
+      "data": {
+        "uuid": "dddddddd-dddd-4000-8000-000000000013",
+        "locX": "4",
+        "locY": "4",
+        "sizeX": "256",
+        "sizeY": "256",
+        "regionName": "Plain Region",
+        "serverIP": "10.1.0.1",
+        "serverHttpPort": "9000",
+        "serverURI": "http://10.1.0.1:9000/",
+        "serverPort": "8002",
+        "regionMapTexture": "00000000-0000-0000-0000-000000000000",
+        "parcelMapTexture": "00000000-0000-0000-0000-000000000000",
+        "access": "13",
+        "regionSecret": "seed-secret",
+        "owner_uuid": "00000000-0000-4000-8000-0000000000ff",
+        "Token": "token-Plain-Region",
+        "regionHandle": "17179869188",
+        "last_seen": "1700000000",
+        "flags": "4"
+      },
+      "result": true
+    },
+    {
+      "label": "seed the first row of the duplicated name",
+      "kind": "seed",
+      "id": "dddddddd-dddd-4000-8000-000000000014",
+      "scope": "00000000-0000-0000-0000-000000000000",
+      "name": "Twin Region",
+      "x": 8448,
+      "y": 7936,
+      "sizeX": 256,
+      "sizeY": 256,
+      "data": {
+        "uuid": "dddddddd-dddd-4000-8000-000000000014",
+        "locX": "33",
+        "locY": "31",
+        "sizeX": "256",
+        "sizeY": "256",
+        "regionName": "Twin Region",
+        "serverIP": "10.1.0.1",
+        "serverHttpPort": "9000",
+        "serverURI": "http://10.1.0.1:9000/",
+        "serverPort": "8002",
+        "regionMapTexture": "00000000-0000-0000-0000-000000000000",
+        "parcelMapTexture": "00000000-0000-0000-0000-000000000000",
+        "access": "13",
+        "regionSecret": "seed-secret",
+        "owner_uuid": "00000000-0000-4000-8000-0000000000ff",
+        "Token": "token-Twin-Region",
+        "regionHandle": "141733920799",
+        "last_seen": "1700000000",
+        "flags": "4"
+      },
+      "result": true
+    },
+    {
+      "label": "seed the second row of the duplicated name",
+      "kind": "seed",
+      "id": "dddddddd-dddd-4000-8000-000000000015",
+      "scope": "00000000-0000-0000-0000-000000000000",
+      "name": "Twin Region",
+      "x": 8704,
+      "y": 7936,
+      "sizeX": 256,
+      "sizeY": 256,
+      "data": {
+        "uuid": "dddddddd-dddd-4000-8000-000000000015",
+        "locX": "34",
+        "locY": "31",
+        "sizeX": "256",
+        "sizeY": "256",
+        "regionName": "Twin Region",
+        "serverIP": "10.1.0.1",
+        "serverHttpPort": "9000",
+        "serverURI": "http://10.1.0.1:9000/",
+        "serverPort": "8002",
+        "regionMapTexture": "00000000-0000-0000-0000-000000000000",
+        "parcelMapTexture": "00000000-0000-0000-0000-000000000000",
+        "access": "13",
+        "regionSecret": "seed-secret",
+        "owner_uuid": "00000000-0000-4000-8000-0000000000ff",
+        "Token": "token-Twin-Region",
+        "regionHandle": "146028888095",
+        "last_seen": "1700000000",
+        "flags": "524"
+      },
+      "result": true
+    },
+    {
+      "label": "show hyperlinks over the seeded rows",
+      "kind": "console",
+      "cmd": [
+        "show",
+        "hyperlinks"
+      ],
+      "outputs": [
+        "Region Name",
+        "Location                         Region UUID",
+        "------------------------------------------------------------------------",
+        "West Link\n7936,7936 (31,31)                dddddddd-dddd-4000-8000-000000000011\n",
+        "East Link\n8192,7936 (32,31)                dddddddd-dddd-4000-8000-000000000012\n",
+        "Twin Region\n8704,7936 (34,31)                dddddddd-dddd-4000-8000-000000000015\n"
+      ]
+    },
+    {
+      "label": "link-region with no argument at all",
+      "kind": "console",
+      "cmd": [
+        "link-region"
+      ],
+      "outputs": [
+        "Usage: link-region \u003CXloc\u003E \u003CYloc\u003E \u003CServerURI\u003E [\u003CRemoteRegionName\u003E]",
+        "Usage (deprecated): link-region \u003CXloc\u003E \u003CYloc\u003E \u003CHostName\u003E:\u003CHttpPort\u003E[:\u003CRemoteRegionName\u003E]",
+        "Usage (deprecated): link-region \u003CXloc\u003E \u003CYloc\u003E \u003CHostName\u003E \u003CHttpPort\u003E [\u003CLocalName\u003E]",
+        "Usage: link-region \u003CURI_of_xml\u003E [\u003Cexclude\u003E]"
+      ]
+    },
+    {
+      "label": "link-region with one word that is no file",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "nowhere.xml"
+      ],
+      "outputs": []
+    },
+    {
+      "label": "link-region with two words and no such file",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "nowhere.xml",
+        "excludelist:alpha"
+      ],
+      "outputs": []
+    },
+    {
+      "label": "link-region to the stub with three words",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "1024",
+        "2048",
+        "http://127.0.0.1:@@PORT@@/"
+      ],
+      "outputs": [
+        "Hyperlink established"
+      ],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c7565202f3e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "link-region to the stub with four words",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "1280",
+        "2304",
+        "http://127.0.0.1:@@PORT@@/",
+        "Remote One"
+      ],
+      "outputs": [
+        "Hyperlink established"
+      ],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e52656d6f7465204f6e653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "link-region to the stub with five words",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "1536",
+        "2560",
+        "http://127.0.0.1:@@PORT@@/",
+        "Remote",
+        "Two"
+      ],
+      "outputs": [
+        "Hyperlink established"
+      ],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e52656d6f74652054776f3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "link-region to an occupied coordinate",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "1024",
+        "2048",
+        "http://127.0.0.1:@@PORT@@/"
+      ],
+      "outputs": [
+        "Failed to link region: Coordinates are already in use"
+      ]
+    },
+    {
+      "label": "link-region the stub answers with a nil UUID",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "1792",
+        "2816",
+        "http://127.0.0.1:@@PORT@@/",
+        "Nil UUID Probe"
+      ],
+      "outputs": [
+        "Failed to link region: Remote region could not be found"
+      ],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e4e696c20555549442050726f62653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "link-region the stub answers with a fault",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "2048",
+        "3072",
+        "http://127.0.0.1:@@PORT@@/",
+        "Fault Probe"
+      ],
+      "outputs": [
+        "Failed to link region: Stub refuses this name"
+      ],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e4661756c742050726f62653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "link-region with a host and port third word",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "2304",
+        "3328",
+        "127.0.0.1:@@PORT@@"
+      ],
+      "outputs": [
+        "Hyperlink established"
+      ],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c7565202f3e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "link-region with a host, port and name third word",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "2560",
+        "3584",
+        "127.0.0.1:@@PORT@@:Named Link"
+      ],
+      "outputs": [
+        "Hyperlink established"
+      ],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e673e4e616d6564204c696e6b3c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "link-region to this grid\u0027s own gatekeeper",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "2816",
+        "3840",
+        "http://127.0.0.2:@@PORT@@/"
+      ],
+      "outputs": [
+        "Failed to link region: Cannot hyperlink to regions on the same grid"
+      ]
+    },
+    {
+      "label": "link-region with a coordinate that is not a number",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "abc",
+        "2048",
+        "http://127.0.0.1:@@PORT@@/"
+      ],
+      "outputs": [],
+      "threw": {
+        "type": "FormatException",
+        "message": "The input string \u0027abc\u0027 was not in a correct format."
+      }
+    },
+    {
+      "label": "link-region with a coordinate outside Int32",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "99999999999",
+        "2048",
+        "http://127.0.0.1:@@PORT@@/"
+      ],
+      "outputs": [],
+      "threw": {
+        "type": "OverflowException",
+        "message": "Value was either too large or too small for an Int32."
+      }
+    },
+    {
+      "label": "link-region in the deprecated four-word form",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "3072",
+        "4096",
+        "127.0.0.1",
+        "@@PORT@@"
+      ],
+      "outputs": [],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "link-region in the deprecated three-word form",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "3328",
+        "4352",
+        "127.0.0.1"
+      ],
+      "outputs": [
+        "[HGrid] Wrong format for link-region command: Index was outside the bounds of the array.",
+        "Usage: link-region \u003CXloc\u003E \u003CYloc\u003E \u003CServerURI\u003E [\u003CRemoteRegionName\u003E]",
+        "Usage (deprecated): link-region \u003CXloc\u003E \u003CYloc\u003E \u003CHostName\u003E:\u003CHttpPort\u003E[:\u003CRemoteRegionName\u003E]",
+        "Usage (deprecated): link-region \u003CXloc\u003E \u003CYloc\u003E \u003CHostName\u003E \u003CHttpPort\u003E [\u003CLocalName\u003E]",
+        "Usage: link-region \u003CURI_of_xml\u003E [\u003Cexclude\u003E]"
+      ]
+    },
+    {
+      "label": "link-region in the deprecated form with a bad coordinate",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "1024",
+        "notanumber",
+        "127.0.0.1",
+        "@@PORT@@"
+      ],
+      "outputs": [
+        "[HGrid] Wrong format for link-region command: The input string \u0027notanumber\u0027 was not in a correct format.",
+        "Usage: link-region \u003CXloc\u003E \u003CYloc\u003E \u003CServerURI\u003E [\u003CRemoteRegionName\u003E]",
+        "Usage (deprecated): link-region \u003CXloc\u003E \u003CYloc\u003E \u003CHostName\u003E:\u003CHttpPort\u003E[:\u003CRemoteRegionName\u003E]",
+        "Usage (deprecated): link-region \u003CXloc\u003E \u003CYloc\u003E \u003CHostName\u003E \u003CHttpPort\u003E [\u003CLocalName\u003E]",
+        "Usage: link-region \u003CURI_of_xml\u003E [\u003Cexclude\u003E]"
+      ]
+    },
+    {
+      "label": "link-region in the deprecated form with an overflowing coordinate",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "99999999999",
+        "2048",
+        "127.0.0.1",
+        "8002"
+      ],
+      "outputs": [
+        "[HGrid] Wrong format for link-region command: Value was either too large or too small for a UInt32.",
+        "Usage: link-region \u003CXloc\u003E \u003CYloc\u003E \u003CServerURI\u003E [\u003CRemoteRegionName\u003E]",
+        "Usage (deprecated): link-region \u003CXloc\u003E \u003CYloc\u003E \u003CHostName\u003E:\u003CHttpPort\u003E[:\u003CRemoteRegionName\u003E]",
+        "Usage (deprecated): link-region \u003CXloc\u003E \u003CYloc\u003E \u003CHostName\u003E \u003CHttpPort\u003E [\u003CLocalName\u003E]",
+        "Usage: link-region \u003CURI_of_xml\u003E [\u003Cexclude\u003E]"
+      ]
+    },
+    {
+      "label": "link-region in the deprecated form with a negative coordinate",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "-1",
+        "2048",
+        "127.0.0.1",
+        "8002"
+      ],
+      "outputs": [
+        "[HGrid] Wrong format for link-region command: Value was either too large or too small for a UInt32.",
+        "Usage: link-region \u003CXloc\u003E \u003CYloc\u003E \u003CServerURI\u003E [\u003CRemoteRegionName\u003E]",
+        "Usage (deprecated): link-region \u003CXloc\u003E \u003CYloc\u003E \u003CHostName\u003E:\u003CHttpPort\u003E[:\u003CRemoteRegionName\u003E]",
+        "Usage (deprecated): link-region \u003CXloc\u003E \u003CYloc\u003E \u003CHostName\u003E \u003CHttpPort\u003E [\u003CLocalName\u003E]",
+        "Usage: link-region \u003CURI_of_xml\u003E [\u003Cexclude\u003E]"
+      ]
+    },
+    {
+      "label": "link-region in the deprecated form with a negative port",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "7936",
+        "7936",
+        "127.0.0.1",
+        "-1"
+      ],
+      "outputs": [
+        "[HGrid] Wrong format for link-region command: Value was either too large or too small for a UInt32.",
+        "Usage: link-region \u003CXloc\u003E \u003CYloc\u003E \u003CServerURI\u003E [\u003CRemoteRegionName\u003E]",
+        "Usage (deprecated): link-region \u003CXloc\u003E \u003CYloc\u003E \u003CHostName\u003E:\u003CHttpPort\u003E[:\u003CRemoteRegionName\u003E]",
+        "Usage (deprecated): link-region \u003CXloc\u003E \u003CYloc\u003E \u003CHostName\u003E \u003CHttpPort\u003E [\u003CLocalName\u003E]",
+        "Usage: link-region \u003CURI_of_xml\u003E [\u003Cexclude\u003E]"
+      ]
+    },
+    {
+      "label": "the hyperlink rows after the link-region forms",
+      "kind": "probe",
+      "hyperlinks": [
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000011",
+          "name": "West Link",
+          "x": 7936,
+          "y": 7936,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000012",
+          "name": "East Link",
+          "x": 8192,
+          "y": 7936,
+          "flags": "516"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000015",
+          "name": "Twin Region",
+          "x": 8704,
+          "y": 7936,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a1",
+          "name": "Stub Remote Region 001",
+          "x": 262144,
+          "y": 524288,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a2",
+          "name": "Stub Remote Region 002",
+          "x": 327680,
+          "y": 589824,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a3",
+          "name": "Stub Remote Region 003",
+          "x": 393216,
+          "y": 655360,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a6",
+          "name": "Stub Remote Region 006",
+          "x": 589824,
+          "y": 851968,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a7",
+          "name": "Stub Remote Region 007",
+          "x": 655360,
+          "y": 917504,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a8",
+          "name": "Stub Remote Region 008",
+          "x": 786432,
+          "y": 1048576,
+          "flags": "524"
+        }
+      ]
+    },
+    {
+      "label": "unlink-region with no word",
+      "kind": "console",
+      "cmd": [
+        "unlink-region"
+      ],
+      "outputs": [
+        "Usage: unlink-region \u003CLocalName\u003E"
+      ]
+    },
+    {
+      "label": "unlink-region a hyperlink",
+      "kind": "console",
+      "cmd": [
+        "unlink-region",
+        "West Link"
+      ],
+      "outputs": [
+        "Successfully unlinked West Link"
+      ]
+    },
+    {
+      "label": "the hyperlink rows after unlinking the west link",
+      "kind": "probe",
+      "hyperlinks": [
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000012",
+          "name": "East Link",
+          "x": 8192,
+          "y": 7936,
+          "flags": "516"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000015",
+          "name": "Twin Region",
+          "x": 8704,
+          "y": 7936,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a1",
+          "name": "Stub Remote Region 001",
+          "x": 262144,
+          "y": 524288,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a2",
+          "name": "Stub Remote Region 002",
+          "x": 327680,
+          "y": 589824,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a3",
+          "name": "Stub Remote Region 003",
+          "x": 393216,
+          "y": 655360,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a6",
+          "name": "Stub Remote Region 006",
+          "x": 589824,
+          "y": 851968,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a7",
+          "name": "Stub Remote Region 007",
+          "x": 655360,
+          "y": 917504,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a8",
+          "name": "Stub Remote Region 008",
+          "x": 786432,
+          "y": 1048576,
+          "flags": "524"
+        }
+      ]
+    },
+    {
+      "label": "unlink-region a name that is not there",
+      "kind": "console",
+      "cmd": [
+        "unlink-region",
+        "Nowhere"
+      ],
+      "outputs": [
+        "Unable to unlink Nowhere, region not found."
+      ]
+    },
+    {
+      "label": "unlink-region a name whose first row is not a hyperlink",
+      "kind": "console",
+      "cmd": [
+        "unlink-region",
+        "Plain Region"
+      ],
+      "outputs": [
+        "Unable to unlink Plain Region, region not found."
+      ]
+    },
+    {
+      "label": "unlink-region the duplicated name across two words",
+      "kind": "console",
+      "cmd": [
+        "unlink-region",
+        "Twin",
+        "Region"
+      ],
+      "outputs": [
+        "Unable to unlink Twin Region, region not found."
+      ]
+    },
+    {
+      "label": "the hyperlink rows after unlinking the duplicated name",
+      "kind": "probe",
+      "hyperlinks": [
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000012",
+          "name": "East Link",
+          "x": 8192,
+          "y": 7936,
+          "flags": "516"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000015",
+          "name": "Twin Region",
+          "x": 8704,
+          "y": 7936,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a1",
+          "name": "Stub Remote Region 001",
+          "x": 262144,
+          "y": 524288,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a2",
+          "name": "Stub Remote Region 002",
+          "x": 327680,
+          "y": 589824,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a3",
+          "name": "Stub Remote Region 003",
+          "x": 393216,
+          "y": 655360,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a6",
+          "name": "Stub Remote Region 006",
+          "x": 589824,
+          "y": 851968,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a7",
+          "name": "Stub Remote Region 007",
+          "x": 655360,
+          "y": 917504,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a8",
+          "name": "Stub Remote Region 008",
+          "x": 786432,
+          "y": 1048576,
+          "flags": "524"
+        }
+      ]
+    },
+    {
+      "label": "links.xml read by Nini",
+      "kind": "nini",
+      "file": "links.xml",
+      "text": "\u003CNini\u003E\n    \u003CSection Name=\u0022Alpha\u0022\u003E\n      \u003CKey Name=\u0022xloc\u0022 Value=\u00224608\u0022/\u003E\n      \u003CKey Name=\u0022yloc\u0022 Value=\u00224608\u0022/\u003E\n      \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n      \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n      \u003CKey Name=\u0022localName\u0022 Value=\u0022Alpha Local\u0022/\u003E\n    \u003C/Section\u003E\n    \u003CSection Name=\u0022Beta\u0022\u003E\n      \u003CKey Name=\u0022xloc\u0022 Value=\u00224864\u0022/\u003E\n      \u003CKey Name=\u0022yloc\u0022 Value=\u00224864\u0022/\u003E\n      \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n      \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n      \u003CKey Name=\u0022localName\u0022 Value=\u0022Beta Local\u0022/\u003E\n    \u003C/Section\u003E\n\u003C/Nini\u003E\n",
+      "count": 2,
+      "configs": [
+        {
+          "name": "Alpha",
+          "keys": [
+            [
+              "xloc",
+              "4608"
+            ],
+            [
+              "yloc",
+              "4608"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ],
+            [
+              "localName",
+              "Alpha Local"
+            ]
+          ],
+          "read": {
+            "xloc": "4608",
+            "yloc": "4608",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": "Alpha Local"
+          }
+        },
+        {
+          "name": "Beta",
+          "keys": [
+            [
+              "xloc",
+              "4864"
+            ],
+            [
+              "yloc",
+              "4864"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ],
+            [
+              "localName",
+              "Beta Local"
+            ]
+          ],
+          "read": {
+            "xloc": "4864",
+            "yloc": "4864",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": "Beta Local"
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over the well-formed file",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/links.xml"
+      ],
+      "outputs": [],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "exclude-one.xml read by Nini",
+      "kind": "nini",
+      "file": "exclude-one.xml",
+      "text": "\u003CNini\u003E\n    \u003CSection Name=\u0022Alpha\u0022\u003E\n      \u003CKey Name=\u0022xloc\u0022 Value=\u00225120\u0022/\u003E\n      \u003CKey Name=\u0022yloc\u0022 Value=\u00225120\u0022/\u003E\n      \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n      \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n    \u003C/Section\u003E\n    \u003CSection Name=\u0022Beta\u0022\u003E\n      \u003CKey Name=\u0022xloc\u0022 Value=\u00225376\u0022/\u003E\n      \u003CKey Name=\u0022yloc\u0022 Value=\u00225376\u0022/\u003E\n      \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n      \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n    \u003C/Section\u003E\n\u003C/Nini\u003E\n",
+      "count": 2,
+      "configs": [
+        {
+          "name": "Alpha",
+          "keys": [
+            [
+              "xloc",
+              "5120"
+            ],
+            [
+              "yloc",
+              "5120"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "5120",
+            "yloc": "5120",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        },
+        {
+          "name": "Beta",
+          "keys": [
+            [
+              "xloc",
+              "5376"
+            ],
+            [
+              "yloc",
+              "5376"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "5376",
+            "yloc": "5376",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over the file with an exclude list",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/exclude-one.xml",
+        "excludelist:alpha"
+      ],
+      "outputs": [],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "exclude-case.xml read by Nini",
+      "kind": "nini",
+      "file": "exclude-case.xml",
+      "text": "\u003CNini\u003E\n    \u003CSection Name=\u0022Alpha\u0022\u003E\n      \u003CKey Name=\u0022xloc\u0022 Value=\u00225632\u0022/\u003E\n      \u003CKey Name=\u0022yloc\u0022 Value=\u00225632\u0022/\u003E\n      \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n      \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n    \u003C/Section\u003E\n    \u003CSection Name=\u0022Beta\u0022\u003E\n      \u003CKey Name=\u0022xloc\u0022 Value=\u00225888\u0022/\u003E\n      \u003CKey Name=\u0022yloc\u0022 Value=\u00225888\u0022/\u003E\n      \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n      \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n    \u003C/Section\u003E\n\u003C/Nini\u003E\n",
+      "count": 2,
+      "configs": [
+        {
+          "name": "Alpha",
+          "keys": [
+            [
+              "xloc",
+              "5632"
+            ],
+            [
+              "yloc",
+              "5632"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "5632",
+            "yloc": "5632",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        },
+        {
+          "name": "Beta",
+          "keys": [
+            [
+              "xloc",
+              "5888"
+            ],
+            [
+              "yloc",
+              "5888"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "5888",
+            "yloc": "5888",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over the file with a mixed-case exclude list",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/exclude-case.xml",
+        "EXCLUDELIST:ALPHA"
+      ],
+      "outputs": [],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "exclude-empty.xml read by Nini",
+      "kind": "nini",
+      "file": "exclude-empty.xml",
+      "text": "\u003CNini\u003E\n    \u003CSection Name=\u0022Alpha\u0022\u003E\n      \u003CKey Name=\u0022xloc\u0022 Value=\u00226144\u0022/\u003E\n      \u003CKey Name=\u0022yloc\u0022 Value=\u00226144\u0022/\u003E\n      \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n      \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n    \u003C/Section\u003E\n    \u003CSection Name=\u0022Beta\u0022\u003E\n      \u003CKey Name=\u0022xloc\u0022 Value=\u00226400\u0022/\u003E\n      \u003CKey Name=\u0022yloc\u0022 Value=\u00226400\u0022/\u003E\n      \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n      \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n    \u003C/Section\u003E\n\u003C/Nini\u003E\n",
+      "count": 2,
+      "configs": [
+        {
+          "name": "Alpha",
+          "keys": [
+            [
+              "xloc",
+              "6144"
+            ],
+            [
+              "yloc",
+              "6144"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "6144",
+            "yloc": "6144",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        },
+        {
+          "name": "Beta",
+          "keys": [
+            [
+              "xloc",
+              "6400"
+            ],
+            [
+              "yloc",
+              "6400"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "6400",
+            "yloc": "6400",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over the file with an empty exclude list",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/exclude-empty.xml",
+        "excludelist:"
+      ],
+      "outputs": [],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "mixedcase.xml read by Nini",
+      "kind": "nini",
+      "file": "mixedcase.xml",
+      "text": "\u003CNini\u003E\n    \u003CSection Name=\u0022ALPHA\u0022\u003E\n      \u003CKey Name=\u0022xloc\u0022 Value=\u00226656\u0022/\u003E\n      \u003CKey Name=\u0022yloc\u0022 Value=\u00226656\u0022/\u003E\n      \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n      \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n    \u003C/Section\u003E\n    \u003CSection Name=\u0022Beta\u0022\u003E\n      \u003CKey Name=\u0022xloc\u0022 Value=\u00226912\u0022/\u003E\n      \u003CKey Name=\u0022yloc\u0022 Value=\u00226912\u0022/\u003E\n      \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n      \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n    \u003C/Section\u003E\n\u003C/Nini\u003E\n",
+      "count": 2,
+      "configs": [
+        {
+          "name": "ALPHA",
+          "keys": [
+            [
+              "xloc",
+              "6656"
+            ],
+            [
+              "yloc",
+              "6656"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "6656",
+            "yloc": "6656",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        },
+        {
+          "name": "Beta",
+          "keys": [
+            [
+              "xloc",
+              "6912"
+            ],
+            [
+              "yloc",
+              "6912"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "6912",
+            "yloc": "6912",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over the file with an upper-case section name",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/mixedcase.xml",
+        "excludelist:alpha"
+      ],
+      "outputs": [],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "badxloc.xml read by Nini",
+      "kind": "nini",
+      "file": "badxloc.xml",
+      "text": "\u003CNini\u003E\n  \u003CSection Name=\u0022First\u0022\u003E\n    \u003CKey Name=\u0022xloc\u0022 Value=\u00227168\u0022/\u003E\n    \u003CKey Name=\u0022yloc\u0022 Value=\u00227168\u0022/\u003E\n    \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n    \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n  \u003C/Section\u003E\n  \u003CSection Name=\u0022Second\u0022\u003E\n    \u003CKey Name=\u0022xloc\u0022 Value=\u0022notanumber\u0022/\u003E\n    \u003CKey Name=\u0022yloc\u0022 Value=\u00227424\u0022/\u003E\n    \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n    \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n  \u003C/Section\u003E\n  \u003CSection Name=\u0022Third\u0022\u003E\n    \u003CKey Name=\u0022xloc\u0022 Value=\u00227680\u0022/\u003E\n    \u003CKey Name=\u0022yloc\u0022 Value=\u00227680\u0022/\u003E\n    \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n    \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n  \u003C/Section\u003E\n\u003C/Nini\u003E",
+      "count": 3,
+      "configs": [
+        {
+          "name": "First",
+          "keys": [
+            [
+              "xloc",
+              "7168"
+            ],
+            [
+              "yloc",
+              "7168"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "7168",
+            "yloc": "7168",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        },
+        {
+          "name": "Second",
+          "keys": [
+            [
+              "xloc",
+              "notanumber"
+            ],
+            [
+              "yloc",
+              "7424"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "notanumber",
+            "yloc": "7424",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        },
+        {
+          "name": "Third",
+          "keys": [
+            [
+              "xloc",
+              "7680"
+            ],
+            [
+              "yloc",
+              "7680"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "7680",
+            "yloc": "7680",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over the file whose second section has no number",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/badxloc.xml"
+      ],
+      "outputs": [],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "real-both-zero.xml read by Nini",
+      "kind": "nini",
+      "file": "real-both-zero.xml",
+      "text": "\u003CNini\u003E\n      \u003CSection Name=\u0022BothZero\u0022\u003E\n        \u003CKey Name=\u0022xloc\u0022 Value=\u002220480\u0022/\u003E\n        \u003CKey Name=\u0022yloc\u0022 Value=\u002220480\u0022/\u003E\n        \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n        \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n      \u003C/Section\u003E\n    \u003C/Nini\u003E\n",
+      "count": 1,
+      "configs": [
+        {
+          "name": "BothZero",
+          "keys": [
+            [
+              "xloc",
+              "20480"
+            ],
+            [
+              "yloc",
+              "20480"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "20480",
+            "yloc": "20480",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over real-both-zero.xml",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/real-both-zero.xml"
+      ],
+      "outputs": [],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "real-equal.xml read by Nini",
+      "kind": "nini",
+      "file": "real-equal.xml",
+      "text": "\u003CNini\u003E\n      \u003CSection Name=\u0022Equal\u0022\u003E\n        \u003CKey Name=\u0022xloc\u0022 Value=\u002220736\u0022/\u003E\n        \u003CKey Name=\u0022yloc\u0022 Value=\u002220736\u0022/\u003E\n        \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n        \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n        \u003CKey Name=\u0022real-xloc\u0022 Value=\u002220736\u0022/\u003E\n        \u003CKey Name=\u0022real-yloc\u0022 Value=\u002220736\u0022/\u003E\n      \u003C/Section\u003E\n    \u003C/Nini\u003E\n",
+      "count": 1,
+      "configs": [
+        {
+          "name": "Equal",
+          "keys": [
+            [
+              "xloc",
+              "20736"
+            ],
+            [
+              "yloc",
+              "20736"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ],
+            [
+              "real-xloc",
+              "20736"
+            ],
+            [
+              "real-yloc",
+              "20736"
+            ]
+          ],
+          "read": {
+            "xloc": "20736",
+            "yloc": "20736",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "20736",
+            "real-yloc": "20736",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over real-equal.xml",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/real-equal.xml"
+      ],
+      "outputs": [],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "real-within.xml read by Nini",
+      "kind": "nini",
+      "file": "real-within.xml",
+      "text": "\u003CNini\u003E\n      \u003CSection Name=\u0022Within\u0022\u003E\n        \u003CKey Name=\u0022xloc\u0022 Value=\u002220992\u0022/\u003E\n        \u003CKey Name=\u0022yloc\u0022 Value=\u002221248\u0022/\u003E\n        \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n        \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n        \u003CKey Name=\u0022real-xloc\u0022 Value=\u002220998\u0022/\u003E\n        \u003CKey Name=\u0022real-yloc\u0022 Value=\u002221242\u0022/\u003E\n      \u003C/Section\u003E\n    \u003C/Nini\u003E\n",
+      "count": 1,
+      "configs": [
+        {
+          "name": "Within",
+          "keys": [
+            [
+              "xloc",
+              "20992"
+            ],
+            [
+              "yloc",
+              "21248"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ],
+            [
+              "real-xloc",
+              "20998"
+            ],
+            [
+              "real-yloc",
+              "21242"
+            ]
+          ],
+          "read": {
+            "xloc": "20992",
+            "yloc": "21248",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "20998",
+            "real-yloc": "21242",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over real-within.xml",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/real-within.xml"
+      ],
+      "outputs": [],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "real-far-x.xml read by Nini",
+      "kind": "nini",
+      "file": "real-far-x.xml",
+      "text": "\u003CNini\u003E\n      \u003CSection Name=\u0022FarX\u0022\u003E\n        \u003CKey Name=\u0022xloc\u0022 Value=\u002221504\u0022/\u003E\n        \u003CKey Name=\u0022yloc\u0022 Value=\u002221504\u0022/\u003E\n        \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n        \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n        \u003CKey Name=\u0022real-xloc\u0022 Value=\u0022100000\u0022/\u003E\n        \u003CKey Name=\u0022real-yloc\u0022 Value=\u002221504\u0022/\u003E\n      \u003C/Section\u003E\n    \u003C/Nini\u003E\n",
+      "count": 1,
+      "configs": [
+        {
+          "name": "FarX",
+          "keys": [
+            [
+              "xloc",
+              "21504"
+            ],
+            [
+              "yloc",
+              "21504"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ],
+            [
+              "real-xloc",
+              "100000"
+            ],
+            [
+              "real-yloc",
+              "21504"
+            ]
+          ],
+          "read": {
+            "xloc": "21504",
+            "yloc": "21504",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "100000",
+            "real-yloc": "21504",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over real-far-x.xml",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/real-far-x.xml"
+      ],
+      "outputs": []
+    },
+    {
+      "label": "real-far-y.xml read by Nini",
+      "kind": "nini",
+      "file": "real-far-y.xml",
+      "text": "\u003CNini\u003E\n      \u003CSection Name=\u0022FarY\u0022\u003E\n        \u003CKey Name=\u0022xloc\u0022 Value=\u002221760\u0022/\u003E\n        \u003CKey Name=\u0022yloc\u0022 Value=\u002221760\u0022/\u003E\n        \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n        \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n        \u003CKey Name=\u0022real-xloc\u0022 Value=\u002221760\u0022/\u003E\n        \u003CKey Name=\u0022real-yloc\u0022 Value=\u0022100000\u0022/\u003E\n      \u003C/Section\u003E\n    \u003C/Nini\u003E\n",
+      "count": 1,
+      "configs": [
+        {
+          "name": "FarY",
+          "keys": [
+            [
+              "xloc",
+              "21760"
+            ],
+            [
+              "yloc",
+              "21760"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ],
+            [
+              "real-xloc",
+              "21760"
+            ],
+            [
+              "real-yloc",
+              "100000"
+            ]
+          ],
+          "read": {
+            "xloc": "21760",
+            "yloc": "21760",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "21760",
+            "real-yloc": "100000",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over real-far-y.xml",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/real-far-y.xml"
+      ],
+      "outputs": []
+    },
+    {
+      "label": "real-wrap-x.xml read by Nini",
+      "kind": "nini",
+      "file": "real-wrap-x.xml",
+      "text": "\u003CNini\u003E\n      \u003CSection Name=\u0022WrapX\u0022\u003E\n        \u003CKey Name=\u0022xloc\u0022 Value=\u00225\u0022/\u003E\n        \u003CKey Name=\u0022yloc\u0022 Value=\u002222016\u0022/\u003E\n        \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n        \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n        \u003CKey Name=\u0022real-xloc\u0022 Value=\u00224294967290\u0022/\u003E\n        \u003CKey Name=\u0022real-yloc\u0022 Value=\u002222016\u0022/\u003E\n      \u003C/Section\u003E\n    \u003C/Nini\u003E\n",
+      "count": 1,
+      "configs": [
+        {
+          "name": "WrapX",
+          "keys": [
+            [
+              "xloc",
+              "5"
+            ],
+            [
+              "yloc",
+              "22016"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ],
+            [
+              "real-xloc",
+              "4294967290"
+            ],
+            [
+              "real-yloc",
+              "22016"
+            ]
+          ],
+          "read": {
+            "xloc": "5",
+            "yloc": "22016",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "4294967290",
+            "real-yloc": "22016",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over real-wrap-x.xml",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/real-wrap-x.xml"
+      ],
+      "outputs": [],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "real-no-y.xml read by Nini",
+      "kind": "nini",
+      "file": "real-no-y.xml",
+      "text": "\u003CNini\u003E\n      \u003CSection Name=\u0022NoY\u0022\u003E\n        \u003CKey Name=\u0022xloc\u0022 Value=\u002222272\u0022/\u003E\n        \u003CKey Name=\u0022yloc\u0022 Value=\u002222528\u0022/\u003E\n        \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n        \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n        \u003CKey Name=\u0022real-xloc\u0022 Value=\u002222272\u0022/\u003E\n      \u003C/Section\u003E\n    \u003C/Nini\u003E\n",
+      "count": 1,
+      "configs": [
+        {
+          "name": "NoY",
+          "keys": [
+            [
+              "xloc",
+              "22272"
+            ],
+            [
+              "yloc",
+              "22528"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ],
+            [
+              "real-xloc",
+              "22272"
+            ]
+          ],
+          "read": {
+            "xloc": "22272",
+            "yloc": "22528",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "22272",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over real-no-y.xml",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/real-no-y.xml"
+      ],
+      "outputs": []
+    },
+    {
+      "label": "noname.xml read by Nini",
+      "kind": "nini",
+      "file": "noname.xml",
+      "text": "\u003CNini\u003E\n  \u003CSection\u003E\n    \u003CKey Name=\u0022xloc\u0022 Value=\u00227936\u0022/\u003E\n    \u003CKey Name=\u0022yloc\u0022 Value=\u00227936\u0022/\u003E\n    \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n    \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n  \u003C/Section\u003E\n\u003C/Nini\u003E",
+      "threw": {
+        "type": "NullReferenceException",
+        "message": "Object reference not set to an instance of an object."
+      }
+    },
+    {
+      "label": "link-region over the file with a section that has no name",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/noname.xml"
+      ],
+      "outputs": []
+    },
+    {
+      "label": "dupkey.xml read by Nini",
+      "kind": "nini",
+      "file": "dupkey.xml",
+      "text": "\u003CNini\u003E\n  \u003CSection Name=\u0022Twice\u0022\u003E\n    \u003CKey Name=\u0022xloc\u0022 Value=\u00228192\u0022/\u003E\n    \u003CKey Name=\u0022xloc\u0022 Value=\u00228448\u0022/\u003E\n    \u003CKey Name=\u0022yloc\u0022 Value=\u00228192\u0022/\u003E\n    \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n    \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n  \u003C/Section\u003E\n\u003C/Nini\u003E",
+      "threw": {
+        "type": "ArgumentException",
+        "message": "Item has already been added. Key in dictionary: \u0027xloc\u0027  Key being added: \u0027xloc\u0027"
+      }
+    },
+    {
+      "label": "link-region over the file with a repeated key",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/dupkey.xml"
+      ],
+      "outputs": []
+    },
+    {
+      "label": "doctype.xml read by Nini",
+      "kind": "nini",
+      "file": "doctype.xml",
+      "text": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-8\u0022?\u003E\n\u003C!DOCTYPE Nini\u003E\n\u003CNini\u003E\n  \u003CSection Name=\u0022Declared\u0022\u003E\n    \u003CKey Name=\u0022xloc\u0022 Value=\u00228704\u0022/\u003E\n    \u003CKey Name=\u0022yloc\u0022 Value=\u00228704\u0022/\u003E\n    \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n    \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n  \u003C/Section\u003E\n\u003C/Nini\u003E",
+      "threw": {
+        "type": "XmlException",
+        "message": "For security reasons DTD is prohibited in this XML document. To enable DTD processing set the DtdProcessing property on XmlReaderSettings to Parse and pass the settings into XmlReader.Create method."
+      }
+    },
+    {
+      "label": "link-region over the file with a document type declaration",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/doctype.xml"
+      ],
+      "outputs": []
+    },
+    {
+      "label": "negxloc.xml read by Nini",
+      "kind": "nini",
+      "file": "negxloc.xml",
+      "text": "\u003CNini\u003E\n      \u003CSection Name=\u0022NegX\u0022\u003E\n        \u003CKey Name=\u0022xloc\u0022 Value=\u0022-1\u0022/\u003E\n        \u003CKey Name=\u0022yloc\u0022 Value=\u00229984\u0022/\u003E\n        \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n        \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n      \u003C/Section\u003E\n    \u003C/Nini\u003E\n",
+      "count": 1,
+      "configs": [
+        {
+          "name": "NegX",
+          "keys": [
+            [
+              "xloc",
+              "-1"
+            ],
+            [
+              "yloc",
+              "9984"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "-1",
+            "yloc": "9984",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over the file whose section has a negative xloc",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/negxloc.xml"
+      ],
+      "outputs": []
+    },
+    {
+      "label": "the hyperlink rows after the link file rounds",
+      "kind": "probe",
+      "hyperlinks": [
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a9",
+          "name": "Stub Remote Region 009",
+          "x": 1179648,
+          "y": 1179648,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000012",
+          "name": "East Link",
+          "x": 8192,
+          "y": 7936,
+          "flags": "516"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000015",
+          "name": "Twin Region",
+          "x": 8704,
+          "y": 7936,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a1",
+          "name": "Stub Remote Region 001",
+          "x": 262144,
+          "y": 524288,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a2",
+          "name": "Stub Remote Region 002",
+          "x": 327680,
+          "y": 589824,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a3",
+          "name": "Stub Remote Region 003",
+          "x": 393216,
+          "y": 655360,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a6",
+          "name": "Stub Remote Region 006",
+          "x": 589824,
+          "y": 851968,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a7",
+          "name": "Stub Remote Region 007",
+          "x": 655360,
+          "y": 917504,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a8",
+          "name": "Stub Remote Region 008",
+          "x": 786432,
+          "y": 1048576,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000aa",
+          "name": "Stub Remote Region 010",
+          "x": 1245184,
+          "y": 1245184,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ab",
+          "name": "Stub Remote Region 011",
+          "x": 1376256,
+          "y": 1376256,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ac",
+          "name": "Stub Remote Region 012",
+          "x": 1507328,
+          "y": 1507328,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ad",
+          "name": "Stub Remote Region 013",
+          "x": 1572864,
+          "y": 1572864,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ae",
+          "name": "Stub Remote Region 014",
+          "x": 1638400,
+          "y": 1638400,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000af",
+          "name": "Stub Remote Region 015",
+          "x": 1769472,
+          "y": 1769472,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b0",
+          "name": "Stub Remote Region 016",
+          "x": 1835008,
+          "y": 1835008,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b1",
+          "name": "Stub Remote Region 017",
+          "x": 5242880,
+          "y": 5242880,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b2",
+          "name": "Stub Remote Region 018",
+          "x": 5308416,
+          "y": 5308416,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b3",
+          "name": "Stub Remote Region 019",
+          "x": 5373952,
+          "y": 5439488,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b4",
+          "name": "Stub Remote Region 020",
+          "x": 1280,
+          "y": 5636096,
+          "flags": "524"
+        }
+      ]
+    },
+    {
+      "label": "mapping.xml read by Nini",
+      "kind": "nini",
+      "file": "mapping.xml",
+      "text": "\u003CNini\u003E\n      \u003CSection Name=\u0022Mapped\u0022\u003E\n        \u003CKey Name=\u0022xloc\u0022 Value=\u002230976\u0022/\u003E\n        \u003CKey Name=\u0022yloc\u0022 Value=\u002230976\u0022/\u003E\n        \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n        \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n      \u003C/Section\u003E\n    \u003C/Nini\u003E\n",
+      "count": 1,
+      "configs": [
+        {
+          "name": "Mapped",
+          "keys": [
+            [
+              "xloc",
+              "30976"
+            ],
+            [
+              "yloc",
+              "30976"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "30976",
+            "yloc": "30976",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over the mapping file before any mapping",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/mapping.xml"
+      ],
+      "outputs": [],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "the row the mapping file linked before any mapping",
+      "kind": "probe",
+      "hyperlinks": [
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a9",
+          "name": "Stub Remote Region 009",
+          "x": 1179648,
+          "y": 1179648,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000012",
+          "name": "East Link",
+          "x": 8192,
+          "y": 7936,
+          "flags": "516"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000015",
+          "name": "Twin Region",
+          "x": 8704,
+          "y": 7936,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a1",
+          "name": "Stub Remote Region 001",
+          "x": 262144,
+          "y": 524288,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a2",
+          "name": "Stub Remote Region 002",
+          "x": 327680,
+          "y": 589824,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a3",
+          "name": "Stub Remote Region 003",
+          "x": 393216,
+          "y": 655360,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a6",
+          "name": "Stub Remote Region 006",
+          "x": 589824,
+          "y": 851968,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a7",
+          "name": "Stub Remote Region 007",
+          "x": 655360,
+          "y": 917504,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a8",
+          "name": "Stub Remote Region 008",
+          "x": 786432,
+          "y": 1048576,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000aa",
+          "name": "Stub Remote Region 010",
+          "x": 1245184,
+          "y": 1245184,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ab",
+          "name": "Stub Remote Region 011",
+          "x": 1376256,
+          "y": 1376256,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ac",
+          "name": "Stub Remote Region 012",
+          "x": 1507328,
+          "y": 1507328,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ad",
+          "name": "Stub Remote Region 013",
+          "x": 1572864,
+          "y": 1572864,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ae",
+          "name": "Stub Remote Region 014",
+          "x": 1638400,
+          "y": 1638400,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000af",
+          "name": "Stub Remote Region 015",
+          "x": 1769472,
+          "y": 1769472,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b0",
+          "name": "Stub Remote Region 016",
+          "x": 1835008,
+          "y": 1835008,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b1",
+          "name": "Stub Remote Region 017",
+          "x": 5242880,
+          "y": 5242880,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b2",
+          "name": "Stub Remote Region 018",
+          "x": 5308416,
+          "y": 5308416,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b3",
+          "name": "Stub Remote Region 019",
+          "x": 5373952,
+          "y": 5439488,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b4",
+          "name": "Stub Remote Region 020",
+          "x": 1280,
+          "y": 5636096,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b5",
+          "name": "Stub Remote Region 021",
+          "x": 7929856,
+          "y": 7929856,
+          "flags": "524"
+        }
+      ]
+    },
+    {
+      "label": "link-mapping with no word",
+      "kind": "console",
+      "cmd": [
+        "link-mapping"
+      ],
+      "outputs": []
+    },
+    {
+      "label": "link-mapping with one word",
+      "kind": "console",
+      "cmd": [
+        "link-mapping",
+        "5"
+      ],
+      "outputs": []
+    },
+    {
+      "label": "link-mapping with three words",
+      "kind": "console",
+      "cmd": [
+        "link-mapping",
+        "5",
+        "7",
+        "9"
+      ],
+      "outputs": []
+    },
+    {
+      "label": "link-mapping with two numbers",
+      "kind": "console",
+      "cmd": [
+        "link-mapping",
+        "5",
+        "7"
+      ],
+      "outputs": []
+    },
+    {
+      "label": "shifted.xml read by Nini",
+      "kind": "nini",
+      "file": "shifted.xml",
+      "text": "\u003CNini\u003E\n      \u003CSection Name=\u0022Shifted\u0022\u003E\n        \u003CKey Name=\u0022xloc\u0022 Value=\u002230976\u0022/\u003E\n        \u003CKey Name=\u0022yloc\u0022 Value=\u002230976\u0022/\u003E\n        \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n        \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n      \u003C/Section\u003E\n    \u003C/Nini\u003E\n",
+      "count": 1,
+      "configs": [
+        {
+          "name": "Shifted",
+          "keys": [
+            [
+              "xloc",
+              "30976"
+            ],
+            [
+              "yloc",
+              "30976"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "30976",
+            "yloc": "30976",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over the mapping file after the mapping is set",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/shifted.xml"
+      ],
+      "outputs": [],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "the row the shifted mapping file linked after the mapping was set",
+      "kind": "probe",
+      "hyperlinks": [
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a9",
+          "name": "Stub Remote Region 009",
+          "x": 1179648,
+          "y": 1179648,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000012",
+          "name": "East Link",
+          "x": 8192,
+          "y": 7936,
+          "flags": "516"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000015",
+          "name": "Twin Region",
+          "x": 8704,
+          "y": 7936,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a1",
+          "name": "Stub Remote Region 001",
+          "x": 262144,
+          "y": 524288,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a2",
+          "name": "Stub Remote Region 002",
+          "x": 327680,
+          "y": 589824,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a3",
+          "name": "Stub Remote Region 003",
+          "x": 393216,
+          "y": 655360,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a6",
+          "name": "Stub Remote Region 006",
+          "x": 589824,
+          "y": 851968,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a7",
+          "name": "Stub Remote Region 007",
+          "x": 655360,
+          "y": 917504,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a8",
+          "name": "Stub Remote Region 008",
+          "x": 786432,
+          "y": 1048576,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000aa",
+          "name": "Stub Remote Region 010",
+          "x": 1245184,
+          "y": 1245184,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ab",
+          "name": "Stub Remote Region 011",
+          "x": 1376256,
+          "y": 1376256,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ac",
+          "name": "Stub Remote Region 012",
+          "x": 1507328,
+          "y": 1507328,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ad",
+          "name": "Stub Remote Region 013",
+          "x": 1572864,
+          "y": 1572864,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ae",
+          "name": "Stub Remote Region 014",
+          "x": 1638400,
+          "y": 1638400,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000af",
+          "name": "Stub Remote Region 015",
+          "x": 1769472,
+          "y": 1769472,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b0",
+          "name": "Stub Remote Region 016",
+          "x": 1835008,
+          "y": 1835008,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b1",
+          "name": "Stub Remote Region 017",
+          "x": 5242880,
+          "y": 5242880,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b2",
+          "name": "Stub Remote Region 018",
+          "x": 5308416,
+          "y": 5308416,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b3",
+          "name": "Stub Remote Region 019",
+          "x": 5373952,
+          "y": 5439488,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b4",
+          "name": "Stub Remote Region 020",
+          "x": 1280,
+          "y": 5636096,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b5",
+          "name": "Stub Remote Region 021",
+          "x": 7929856,
+          "y": 7929856,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b6",
+          "name": "Stub Remote Region 022",
+          "x": 20736,
+          "y": 21248,
+          "flags": "524"
+        }
+      ]
+    },
+    {
+      "label": "link-mapping with a word that is not a number",
+      "kind": "console",
+      "cmd": [
+        "link-mapping",
+        "x",
+        "7"
+      ],
+      "outputs": []
+    },
+    {
+      "label": "reset.xml read by Nini",
+      "kind": "nini",
+      "file": "reset.xml",
+      "text": "\u003CNini\u003E\n      \u003CSection Name=\u0022Reset\u0022\u003E\n        \u003CKey Name=\u0022xloc\u0022 Value=\u002231232\u0022/\u003E\n        \u003CKey Name=\u0022yloc\u0022 Value=\u002231232\u0022/\u003E\n        \u003CKey Name=\u0022externalPort\u0022 Value=\u0022@@PORT@@\u0022/\u003E\n        \u003CKey Name=\u0022externalHostName\u0022 Value=\u0022127.0.0.1\u0022/\u003E\n      \u003C/Section\u003E\n    \u003C/Nini\u003E\n",
+      "count": 1,
+      "configs": [
+        {
+          "name": "Reset",
+          "keys": [
+            [
+              "xloc",
+              "31232"
+            ],
+            [
+              "yloc",
+              "31232"
+            ],
+            [
+              "externalPort",
+              "@@PORT@@"
+            ],
+            [
+              "externalHostName",
+              "127.0.0.1"
+            ]
+          ],
+          "read": {
+            "xloc": "31232",
+            "yloc": "31232",
+            "externalPort": "@@PORT@@",
+            "externalHostName": "127.0.0.1",
+            "real-xloc": "0",
+            "real-yloc": "0",
+            "localName": ""
+          }
+        }
+      ]
+    },
+    {
+      "label": "link-region over the mapping file after the bad mapping",
+      "kind": "console",
+      "cmd": [
+        "link-region",
+        "@temp@@/reset.xml"
+      ],
+      "outputs": [],
+      "requests": [
+        "3c3f786d6c2076657273696f6e3d22312e302220656e636f64696e673d227574662d38223f3e3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6c696e6b5f726567696f6e3c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e726567696f6e5f6e616d653c2f6e616d653e3c76616c75653e3c737472696e67202f3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e"
+      ]
+    },
+    {
+      "label": "the row the mapping file linked after the bad mapping",
+      "kind": "probe",
+      "hyperlinks": [
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a9",
+          "name": "Stub Remote Region 009",
+          "x": 1179648,
+          "y": 1179648,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000012",
+          "name": "East Link",
+          "x": 8192,
+          "y": 7936,
+          "flags": "516"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000015",
+          "name": "Twin Region",
+          "x": 8704,
+          "y": 7936,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a1",
+          "name": "Stub Remote Region 001",
+          "x": 262144,
+          "y": 524288,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a2",
+          "name": "Stub Remote Region 002",
+          "x": 327680,
+          "y": 589824,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a3",
+          "name": "Stub Remote Region 003",
+          "x": 393216,
+          "y": 655360,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a6",
+          "name": "Stub Remote Region 006",
+          "x": 589824,
+          "y": 851968,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a7",
+          "name": "Stub Remote Region 007",
+          "x": 655360,
+          "y": 917504,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a8",
+          "name": "Stub Remote Region 008",
+          "x": 786432,
+          "y": 1048576,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000aa",
+          "name": "Stub Remote Region 010",
+          "x": 1245184,
+          "y": 1245184,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ab",
+          "name": "Stub Remote Region 011",
+          "x": 1376256,
+          "y": 1376256,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ac",
+          "name": "Stub Remote Region 012",
+          "x": 1507328,
+          "y": 1507328,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ad",
+          "name": "Stub Remote Region 013",
+          "x": 1572864,
+          "y": 1572864,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ae",
+          "name": "Stub Remote Region 014",
+          "x": 1638400,
+          "y": 1638400,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000af",
+          "name": "Stub Remote Region 015",
+          "x": 1769472,
+          "y": 1769472,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b0",
+          "name": "Stub Remote Region 016",
+          "x": 1835008,
+          "y": 1835008,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b1",
+          "name": "Stub Remote Region 017",
+          "x": 5242880,
+          "y": 5242880,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b2",
+          "name": "Stub Remote Region 018",
+          "x": 5308416,
+          "y": 5308416,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b3",
+          "name": "Stub Remote Region 019",
+          "x": 5373952,
+          "y": 5439488,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b4",
+          "name": "Stub Remote Region 020",
+          "x": 1280,
+          "y": 5636096,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b5",
+          "name": "Stub Remote Region 021",
+          "x": 7929856,
+          "y": 7929856,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b6",
+          "name": "Stub Remote Region 022",
+          "x": 20736,
+          "y": 21248,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b7",
+          "name": "Stub Remote Region 023",
+          "x": 7995392,
+          "y": 7995392,
+          "flags": "524"
+        }
+      ]
+    },
+    {
+      "label": "the hyperlink rows the run leaves behind",
+      "kind": "probe",
+      "hyperlinks": [
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a9",
+          "name": "Stub Remote Region 009",
+          "x": 1179648,
+          "y": 1179648,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000012",
+          "name": "East Link",
+          "x": 8192,
+          "y": 7936,
+          "flags": "516"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-000000000015",
+          "name": "Twin Region",
+          "x": 8704,
+          "y": 7936,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a1",
+          "name": "Stub Remote Region 001",
+          "x": 262144,
+          "y": 524288,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a2",
+          "name": "Stub Remote Region 002",
+          "x": 327680,
+          "y": 589824,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a3",
+          "name": "Stub Remote Region 003",
+          "x": 393216,
+          "y": 655360,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a6",
+          "name": "Stub Remote Region 006",
+          "x": 589824,
+          "y": 851968,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a7",
+          "name": "Stub Remote Region 007",
+          "x": 655360,
+          "y": 917504,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000a8",
+          "name": "Stub Remote Region 008",
+          "x": 786432,
+          "y": 1048576,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000aa",
+          "name": "Stub Remote Region 010",
+          "x": 1245184,
+          "y": 1245184,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ab",
+          "name": "Stub Remote Region 011",
+          "x": 1376256,
+          "y": 1376256,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ac",
+          "name": "Stub Remote Region 012",
+          "x": 1507328,
+          "y": 1507328,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ad",
+          "name": "Stub Remote Region 013",
+          "x": 1572864,
+          "y": 1572864,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000ae",
+          "name": "Stub Remote Region 014",
+          "x": 1638400,
+          "y": 1638400,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000af",
+          "name": "Stub Remote Region 015",
+          "x": 1769472,
+          "y": 1769472,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b0",
+          "name": "Stub Remote Region 016",
+          "x": 1835008,
+          "y": 1835008,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b1",
+          "name": "Stub Remote Region 017",
+          "x": 5242880,
+          "y": 5242880,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b2",
+          "name": "Stub Remote Region 018",
+          "x": 5308416,
+          "y": 5308416,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b3",
+          "name": "Stub Remote Region 019",
+          "x": 5373952,
+          "y": 5439488,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b4",
+          "name": "Stub Remote Region 020",
+          "x": 1280,
+          "y": 5636096,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b5",
+          "name": "Stub Remote Region 021",
+          "x": 7929856,
+          "y": 7929856,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b6",
+          "name": "Stub Remote Region 022",
+          "x": 20736,
+          "y": 21248,
+          "flags": "524"
+        },
+        {
+          "id": "dddddddd-dddd-4000-8000-0000000000b7",
+          "name": "Stub Remote Region 023",
+          "x": 7995392,
+          "y": 7995392,
+          "flags": "524"
+        }
+      ]
+    },
+    {
+      "label": "seed the row with no flags cell",
+      "kind": "seed",
+      "id": "dddddddd-dddd-4000-8000-000000000016",
+      "scope": "00000000-0000-0000-0000-000000000000",
+      "name": "No Flags Cell",
+      "x": 8960,
+      "y": 7936,
+      "sizeX": 256,
+      "sizeY": 256,
+      "data": {
+        "uuid": "dddddddd-dddd-4000-8000-000000000016",
+        "locX": "35",
+        "locY": "31",
+        "sizeX": "256",
+        "sizeY": "256",
+        "regionName": "No Flags Cell",
+        "serverIP": "10.1.0.1",
+        "serverHttpPort": "9000",
+        "serverURI": "http://10.1.0.1:9000/",
+        "serverPort": "8002",
+        "regionMapTexture": "00000000-0000-0000-0000-000000000000",
+        "parcelMapTexture": "00000000-0000-0000-0000-000000000000",
+        "access": "13",
+        "regionSecret": "seed-secret",
+        "owner_uuid": "00000000-0000-4000-8000-0000000000ff",
+        "Token": "token-No-Flags-Cell",
+        "regionHandle": "150323855391",
+        "last_seen": "1700000000"
+      },
+      "result": true
+    },
+    {
+      "label": "seed the row with a flags cell that is not a number",
+      "kind": "seed",
+      "id": "dddddddd-dddd-4000-8000-000000000017",
+      "scope": "00000000-0000-0000-0000-000000000000",
+      "name": "Bad Flags",
+      "x": 9216,
+      "y": 7936,
+      "sizeX": 256,
+      "sizeY": 256,
+      "data": {
+        "uuid": "dddddddd-dddd-4000-8000-000000000017",
+        "locX": "36",
+        "locY": "31",
+        "sizeX": "256",
+        "sizeY": "256",
+        "regionName": "Bad Flags",
+        "serverIP": "10.1.0.1",
+        "serverHttpPort": "9000",
+        "serverURI": "http://10.1.0.1:9000/",
+        "serverPort": "8002",
+        "regionMapTexture": "00000000-0000-0000-0000-000000000000",
+        "parcelMapTexture": "00000000-0000-0000-0000-000000000000",
+        "access": "13",
+        "regionSecret": "seed-secret",
+        "owner_uuid": "00000000-0000-4000-8000-0000000000ff",
+        "Token": "token-Bad-Flags",
+        "regionHandle": "154618822687",
+        "last_seen": "1700000000",
+        "flags": "abc"
+      },
+      "result": true
+    },
+    {
+      "label": "unlink-region a row with no flags cell",
+      "kind": "console",
+      "cmd": [
+        "unlink-region",
+        "No Flags Cell"
+      ],
+      "outputs": [],
+      "threw": {
+        "type": "KeyNotFoundException",
+        "message": "The given key \u0027flags\u0027 was not present in the dictionary."
+      }
+    },
+    {
+      "label": "unlink-region a row whose flags cell is not a number",
+      "kind": "console",
+      "cmd": [
+        "unlink-region",
+        "Bad Flags"
+      ],
+      "outputs": [],
+      "threw": {
+        "type": "FormatException",
+        "message": "The input string \u0027abc\u0027 was not in a correct format."
+      }
+    },
+    {
+      "label": "show hyperlinks over a store with a malformed flags cell",
+      "kind": "console",
+      "cmd": [
+        "show",
+        "hyperlinks"
+      ],
+      "outputs": [],
+      "threw": {
+        "type": "KeyNotFoundException",
+        "message": "The given key \u0027flags\u0027 was not present in the dictionary."
+      }
+    }
+  ]
+}
