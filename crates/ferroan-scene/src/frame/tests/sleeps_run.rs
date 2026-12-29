@@ -996,6 +996,86 @@ fn the_chat_after_the_denial_still_parks_with_the_chat_throttle_on() {
     run.drain();
 }
 
+/// One bare `osAES` refusal and no chat after it. The recorded shouter
+/// (`fixtures/script-oracle/aes-shout.lsl`, whose bytes hash to the `script`
+/// line `ossl-aes.txt`'s `shout` section declares) carries four `llSay` calls
+/// as well, and each of those parks under the switch this run turns on, so the
+/// recorded script cannot answer a question about one refusal's pause: its
+/// session ends `Sleeping` behind a chat and not behind the diagnostic. The
+/// call, its argument and its text are the section's; the shape is the damage
+/// run's above, minus the line that would park for a reason of its own.
+const AES_REFUSAL: &str = "default {\n    state_entry() {\n        string t = osAESDecrypt(\"s\", \"nocolon\");\n    }\n}\n";
+
+/// The refusal's text, byte for byte: `ShoutError`'s `Script error: ` prefix
+/// (658-662 at Pin10) in front of `osAESDecrypt`'s own wording. The section
+/// records it three times at channel 2147483647 as
+/// `536372697074206572726f723a206f73414553446563727970743a204661696c656420746f204465637279707421`,
+/// and `crates/ferroan-scripting/tests/ossl_aes.rs` 146 pins the same bytes
+/// beside the call that produced them.
+const AES_REFUSAL_TEXT: &str = "Script error: osAESDecrypt: Failed to Decrypt!";
+
+/// **The second emitter path: a bare refusal across the pure-call ABI.** The
+/// two runs above reach `shout_error` directly, from `ll_adjust_damage`. The
+/// four `osAES` refusals reach it the long way — `functions/ossl_aes.rs`
+/// answers `Outcome::ShoutPlain`, `executor.rs`'s dispatch returns
+/// `FERROAN_PURE_SHOUT_PLAIN` (6), and `pure_invoke`'s branch at
+/// `executor.cpp` 2334-2338 is the only place that maps the constant to
+/// `shout_error` and not to the parking emitter. Nothing else in the workspace
+/// witnesses that mapping: `ossl_aes.rs` 878-892 asserts the Rust half and
+/// `format_strings.rs` 810-838 asserts the **wrapper** half's park through the
+/// shim, so a constant dropped from the branch's condition, or sent to the
+/// wrong emitter, would re-park all four refusals under the production switch
+/// with every test green. This run is the one that says otherwise.
+///
+/// **The expectation is the pin's source and not the recording's run state.**
+/// `ossl-aes.txt`'s `shout` section does end `run-state Waiting`, and that
+/// line cannot carry the split: `tools/script-oracle/Program.cs` 424 sets
+/// `ChatThrottle` false on every harness, so the pin recorded the bare form
+/// with the switch off, where neither emitter parks. What the switch-on
+/// reading rests on is the divide itself — `osAESDecrypt`'s refusal is
+/// `ShoutError` (11888-11889), which is the send on `DEBUG_CHANNEL` and a
+/// return (658-662), and the pause is `ScriptShoutError`'s (269-272) — the
+/// same three lines the damage run above cites.
+///
+/// **It reddens on the unfixed shim, and reddens at once.** Before the split
+/// the refusal rode the throttled say and left 0.015 s on the start's answer,
+/// which the first assertion below names; the pump would then have to run its
+/// 30 s out against a clock it re-sets on every pass, so a 15 ms wake never
+/// elapses and the script never reads `Waiting`.
+#[test]
+fn the_osaes_refusal_does_not_park_across_the_pure_call_abi() {
+    let (mut run, outcome) =
+        region_say_start(SLEEPS_ITEM_BASE + 46, "aes-refusal", AES_REFUSAL, true);
+    let sleep = region_say_sleep(&outcome);
+    assert_eq!(
+        sleep, 0.0,
+        "the refusal left {sleep} s of sleep on the start's answer, and the \
+         pin's bare ShoutError returns without a ChatSleep (LSLSystemAPI.cs \
+         11888-11889, 658-662, 269-272)"
+    );
+    let state = run.pump_until(RunState::Waiting);
+    let (wake, name) = run.read(&state);
+    assert_eq!(
+        wake, None,
+        "the refusal left the session at {wake:?} ms of sleep, and the four \
+         osAES refusals answer through FERROAN_PURE_SHOUT_PLAIN, which \
+         executor.cpp 2334-2338 sends to shout_error"
+    );
+    assert_eq!(
+        name, "Waiting",
+        "the refusal left the script {name}; the pin's scheduler parks a \
+         script only on RunState.Sleeping (PhloxExecutionScheduler.cs \
+         1492-1495)"
+    );
+    assert_eq!(
+        run.says(),
+        vec![(DEBUG_CHANNEL, AES_REFUSAL_TEXT.as_bytes().to_vec())],
+        "the refusal's own diagnostic did not go out on DEBUG_CHANNEL, in the \
+         section's words"
+    );
+    run.drain();
+}
+
 /// The link wiring run's rig: the recording's one prim holding both of the
 /// section's scripts, the sender first as `Sleeps.cs` rezzes them, the engine's
 /// link switch as the case sets it, and the clock frozen.
