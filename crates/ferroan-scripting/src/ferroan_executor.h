@@ -722,7 +722,20 @@ typedef struct FerroanTargetHead {
  * state change dropped it. A script the engine holds asleep is parked:
  * *sleep reports the seconds and *finished is 0; the host serves the sleep
  * and calls ferroan_executor_region_continue. run == 0 leaves the script
- * unrun, a parcel-paused start with its events queued. Copies out the
+ * unrun, a parcel-paused start with its events queued.
+ *
+ * held_fresh is the loaded-and-held start (Q878, P4.G12.12a1): the item's
+ * stored Running flag was off, and the pin's load branch returns at
+ * PhloxExecutionScheduler.cs 405 — before the on_rez post (542-549), the
+ * attach post (556-560) and the arrival changed (563-583) — so the script is
+ * owed its state_entry alone, which the held-fresh arm posts when the owner
+ * ticks the box (2051-2056). A non-zero held_fresh keeps `start_parameter`,
+ * `change` and `post_on_rez` on the session as the load's own facts and
+ * clears the two owed arrival posts, so *queued_changed and *queued_on_rez
+ * leave 0 while *queued_state_entry leaves 1, and the first drive after the
+ * tick reports no work left behind the state_entry. A parcel-paused start
+ * (run 0, held_fresh 0) keeps every post, as the pin posts all of them
+ * before it evaluates the parcel rule (594). Copies out the
  * drive's llSay messages (its outbox, emptied when the next drive begins, so
  * every say is copied out once) packed as [int32 channel][uint32
  * length][bytes], at most FERROAN_EXECUTOR_START_SAYS of them and
@@ -787,7 +800,7 @@ typedef struct FerroanTargetHead {
  */
 FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
                                             int32_t start_parameter, int post_on_rez, int run,
-                                            float sim_fps, float time_dilation,
+                                            int held_fresh, float sim_fps, float time_dilation,
                                             uint8_t *says, size_t says_cap, size_t *says_len,
                                             int *truncated, int *trunc_says, int *trunc_bytes,
                                             size_t *trunc_observed, int *queued_state_entry,

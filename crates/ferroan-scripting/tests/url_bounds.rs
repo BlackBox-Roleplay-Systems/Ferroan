@@ -90,6 +90,16 @@ impl UrlHost for FixedHost {
     }
 
     fn release(&self, _url: &str) {}
+
+    // Q844b's three answer and read a request this stub never holds, and this
+    // file presses the bounds of the four it does.
+    fn respond(&self, _request: Uuid, _status: i32, _body: &str) {}
+
+    fn header(&self, _request: Uuid, _name: &str) -> String {
+        String::new()
+    }
+
+    fn content_type(&self, _request: Uuid, _type_name: &str) {}
 }
 
 /// A bridge host that records every release argument as it arrives. The
@@ -117,6 +127,16 @@ impl UrlHost for RecordingHost {
     fn release(&self, url: &str) {
         self.releases.lock().unwrap().push(url.to_owned());
     }
+
+    // Q844b's three answer and read a request this stub never holds, and this
+    // file presses the bounds of the four it does.
+    fn respond(&self, _request: Uuid, _status: i32, _body: &str) {}
+
+    fn header(&self, _request: Uuid, _name: &str) -> String {
+        String::new()
+    }
+
+    fn content_type(&self, _request: Uuid, _type_name: &str) {}
 }
 
 /// A sink that hands every note to the test.
