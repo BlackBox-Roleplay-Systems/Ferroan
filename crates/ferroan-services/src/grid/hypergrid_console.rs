@@ -231,11 +231,34 @@ pub struct HypergridConsole<D: RegionStore + ?Sized> {
     /// the pin would throw rather than panicking in the startup that merely
     /// registered the command.
     http: Option<reqwest::Client>,
+    /// How long one link file load may take, [`LINKFILE_SECONDS`] in production.
+    ///
+    /// A field rather than the constant because the test that expires the
+    /// deadline drives a real connection to a real server that never answers, and
+    /// paying ten seconds of it in a suite would be a wait for a bound whose
+    /// behaviour the figure does not change: the allowance, the id and the readout
+    /// are the same at any figure, and only the moment the expiry lands differs.
+    linkfile_deadline: Duration,
 }
 
 impl<D: RegionStore + ?Sized> HypergridConsole<D> {
     /// The console over the linker `GridService` attached and the store it reads.
     pub fn new(linker: Arc<HypergridLinker<D>>, store: Arc<D>) -> Self {
+        Self::with_deadline(linker, store, Duration::from_secs(LINKFILE_SECONDS))
+    }
+
+    /// `new` over one allowance of the caller's own.
+    ///
+    /// Production passes [`LINKFILE_SECONDS`] and no caller passes anything else;
+    /// the test that expires the deadline passes a shorter one so the expiry is not
+    /// a ten-second wait. The bound, its id and its readout do not depend on the
+    /// figure, and `docs/limits/hypergrid.linkfile-seconds.md` names the
+    /// production one.
+    fn with_deadline(
+        linker: Arc<HypergridLinker<D>>,
+        store: Arc<D>,
+        linkfile_deadline: Duration,
+    ) -> Self {
         Self {
             linker,
             store,
@@ -256,6 +279,7 @@ impl<D: RegionStore + ?Sized> HypergridConsole<D> {
                     None
                 }
             },
+            linkfile_deadline,
         }
     }
 
@@ -699,7 +723,8 @@ impl<D: RegionStore + ?Sized> HypergridConsole<D> {
     }
 
     /// Read, decode and walk the document `cmdparams[0]` names (697), under
-    /// [`LINKFILE_SECONDS`].
+    /// [`LINKFILE_SECONDS`], the figure [`HypergridConsole::linkfile_deadline`]
+    /// carries.
     ///
     /// The deadline covers the read and the parse and not the links: a section
     /// whose `link_region` call is slow is bounded by the connector's own
@@ -708,18 +733,22 @@ impl<D: RegionStore + ?Sized> HypergridConsole<D> {
     /// bounds it was never given. The pin's unbounded work is the reader's, and
     /// that is what this bounds.
     async fn load_link_document(&self, source: &str) -> Result<Vec<Config>, LinkFileError> {
-        let load = tokio::time::timeout(Duration::from_secs(LINKFILE_SECONDS), async {
+        let load = tokio::time::timeout(self.linkfile_deadline, async {
             let bytes = self.read_source(source).await?;
             parse_link_file(&bytes)
         });
         let sections = match load.await {
             Ok(result) => result?,
             Err(_) => {
+                // The readout names the allowance in force, which is
+                // [`LINKFILE_SECONDS`] for every console the server builds; the
+                // figure a test gives the constructor changes when the expiry
+                // lands and not what the bound is.
                 ferroan_diag::refuse(
                     HYPERGRID_LINKFILE_SECONDS,
                     Kind::Hard,
-                    LINKFILE_SECONDS,
-                    LINKFILE_SECONDS,
+                    self.linkfile_deadline.as_secs(),
+                    self.linkfile_deadline.as_secs(),
                     "hypergrid",
                 );
                 return Err(LinkFileError::Timeout);
@@ -777,8 +806,17 @@ impl<D: RegionStore + ?Sized> HypergridConsole<D> {
             .send()
             .await
             .map_err(|error| LinkFileError::Fetch(error.to_string()))?;
-        // The declared length is checked before a byte is read, so a server that
-        // lies about a small body still meets the cap on the chunks that follow.
+        // The declared length is checked before a byte is read, and that is the
+        // arm which catches a server declaring a body past the allowance: the
+        // refusal names the declared figure and none of the body is read.
+        //
+        // It is not the arm which catches a server lying about a *small* one.
+        // HTTP/1.1's decoder ends a body at the length it was given, so the bytes
+        // written behind a small declaration are never read and the cap below has
+        // nothing to catch — `a_small_declaration_hides_the_bytes_behind_it_from_the_streaming_cap`
+        // witnesses that. What the cap below bounds is the bodies that carry no
+        // declared length at all: a chunked one, or one read to the end of the
+        // connection.
         if let Some(declared) = response.content_length()
             && declared > LINKFILE_BYTES as u64
         {

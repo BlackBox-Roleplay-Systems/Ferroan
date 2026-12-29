@@ -21,7 +21,12 @@
 //! link needs a recorded reply and belongs to the replay, not to this module.
 
 use std::collections::BTreeMap;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
 
 use ferroan_config::Config;
 use uuid::Uuid;
@@ -197,6 +202,20 @@ fn rig() -> (HypergridConsole<ConsoleStore>, Arc<ConsoleStore>) {
 
 /// One console over a store planted with `(name, flags)` rows.
 fn rig_with(rows: &[(&str, i32)]) -> (HypergridConsole<ConsoleStore>, Arc<ConsoleStore>) {
+    rig_at(rows, Duration::from_secs(LINKFILE_SECONDS))
+}
+
+/// `rig_with` over a link file deadline of the caller's own.
+///
+/// The production allowance is [`LINKFILE_SECONDS`], and every test but the one
+/// that expires the deadline uses it. That one drives a real connection to a real
+/// server that never answers, and a second of it is a wait this suite can afford
+/// where ten would not be; the bound, its id and its readout are the same at any
+/// figure.
+fn rig_at(
+    rows: &[(&str, i32)],
+    deadline: Duration,
+) -> (HypergridConsole<ConsoleStore>, Arc<ConsoleStore>) {
     let config = Config::parse(
         "[GridService]\nHypergridLinker = true\n\
          [Hypergrid]\nGatekeeperURI = http://127.0.0.1:9/\n",
@@ -216,7 +235,7 @@ fn rig_with(rows: &[(&str, i32)]) -> (HypergridConsole<ConsoleStore>, Arc<Consol
     let linker = HypergridLinker::<ConsoleStore>::open(&config, Arc::clone(&store), sender)
         .expect("the gate is open and the config names a gatekeeper")
         .expect("the linker was built");
-    let console = HypergridConsole::new(Arc::new(linker), Arc::clone(&store));
+    let console = HypergridConsole::with_deadline(Arc::new(linker), Arc::clone(&store), deadline);
     (console, store)
 }
 
@@ -873,7 +892,9 @@ async fn a_missing_file_writes_no_line() {
 #[tokio::test]
 async fn a_file_past_the_byte_allowance_is_refused_and_reports() {
     // `hypergrid.linkfile-bytes`. The refusal writes no line, as a reader that
-    // throws writes none.
+    // throws writes none, and it reports: the counter below is the readout's whole
+    // reason for existing, and a bound that fires without it leaves an operator
+    // with a file that was not read and no line anywhere that says so.
     let mut path = std::env::temp_dir();
     path.push(format!("ferroan-q37a2b-large-{}.xml", std::process::id()));
     let body = document("<Section Name=\"S\"><Key Name=\"k\" Value=\"v\"/></Section>");
@@ -881,11 +902,17 @@ async fn a_file_past_the_byte_allowance_is_refused_and_reports() {
     text.truncate(LINKFILE_BYTES + 1);
     std::fs::write(&path, text.as_bytes()).expect("the large file writes");
     let (console, _store) = rig();
-    assert!(
-        console
-            .run(Command::LinkRegion, &[path.to_string_lossy().as_ref()])
-            .await
-            .is_empty()
+    let _diag = diag().await;
+    let before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
+    let out = console
+        .run(Command::LinkRegion, &[path.to_string_lossy().as_ref()])
+        .await;
+    let after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
+    assert!(out.is_empty(), "a refusal writes no line: {out:?}");
+    assert_eq!(
+        after.saturating_sub(before),
+        1,
+        "one refusal under `hypergrid.linkfile-bytes` for the path arm"
     );
     let _ = std::fs::remove_file(&path);
 }
@@ -893,7 +920,7 @@ async fn a_file_past_the_byte_allowance_is_refused_and_reports() {
 #[tokio::test]
 async fn a_file_past_the_section_allowance_is_refused() {
     // `hypergrid.linkfile-entries`: the file is refused whole rather than linked
-    // part-way.
+    // part-way, and the refusal reports under its own id.
     let (console, _store) = rig();
     let mut text = String::from("<Nini>");
     for index in 0..=LINKFILE_ENTRIES {
@@ -901,30 +928,436 @@ async fn a_file_past_the_section_allowance_is_refused() {
     }
     text.push_str("</Nini>");
     let path = link_file("entries", &text);
-    assert!(
-        console
-            .run(Command::LinkRegion, &[path.as_str()])
-            .await
-            .is_empty()
+    let _diag = diag().await;
+    let before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_ENTRIES);
+    let out = console.run(Command::LinkRegion, &[path.as_str()]).await;
+    let after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_ENTRIES);
+    assert!(out.is_empty(), "a refusal writes no line: {out:?}");
+    assert_eq!(
+        after.saturating_sub(before),
+        1,
+        "one refusal under `hypergrid.linkfile-entries`"
     );
 }
 
-#[test]
-fn read_bounded_refuses_a_file_past_the_allowance() {
+#[tokio::test]
+async fn read_bounded_refuses_a_file_past_the_allowance() {
     // The bound is on the bytes read, not on the document: a file one byte over
     // is refused and reports.
     let mut path = std::env::temp_dir();
     path.push(format!("ferroan-q37a2b-bound-{}.bin", std::process::id()));
     std::fs::write(&path, vec![b'x'; LINKFILE_BYTES + 1]).expect("the file writes");
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("a runtime");
-    let refused = runtime
-        .block_on(read_bounded(&path))
+    let _diag = diag().await;
+    let before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
+    let refused = read_bounded(&path)
+        .await
         .expect_err("the file is past the allowance");
+    let after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
     assert!(matches!(refused, LinkFileError::TooLarge), "{refused:?}");
+    assert_eq!(
+        after.saturating_sub(before),
+        1,
+        "one refusal under `hypergrid.linkfile-bytes`"
+    );
     let _ = std::fs::remove_file(&path);
+}
+
+// # The link file's HTTP arm
+
+/// The refusals the process has recorded under one limit id.
+///
+/// The counter is the process's and not a test's, so a test that counts one reads
+/// it before and after and takes the difference; [`diag`] is what keeps two of
+/// them from overlapping on the same id.
+fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+    snapshot
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Hold the limit counters for one test.
+///
+/// `hypergrid.linkfile-bytes` is reported by the path arm and by both arms of the
+/// fetch, and `hypergrid.linkfile-seconds` by the deadline. A delta taken while
+/// another test of this binary reports the same id is that test's refusal as much
+/// as this one's, and the exact counts below would be flaky without this.
+static DIAG: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn diag() -> tokio::sync::MutexGuard<'static, ()> {
+    DIAG.lock().await
+}
+
+/// What a loopback server does with the request it is handed.
+enum Answer {
+    /// Write these bytes and close the connection.
+    Bytes(Vec<u8>),
+    /// Write these bytes, then hold the connection open and write nothing more.
+    BytesThenHold(Vec<u8>),
+    /// Accept, read the request head, and write nothing at all.
+    Stall,
+}
+
+/// A loopback HTTP/1.1 server for one test.
+///
+/// `link-region http://…` is the one form of the command whose document does not
+/// come from a path, and the arm that reads it is `reqwest`'s, so the server here
+/// is a real socket and not a double: a double would witness only the code around
+/// the fetch. One thread answers, the listener is bound on port 0, and the thread
+/// ends when the guard is dropped, so no test leaves a listener, a thread or a
+/// connection behind.
+struct Loopback {
+    url: String,
+    served: Arc<AtomicUsize>,
+    requests: Arc<Mutex<Vec<Vec<u8>>>>,
+    shutdown: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Loopback {
+    fn start(answer: Answer) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("the loopback binds");
+        let port = listener
+            .local_addr()
+            .expect("the loopback has an address")
+            .port();
+        listener
+            .set_nonblocking(true)
+            .expect("the listener goes nonblocking");
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let served = Arc::new(AtomicUsize::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let flag = Arc::clone(&shutdown);
+        let counted = Arc::clone(&served);
+        let heads = Arc::clone(&requests);
+        let thread = thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                let mut stream = match listener.accept() {
+                    Ok((stream, _)) => stream,
+                    // Nothing to answer yet. Polling rather than blocking is what
+                    // lets the guard's shutdown reach this thread.
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                counted.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+                let head = drain_request_head(&mut stream);
+                heads.lock().expect("the heads").push(head);
+                let holds = match &answer {
+                    Answer::Bytes(bytes) => {
+                        let _ = stream.write_all(bytes);
+                        let _ = stream.flush();
+                        false
+                    }
+                    Answer::BytesThenHold(bytes) => {
+                        let _ = stream.write_all(bytes);
+                        let _ = stream.flush();
+                        true
+                    }
+                    // A connection that is accepted and then answered with nothing:
+                    // what a server that never answers looks like to the console's
+                    // worker, and the only shape that expires the deadline.
+                    Answer::Stall => true,
+                };
+                while holds && !flag.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        });
+        Self {
+            url: format!("http://127.0.0.1:{port}/link.xml"),
+            served,
+            requests,
+            shutdown,
+            thread: Some(thread),
+        }
+    }
+
+    /// The URI a command is given.
+    fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// How many connections the server has accepted.
+    fn served(&self) -> usize {
+        self.served.load(Ordering::SeqCst)
+    }
+
+    /// The request heads the server has read, in order.
+    fn requests(&self) -> Vec<Vec<u8>> {
+        self.requests.lock().expect("the heads").clone()
+    }
+}
+
+impl Drop for Loopback {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Read the request head so the client's write is drained, bounded so a test
+/// cannot hang on a client that never finishes it.
+fn drain_request_head(stream: &mut TcpStream) -> Vec<u8> {
+    let mut held = Vec::new();
+    let mut byte = [0u8; 1];
+    while held.len() < 16 * 1024 {
+        match stream.read(&mut byte) {
+            Ok(0) => break,
+            Ok(_) => {
+                held.push(byte[0]);
+                if held.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    held
+}
+
+/// A `200 OK` head declaring `declared` bytes of body, and no body.
+fn ok_declaring(declared: u64) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nContent-Length: \
+         {declared}\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes()
+}
+
+/// A `200 OK` carrying `body` at its own declared length.
+fn ok_with_length(body: &[u8]) -> Vec<u8> {
+    let mut out = ok_declaring(body.len() as u64);
+    out.extend_from_slice(body);
+    out
+}
+
+/// A `200 OK` whose body carries no declared length, chunked: the shape a server
+/// that streams a document it has not finished building sends, and the only one in
+/// which `fetch`'s per-chunk cap can fire.
+fn ok_chunked(chunks: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::from(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nTransfer-Encoding: \
+         chunked\r\nConnection: close\r\n\r\n"
+            .as_bytes(),
+    );
+    for chunk in chunks {
+        out.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+        out.extend_from_slice(chunk);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"0\r\n\r\n");
+    out
+}
+
+/// The document the loopback server answers with: one section whose host name no
+/// word of the command carries, so the console line that names it witnesses bytes
+/// that arrived over the socket and not a refusal.
+fn served_document() -> Vec<u8> {
+    document(&section("Served", "served.example", 8002, 1, 2)).into_bytes()
+}
+
+/// One console carrying no HTTP client, the shape `HypergridConsole::new` leaves
+/// when `connector_http()` failed at startup.
+fn rig_without_http_client() -> (HypergridConsole<ConsoleStore>, Arc<ConsoleStore>) {
+    let (console, store) = rig();
+    let without = HypergridConsole {
+        linker: console.linker.clone(),
+        store: Arc::clone(&store),
+        auto: tokio::sync::Mutex::new(AutoMapping::default()),
+        http: None,
+        linkfile_deadline: console.linkfile_deadline,
+    };
+    (without, store)
+}
+
+#[tokio::test]
+async fn a_link_file_served_over_http_links_its_section() {
+    // `read_source`'s URI arm and the `fetch` behind it. The pin hands
+    // `cmdparams[0]` to `XmlReader.Create` (697), which takes a path or a URI, so
+    // a document fetched off the wire is walked by the same code as one read from
+    // a path — and the line below is the one a path cannot produce, because its
+    // host is named by the document and by nothing the command was given.
+    let server = Loopback::start(Answer::Bytes(ok_with_length(&served_document())));
+    let (console, _store) = rig();
+    let out = console.run(Command::LinkRegion, &[server.url()]).await;
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(
+        out[0].starts_with("Unable to link served.example:"),
+        "the section the fetched document named was not the one linked: {out:?}"
+    );
+    // The request the fetch sent. A fetch that kept the host and dropped the path
+    // would ask for `/` and still be answered with this document, so the request
+    // line is what tells the two apart.
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let head = String::from_utf8_lossy(&requests[0]).into_owned();
+    assert!(
+        head.starts_with("GET /link.xml HTTP/1.1"),
+        "the fetch did not ask for the path the operator typed: {head:?}"
+    );
+    assert!(
+        head.to_ascii_lowercase().contains("host: 127.0.0.1:"),
+        "the fetch did not name the host it dialled: {head:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_accepts_and_never_answers_expires_the_deadline() {
+    // `hypergrid.linkfile-seconds`, and the only test that drives it: the pin gives
+    // its reader no deadline at all, so this is the departure
+    // `docs/limits/hypergrid.linkfile-seconds.md` records. A connection that is
+    // accepted and then answered with nothing holds the console's worker, and the
+    // load's own bound is what lets it go.
+    //
+    // The deadline is a constructor figure of one second and not the allowance's
+    // ten, and the clock is the real one. Paused time was tried first and is wrong
+    // here: the allowance expired before the connection was made at all, so what
+    // it witnessed was a deadline that fires early and nothing about a server that
+    // stalled. A second on loopback is a wait this suite can afford where ten
+    // would not be, and the socket is a real one because the arm under test is
+    // `reqwest`'s and a double would witness only the code around it.
+    let server = Loopback::start(Answer::Stall);
+    let (console, _store) = rig_at(&[], Duration::from_secs(1));
+    let _diag = diag().await;
+    let before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_SECONDS);
+    let out = console.run(Command::LinkRegion, &[server.url()]).await;
+    let after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_SECONDS);
+    assert!(
+        out.is_empty(),
+        "the expiry takes the place of the exception at 697 and lands in the same \
+         catch at 733-736, which logs and writes nothing: {out:?}"
+    );
+    assert_eq!(
+        after.saturating_sub(before),
+        1,
+        "one refusal per expiry, not none and not two"
+    );
+    assert_eq!(
+        server.served(),
+        1,
+        "the deadline expired on a connection the console made"
+    );
+}
+
+#[tokio::test]
+async fn a_declared_length_past_the_allowance_is_refused_before_the_body() {
+    // The server declares one byte past the allowance and then holds the
+    // connection without sending any of the body. The declared check is the first
+    // thing `fetch` does with the response, so the refusal is immediate and names
+    // `hypergrid.linkfile-bytes`; an implementation that read the body first would
+    // spend the deadline instead and report `hypergrid.linkfile-seconds`, which
+    // this test also asserts did not happen.
+    let server = Loopback::start(Answer::BytesThenHold(ok_declaring(
+        (LINKFILE_BYTES as u64) + 1,
+    )));
+    let (console, _store) = rig();
+    let _diag = diag().await;
+    let bytes_before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
+    let seconds_before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_SECONDS);
+    let out = console.run(Command::LinkRegion, &[server.url()]).await;
+    let bytes_after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
+    let seconds_after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_SECONDS);
+    assert!(
+        out.is_empty(),
+        "a refusal writes no line, as a reader that throws writes none: {out:?}"
+    );
+    assert_eq!(
+        bytes_after.saturating_sub(bytes_before),
+        1,
+        "one refusal under `hypergrid.linkfile-bytes`"
+    );
+    assert_eq!(
+        seconds_after.saturating_sub(seconds_before),
+        0,
+        "the declared length was checked before the body was read, so the deadline \
+         was never spent"
+    );
+}
+
+#[tokio::test]
+async fn a_chunked_body_past_the_allowance_is_refused_as_it_streams() {
+    // The streaming arm, and the only arm that can fire for a body with no
+    // declared length: `Transfer-Encoding: chunked` carries no `Content-Length`,
+    // so the declared check passes by being absent and the cap has to catch the
+    // bytes as they arrive. Five chunks of 16 KiB carry 80 KiB between them.
+    let chunks: Vec<Vec<u8>> = (0..5).map(|_| vec![b'x'; 16 * 1024]).collect();
+    let server = Loopback::start(Answer::Bytes(ok_chunked(&chunks)));
+    let (console, _store) = rig();
+    let _diag = diag().await;
+    let before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
+    let out = console.run(Command::LinkRegion, &[server.url()]).await;
+    let after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
+    assert!(
+        out.is_empty(),
+        "a refusal writes no line, as a reader that throws writes none: {out:?}"
+    );
+    assert_eq!(
+        after.saturating_sub(before),
+        1,
+        "one refusal under `hypergrid.linkfile-bytes` for a body that streamed past \
+         it with no declared length"
+    );
+}
+
+#[tokio::test]
+async fn a_small_declaration_hides_the_bytes_behind_it_from_the_streaming_cap() {
+    // What the two arms of the byte bound cover, witnessed rather than reasoned.
+    // HTTP/1.1's decoder ends a body at the `Content-Length` it was given, so the
+    // 200 KiB this server writes behind a declaration of one document are never
+    // read: the streaming cap has nothing to catch and no refusal is reported, and
+    // the console line is the document's own — the witness that the bytes behind
+    // the declaration were left unread. A declaration past the allowance is what
+    // the first arm is for and the chunked body above is what the second is for.
+    let body = served_document();
+    let mut response = ok_declaring(body.len() as u64);
+    response.extend_from_slice(&body);
+    response.extend_from_slice(&vec![b'x'; 200 * 1024]);
+    let server = Loopback::start(Answer::Bytes(response));
+    let (console, _store) = rig();
+    let _diag = diag().await;
+    let before = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
+    let out = console.run(Command::LinkRegion, &[server.url()]).await;
+    let after = refuse_count(&ferroan_diag::metrics(), HYPERGRID_LINKFILE_BYTES);
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(
+        out[0].starts_with("Unable to link served.example:"),
+        "the declared document was not the one linked: {out:?}"
+    );
+    assert_eq!(
+        after.saturating_sub(before),
+        0,
+        "the decoder stopped at the declared length, so the cap saw no byte over \
+         the allowance"
+    );
+}
+
+#[tokio::test]
+async fn a_console_with_no_http_client_refuses_the_fetch_before_it_dials() {
+    // The `Option<reqwest::Client>` arm. `HypergridConsole::new` builds the client
+    // once and carries `None` when that build failed; the pin builds one per call
+    // (98, 240) and a throw there lands in the `catch` at 733-736, which logs and
+    // writes nothing, so the refusal answers the same as any other fetch failure.
+    // It is not a bound and reports no limit id: nothing crossed a configured
+    // allowance. The server is never dialled, which is the witness that the refusal
+    // is the client's and not the socket's.
+    let server = Loopback::start(Answer::Bytes(ok_with_length(&served_document())));
+    let (console, _store) = rig_without_http_client();
+    let out = console.run(Command::LinkRegion, &[server.url()]).await;
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(
+        server.served(),
+        0,
+        "the refusal happened before the socket was dialled"
+    );
 }
 
 // # The deprecated form's message
