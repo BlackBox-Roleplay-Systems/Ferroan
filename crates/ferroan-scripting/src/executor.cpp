@@ -14081,15 +14081,26 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     out.finished = !out.more;
     // A head still queued when the cap ended the drive, with a handler in
     // flight when it began: that handler ran to its end on the drive's last
-    // slice and the head waited behind it (Q875). The head's event was
-    // posted against a script that was not idle, so its delivery is the
-    // pin's drain's and samples nothing, and the next drive — which finds
-    // the script idle and would read the delivery as the pop — is told so
-    // here. A drive that began with no handler in flight is not recorded,
-    // which is narrower than the pin's rule for the reason the field's own
-    // comment above gives: the pin decides at the post, the post carries no
-    // state, and a head posted while an idle-entry drive's own handler ran
-    // cannot be told apart here from one posted to an idle script.
+    // slice and the head waited behind it (Q875). The condition below
+    // tests neither of those two facts and the drive's own shape guarantees
+    // both. This tail is reached only where the slice loop ran out, every
+    // other way out of it returning, and every arm that takes the head off
+    // the queue has gone before here — REPLACED and DROPPED return, and
+    // DELIVERED clears `head.kind` — so a kind that is not NONE is the head
+    // the queue still holds, and a head this drive delivered is not one. A
+    // carry cannot therefore be re-recorded at the tail for a head the
+    // drive has already taken, the orphan a second write here would leave
+    // standing over the queue's next entry.
+    //
+    // The head's event was posted against a script that was not idle, so
+    // its delivery is the pin's drain's and samples nothing, and the next
+    // drive — which finds the script idle and would read the delivery as
+    // the pop — is told so here. A drive that began with no handler in
+    // flight is not recorded, which is narrower than the pin's rule for the
+    // reason the field's own comment above gives: the pin decides at the
+    // post, the post carries no state, and a head posted while an idle-entry
+    // drive's own handler ran cannot be told apart here from one posted to
+    // an idle script.
     //
     // A TIMER head this drive's own timer request dooms is retired, not
     // carried. The host applies that request right after the drive and
