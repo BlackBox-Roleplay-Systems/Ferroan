@@ -2113,7 +2113,7 @@ fn room_for(text: &str, piece: u64, route: &str) -> Result<(), ()> {
 /// unicode escape and not as a backslash-quote, and escapes the three HTML-sensitive
 /// marks, the apostrophe and the plus as unicode escapes where `serde_json` writes
 /// all five through. The twelve awkward tags of `tags-json-escape` are the witness
-/// and `the_tags_cell_matches_the_persistence_oracle` holds the pair; the shape
+/// and `the_tags_column_matches_the_persistence_oracle` holds the pair; the shape
 /// itself — upper-case `X` hex, UTF-16 units so an astral tag becomes a surrogate
 /// pair, the five control short escapes — is the one
 /// `crates/ferroan-region/src/simulation_client.rs`'s `csharp_json_string` already
