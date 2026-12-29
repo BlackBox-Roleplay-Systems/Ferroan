@@ -178,17 +178,18 @@ closures this replaced compared the grantee against the root's own UUID and the
 owner against the root's own owner, which are always the two arguments TB96's
 presence arm passes (1275, 1986), so neither comparison ever decided anything.
 
-The evidence is `src/frame/tests/permission_facts.rs`, eighteen cases over hand
+The evidence is `src/frame/tests/permission_facts.rs`, twenty cases over hand
 built scenes — `ParcelMap::test_cover`, `StoredScene::admit` and the
 `Request::Attach` post, with no frame thread running, so one post is one gate
 call — plus one that lives beside the code, `the_group_powers_age_is_the_pins_own_cache_life`
-at `scene_permission_facts.rs` 560, pinning the constant to sixty seconds so the
-two drift apart nowhere. Seventeen of the eighteen name a fact a mutation
+at `scene_permission_facts.rs` 771, pinning the constant to sixty seconds so the
+two drift apart nowhere. Nineteen of the twenty name a fact a mutation
 reverts: the region's mode switching the object gates off and the twelfth gate
 reading that same mode, the service copy answering the rez gate and not the
 login map, the copy's revalidation asking once per cache life and its answer
-replacing the copy, its failure leaving the copy and releasing the mark, its
-departure dropping the answer, the queue's bound reporting and asking again when
+replacing the copy, its failure stopping the expired copy answering rather than
+leaving it, a late refresh not undoing a newer revocation, its departure
+dropping the answer, the queue's bound reporting and asking again when
 room frees, the queue's closed shape not reporting a bound, a deeded group's
 manipulate in the copy opening the twelfth gate, the copy dying with its viewer,
 a copy past its age still answering and reporting once, the carried rez answer
@@ -196,8 +197,9 @@ for an owner who is not in the region, the friends' grant on the addressed part
 answering the by-id delete, a worn object refusing a stranger before the group
 rights, the addressed part's own group answering selection, the client's
 membership cache answering the duplicate gate where the group service's copy does
-not, and the presence checks reading the rule the region installs rather than a
-pushed mark nothing sets. The eighteenth is the matrix: it replays eleven cases
+not, the presence checks reading the viewer's own controller flag rather than a
+pushed mark nothing sets, and a live god toggle reaching those gates. The one
+that does not is the matrix: it replays eleven cases
 of [fixtures/permissions/objects.json](../../../fixtures/permissions/objects.json)
 — the table [P2.7a](../../../TASKS.md) opened and the
 [permissions oracle](../../../tools/permissions-oracle/README.md) has kept,
