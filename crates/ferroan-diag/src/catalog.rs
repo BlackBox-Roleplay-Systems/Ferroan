@@ -1420,6 +1420,16 @@ pub const LIVE_EVIDENCE_LOG_BYTES: &str = "live.evidence-log-bytes";
 /// measured, counted together because the witness concatenates them. Each read
 /// is bounded before it allocates and the refusal names this id.
 pub const LIVE_PHYSICS_LOG_BYTES: &str = "live.physics-log-bytes";
+/// The bytes one read of the Q892 temporary-object recording may hold
+/// (`xtask/src/temp_objects.rs`): the comparator reads the file the bot wrote
+/// beside the region's own log, stops at the bound and refuses past it, so an
+/// oversized file costs the bound plus one byte and a refusal rather than an
+/// allocation. The readout names this id, the bound and the observed length.
+pub const LIVE_TEMP_OBJECT_RECORDING_BYTES: &str = "live.temp-object-recording-bytes";
+/// The rows one Q892 temporary-object recording may hold: two viewers over two
+/// objects, so eight. The comparator refuses a ninth rather than judge a file
+/// it was not written for, and reports this id when it does.
+pub const LIVE_TEMP_OBJECT_ROWS: &str = "live.temp-object-rows";
 
 pub const LIVE_HG_LOG_BYTES: &str = "live.hg-log-bytes";
 /// One probe reply the hypergrid pair's recording reads from a grid's Robust

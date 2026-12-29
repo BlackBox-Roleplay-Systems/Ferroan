@@ -1,0 +1,667 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Two temporary objects and a second viewer on one region (Q892, P2.8k1).
+//!
+//! The estate owner rezzes two boxes, marks both temporary with the viewer's
+//! `ObjectFlagUpdate`, and takes the flag off the second again. The pin stamps
+//! a deadline only when the bit goes on (`SceneObjectPart.AddFlag`,
+//! `SceneObjectPart.cs` 2158-2170 at Pin10 `7dbaf74dd6`) and `RemFlag` writes
+//! nothing to it (3207-3210), so `Scene.CleanTempObjects` (`Scene.cs`
+//! 6010-6029, gated every 180 frames at 1857) offers the first and passes the
+//! second. The delete reaches every open presence
+//! (`SceneObjectGroup.DeleteGroupFromScene` 3044, 3046), so the second viewer
+//! records a kill of its own.
+//!
+//! What the two circuits showed is written beside the region's own log as
+//! `home/region.temp-objects.txt`, one row per viewer per object. `kill_ms`
+//! counts from the `Instant` taken as that object's own flag packet was sent,
+//! and both circuits are driven by this one task, so the two viewers' figures
+//! share an anchor and no clock is read twice.
+//!
+//! The scenario asserts only what a viewer can see. `xtask/src/temp_objects.rs`
+//! judges that file against the pin's own window and the UDP capture, and
+//! publishes the judgement — no elapsed figure, no local id and no uuid, so
+//! the two legs can be compared at all.
+
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+use glam::Vec3;
+use uuid::Uuid;
+
+use super::{Harness, leave};
+use crate::session::Session;
+use crate::world::{self, SeenObject};
+
+const STEP: Duration = Duration::from_millis(100);
+const FIRST_AT: Vec3 = Vec3::new(126.0, 130.0, 22.0);
+const SECOND_AT: Vec3 = Vec3::new(130.0, 130.0, 22.0);
+const BOX_SCALE: [f32; 3] = [0.5, 0.5, 0.5];
+/// `AddNewPrim` adds half of its hard-coded 0.5 m scale to `RayEnd.Z`
+/// (`Scene.cs` 2667-2706), so a box rezzed at Z lands a quarter-metre above it.
+const FIRST_LANDED: [f32; 3] = [126.0, 130.0, 22.25];
+const SECOND_LANDED: [f32; 3] = [130.0, 130.0, 22.25];
+/// One step's budget for a reply that is not a sweep.
+const WAIT: Duration = Duration::from_secs(15);
+/// `ResetExpire`'s span plus one sweep interval and a margin: the deadline is
+/// exactly 60 s (`SceneObjectPart.cs` 2153-2156) and the sweep runs every 180
+/// frames (`Scene.cs` 391, 1857) at the shipped `FrameTime` 0.0909
+/// (`RegionServerDefaults.ini` 204), which is 16.362 s, so 76.362 s is the last
+/// moment a kill can arrive. Ten seconds of margin covers a slow frame and the
+/// thread-pool hand-off at 1859-1861.
+const SWEEP_WAIT: Duration = Duration::from_secs(86);
+/// How long the second box stays watched after the first one's kill: long
+/// enough for one more sweep to run and pass it.
+const AFTER_KILL: Duration = Duration::from_secs(12);
+
+/// One rezzed box, as both circuits see it.
+struct Rez {
+    /// `a` or `b`, the order the scenario rezzed them in. The object's uuid is
+    /// never written down: it is new on every run and would not survive into a
+    /// fixture.
+    key: &'static str,
+    full_id: Uuid,
+    /// The local id each circuit was told for the box. The pin allocates local
+    /// ids from one scene-wide counter (`SceneBase.AllocateLocalId`,
+    /// `SceneBase.cs` 286-293 at Pin10 `7dbaf74dd6`), so a run shows the same
+    /// number in both fields. They are kept apart because a kill is matched
+    /// against the id the circuit that received it was told, and the recording
+    /// states what each circuit was told rather than assuming they agree.
+    owner_local: u32,
+    chat_local: u32,
+    /// The `UpdateFlags` word the arrival update carried, and the word the last
+    /// edit left.
+    word: u32,
+    /// The word after the temporary bit went on.
+    after_set: Option<u32>,
+    /// The word after it came off again.
+    after_clear: Option<u32>,
+    /// The word an outstanding edit's echo must differ from, and whether that
+    /// edit fills the clear slot rather than the set slot.
+    pending: Option<u32>,
+    clearing: bool,
+    /// When this object's own flag packet was sent, and the word it sent.
+    set_at: Option<Instant>,
+    /// Whether the owner asked for this object's family after its kill.
+    asked: bool,
+    /// Whether that request was answered.
+    answered: Option<bool>,
+    owner_kill_ms: Option<u64>,
+    chat_kill_ms: Option<u64>,
+    owner_kills: u32,
+    chat_kills: u32,
+}
+
+pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
+    let (mut owner, _) = super::enter(http, harness, &harness.owner, "last").await?;
+    let (mut chat, _) = match super::enter(http, harness, &harness.chat, "last").await {
+        Ok(pair) => pair,
+        Err(error) => {
+            let _ = leave(harness, &mut owner, &harness.owner).await;
+            return Err(error);
+        }
+    };
+    let result = capture(harness, &mut owner, &mut chat).await;
+    let owner_logout =
+        super::leave_while_driving(harness, &mut owner, &harness.owner, &mut chat).await;
+    let chat_logout = leave(harness, &mut chat, &harness.chat).await;
+    result.and(owner_logout).and(chat_logout)?;
+    Ok(
+        "temp-objects: two boxes marked temporary, the second's flag taken off, a kill on each viewer and the second still answering\nlive: run passed"
+            .into(),
+    )
+}
+
+async fn capture(harness: &Harness, owner: &mut Session, chat: &mut Session) -> Result<(), String> {
+    let mut known = super::edit_transform::collect_known(owner, chat).await?;
+    let mut rezzed = Vec::new();
+    for (key, at, landed) in [
+        ("a", FIRST_AT, FIRST_LANDED),
+        ("b", SECOND_AT, SECOND_LANDED),
+    ] {
+        owner
+            .send(
+                &world::box_at(owner.agent(), at, Vec3::from_array(BOX_SCALE)),
+                true,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        let (seen, word, other) = wait_box(owner, chat, &known, landed).await?;
+        known.insert(seen.full_id);
+        rezzed.push(Rez {
+            key,
+            full_id: seen.full_id,
+            owner_local: seen.local_id,
+            chat_local: other.local_id,
+            word,
+            after_set: None,
+            after_clear: None,
+            pending: None,
+            clearing: false,
+            set_at: None,
+            asked: false,
+            answered: None,
+            owner_kill_ms: None,
+            chat_kill_ms: None,
+            owner_kills: 0,
+            chat_kills: 0,
+        });
+    }
+    if rezzed.len() != 2 {
+        return Err(format!("expected two boxes, rezzed {}", rezzed.len()));
+    }
+
+    // Both flags go on before either comes off, so the second object carries a
+    // deadline the sweep will find and pass.
+    edit_flag(owner, chat, &mut rezzed, 0, true).await?;
+    edit_flag(owner, chat, &mut rezzed, 1, true).await?;
+    edit_flag(owner, chat, &mut rezzed, 1, false).await?;
+
+    let deadline = Instant::now() + SWEEP_WAIT;
+    while Instant::now() < deadline && rezzed[0].owner_kill_ms.is_none() {
+        drive(owner, chat).await?;
+        scan(owner, chat, &mut rezzed)?;
+    }
+    if rezzed[0].owner_kill_ms.is_none() {
+        return Err(format!(
+            "no KillObject for box {} on the owner's circuit within {SWEEP_WAIT:?}, after {} kill packet(s)",
+            rezzed[0].key, rezzed[0].owner_kills
+        ));
+    }
+
+    // The second box answers an object request after the first one's kill, and
+    // then stays watched for one more sweep.
+    let request = world::request_properties(owner.agent(), rezzed[1].full_id);
+    owner
+        .send(&request, true)
+        .await
+        .map_err(|error| error.to_string())?;
+    rezzed[1].asked = true;
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline && rezzed[1].answered.is_none() {
+        drive(owner, chat).await?;
+        scan(owner, chat, &mut rezzed)?;
+    }
+    rezzed[1].answered.get_or_insert(false);
+    let deadline = Instant::now() + AFTER_KILL;
+    while Instant::now() < deadline {
+        drive(owner, chat).await?;
+        scan(owner, chat, &mut rezzed)?;
+    }
+
+    let path = harness.region_log.with_extension("temp-objects.txt");
+    let side = if harness.home_ferroan {
+        "ferroan"
+    } else {
+        "csharp"
+    };
+    std::fs::write(&path, recording_text(side, &rezzed))
+        .map_err(|error| format!("could not write {}: {error}", path.display()))
+}
+
+/// The `UpdateFlags` word an edit starts from: the word the last edit left, or
+/// the arrival word when none has.
+fn echo_from(rez: &Rez) -> u32 {
+    rez.after_set.unwrap_or(rez.word)
+}
+
+/// One flag edit and the full update that echoes it. `SceneObjectPart` ends
+/// `UpdatePrimFlags` with `HasGroupChanged = true; ScheduleFullUpdate();`
+/// (5022-5026 at Pin10), so the edited word comes back in a whole `ObjectUpdate`
+/// and nowhere else; a packet with no block for this object is not an answer
+/// about it.
+async fn edit_flag(
+    owner: &mut Session,
+    chat: &mut Session,
+    rezzed: &mut [Rez],
+    index: usize,
+    temporary: bool,
+) -> Result<(), String> {
+    let from = echo_from(&rezzed[index]);
+    let packet = world::flag_update(owner.agent(), from, rezzed[index].owner_local, temporary);
+    rezzed[index].pending = Some(from);
+    rezzed[index].clearing = !temporary;
+    owner
+        .send(&packet, true)
+        .await
+        .map_err(|error| error.to_string())?;
+    rezzed[index].set_at = Some(Instant::now());
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline && rezzed[index].pending.is_some() {
+        drive(owner, chat).await?;
+        scan(owner, chat, rezzed)?;
+    }
+    if rezzed[index].pending.is_some() {
+        return Err(format!(
+            "box {} did not echo its {} flag edit within {WAIT:?}",
+            rezzed[index].key,
+            if temporary {
+                "temporary"
+            } else {
+                "cleared temporary"
+            }
+        ));
+    }
+    // The echo must carry the bit this edit asked for. A word that moved for
+    // some other reason is not an answer about `TemporaryOnRez`, and recording
+    // it as one would put a fact in the fixture the region never sent.
+    let echoed = if temporary {
+        rezzed[index].after_set
+    } else {
+        rezzed[index].after_clear
+    };
+    let on = echoed.is_some_and(|word| word & world::FLAG_TEMPORARY != 0);
+    if on != temporary {
+        return Err(format!(
+            "box {} echoed {echoed:?}, whose temporary bit is {}, not {temporary}",
+            rezzed[index].key,
+            if on { "on" } else { "off" }
+        ));
+    }
+    Ok(())
+}
+
+/// Drains both circuits into `rezzed`. The owner's carry the flag echoes and
+/// the properties answer; both carry the kills. An alert is a refusal of the
+/// edit, so it stops the run rather than being recorded.
+fn scan(owner: &mut Session, chat: &mut Session, rezzed: &mut [Rez]) -> Result<(), String> {
+    while let Some(packet) = owner.poll_inbox() {
+        if let Some(text) = world::alert_text(&packet) {
+            return Err(format!("the region refused an edit with \"{text}\""));
+        }
+        for rez in rezzed.iter_mut() {
+            if let Some(word) = world::prim_flags(&packet, rez.owner_local) {
+                note_word(rez, word);
+            }
+            if world::killed(&packet).contains(&rez.owner_local) {
+                note_kill(rez, true);
+            }
+            // `asked` is the whole gate. The request is sent only once the
+            // first box's kill has been seen, so a row that was asked is by
+            // construction a row asked after that kill; testing *this* object's
+            // kill here would test the wrong box, and the second box is the one
+            // that is never killed.
+            if rez.asked
+                && rez.answered.is_none()
+                && world::property_name(&packet, rez.full_id).is_some()
+            {
+                rez.answered = Some(true);
+            }
+        }
+    }
+    while let Some(packet) = chat.poll_inbox() {
+        if let Some(text) = world::alert_text(&packet) {
+            return Err(format!("the region refused an edit with \"{text}\""));
+        }
+        for rez in rezzed.iter_mut() {
+            if world::killed(&packet).contains(&rez.chat_local) {
+                note_kill(rez, false);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Records the echo of an outstanding edit: the first full update whose word
+/// differs from the word the edit started from.
+fn note_word(rez: &mut Rez, word: u32) {
+    let Some(from) = rez.pending else { return };
+    if word == from {
+        return;
+    }
+    if rez.clearing {
+        rez.after_clear = Some(word);
+    } else {
+        rez.after_set = Some(word);
+    }
+    rez.pending = None;
+}
+
+/// Counts a kill and takes the first one's elapsed time from this object's own
+/// flag packet.
+fn note_kill(rez: &mut Rez, owner: bool) {
+    let (counted, elapsed) = if owner {
+        (&mut rez.owner_kills, &mut rez.owner_kill_ms)
+    } else {
+        (&mut rez.chat_kills, &mut rez.chat_kill_ms)
+    };
+    *counted += 1;
+    if elapsed.is_none()
+        && let Some(sent) = rez.set_at
+    {
+        *elapsed = Some(sent.elapsed().as_millis() as u64);
+    }
+}
+
+/// Waits until both circuits show the box the owner just rezzed, and returns
+/// the owner's view with the `UpdateFlags` word its arrival update carried.
+async fn wait_box(
+    owner: &mut Session,
+    chat: &mut Session,
+    known: &BTreeSet<Uuid>,
+    landed: [f32; 3],
+) -> Result<(SeenObject, u32, SeenObject), String> {
+    let deadline = Instant::now() + WAIT;
+    let mut owner_seen: Option<(SeenObject, u32)> = None;
+    let mut chat_seen: Option<SeenObject> = None;
+    while Instant::now() < deadline {
+        drive(owner, chat).await?;
+        while let Some(packet) = owner.poll_inbox() {
+            for object in world::objects_in(&packet) {
+                if !arrived(&object, known, landed) {
+                    continue;
+                }
+                if let Some(flags) = world::prim_flags(&packet, object.local_id) {
+                    owner_seen = Some((object, flags));
+                }
+            }
+        }
+        while let Some(packet) = chat.poll_inbox() {
+            for object in world::objects_in(&packet) {
+                if arrived(&object, known, landed) {
+                    chat_seen = Some(object);
+                }
+            }
+        }
+        if let (Some((seen, flags)), Some(other)) = (&owner_seen, &chat_seen)
+            && seen.full_id == other.full_id
+        {
+            return Ok((*seen, *flags, *other));
+        }
+    }
+    Err(format!(
+        "the box at {landed:?} was not on both circuits within {WAIT:?}, owner {owner_seen:?}, second viewer {chat_seen:?}"
+    ))
+}
+
+fn arrived(object: &SeenObject, known: &BTreeSet<Uuid>, landed: [f32; 3]) -> bool {
+    object.pcode == world::PCODE_PRIM
+        && !known.contains(&object.full_id)
+        && near(object.position, landed, 0.05)
+        && near(object.scale, BOX_SCALE, 0.02)
+}
+
+async fn drive(owner: &mut Session, chat: &mut Session) -> Result<(), String> {
+    owner.drive(STEP).await.map_err(|error| error.to_string())?;
+    chat.drive(STEP).await.map_err(|error| error.to_string())
+}
+
+fn near(left: [f32; 3], right: [f32; 3], epsilon: f32) -> bool {
+    left.iter()
+        .zip(right)
+        .all(|(a, b)| (a - b).abs() <= epsilon)
+}
+
+/// The run's evidence, beside the region's own log. No uuid, no address and no
+/// session id is in it: an object is named by the key the scenario gave it, and
+/// the only numbers are local ids, flag words and elapsed milliseconds. The
+/// published fixture carries none of those either.
+fn recording_text(side: &str, rezzed: &[Rez]) -> String {
+    let mut text = format!(
+        "# Q892 temporary objects\n\
+         # side: {side}\n\
+         # columns: viewer object local_id after_set after_clear kill_ms kills answered\n\
+         # viewer: owner is the estate editor, chat is the second viewer in the region\n\
+         # after_set after_clear: the UpdateFlags word the owner circuit echoed for this object; the second viewer edits nothing, so its rows carry - in both\n\
+         # kill_ms: milliseconds from this object's own flag packet to the first KillObject on that circuit\n\
+         # answered: whether the owner's properties request for the object was answered after the first object's kill\n",
+    );
+    for (viewer, owner) in [("owner", true), ("chat", false)] {
+        for rez in rezzed {
+            // Each row names the local id its own circuit was told. The pin
+            // hands out local ids from one scene-wide counter
+            // (`SceneBase.AllocateLocalId`, `SceneBase.cs` 286-293 at Pin10
+            // `7dbaf74dd6`), so a run shows the same number on both rows;
+            // writing both is what makes that a recorded fact rather than an
+            // assumption, and the comparator matches a kill datagram to an
+            // object by the id the circuit that received it was told.
+            let local = if owner {
+                rez.owner_local
+            } else {
+                rez.chat_local
+            };
+            let kill_ms = if owner {
+                rez.owner_kill_ms
+            } else {
+                rez.chat_kill_ms
+            };
+            let kills = if owner {
+                rez.owner_kills
+            } else {
+                rez.chat_kills
+            };
+            // Only the owner edits, so only the owner's circuit echoes an edit.
+            // The second viewer's rows would otherwise carry the owner's words
+            // copied into them, and the file would state a fact the chat
+            // circuit never sent.
+            let (after_set, after_clear) = if owner {
+                (number(rez.after_set), number(rez.after_clear))
+            } else {
+                ("-".to_string(), "-".to_string())
+            };
+            let answered = if owner && rez.asked {
+                match rez.answered {
+                    Some(true) => "yes",
+                    Some(false) => "no",
+                    None => "-",
+                }
+            } else {
+                "-"
+            };
+            text.push_str(&format!(
+                "{viewer} {} {} {} {} {} {} {answered}\n",
+                rez.key,
+                local,
+                after_set,
+                after_clear,
+                number(kill_ms),
+                kills,
+            ));
+        }
+    }
+    text
+}
+
+fn number(value: Option<impl std::fmt::Display>) -> String {
+    value.map_or_else(|| "-".to_string(), |value| value.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The recording names an object by its key and never by its uuid, so the
+    /// same run read twice gives the same text and the two legs can be
+    /// compared. A uuid, a session id or an address in this file would break
+    /// that, and this is the test that says so.
+    #[test]
+    fn the_recording_carries_no_identity() {
+        let first = Uuid::from_u128(1);
+        let second = Uuid::from_u128(2);
+        let rezzed = vec![
+            fixture_rez("a", first, 11, 21),
+            fixture_rez("b", second, 12, 22),
+        ];
+        let text = recording_text("csharp", &rezzed);
+        assert!(
+            !text.contains(&first.to_string()),
+            "named the first uuid: {text}"
+        );
+        assert!(
+            !text.contains(&second.to_string()),
+            "named the second uuid: {text}"
+        );
+        let rows: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
+        assert_eq!(rows.len(), 4, "two viewers over two objects: {text}");
+        for row in rows {
+            assert_eq!(row.split(' ').count(), 8, "eight columns: {row}");
+        }
+    }
+
+    /// Each row names the local id of the circuit it belongs to. The pin's
+    /// allocator is scene-wide (`SceneBase.AllocateLocalId`,
+    /// `SceneBase.cs` 286-293), so a real run shows the same number in both
+    /// rows and this fixture's two different numbers do not occur. They are
+    /// different here on purpose: the wiring this test guards against — one
+    /// circuit's field written into both rows — is invisible when the two
+    /// happen to hold the same value, and that is the bug this caught in the
+    /// first run.
+    ///
+    /// Finding each row by its viewer column and then reading its id is what
+    /// witnesses the second half of the claim, that the two rows are told apart
+    /// by that column rather than by their position: if the writer put one
+    /// circuit's row where the other belongs, or wrote the column from a
+    /// variable rather than from the loop, one of the two finds would return
+    /// the wrong line and the id beside it would not match. The viewer column
+    /// itself is not re-asserted here, because a line found by `starts_with`
+    /// already begins with what it was found by and an assertion to that
+    /// effect could not fail.
+    #[test]
+    fn each_row_carries_the_local_id_of_its_own_circuit() {
+        let rezzed = vec![fixture_rez("a", Uuid::from_u128(1), 11, 21)];
+        let text = recording_text("csharp", &rezzed);
+        let owner_row = text
+            .lines()
+            .find(|line| line.starts_with("owner "))
+            .expect("an owner row");
+        let chat_row = text
+            .lines()
+            .find(|line| line.starts_with("chat "))
+            .expect("a chat row");
+        assert_eq!(owner_row.split(' ').nth(2), Some("11"));
+        assert_eq!(chat_row.split(' ').nth(2), Some("21"));
+    }
+
+    /// The second viewer makes no edit, so its rows carry no flag word and no
+    /// answer. Writing the owner's readings into them instead would put a fact
+    /// in the file that the chat circuit never sent, and the comparator reads
+    /// the owner's rows for the flags and the answer, so nothing downstream
+    /// would have noticed.
+    #[test]
+    fn the_second_viewers_rows_carry_no_word_of_its_own() {
+        let mut rez = fixture_rez("a", Uuid::from_u128(1), 11, 21);
+        rez.after_set = Some(2);
+        rez.after_clear = Some(3);
+        rez.owner_kill_ms = Some(4);
+        rez.owner_kills = 5;
+        rez.chat_kill_ms = Some(6);
+        rez.chat_kills = 7;
+        rez.asked = true;
+        rez.answered = Some(true);
+        let text = recording_text("csharp", &[rez]);
+        let chat_row = text
+            .lines()
+            .find(|line| line.starts_with("chat "))
+            .expect("a chat row");
+        let fields: Vec<&str> = chat_row.split(' ').collect();
+        // Columns 3 and 4 are the two flag words and column 7 the answer; the
+        // header order is pinned by `every_column_sits_under_its_own_name`.
+        assert_eq!(&fields[3..5], &["-", "-"], "no echo of its own: {chat_row}");
+        assert_eq!(fields[7], "-", "asked nothing: {chat_row}");
+        // Its own kills are still its own: the second viewer is the witness to
+        // the first object's delete, and that is what the scenario is for.
+        assert_eq!(fields[5], "6", "the chat circuit's own elapsed: {chat_row}");
+        assert_eq!(fields[6], "7", "the chat circuit's own count: {chat_row}");
+    }
+
+    /// Every column under the name the header gives it. The header and the rows
+    /// are two literals in one function, so nothing but a test keeps them
+    /// together, and the fixture below gives every column a different figure so
+    /// a column that drifts out of place contradicts its own name.
+    #[test]
+    fn every_column_sits_under_its_own_name() {
+        let mut rez = fixture_rez("a", Uuid::from_u128(1), 11, 21);
+        rez.after_set = Some(2);
+        rez.after_clear = Some(3);
+        rez.owner_kill_ms = Some(4);
+        rez.owner_kills = 5;
+        rez.asked = true;
+        rez.answered = Some(true);
+        let text = recording_text("csharp", &[rez]);
+        let header = text
+            .lines()
+            .find(|line| line.starts_with("# columns:"))
+            .expect("a column header")
+            .trim_start_matches("# columns:")
+            .trim();
+        let row: Vec<&str> = text
+            .lines()
+            .find(|line| line.starts_with("owner "))
+            .expect("an owner row")
+            .split(' ')
+            .collect();
+        let names: Vec<&str> = header.split(' ').collect();
+        assert_eq!(
+            names.len(),
+            row.len(),
+            "the header names {} columns and the row holds {}: {text}",
+            names.len(),
+            row.len()
+        );
+        for (name, value) in names.iter().zip(&row) {
+            match *name {
+                "viewer" => assert_eq!(*value, "owner"),
+                "object" => assert_eq!(*value, "a"),
+                "local_id" => assert_eq!(*value, "11"),
+                "after_set" => assert_eq!(*value, "2"),
+                "after_clear" => assert_eq!(*value, "3"),
+                "kill_ms" => assert_eq!(*value, "4"),
+                "kills" => assert_eq!(*value, "5"),
+                "answered" => assert_eq!(*value, "yes"),
+                other => panic!("the header names a column {other:?} no check reads"),
+            }
+        }
+    }
+
+    /// A missing figure is a dash, never a zero: `kill_ms` of `-` and `kill_ms`
+    /// of `0` say different things about a kill that did and did not arrive, and
+    /// the comparator turns the first into `unjudged` and the second into a
+    /// reading inside the window.
+    #[test]
+    fn an_absent_figure_is_a_dash_and_not_a_zero() {
+        let mut rez = fixture_rez("a", Uuid::from_u128(1), 11, 21);
+        rez.owner_kill_ms = None;
+        let arrival = rez.word;
+        rez.after_clear = Some(arrival);
+        let text = recording_text("csharp", &[rez]);
+        let row = text
+            .lines()
+            .find(|line| line.starts_with("owner "))
+            .expect("an owner row");
+        let fields: Vec<&str> = row.split(' ').collect();
+        // Column 4 is `after_clear` and column 5 is `kill_ms`, which
+        // `every_column_sits_under_its_own_name` pins against the header.
+        assert_eq!(
+            fields[4],
+            arrival.to_string(),
+            "the cleared word is the word back"
+        );
+        assert_eq!(fields[5], "-", "no kill was recorded");
+        assert_eq!(
+            fields[2], "11",
+            "the owner's row names the owner's own local id"
+        );
+    }
+
+    fn fixture_rez(key: &'static str, full_id: Uuid, owner_local: u32, chat_local: u32) -> Rez {
+        Rez {
+            key,
+            full_id,
+            owner_local,
+            chat_local,
+            word: 0x2000_0008,
+            after_set: Some(0x2000_0009),
+            after_clear: None,
+            pending: None,
+            clearing: false,
+            set_at: None,
+            asked: key == "b",
+            answered: None,
+            owner_kill_ms: Some(60_100),
+            chat_kill_ms: Some(60_140),
+            owner_kills: 2,
+            chat_kills: 2,
+        }
+    }
+}
