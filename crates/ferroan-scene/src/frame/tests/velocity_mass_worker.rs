@@ -118,13 +118,14 @@
 //! The last sixteen are Q889's, the spin of a physical root reaching its body.
 //! They sit here rather than in a file of their own because the rig above is
 //! the whole of what they need: a placed body, a settled worker, and the one
-//! scene call the pin's `PrimTargetOmega` reaches from. Ten of the sixteen
-//! answer a review's FIX: the two below are the first round's refused-physics
-//! and two-stop findings, the next five its owed-spin finding, and the last two
-//! the second round's. The sixteenth is this repository's own self-review's, and
-//! answers the owe an **earlier** rule queued in the same arm the fifteenth's
-//! FIX added. Those last eight are the only ones here that read a body **after**
-//! a synchronization: [`VelocityMassRig::resync`] is that pass.
+//! scene call the pin's `PrimTargetOmega` reaches from. Nine of the sixteen
+//! answer an independent review's FIX: the two below are the first round's
+//! refused-physics and two-stop findings, the next five its owed-spin finding,
+//! and the last two the second round's. The sixteenth is this repository's own
+//! self-review's, and answers the owe an **earlier** rule queued in the same
+//! arm the fifteenth's FIX added. Those last eight are the only ones here that
+//! read a body **after** a synchronization: [`VelocityMassRig::resync`] is that
+//! pass.
 //!
 //! - `a_physical_root_spin_reaches_its_body_and_its_part`: the physical branch
 //!   (11220-11222) and the setter's actor write (1115-1119) on one call. A
