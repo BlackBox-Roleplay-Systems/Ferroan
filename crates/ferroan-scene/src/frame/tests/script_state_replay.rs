@@ -115,7 +115,7 @@
 //! test passed — the eight the review counted, the rig's seven cases and this
 //! replay, before its second and third findings gave the rig two more — because
 //! the thread's `ResetNow` `wasStopped` arm
-//! (`crates/ferroan-scripting/src/thread.rs` 3327-3328 and 3373) declines the
+//! (`crates/ferroan-scripting/src/thread.rs` 3398-3399 and 3444) declines the
 //! re-queue and the target said nothing either way. It does not pass now. Cut
 //! the gate and Ferroan says sixteen lines where the pin says fifteen, the extra
 //! one between `ss_pending_start 1` and `ss_applied_start 1`: the frame's refusal

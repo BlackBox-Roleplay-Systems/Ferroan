@@ -211,10 +211,10 @@ impl Scene {
     /// arm) and leaves the gate on the flag alone.
     ///
     /// This gate is the pin's first line and `ResetNow`'s own `wasStopped` arm
-    /// (860-868, ported at `crates/ferroan-scripting/src/thread.rs` 3327-3328
-    /// and 3373) is its second, and in Ferroan the two decline for different
+    /// (860-868, ported at `crates/ferroan-scripting/src/thread.rs` 3398-3399
+    /// and 3444) is its second, and in Ferroan the two decline for different
     /// reasons: a stop and any reset that follows ride one FIFO command channel
-    /// (`ScriptThread::submit`, 6079-6090), so a drive that settles between the
+    /// (`ScriptThread::submit`, 6171-6182), so a drive that settles between the
     /// two calls has the thread apply the stop before the reset reaches it, and
     /// the arm then puts the flag back off. Cutting the first line does not pass
     /// where both calls ride one drive, which is the oracle recording's shape.
