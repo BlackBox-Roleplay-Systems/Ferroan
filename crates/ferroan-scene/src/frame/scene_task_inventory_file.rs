@@ -576,7 +576,7 @@ fn inventory_file_text(
         // charged before the `format!` copies them, which is the bound's whole
         // purpose: the pin assembles all 10,000 items' worth of them and registers
         // the lot with no cap, and Ferroan's loader takes both strings from the
-        // region database without a cut (`objects.rs` 1468-1469). The description's
+        // region database without a cut (`objects.rs` 1604-1605). The description's
         // charge carries [`ITEM_BLOCK_TAIL`] beside it because the lines after it
         // are the last the block grows. A file past the bound is refused whole —
         // the items already appended are dropped with it — so a partial contents

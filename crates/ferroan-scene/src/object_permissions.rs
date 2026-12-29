@@ -741,7 +741,7 @@ mod tests {
     const SCRIPT_GROUP: u128 = 2;
 
     /// The actor the two gates run as, wired the way the frame's own by-id gates
-    /// wire one (`Scene::allows_by_id`, frame.rs 34928–34943): a single agent,
+    /// wire one (`Scene::allows_by_id`, frame.rs 37999–38015): a single agent,
     /// `Enforce`, no friend grant — Ferroan wires none, as [`no_friend`] says —
     /// and the group service the frame fills from the agent's login groups. That
     /// service is what the pin's user-id `GetObjectPermissions`

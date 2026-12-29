@@ -1778,7 +1778,7 @@ pub(crate) enum TaskItemAdd {
     /// inventory is at [`MAX_TASK_ITEMS`] and the add would pass it. The
     /// count is reported on `object.task-items` with the remote-load route
     /// before the refusal answers, past the cap as the store load's own
-    /// count reads it (`objects.rs` 507-524). An exclusive removal that ran
+    /// count reads it (`objects.rs` 643-660). An exclusive removal that ran
     /// stands committed, as the pin's removal commits before every abort of
     /// the add (1053 before 1058); the copy is what the cap refuses. The
     /// payload is that committed removal's id, and `None` when the part held
@@ -4806,7 +4806,7 @@ impl StoredScene {
     /// Nothing calls it yet, and the reason is the frame's shape rather than an
     /// oversight this row can close: the pin reaches this from the part that
     /// owns the item, and Ferroan's script derez runs on the script thread over
-    /// the held id — the `Request::DerezScript` arm at `frame.rs` 9517, which
+    /// the held id — the `Request::DerezScript` arm at `frame.rs` 12841, which
     /// hands the item to `thread.derez_async` and touches no stored state — so
     /// no frame-thread path learns that one script left while its object
     /// stayed. A root whose script left keeps its entry and its handles. The
@@ -8253,7 +8253,7 @@ impl StoredScene {
     /// wire for a part an archive or database load restored with the field
     /// set and the word clear — the state both loaders leave, the pin's
     /// `Flags` setter and Ferroan's own strips keeping the bit out of the
-    /// word (`objects.rs` 990, 1891, 2672; `xml_read.rs` `FLAG_STRIP`). The
+    /// word (`objects.rs` 1126, 2027, 2808; `xml_read.rs` `FLAG_STRIP`). The
     /// pin gates the bit on the part's own fold having run — `m_localFlags`
     /// is runtime-only, no load path re-derives it, and the fold's triggers
     /// are the part's script events and the drop call itself — while the
@@ -9962,7 +9962,7 @@ impl StoredScene {
         }
         // Ferroan's own cap, the one the pin does not have: the observed
         // count is the length the add would make, past the cap as the store
-        // load's own count reads it (`objects.rs` 507-524), reported on
+        // load's own count reads it (`objects.rs` 643-660), reported on
         // `object.task-items` with this row's route.
         if abort.is_none() {
             let observed = part.items.len() as u64 + 1;

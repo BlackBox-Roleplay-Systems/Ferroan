@@ -7829,7 +7829,7 @@ impl TerrainFrame {
     /// Test-only, and the reason is the gate rather than the taste: production
     /// has no caller for it, and a `pub(crate)` door with no caller is a
     /// dead-code warning under `-D warnings`. The precedent for a `#[cfg(test)]`
-    /// `pub(crate)` door on a runtime type is `avatars.rs` 734-735 and
+    /// `pub(crate)` door on a runtime type is `avatars.rs` 743-744 and
     /// `bits.rs` 71-72.
     #[cfg(test)]
     pub(crate) fn seed_local_ids(&self, seed: u32) {
@@ -43298,7 +43298,7 @@ mod tests {
     /// Ferroan's side of the gate wired the way the production module is:
     /// `PermissionMode::Enforce` running `ActionPermissions::allows` over
     /// `ObjectAction::EditById`, which reads the owner mask's modify bit
-    /// (`object_permissions.rs` 257), clamped by the part's base mask
+    /// (`object_permissions.rs` 401), clamped by the part's base mask
     /// (`client_flags.rs` 137). The three cases differ only in the two owner
     /// masks, and the pin's refusal carries no error and no sleep, so the bare
     /// `Value(Void)` the two refusals answer is itself the evidence that no
@@ -43320,7 +43320,7 @@ mod tests {
         // the mask gate at 6806-6812 passes and the call reaches the region's
         // edit permission, and one `llCreateLink(child, 1)` through the
         // bridge's own request shape. Each root also carries the base mask
-        // `client_flags.rs` 398 installs on a production part: `effective_owner`
+        // `client_flags.rs` 321 installs on a production part: `effective_owner`
         // is clamped by it (`client_flags.rs` 137), and a blank part's zero
         // would clear the modify bit under either owner mask, so the refusal
         // would then be the scene's and not the gate's.
@@ -61713,7 +61713,7 @@ mod tests {
     /// and `part_rotation` are the two `StandUp`'s non-zero-offset path reads
     /// and no earlier test needed: `StandTarget` and the part's own
     /// `RotationOffset`, which `sit_facts` carries as `stand_offset` and
-    /// `world_rotation` (`stored_scene.rs` 2065–2069, 2087).
+    /// `world_rotation` (`stored_scene.rs` 2115–2119, 2137).
     struct Seat {
         target: [f32; 3],
         rotation: [f32; 4],
@@ -100029,7 +100029,7 @@ mod tests {
         part.group_position = at;
         part.shape.pcode = 9;
         part.shape.scale = [1.0, 1.0, 1.0];
-        // Every loader leaves `SoundRadius` at 0 (`objects.rs` 978, 1867, 2610).
+        // Every loader leaves `SoundRadius` at 0 (`objects.rs` 1231, 2155, 2919).
         assert_eq!(part.sound_radius, 0.0);
         let groups = vec![crate::ObjectGroup {
             from_item_id: Uuid::nil(),
