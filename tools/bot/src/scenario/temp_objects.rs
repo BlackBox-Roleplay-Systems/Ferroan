@@ -91,7 +91,10 @@ struct Rez {
     /// The word after it came off again.
     after_clear: Option<u32>,
     /// The word an outstanding edit's echo must differ from, and whether that
-    /// edit fills the clear slot rather than the set slot.
+    /// edit fills the clear slot rather than the set slot. Differing is not
+    /// enough to answer the edit: the word must also carry the bit state the
+    /// edit asked for, and one that does not is recorded as the candidate the
+    /// timeout names while the edit stays outstanding (`note_word`).
     pending: Option<u32>,
     clearing: bool,
     /// The `Instant` this object's temporary bit was turned on. A later clear
@@ -290,32 +293,39 @@ async fn edit_flag(
         drive(owner, chat).await?;
         scan(owner, chat, rezzed)?;
     }
+    // The edit is answered only by a word carrying the bit it asked for
+    // (`note_word`), so a word still outstanding here means no such word
+    // arrived within the wait. A differing word was recorded meanwhile if the
+    // region answered with the wrong bit, and the message names it: an update
+    // that moved without the asked bit and no update at all are different
+    // faults, and the first one is the witness that the region did hear the
+    // edit and did not answer it.
     if rezzed[index].pending.is_some() {
-        return Err(format!(
-            "box {} did not echo its {} flag edit within {WAIT:?}",
-            rezzed[index].key,
-            if temporary {
-                "temporary"
-            } else {
-                "cleared temporary"
-            }
-        ));
-    }
-    // The echo must carry the bit this edit asked for. A word that moved for
-    // some other reason is not an answer about `TemporaryOnRez`, and recording
-    // it as one would put a fact in the fixture the region never sent.
-    let echoed = if temporary {
-        rezzed[index].after_set
-    } else {
-        rezzed[index].after_clear
-    };
-    let on = echoed.is_some_and(|word| word & world::FLAG_TEMPORARY != 0);
-    if on != temporary {
-        return Err(format!(
-            "box {} echoed {echoed:?}, whose temporary bit is {}, not {temporary}",
-            rezzed[index].key,
-            if on { "on" } else { "off" }
-        ));
+        let echoed = if temporary {
+            rezzed[index].after_set
+        } else {
+            rezzed[index].after_clear
+        };
+        return Err(match echoed {
+            Some(word) => format!(
+                "box {} echoed {word:?}, whose temporary bit is {}, and no word carrying the bit the edit asked for arrived within {WAIT:?}",
+                rezzed[index].key,
+                if word & world::FLAG_TEMPORARY != 0 {
+                    "on"
+                } else {
+                    "off"
+                }
+            ),
+            None => format!(
+                "box {} did not echo its {} flag edit within {WAIT:?}",
+                rezzed[index].key,
+                if temporary {
+                    "temporary"
+                } else {
+                    "cleared temporary"
+                }
+            ),
+        });
     }
     Ok(())
 }
@@ -366,8 +376,26 @@ fn scan(owner: &mut Session, chat: &mut Session, rezzed: &mut [Rez]) -> Result<(
     Ok(())
 }
 
-/// Records the echo of an outstanding edit: the first full update whose word
-/// differs from the word the edit started from.
+/// Records a full update's word against an outstanding edit. A word that
+/// differs from the word the edit started from is a candidate for the echo and
+/// is recorded as one, but it answers the edit only when it carries the bit
+/// state that edit asked for: the pin's `AddFlag` puts the bit on and
+/// `UpdatePrimFlags` ends with `ScheduleFullUpdate` (`SceneObjectPart.cs`
+/// 5022-5026 at Pin10), so the echo of a set carries the bit on and the echo
+/// of a clear carries it off, and a differing word without that bit is not an
+/// answer about the temporary flag. It stays a candidate — recorded in the
+/// slot the edit fills, where the timeout's message names it — and the edit
+/// stays outstanding.
+///
+/// The distinction is a witnessed race, not a hypothetical one. The rez
+/// sequence's own updates can still be in flight when an edit goes out: the
+/// region's post-landing full updates are words that differ from the word the
+/// edit started from without carrying the bit. With the second box marked
+/// first, its edit went out immediately after its arrival wait, and both
+/// servers' runs consumed the settled word (268568892, the bit off) as the
+/// set's echo and failed on it; the schedule that marked the first box first
+/// had absorbed those updates during the first box's echo wait, which is why
+/// the race was unreachable before the reorder.
 fn note_word(rez: &mut Rez, word: u32) {
     let Some(from) = rez.pending else { return };
     if word == from {
@@ -378,7 +406,9 @@ fn note_word(rez: &mut Rez, word: u32) {
     } else {
         rez.after_set = Some(word);
     }
-    rez.pending = None;
+    if (word & world::FLAG_TEMPORARY != 0) == !rez.clearing {
+        rez.pending = None;
+    }
 }
 
 /// Counts a kill and takes the first one's elapsed time from this object's own
@@ -593,6 +623,66 @@ mod tests {
             second_set < first_set,
             "the second box's bit must go on before the first box's, or the sweep that kills the first can fall before the second's deadline and its wrong deletion lands outside the watched tail"
         );
+    }
+
+    /// A word that differs from the one an edit started from is the edit's
+    /// echo only when it carries the bit state the edit asked for. The asked
+    /// states are the pin's: `AddFlag` puts the bit on and `UpdatePrimFlags`
+    /// ends with `ScheduleFullUpdate` (`SceneObjectPart.cs` 5022-5026 at
+    /// Pin10), so a set's echo carries the bit on and a clear's carries it
+    /// off — the two words a recorded run holds, 805439804 after the set and
+    /// 268568892 after the clear with `FLAG_TEMPORARY` = 0x20000000 between
+    /// them. The race is a witnessed one: both servers' runs, with the second
+    /// box marked first, consumed the settled word (268568892, bit off) as
+    /// the set's echo and failed on it. Against the matcher this replaced —
+    /// the first differing word cleared the edit — the test fails at its
+    /// second assertion, the wrong-bit word having consumed the edit before
+    /// the echo arrived.
+    #[test]
+    fn a_word_without_the_asked_bit_does_not_consume_the_outstanding_edit() {
+        let mut rez = probe_rez();
+        rez.pending = Some(PROBE_WORD);
+        rez.clearing = false;
+        note_word(&mut rez, PROBE_WORD | 0x100);
+        assert_eq!(
+            rez.after_set,
+            Some(PROBE_WORD | 0x100),
+            "the differing word is recorded as the candidate the timeout names"
+        );
+        assert_eq!(
+            rez.pending,
+            Some(PROBE_WORD),
+            "the edit stays outstanding: a word without the asked bit is not its echo"
+        );
+        note_word(&mut rez, PROBE_WORD | world::FLAG_TEMPORARY);
+        assert_eq!(
+            rez.after_set,
+            Some(PROBE_WORD | world::FLAG_TEMPORARY),
+            "the echo replaces the candidate in the set slot"
+        );
+        assert_eq!(
+            rez.pending, None,
+            "the word carrying the asked bit answered the edit"
+        );
+
+        // The clear slot is the mirror: the ask is the bit off, and a word
+        // that moved while still carrying the bit is a candidate there too.
+        let mut clearing = probe_rez();
+        let on = PROBE_WORD | world::FLAG_TEMPORARY;
+        clearing.pending = Some(on);
+        clearing.clearing = true;
+        note_word(&mut clearing, on | 0x100);
+        assert_eq!(
+            clearing.pending,
+            Some(on),
+            "a word that moved while still carrying the bit is not a clear's echo"
+        );
+        note_word(&mut clearing, PROBE_WORD);
+        assert_eq!(
+            clearing.pending, None,
+            "the bit-off word answered the clear"
+        );
+        assert_eq!(clearing.after_clear, Some(PROBE_WORD));
     }
 
     /// The recording names an object by its key and never by its uuid, so the
