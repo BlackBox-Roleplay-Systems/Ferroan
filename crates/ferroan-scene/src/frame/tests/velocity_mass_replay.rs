@@ -9,10 +9,13 @@
 //! as the inertia and scale replays — one frame per section, save the `body`
 //! section, whose three runs need two kinds of frame and are replayed below.
 //!
-//! Nine of the ten sections replay **byte for byte**. The tenth, `weight`,
-//! cannot, for one reason that shapes it alone. The oracle's harness runs no
-//! live physics: it gives a part a `NullPhysicsActor` stand-in and records what
-//! the pin's getters answer from it. Three of the sections leave that stand-in
+//! Eight of the ten sections replay **byte for byte**. The fourth, `weight`,
+//! cannot, for one reason that shapes it alone, and the ninth, `worn-gone`, is
+//! not replayed through the frame at all: the state it records is one no frame
+//! holds, and [`worn_gone_the_presence_absent_state`] proves its three arms on a
+//! hand-built scene below. The oracle's harness runs no live physics: it gives a
+//! part a `NullPhysicsActor` stand-in and records what the pin's getters answer
+//! from it. Three of the sections leave that stand-in
 //! at the base's own `Mass` (`0f`, `PhysicsActor.cs` 722) and its
 //! `CenterOfMass` (`Vector3.Zero`, 745), so every mass and centre line in them
 //! is a zero the two sides agree on without either inventing a number, and the
@@ -1769,8 +1772,9 @@ fn the_worn_link_section_matches_the_phlox_recording() {
 /// `vel` line is the first.
 ///
 /// So a handler that answered the wearer's own velocity — which is what the pin
-/// answers for a standing wearer, and what three of the other five sections
-/// record — fails here on `vel` alone and by name. The seat is reached through
+/// answers for a standing wearer, and what four of the other five sections
+/// record, the fifth recording the zero a worn id with no presence falls back
+/// to — fails here on `vel` alone and by name. The seat is reached through
 /// the frame's own sit door, [`TerrainFrame::sit_request`], the forwarded
 /// `AgentRequestSit` (`LLClientView.cs` 9482-9486) the pin's
 /// `PhysicsSitResponse` (3749) and the sit-target path (3923) also write
