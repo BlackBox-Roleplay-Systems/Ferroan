@@ -7,14 +7,14 @@
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
 //!
 //! The pin's `DoUnload` takes one of two arms off `ItemLeftItsPrim`
-//! (`PhloxExecutionScheduler.cs` 1259-1300 at Pin10 `7dbaf74dd6`): the **delete**
+//! (`PhloxExecutionScheduler.cs` 1259-1301 at Pin10 `7dbaf74dd6`): the **delete**
 //! arm, for an item that left a prim the scene still holds — that item can never
 //! come back, so its saved row goes (`QueueUnloadDelete`, 1276) — and the
 //! **save** arm, for an item left in a group that is leaving, which a derez, a
-//! take or a crossing may bring back under the same id (`QueueUnloadSave`, 1264).
+//! take or a crossing may bring back under the same id (`QueueUnloadSave`, 1277).
 //! `ItemLeftItsPrim` answers false when the group is gone, deleted or holds no
 //! inventory, and true only where a surviving prim no longer holds the row
-//! (1291-1300).
+//! (1294-1301).
 //!
 //! The recording's `removed-item` section is the delete arm's outcome, and the C#
 //! set wrote it deliberately: `RemovalDeletesTheRow`

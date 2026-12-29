@@ -11017,7 +11017,7 @@ impl StoredScene {
 
     /// Whether the item left a prim that is still in the scene, as the pin's
     /// `ItemLeftItsPrim` asks inside `DoUnload` (`PhloxExecutionScheduler.cs`
-    /// 1291-1300 at Pin10 `7dbaf74dd6`): false when the group is gone or
+    /// 1294-1301 at Pin10 `7dbaf74dd6`): false when the group is gone or
     /// deleted — [`Self::view`] answers none for a part [`Self::remove_group`]
     /// marked — and otherwise whether the part's inventory still holds the row.
     /// The core removes the item before it raises `OnRemoveScript`
