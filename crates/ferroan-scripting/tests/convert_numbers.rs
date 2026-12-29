@@ -31,7 +31,7 @@
 
 use std::collections::BTreeSet;
 
-use ferroan_scripting::{convert_to_double, convert_to_single};
+use ferroan_scripting::{ScriptThread, convert_to_double, convert_to_single};
 use sha2::{Digest, Sha256};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
@@ -367,4 +367,88 @@ fn the_script_section_holds_the_row_own_case() {
         2,
         "the script did not say both of its lines"
     );
+}
+
+/// The text as `llUnescapeURL`'s argument: every byte outside RFC 3986's
+/// unreserved set as `%XX` in upper-case hex, the spelling the recording's own
+/// hollow script uses for the same two code points.
+fn url_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char);
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// The three `LIST_STAT_NUM_COUNT` values of the review's table, replayed as a
+/// running script over the recording's own three rows.
+///
+/// The pin converts every element with `Convert.ToDouble` inside a `try` whose
+/// `catch` drops the failure (`LSLSystemAPI.cs` 16405-16406) and returns
+/// `nums.Count` for `LIST_STAT_NUM_COUNT` (16425), so the count of a
+/// one-element list *is* the recording's verdict on that element's text: an
+/// `OK` row is one conversion and an `ERR` row is none. The three rows are the
+/// table's — the word `Infinity`, which is not en-US's infinity symbol and
+/// throws (line 881), the symbol U+221E, which carries (line 874), and U+202F
+/// before `NaN`, which the word arm's `Trim()` carries where the digit arm's
+/// six whites do not (line 336).
+///
+/// The counts are read off those rows and not written beside them, and each
+/// text reaches the script through `llUnescapeURL` with its percent escapes
+/// built from the row's own text, so a row that changed fails here instead of
+/// drifting. This is a running script and not a call into the converter: the
+/// statistics arm is the one place a script's string reached a second parser
+/// of its own.
+#[test]
+fn the_statistic_counts_follow_the_recorded_conversions() {
+    let recording = recording();
+    const ROWS: [(&str, &str); 3] = [
+        ("word", "Infinity"),
+        ("symbol", "\\u221e"),
+        ("thin-nan", "\\u202fNaN"),
+    ];
+    let mut source =
+        String::from("default\n{\n    state_entry()\n    {\n        string verdicts = \"\";\n");
+    let mut expected = String::new();
+    for (index, (label, spelling)) in ROWS.iter().enumerate() {
+        let row = recording
+            .double
+            .iter()
+            .find(|row| row.escaped == *spelling)
+            .unwrap_or_else(|| panic!("the recording carries no row {spelling:?}"));
+        assert!(
+            row.answer.starts_with("OK ") || row.answer.starts_with("ERR "),
+            "an answer the count does not read: {spelling:?} {}",
+            row.answer
+        );
+        let count = if row.answer.starts_with("OK ") { 1 } else { 0 };
+        // Two statements and not one cast chain: the engine's parser refuses a
+        // cast applied to a cast, so the count lands in an integer local first
+        // and the local is what the line carries. The local is named by index
+        // because a label is not always an identifier.
+        let name = format!("c{index}");
+        let url = url_escape(&unescape(&row.escaped));
+        source.push_str(&format!(
+            "        integer {name} = (integer)llListStatistics(LIST_STAT_NUM_COUNT, [llUnescapeURL(\"{url}\")]);\n"
+        ));
+        source.push_str(&format!(
+            "        verdicts = verdicts + \"count.{label} \" + (string){name} + \"\\n\";\n"
+        ));
+        expected.push_str(&format!("count.{label} {count}\n"));
+    }
+    source.push_str("        llSay(0, verdicts);\n    }\n}\n");
+
+    let mut worker = ScriptThread::start().unwrap();
+    let (said, _) = worker
+        .run_script(source.as_bytes(), true)
+        .expect("the count script ran");
+    assert_eq!(said.channel, 0);
+    let message = String::from_utf8(said.message).unwrap();
+    assert_eq!(message, expected, "the statistic counts differ");
+    worker.stop().unwrap();
 }

@@ -573,7 +573,7 @@ pub fn try_parse_double(text: &str) -> Option<f64> {
         } else {
             f64::INFINITY
         }),
-        NumberText::Digits { text } => text.parse::<f64>().ok(),
+        NumberText::Digits { text, .. } => text.parse::<f64>().ok(),
     }
 }
 
@@ -669,14 +669,30 @@ pub fn convert_to_number_body(text: &str) -> Option<&str> {
 /// `f64::NAN` carries no sign. Overflow answers the infinity and underflow zero,
 /// left to the runtime's correctly rounded parse by `parse_number_trimmed`.
 pub fn convert_to_double(text: &str) -> Option<f64> {
+    convert_to_double_counted(text).map(|(value, _digits)| value)
+}
+
+/// `Convert.ToDouble(text)` together with the digit count the grammar
+/// collected, for the one caller that bounds it: `llListStatistics`'s element
+/// conversion, where `script.stat-digits`
+/// (`docs/limits/script.stat-digits.md`) refuses an element past 4,096
+/// collected digits and reports the count. The count is the mantissa's — the
+/// grouping commas and the exponent's digits aside, and before any zero trim —
+/// which is what the shim's own budget counted while the statistics arm had a
+/// parser of its own. A word answers no digits, and so does a text the grammar
+/// refuses.
+pub fn convert_to_double_counted(text: &str) -> Option<(f64, usize)> {
     match convert_number(text)? {
-        NumberText::Nan => Some(f64::from_bits(0xFFF8_0000_0000_0000)),
-        NumberText::Infinity { negative } => Some(if negative {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        }),
-        NumberText::Digits { text } => text.parse::<f64>().ok(),
+        NumberText::Nan => Some((f64::from_bits(0xFFF8_0000_0000_0000), 0)),
+        NumberText::Infinity { negative } => Some((
+            if negative {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            },
+            0,
+        )),
+        NumberText::Digits { text, digits } => Some((text.parse::<f64>().ok()?, digits)),
     }
 }
 
@@ -697,7 +713,7 @@ pub fn convert_to_single(text: &str) -> Option<f32> {
         } else {
             f32::INFINITY
         }),
-        NumberText::Digits { text } => text.parse::<f32>().ok(),
+        NumberText::Digits { text, .. } => text.parse::<f32>().ok(),
     }
 }
 
@@ -743,7 +759,12 @@ enum NumberText {
     /// The digits with the grouping commas removed and the sign applied, ready
     /// for the runtime's own correctly rounded parse. Overflow answers the
     /// infinity and underflow zero there, as the probe found for both widths.
-    Digits { text: String },
+    /// `digits` is how many of the text's own digits the grammar collected to
+    /// build it: the mantissa's, with the grouping commas and the exponent's
+    /// digits aside and before any zero trim. The `script.stat-digits` bound
+    /// (`docs/limits/script.stat-digits.md`) reads that count on the statistics
+    /// path and no other caller reads it.
+    Digits { text: String, digits: usize },
 }
 
 /// The en-US grammar over the text, with Rust's `str::trim` taking the
@@ -811,6 +832,11 @@ fn parse_number_trimmed(t: &str, allow_thousands: bool, words: bool) -> Option<N
             }
         }
     }
+    // The mantissa's own digits, counted where the walk stops before the
+    // exponent: the grouping commas are not digits and the exponent's digits
+    // are not part of the mantissa, so neither is counted, and the count is
+    // taken before any zero trim. `script.stat-digits` bounds it.
+    let digits = rb[..j].iter().filter(|byte| byte.is_ascii_digit()).count();
     if j < rb.len() && (rb[j] == b'e' || rb[j] == b'E') {
         j += 1;
         if j < rb.len() && (rb[j] == b'+' || rb[j] == b'-') {
@@ -841,7 +867,7 @@ fn parse_number_trimmed(t: &str, allow_thousands: bool, words: bool) -> Option<N
     if norm.ends_with('.') {
         norm.push('0');
     }
-    Some(NumberText::Digits { text: norm })
+    Some(NumberText::Digits { text: norm, digits })
 }
 
 fn parse_float(text: &str, allow_thousands: bool, words: bool) -> Option<f32> {
@@ -852,7 +878,7 @@ fn parse_float(text: &str, allow_thousands: bool, words: bool) -> Option<f32> {
         } else {
             f32::INFINITY
         }),
-        NumberText::Digits { text } => text.parse::<f32>().ok(),
+        NumberText::Digits { text, .. } => text.parse::<f32>().ok(),
     }
 }
 

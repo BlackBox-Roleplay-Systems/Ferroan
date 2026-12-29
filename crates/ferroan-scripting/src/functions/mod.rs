@@ -275,7 +275,12 @@ pub use net::{float_text, try_parse_double};
 // `Convert` methods over a script's string are `convert_to_double` and
 // `convert_to_single`, which answer the whole of the `convert-numbers`
 // recording — both arms of the boundary and the runtime's own NaN bits (Q877).
-pub use net::{convert_to_double, convert_to_number_body, convert_to_single};
+// `convert_to_double_counted` is the same answer with the digit count
+// `script.stat-digits` bounds, for the one caller that reads it:
+// `llListStatistics`'s element conversion (Q877).
+pub use net::{
+    convert_to_double, convert_to_double_counted, convert_to_number_body, convert_to_single,
+};
 
 // The pin's osUTF8 byte cut (Q537): the notecard body's walk over the
 // engine's bytes, the scene side's `OsslSaveNotecard` port reaching it the
