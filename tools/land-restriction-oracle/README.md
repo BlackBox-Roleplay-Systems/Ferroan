@@ -142,9 +142,10 @@ same file, byte for byte after a CRLF normalisation; the header names the pin
 revision, so a pin move fails the gate until someone re-runs and confirms the
 figures). The gate is in the live workflow's `scenarios_scene` job beside
 `cargo xtask local-teleport verify`, the half of Q901's split that took this
-command out of the parcel job; Q901 measured it at 64 to 118 s on the CI logs
-that ran it, so that job's `timeout-minutes` comes from a measurement and not
-from an estimate of an unmeasured addition. The build needs `FERROAN_REF`
+command out of the parcel job. Three of the four CI logs of that job ran it, at
+64 to 118 s, so `scenarios_scene`'s `timeout-minutes` comes from a measurement
+of the commands it carries and not from an estimate of an unmeasured addition.
+The build needs `FERROAN_REF`
 at the reference checkouts root and compiles the pin's `OpenSim.Framework`,
 `OpenSim.Services.Interfaces`, `OpenSim.Region.Framework`,
 `OpenSim.Region.CoreModules` and `OpenSim.Tests.Common` - no source is copied
