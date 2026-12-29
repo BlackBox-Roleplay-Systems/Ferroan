@@ -170,6 +170,8 @@ pub struct Expected {
 
 /// Log the chat account in, ask every script to say its line, and wait until
 /// every pair [`Harness::scripted_witnesses`] names has been heard from the
+/// object that owes it, walking to the ones that stay silent. The account is
+/// logged out on every path out of the circuit, the error paths included.
 /// object that owes it, walking to the ones that stay silent.
 ///
 /// The chat type is checked and both halves of the pair are matched exactly, so
@@ -205,17 +207,52 @@ pub async fn witness(http: &reqwest::Client, harness: &Harness) -> Result<String
     // 322 — so the avatar that asked hears what the object replies.
     let (mut session, _) = scenario::enter(http, harness, &harness.chat, "last").await?;
 
+    // The logout runs on every path out of the circuit below, error paths
+    // included: a `?` in `visit` returns here and not out of `witness`, so a
+    // set-up failure, a teleport that times out or a landing off target does
+    // not leave the chat account logged in and present in the region. A run
+    // that fails here runs no scenario after it — `xtask/src/grid.rs` 3051
+    // propagates the error out of `run_bot`, and the first leg's result is
+    // bound rather than propagated (2164-2166) so the second leg's guard at
+    // 2090 never sees a success — which is why this is about the region a
+    // failed run leaves behind and not about a verdict. The missing-lines path
+    // has always logged out before it reported; an error path that did not was
+    // an accident of `?` and not a decision. A logout that fails itself travels
+    // with the error that caused it rather than replacing it.
+    let outcome = visit(&mut session, harness, &expected).await;
+    let out = scenario::leave(harness, &mut session, &harness.chat).await;
+    match outcome {
+        Ok(line) => {
+            out?;
+            Ok(line)
+        }
+        Err(error) => Err(match out {
+            Ok(()) => error,
+            Err(logout) => format!("{error}; the logout after it also failed: {logout}"),
+        }),
+    }
+}
+
+/// One witness's whole circuit: the arrival, the first ask, one visit per silent
+/// object in the set's order, the walk back, and the count of what was heard.
+/// Every `?` in here returns to [`witness`], which logs the account out on the
+/// way, so nothing in it has to clean up after itself.
+async fn visit(
+    session: &mut Session,
+    harness: &Harness,
+    expected: &BTreeSet<(Uuid, String)>,
+) -> Result<String, String> {
     let mut heard: BTreeSet<(Uuid, String)> = BTreeSet::new();
-    let (start, handle) = arrival(&mut session, &expected, &mut heard).await?;
+    let (start, handle) = arrival(session, expected, &mut heard).await?;
     let mut here = start;
     let deadline = Instant::now() + WAIT;
 
     // The first ask goes out from where the region put the avatar. A set whose
     // objects stand near the login point is witnessed without the witness moving
     // at all, and the account's position is left as the region set it.
-    ask(&mut session).await?;
+    ask(session).await?;
     let until = deadline.min(Instant::now() + FIRST);
-    wait(&mut session, &expected, &mut heard, until).await?;
+    wait(session, expected, &mut heard, until).await?;
 
     // Then one walk per object whose line has not arrived, and the ask again on
     // landing. An object already inside the range is asked again without a walk,
@@ -237,11 +274,11 @@ pub async fn witness(http: &reqwest::Client, harness: &Harness) -> Result<String
         };
         visited.insert(object);
         if needs_walk(here, target) {
-            here = walk(&mut session, handle, target, &expected, &mut heard).await?;
+            here = walk(session, handle, target, expected, &mut heard).await?;
         }
-        ask(&mut session).await?;
+        ask(session).await?;
         let until = deadline.min(Instant::now() + VISIT);
-        wait(&mut session, &expected, &mut heard, until).await?;
+        wait(session, expected, &mut heard, until).await?;
     }
 
     // The account goes back where the region put it before it logs out, so the
@@ -250,15 +287,13 @@ pub async fn witness(http: &reqwest::Client, harness: &Harness) -> Result<String
     // had when its connection closed (`ActivityDetector.cs` 100-124 at Pin10)
     // and a following `enter(…, "last")` begins there.
     if needs_return(here, start) {
-        walk(&mut session, handle, start, &expected, &mut heard).await?;
+        walk(session, handle, start, expected, &mut heard).await?;
     }
 
     let missing: Vec<String> = expected
         .difference(&heard)
         .map(|(object, line)| format!("{object} ({line})"))
         .collect();
-    let out = scenario::leave(harness, &mut session, &harness.chat).await;
-    out?;
 
     if !missing.is_empty() {
         return Err(format!(
