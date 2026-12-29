@@ -265,7 +265,7 @@ fn compare_sent(sent: &Value, chunks: &[XferChunk], where_: &str) {
         // number, the length and the chunk as Ferroan frames them against
         // what the socket would have seen.
         let mut built = Vec::new();
-        build_packet(&send_xfer_packet(chunk), 0, false, false, &[], &mut built);
+        build_packet(&send_xfer_packet(chunk), 0, false, false, &[], &mut built).unwrap();
         assert_eq!(
             built,
             unhex(record["datagram"].as_str().expect("the datagram hex")),

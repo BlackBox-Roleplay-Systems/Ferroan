@@ -90,7 +90,7 @@ internal static class Codec
                 return Canon(DecodeLlsd(format, payload));
             if (family == "bytes")
                 return DecodeBytes(format, payload, parms ?? new JsonObject());
-            if (family is "packet" or "packet-extension")
+            if (family is "packet" or "packet-extension" or "split")
                 return DecodePacket(payload, parms ?? new JsonObject());
             throw new InvalidOperationException("unknown family: " + family);
         }
@@ -474,6 +474,25 @@ internal static class Codec
                     return false;
                 OSD value = DecodeLlsd(format, payload);
                 return EncodeLlsd(format, value).AsSpan().SequenceEqual(payload);
+            }
+
+            if (family == "split")
+            {
+                // One recorded datagram of a split message: rebuild the
+                // message with the recorded block count and compare this
+                // datagram's place in the fresh ToBytesMultiple output.
+                JsonObject splitParms = parms ?? new JsonObject();
+                string name = splitParms["name"]?.GetValue<string>();
+                int? blocks = splitParms["blocks"]?.GetValue<int>();
+                int? index = splitParms["index"]?.GetValue<int>();
+                if (string.IsNullOrEmpty(name) || blocks is null or < 0 || index is null or < 0)
+                {
+                    return false;
+                }
+
+                byte[][] datagrams = PacketCases.SplitDatagrams(name, blocks.Value, splitParms);
+                return index.Value < datagrams.Length
+                    && datagrams[index.Value].AsSpan().SequenceEqual(payload);
             }
 
             if (family is "packet" or "packet-extension")

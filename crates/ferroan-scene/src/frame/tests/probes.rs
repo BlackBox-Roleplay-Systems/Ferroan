@@ -40,7 +40,7 @@ fn linkset() -> ObjectGroup {
 
 fn cache_off() -> Config {
     Config::parse(
-        "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n",
+        "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
     )
     .unwrap()
 }

@@ -136,7 +136,8 @@ pub(crate) fn keep_heard(
 /// Reliable. Zero-coded only when coding this body does not grow it.
 pub(crate) fn viewer_sent(chat: &ChatFromViewer) -> Result<ViewerShape, String> {
     let mut bytes = Vec::new();
-    ferroan_protocol::build_packet(chat, 1, true, false, &[], &mut bytes);
+    ferroan_protocol::build_packet(chat, 1, true, false, &[], &mut bytes)
+        .map_err(|error| format!("could not frame ChatFromViewer: {error}"))?;
     let packet = parse_packet(&bytes).map_err(|_| "could not frame ChatFromViewer".to_string())?;
     viewer_shape(&packet, chat)
 }
@@ -644,7 +645,7 @@ mod tests {
         message.chat_data.channel = channel;
         message.chat_data.type_ = type_;
         let mut bytes = Vec::new();
-        ferroan_protocol::build_packet(&message, 1, true, false, &[], &mut bytes);
+        ferroan_protocol::build_packet(&message, 1, true, false, &[], &mut bytes).unwrap();
         Record {
             kind: Kind::UdpIn,
             time_ms: 1,
@@ -660,7 +661,7 @@ mod tests {
         message.chat_data.audible = 1;
         message.chat_data.from_name = ferroan_protocol::str_field("A");
         let mut bytes = Vec::new();
-        ferroan_protocol::build_packet(&message, 2, true, false, &[], &mut bytes);
+        ferroan_protocol::build_packet(&message, 2, true, false, &[], &mut bytes).unwrap();
         Record {
             kind: Kind::UdpOut,
             time_ms: 2,

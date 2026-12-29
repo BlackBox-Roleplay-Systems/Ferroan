@@ -386,7 +386,7 @@ mod tests {
         message: &M,
     ) -> Record {
         let mut bytes = Vec::new();
-        build_packet(message, sequence, reliable, resent, acks, &mut bytes);
+        build_packet(message, sequence, reliable, resent, acks, &mut bytes).unwrap();
         Record {
             kind,
             time_ms: u64::from(sequence),
@@ -610,7 +610,8 @@ mod tests {
             parsed.resent(),
             &parsed.acks,
             &mut bytes,
-        );
+        )
+        .unwrap();
         right[index].bytes = bytes;
         let mut records = session_with_plane(0, UNIT_W_PLANE);
         records.extend(right);

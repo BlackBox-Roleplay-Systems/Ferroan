@@ -1552,7 +1552,7 @@ mod tests {
         message: M,
     ) {
         let mut bytes = Vec::new();
-        build_packet(&message, sequence, true, false, &[], &mut bytes);
+        build_packet(&message, sequence, true, false, &[], &mut bytes).unwrap();
         socket.send(&bytes).await.unwrap();
     }
 
