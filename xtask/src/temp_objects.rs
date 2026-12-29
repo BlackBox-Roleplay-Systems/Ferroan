@@ -50,6 +50,16 @@ const RECORDING_BYTES: u64 = 64 * 1024;
 /// Ferroan arm reads it back from `fixtures/temp-objects-live/`.
 const FILE: &str = "judgement.json";
 const DOCUMENT_BYTES: u64 = 64 * 1024;
+/// The recording's shape: eight columns per row, each a short token — a
+/// viewer name, an object key, a number, a dash. These two bounds are
+/// properties of the format the bot writes and this comparator reads, not
+/// resource limits with diagnostic ids: the allocation a recording can force
+/// is already bounded by `RECORDING_BYTES`, which reports through its own
+/// limit id, and a row breaking the shape is refused as malformed input with
+/// its line number and width, the way the rest of this parser refuses
+/// malformed input. A uuid is 36 characters, so no column can hold one: the
+/// recording stays identity-free by shape, and
+/// `a_uuid_cannot_fit_a_field_of_the_recording` is the test that says so.
 const FIELDS: usize = 8;
 const FIELD_BYTES: usize = 32;
 /// `ResetExpire`'s span, `SceneObjectPart.cs` 2153-2156.
