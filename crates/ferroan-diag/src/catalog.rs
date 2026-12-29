@@ -177,6 +177,23 @@ pub const UDP_TASK_OUTBOX: &str = "udp.task-outbox";
 /// messages behind it stay in the feed in the order the region sent them. The
 /// observed value is 1 while a message waits (Q884).
 pub const UDP_AVATAR_HOLD: &str = "udp.avatar-hold";
+/// The datagrams the land bucket and the reliable window may hold together
+/// before an avatar message that would join the bucket waits
+/// (`State::land_room` and `State::bucket_room` gate `take_avatar_packets`;
+/// `State::take_terrain_patches` takes the same room for the frame's patches).
+/// The bucket is a queue of its own that `drain_land` empties on the ack gate
+/// and the Land token bucket, so what it holds is a window commitment exactly as
+/// the task outbox's is, and a producer that does not count it grows the bucket
+/// past the window: the dwell replies a region writes for the avatar join it
+/// (`OutPacket(pd, ThrottleOutPacketType.Land)`, `LLClientView.cs` 4437-4450)
+/// accumulated 4,096 datagrams against a 256 window while the outstanding count
+/// stayed at 51 (Q884). C# bounds the Land category's rate and not its depth:
+/// `EnqueueOutgoing` appends to `m_packetOutboxes[Land]`, an unbounded
+/// `DoubleLocklessQueue<OutgoingPacket>` (`LLUDPClient.cs` 156, 513-528), and
+/// `DequeueOutgoing` spends the category's token bucket on what is already
+/// queued there (546-580). The observed value is the datagrams the bucket and
+/// the window hold when the message waits (Q884).
+pub const UDP_LAND_ADMISSION: &str = "udp.land-admission";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";

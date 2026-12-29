@@ -101,8 +101,9 @@ use crate::world_map::{
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
     self, Kind, REGION_INBOUND_RETRY, REGION_MOVEMENT_LISTENER, UDP_AVATAR_HOLD, UDP_CIRCUIT_INBOX,
-    UDP_COUNT_BYTE, UDP_DATAGRAM, UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS, UDP_SPLIT_DATAGRAMS,
-    UDP_SPLIT_PREFIX, UDP_SPLIT_SECTION, UDP_TASK_OUTBOX, UDP_UNACKED, UDP_WEARABLES_PENDING,
+    UDP_COUNT_BYTE, UDP_DATAGRAM, UDP_LAND_ADMISSION, UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS,
+    UDP_SPLIT_DATAGRAMS, UDP_SPLIT_PREFIX, UDP_SPLIT_SECTION, UDP_TASK_OUTBOX, UDP_UNACKED,
+    UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
     AbortXfer, ActivateGroup, AgentAnimation, AgentCachedTexture, AgentDataUpdate,
@@ -2586,26 +2587,37 @@ impl State {
     /// is already gone (Q884). A message no window will ever carry never
     /// reaches this loop — the splitter refuses it first (`udp.split-datagrams`)
     /// — so what stops the pass here is room a draining window can still give.
+    ///
+    /// The room is the room of the bucket the message joins
+    /// ([`Self::bucket_room`]), counted again for every message, and the two
+    /// buckets are not pooled: the dwell reply the pin writes on the Land
+    /// category is admitted against `pending_land` and the rest against the
+    /// task outbox, each over the same unacknowledged set. One shared budget
+    /// let the dwell replies spend the whole window while the bucket they
+    /// joined grew past it (Q884).
     fn take_avatar_packets(&mut self) -> Result<(), CircuitError> {
         let Some(updates) = self.feed.as_ref().map(|feed| Arc::clone(&feed.updates)) else {
             return Ok(());
         };
-        let mut room = self.task_room();
         // The held head goes first, ahead of everything the region sends next.
         // When the slots it needs are still short it goes back and this pass
         // takes nothing else, so the feed's order holds and the reply is not
         // passed by its own successor. The hold was reported when it was taken
         // and is not reported again: it is one episode, not a new one per frame.
         if let Some((to_land, payloads)) = self.held_avatar.take() {
-            if payloads.0.len() <= room {
-                room -= payloads.0.len();
+            if payloads.0.len() <= self.bucket_room(to_land) {
                 self.avatar_message(payloads, to_land);
             } else {
                 self.held_avatar = Some((to_land, payloads));
             }
         }
 
-        while room > 0 && self.held_avatar.is_none() {
+        // Nothing is taken from the feed while the bucket the feed's next
+        // packet would join has no room: the loop stops at the first message
+        // that does not fit, so a pass spends at most one of the feed's slots
+        // per hold episode and the rest wait there under `region.avatar-packets`
+        // rather than joining a queue nothing drains (Q884).
+        while self.held_avatar.is_none() {
             let Some(packet) = updates.take_avatar_packets(1).into_iter().next() else {
                 break;
             };
@@ -2642,8 +2654,29 @@ impl State {
             // that only a draining window can give, so a message that does not
             // fit waits and the messages behind it keep the order the region
             // sent them instead of being passed by it.
-            if payloads.0.len() > room {
+            // The bucket's room is read again here and not carried down from
+            // the last message: everything admitted since then has left the
+            // feed and joined the bucket, and each of its datagrams is a
+            // window commitment exactly like the ones this message would spend
+            // (Q884).
+            if payloads.0.len() > self.bucket_room(to_land) {
                 self.held_avatar = Some((to_land, payloads));
+                if to_land {
+                    // The dwell reply is the message that grows `pending_land`,
+                    // so this is the readout `udp.land-admission` holds: the
+                    // land bucket and the unacknowledged set together have
+                    // taken the whole window, which is what stopped the growth
+                    // (Q884).
+                    ferroan_diag::hit(&ferroan_diag::Hit {
+                        id: UDP_LAND_ADMISSION,
+                        kind: Kind::Soft,
+                        configured: MAX_UNACKED as u64,
+                        observed: (self.pending_land.len() + self.unacked.len()) as u64,
+                        action: ferroan_diag::Action::Delay,
+                        route: "udp",
+                        agent_id: None,
+                    });
+                }
                 ferroan_diag::hit(&ferroan_diag::Hit {
                     id: UDP_AVATAR_HOLD,
                     kind: Kind::Soft,
@@ -2658,9 +2691,8 @@ impl State {
             // A message the pin splits queues as one entry per datagram, so
             // the window, the throttle and the resend count each of them on
             // its own, as `SendPacketData` counts each datagram it sends
-            // (`LLUDPServer.cs` 763-830), and `room` is spent by every one of
-            // them before the next message is taken from the feed.
-            room -= payloads.0.len();
+            // (`LLUDPServer.cs` 763-830), and every one of them joins the
+            // bucket before the next message is taken from the feed.
             self.avatar_message(payloads, to_land);
         }
 
@@ -2860,8 +2892,8 @@ impl State {
         // The room left under the reliable window over what the land bucket
         // already holds — the arrival's own land packets and the overlay chunks
         // ride ahead of these — the same subtraction `take_avatar_packets`
-        // makes for the task outbox.
-        let room = MAX_UNACKED.saturating_sub(self.pending_land.len() + self.unacked.len());
+        // makes for the bucket a dwell reply joins (`land_room`).
+        let room = self.land_room();
         if room == 0 {
             return;
         }
@@ -3909,6 +3941,32 @@ impl State {
     /// are counted together against `udp.unacked`.
     fn task_room(&self) -> usize {
         MAX_UNACKED.saturating_sub(self.pending_task.len() + self.unacked.len())
+    }
+
+    /// The datagrams the land bucket and the reliable window can still hold.
+    ///
+    /// `pending_land` is a queue of its own that [`Self::drain_land`] empties on
+    /// the ack gate and the LAND budget, so what it holds is a window
+    /// commitment exactly as the outbox's is, and a producer that does not count
+    /// it grows the bucket past the window: the dwell replies a region queues
+    /// for the avatar join it, and with the drain stalled on an ack backlog they
+    /// accumulated 4,096 datagrams against a 256 window while the outstanding
+    /// count stayed at 51 (Q884). This is the subtraction
+    /// [`Self::take_terrain_patches`] already made for the frame's terrain.
+    fn land_room(&self) -> usize {
+        MAX_UNACKED.saturating_sub(self.pending_land.len() + self.unacked.len())
+    }
+
+    /// The room the bucket a message joins still has, which is the one its
+    /// whole message is admitted against: the land bucket for the dwell reply
+    /// the pin writes on the Land category, the task outbox for everything else
+    /// (Q884).
+    fn bucket_room(&self, to_land: bool) -> usize {
+        if to_land {
+            self.land_room()
+        } else {
+            self.task_room()
+        }
     }
 
     /// Which bound, if any, stops the task outbox taking a message that leaves

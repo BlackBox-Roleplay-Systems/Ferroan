@@ -9651,6 +9651,218 @@ async fn an_acknowledgement_lets_a_held_reply_reach_the_peer_before_its_successo
     assert!(state.peer.is_some(), "the circuit is still seated");
 }
 
+/// The land bucket holds its bound against the dwell replies a region writes
+/// for the avatar join (Q884).
+///
+/// A dwell reply is admitted against the task outbox's room and then joins
+/// `pending_land`, so with one shared budget the next pass granted that slot
+/// again while the bucket the reply actually joined grew: 128 passes of 32
+/// replies added 4,096 land datagrams against a 256 window while the
+/// outstanding count stayed at 51, the backlog the finding names. The room is
+/// now the room of the bucket the message joins, read again for every message,
+/// and the pass stops at the first one that does not fit, so the rest wait in
+/// the feed under `region.avatar-packets` rather than joining a queue
+/// `drain_land` empties only as fast as the acknowledgements and the LAND
+/// budget allow. C# bounds the Land category's rate and never its depth
+/// (`udp.land-admission`), so what the pin would queue late this delays, and
+/// the two buckets are not pooled: a full land bucket still admits a task
+/// reply, which is the other half of what the test below leaves to the
+/// outbox's own bound.
+///
+/// The backlog is filled the way the tests above fill it — single-datagram
+/// reliable sends through `send_payload`, as the datagrams of a viewer that
+/// stopped acknowledging would — and the batch is taken through
+/// `take_avatar_packets` itself rather than through `maintain`, so what is
+/// asserted is the admission and not the throttle, the ping or the drain that
+/// follow it in a frame. The drain is then run directly, because a bound that
+/// stops growing and never empties is not a fix: the backlog has to leave once
+/// the acknowledgements do.
+///
+/// The counters are read as lower bounds and not as exact deltas. The registry
+/// behind `limit_hits` is process-wide and the suite runs in parallel, so a
+/// sibling test's own hit lands in the same counter between the two reads; an
+/// exact delta here fails on a test that has nothing to do with this one, which
+/// is what it did on the first run of `one_free_slot_does_not_admit_an_entire_split_reply`.
+/// What the finding is about — the 4,096 that no longer queue — is asserted
+/// exactly below.
+#[tokio::test(start_paused = true)]
+async fn dwell_replies_do_not_grow_the_land_bucket_past_the_window() {
+    let source = Arc::new(BlockFeed::default());
+    let shared: Arc<dyn crate::entity_feed::EntityUpdates> = source.clone();
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: shared,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+
+    // The backlog the finding names: 51 unacknowledged reliable datagrams, past
+    // `drain_land`'s ack gate, so nothing leaves the land bucket while they are
+    // outstanding.
+    for _ in 0..=ACK_STALL {
+        state
+            .send_payload(
+                &io,
+                peer(),
+                Payload {
+                    bytes: vec![0xff, 0xff, 0x00, 0x01, 1, 2, 3],
+                    coding: Coding::Plain,
+                    reliable: true,
+                },
+                true,
+            )
+            .await
+            .expect("a slot is left, as the finding names");
+    }
+    assert_eq!(state.unacked.len(), ACK_STALL + 1);
+    let room = MAX_UNACKED - ACK_STALL - 1;
+    assert_eq!(
+        state.land_room(),
+        room,
+        "the window leaves this much land room, as the finding names"
+    );
+    assert_eq!(
+        state.task_room(),
+        room,
+        "and the same for the task outbox, both buckets starting empty"
+    );
+    // The backlog's own sequences, read before the log is cleared, because the
+    // drain below acknowledges them to open `drain_land`'s gate again.
+    let backlog: Vec<u32> = io
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|bytes| parse_packet(bytes).ok())
+        .map(|packet| packet.sequence)
+        .collect();
+    assert_eq!(
+        backlog.len(),
+        ACK_STALL + 1,
+        "the fill left one datagram each"
+    );
+    io.sent.lock().unwrap().clear();
+
+    // 128 passes of 32 replies, the run the finding reports.
+    let offered = 128 * 32;
+    let before_hold = limit_hits(UDP_AVATAR_HOLD, "delay");
+    let before_land = limit_hits(UDP_LAND_ADMISSION, "delay");
+    for pass in 0..128 {
+        source.packets.lock().unwrap().extend((0..32).map(|_| {
+            crate::AvatarPacket::ParcelDwellReply(
+                ferroan_protocol::msgs::ParcelDwellReply::default(),
+            )
+        }));
+        state
+            .take_avatar_packets()
+            .expect("the hold is a value the batch acts on, not an error");
+        assert!(
+            state.pending_land.len() + state.unacked.len() <= MAX_UNACKED,
+            "pass {pass} put {} land datagrams and {} unacknowledged past the \
+             {}-datagram window",
+            state.pending_land.len(),
+            state.unacked.len(),
+            MAX_UNACKED
+        );
+    }
+
+    assert_eq!(
+        state.pending_land.len(),
+        room,
+        "the bucket filled to the window and stopped, where the shared budget \
+         reached {} with the same backlog",
+        offered
+    );
+    assert_eq!(
+        state.pending_task.len(),
+        0,
+        "and no dwell reply joined the task outbox on the way"
+    );
+    assert_eq!(
+        state.held_avatar.as_ref().map(|(to_land, _)| *to_land),
+        Some(true),
+        "the reply that did not fit waits in the hold slot, and it is a dwell reply"
+    );
+    assert_eq!(
+        source.packets.lock().unwrap().len() + state.pending_land.len() + 1,
+        offered,
+        "nothing was dropped: the bucket, the hold slot and the feed together \
+         hold every reply the region offered"
+    );
+    // The readout after the queue, so a failure names the datagrams that
+    // stopped growing rather than the counter that did not move.
+    assert!(
+        limit_hits(UDP_LAND_ADMISSION, "delay") > before_land,
+        "the wait reported udp.land-admission as a delay"
+    );
+    assert!(
+        limit_hits(UDP_AVATAR_HOLD, "delay") > before_hold,
+        "and udp.avatar-hold, the hold itself"
+    );
+    assert!(state.peer.is_some(), "the circuit is still seated");
+
+    // The bound leaves again. The viewer acknowledges the backlog, which opens
+    // `drain_land`'s gate, and then what each frame's drain sent, so the bucket
+    // empties instead of stalling at `ACK_STALL` with thousands of replies still
+    // queued.
+    state.unacked.acknowledge(backlog);
+    assert_eq!(
+        state.unacked.len(),
+        0,
+        "the acknowledgement empties the window the backlog filled"
+    );
+    let mut drained_from = io.sent.lock().unwrap().len();
+    let mut frames = 0;
+    // The capture's land budget spends about two replies a frame whatever the
+    // clock advances, being capped by the category's burst rather than its rate,
+    // so the four thousand the finding offers take some two thousand frames to
+    // leave. That is the configured throttle and not this bound: the frames
+    // below assert the bound and the conservation, and the count is the witness
+    // that the backlog was never dropped on the way out.
+    for _ in 0..4_096 {
+        let idle = source.packets.lock().unwrap().is_empty()
+            && state.pending_land.is_empty()
+            && state.held_avatar.is_none();
+        if idle {
+            break;
+        }
+        frames += 1;
+        state.advance_throttle(Duration::from_millis(200));
+        state
+            .take_avatar_packets()
+            .expect("the feed keeps being served while the bucket drains");
+        state
+            .drain_land(&io, peer())
+            .await
+            .expect("the drain writes what queued");
+        let log = io.sent.lock().unwrap();
+        let acked: Vec<u32> = log[drained_from..]
+            .iter()
+            .filter_map(|bytes| parse_packet(bytes).ok())
+            .map(|packet| packet.sequence)
+            .collect();
+        drained_from = log.len();
+        drop(log);
+        state.unacked.acknowledge(acked);
+        assert!(
+            state.pending_land.len() + state.unacked.len() <= MAX_UNACKED,
+            "frame {frames} put the bucket and the window past the bound while \
+             the backlog drained"
+        );
+    }
+    assert!(
+        source.packets.lock().unwrap().is_empty()
+            && state.pending_land.is_empty()
+            && state.held_avatar.is_none(),
+        "all {offered} replies left the feed, the hold slot and the bucket \
+         within the {frames} frames the drain was given"
+    );
+}
+
 /// The outbox holds its bound on the reply paths (Q884).
 ///
 /// A message that leaves as one datagram was admitted whatever the room, so
