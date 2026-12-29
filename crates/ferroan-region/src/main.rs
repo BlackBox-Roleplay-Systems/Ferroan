@@ -4691,15 +4691,18 @@ mod tests {
     /// been answered on either circuit and a quiet socket therefore means
     /// something: a zero id, a presence that is a viewer and not a bot, a bot
     /// downgraded to a child and a bot removed. All four record `sent: []`.
-    /// Three of them also record `threw: NullReferenceException`, and that throw
-    /// is the pin's own harness and not a behaviour this leg reproduces —
-    /// `child-presence` and `no-presence` dereference the null `FindPresence`
-    /// answers (`UserProfileModule.cs` 1957-1964, whose `!IsChildAgent` test is
-    /// what makes a child absent) and `presence-not-an-npc` reaches
+    /// Three of them also record `threw: NullReferenceException`, and all three
+    /// throws are one and the same thing — the pin's own harness and not a
+    /// behaviour this leg reproduces. None of the three dereferences a null
+    /// `FindPresence` answer: the NPC arm's two tests are `p is not null` and
+    /// `p.IsNPC` (1648, with `FindPresence` at 1957-1964), so a null presence
+    /// and a presence that is not a bot each fall past the arm rather than
+    /// crash in it, and all three go on to the profile-service path and reach
     /// `m_userManagementModule.IsLocalGridUser` at 1708 with the module the
-    /// oracle never sets. The zero id is the genuine one, stopped by the early
-    /// return at 1631-1636 with the bot in the graph beside it. What all four owe
-    /// the wire is the same and is all this leg asserts: no (171) and no (172).
+    /// oracle never sets. What their empty captures establish is therefore only
+    /// that the NPC arm emitted neither reply, and that is all this leg asserts:
+    /// no (171) and no (172). The zero id is the one stopped by the pin's own
+    /// early return at 1631-1636, with the bot in the graph beside it.
     ///
     /// The viewer control is the row's requirement three. Main does not answer
     /// the (169) for any id at all — the packet number has no arm on the
@@ -4720,16 +4723,14 @@ mod tests {
             "the recording is from the pin this row's header names"
         );
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
-        let mut harness = Harness::with_scene(
-            false,
-            false,
-            false,
-            None,
-            Duration::from_secs(120),
-            Some(Arc::clone(&frame)),
-            GodAccount::plain(),
-        )
-        .await;
+        // Full profiles are on for this route, because at the pin they are the
+        // only thing that puts `RequestAvatarProperties` on the client
+        // (`UserProfileModule.cs` 281-295, 365-378 and 428): a region with no
+        // `[UserProfiles]` section, or with an empty URL in one, has no handler
+        // for the (169) and answers nothing at all, which
+        // `a_169_for_a_bot_sends_nothing_when_the_profiles_url_is_empty` reads.
+        let mut harness =
+            Harness::with_profiles(Some(Arc::clone(&frame)), "http://127.0.0.1:9").await;
         let (asker, socket) = seated_viewer(&harness).await;
         // The second root in the region, who never asked: the "nobody else" leg.
         // Both sends in the arm go to `remoteClient`, the circuit the (169)
@@ -4915,6 +4916,72 @@ mod tests {
             replies_heard(&bystander_socket).await,
             (0, 0),
             "the bystander heard a reply that belonged to the viewer that asked"
+        );
+
+        harness.finish().await.unwrap();
+    }
+
+    /// Q885's registration gate, on the pin's second `Enabled = false` return:
+    /// `[UserProfiles]` present with an empty `ProfileServiceURL`
+    /// (`UserProfileModule.cs` 290-295) leaves the module off, `RegionLoaded`
+    /// returns at 365-366 while it is off, and so `OnNewClient` never subscribes
+    /// `RequestAvatarProperties` at 428. `BasicProfileModule` does not take the
+    /// case either — it returns while the section is *present* (56), which is
+    /// the case this region is in — so neither module sends the two replies and
+    /// the viewer hears nothing. What the pin sends when the section is absent
+    /// altogether is a basic reply, and `docs/found/Q885.md` records that as a
+    /// divergence Ferroan does not port.
+    ///
+    /// The bot is seated and readable before the request goes, which is what
+    /// makes this the gate and not a missing bot: the frame's own lookup answers
+    /// the three fields the positive route compares, and the (169) that follows
+    /// it sends nothing.
+    #[tokio::test]
+    async fn a_169_for_a_bot_sends_nothing_when_the_profiles_url_is_empty() {
+        let recording = botprofile_recording();
+        let scenario = recording["scenarios"]
+            .as_array()
+            .expect("the scenarios")
+            .iter()
+            .find(|scenario| scenario["name"].as_str() == Some("bot-text-and-picture"))
+            .expect("the recording answers a bot with text and a picture")
+            .clone();
+        let about = scenario["about_kept"]
+            .as_str()
+            .expect("the text the setter kept");
+        let image = Uuid::parse_str(
+            scenario["image_kept"]
+                .as_str()
+                .expect("the recorded picture id"),
+        )
+        .expect("the recorded picture id");
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_profiles(Some(Arc::clone(&frame)), "").await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        let bot = bot_with(&frame, asker.agent_id, about, image).await;
+
+        let profile = frame
+            .avatar_properties(bot)
+            .expect("a running frame takes the read")
+            .wait()
+            .await
+            .expect("the frame answered")
+            .expect("the bot this test seated is a root NPC the arm answers");
+        assert_eq!(
+            profile.about, about,
+            "the bot holds the recording's text, so the silence below is the \
+             module's and not the bot's"
+        );
+
+        properties_request(&socket, &asker, bot, 3).await;
+        assert_eq!(
+            replies_heard(&socket).await,
+            (0, 0),
+            "the viewer heard a profile reply from a region whose profiles \
+             module is off: an empty `ProfileServiceURL` is `UserProfileModule.cs` \
+             291-295's second `Enabled = false` return, so 365-366 returns before \
+             378 and 428 never subscribes the handler"
         );
 
         harness.finish().await.unwrap();
@@ -15813,6 +15880,35 @@ mod tests {
                 GodAccount::plain(),
                 "[Groups]\nEnabled=true\nModule=Groups Module V2\nServicesConnectorModule=Groups Remote Service Connector\nGroupsServerURI=http://127.0.0.1:9\n"
                     .to_string(),
+            )
+            .await
+        }
+
+        /// The profiles-module harness (Q885): `[UserProfiles]
+        /// ProfileServiceURL`, the one key `UserProfileModule.Initialise`
+        /// (275-315) reads to decide whether the module is on. A non-empty text
+        /// makes [`ProfilesClient::registered`] answer true, which is what lets
+        /// the login-scene closure answer a (169) for a root bot; the empty one
+        /// is the pin's second `Enabled = false` return (291-295) and answers
+        /// nothing. Neither URI is ever called: the NPC arm reads the frame and
+        /// no service (`UserProfileModule.cs` 1647-1655), and `settle` — the
+        /// DNS half of `Initialise`'s `OSHTTPURI` — runs at `startup.rs` 472,
+        /// which the harness does not reach. `http://127.0.0.1:9` is the
+        /// unreachable stub [`Harness::with_groups`] names for its own
+        /// connector, and nothing dials it here.
+        async fn with_profiles(
+            scene: Option<Arc<TerrainFrame>>,
+            profile_service_url: &str,
+        ) -> Self {
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                GodAccount::plain(),
+                format!("[UserProfiles]\nProfileServiceURL={profile_service_url}\n"),
             )
             .await
         }
