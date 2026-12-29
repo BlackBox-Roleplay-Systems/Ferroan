@@ -2319,9 +2319,9 @@ mod tests {
                 tape.recv(&update(
                     ids,
                     vec![
-                        prim_named(&ids, ids.later[0].local, ids.later[0].uuid, 0x50, ids.item),
+                        prim_named(ids, ids.later[0].local, ids.later[0].uuid, 0x50, ids.item),
                         prim_named(
-                            &ids,
+                            ids,
                             ids.later[1].local,
                             ids.later[1].uuid,
                             0x50,
@@ -2333,7 +2333,7 @@ mod tests {
                     tape.recv(&update(
                         ids,
                         vec![prim_named(
-                            &ids,
+                            ids,
                             ids.later[0].local,
                             ids.later[0].uuid,
                             0x50,
@@ -2346,8 +2346,8 @@ mod tests {
                 tape.recv(&update(
                     ids,
                     vec![
-                        prim(&ids, ids.tied[0].local, ids.tied[0].uuid, 0x50),
-                        prim(&ids, ids.tied[1].local, ids.tied[1].uuid, 0x50),
+                        prim(ids, ids.tied[0].local, ids.tied[0].uuid, 0x50),
+                        prim(ids, ids.tied[1].local, ids.tied[1].uuid, 0x50),
                     ],
                 ));
                 if knobs.placement == Placement::TiedInitialRepeated {
@@ -2357,14 +2357,14 @@ mod tests {
                     // README records.
                     tape.recv(&update(
                         ids,
-                        vec![prim(&ids, ids.tied[1].local, ids.tied[1].uuid, 0x50)],
+                        vec![prim(ids, ids.tied[1].local, ids.tied[1].uuid, 0x50)],
                     ));
                 }
                 tape.recv(&update(
                     ids,
                     vec![
-                        prim(&ids, ids.tied[0].local, ids.tied[0].uuid, 0x60),
-                        prim(&ids, ids.tied[1].local, ids.tied[1].uuid, 0x03),
+                        prim(ids, ids.tied[0].local, ids.tied[0].uuid, 0x60),
+                        prim(ids, ids.tied[1].local, ids.tied[1].uuid, 0x03),
                     ],
                 ));
             }
@@ -4640,6 +4640,86 @@ mod tests {
         assert!(
             error.contains(&held.to_string()),
             "the refusal names the count the pass had reached: {error}"
+        );
+    }
+
+    /// The bound on the read path, in the publishing walk: the fourth call site,
+    /// and the one the review's follow-up found no test for.
+    ///
+    /// It is reachable, and only through the naming pass's own last
+    /// registration. [`Tokens::room`] is asked at the top of every survey
+    /// datagram and not again after the sort, so the maps can stand at the bound
+    /// exactly when the survey ends and the ids the sort then hands out — the two
+    /// of a surveyed object, and the parent, sound and owner its blocks name —
+    /// carry them past it. That is the one datagram's overshoot the bound's row
+    /// describes, and it is why the publishing walk asks the bound at all rather
+    /// than trusting the pass that ran before it.
+    ///
+    /// The capture is built to land on that edge. Kill packets fill the maps to
+    /// the bound and not one id past it, one object block then holds the two ids
+    /// the maps do not carry, and the survey's own last check sees the bound
+    /// rather than an id over it. The refusal therefore names the maps' whole with
+    /// nothing held, which is what tells the four call sites apart: a refusal
+    /// from the survey of the same capture names the same total with two held.
+    #[test]
+    fn the_publishing_walk_refuses_past_the_token_bound() {
+        // A kill block is four bytes, so 255 stay under MAX_DATAGRAM, and the
+        // assert below keeps that true if the template ever moves.
+        const BLOCKS: usize = 255;
+        fn kills(from: u32, count: usize) -> KillObject {
+            KillObject {
+                object_data: (0..count)
+                    .map(|index| kill_object::ObjectData {
+                        id: from + index as u32,
+                    })
+                    .collect(),
+                omitted_trailing_blocks: 0,
+            }
+        }
+        let ids = ids(1);
+        let mut tape = Tape::new(1);
+        // 397 opens the window and registers exactly one id, the item's; the
+        // agent id is the harness owner's, which the alias keeps out of the maps.
+        tape.send(&DetachAttachmentIntoInv {
+            object_data: detach_attachment_into_inv::ObjectData {
+                agent_id: ids.owner,
+                item_id: ids.item,
+            },
+        });
+        // The kills that bring the maps to the bound and stop: 392 whole packets
+        // and then 39, which with the item's is 100000 and not one more.
+        let whole = (MAX_TOKENS - 1) / BLOCKS;
+        for packet in 0..whole {
+            tape.recv(&kills(0x5d00_0000 + (packet * BLOCKS) as u32, BLOCKS));
+        }
+        tape.recv(&kills(
+            0x5d00_0000 + (whole * BLOCKS) as u32,
+            MAX_TOKENS - 1 - whole * BLOCKS,
+        ));
+        // One surveyed object, with a fresh local id and a fresh uuid and no
+        // parent, sound or owner but the harness account's, so the sort hands out
+        // exactly the two and the count below is the whole of it.
+        let mut block = prim(&ids, 0x5e00_0000, Uuid::from_u128(0x5eu128 << 120 | 1), 9);
+        block.parent_id = 0;
+        block.sound = Uuid::nil();
+        tape.recv(&update(&ids, vec![block]));
+        assert!(
+            tape.records
+                .iter()
+                .all(|record| record.bytes.len() <= ferroan_protocol::packet::MAX_DATAGRAM),
+            "a synthetic datagram past MAX_DATAGRAM would be skipped by the walk"
+        );
+        let error = select(&tape.records).expect_err("past the bound the read is refused");
+        assert!(error.contains(ferroan_diag::LIVE_ATTACH_TOKENS), "{error}");
+        assert!(
+            error.contains(&(MAX_TOKENS + 2).to_string()),
+            "the refusal names the maps' whole after the sort handed out the object's two ids: \
+             {error}"
+        );
+        assert!(
+            error.contains("holds 0 more"),
+            "the publishing walk holds nothing unnamed, which is what tells this call site from \
+             the survey's: {error}"
         );
     }
 }
