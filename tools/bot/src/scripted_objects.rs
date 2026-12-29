@@ -39,11 +39,29 @@
 //! circuits. A witness that logged the owner in would post a login the scenario
 //! never made and be read as one of its own, so the estate owner is never used
 //! here; the reason is spelled out at the call in [`witness`].
+//!
+//! # Reaching an object
+//!
+//! The set format accepts a position anywhere in the home region, and the pin
+//! bounds chat by distance, so an object that stands far from where the region
+//! puts the avatar would never hear the ask and the run would report a set-up
+//! failure that is not one. `[Chat] say_distance` is 20 m (`WorldCommModule.cs`
+//! 103, read at 115, squared at 125, selected for `Say` at 419 and applied to
+//! the ask at 737; `ChatModule.cs` 47 carries the same default and 445-453
+//! applies it to delivery of the reply), and both bounds are three-dimensional —
+//! `Vector3.DistanceSquared`, at `WorldCommModule.cs` 737 and `ChatModule.cs`
+//! 451. The witness therefore walks: one local teleport per object whose line
+//! has not arrived, the ask again on landing, and the avatar put back where the
+//! region put it before it logs out, because
+//! `ActivityDetector.OnConnectionClose` 100-124 at Pin10 stores the position an
+//! agent had when its connection closed and the scenario that follows asks for
+//! `last`.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use ferroan_protocol::IncomingPacket;
+use glam::Vec3;
 use uuid::Uuid;
 
 use crate::scenario::{self, Harness};
@@ -62,13 +80,63 @@ pub const ASK: &str = "ferroan scripted ask";
 
 /// How long the whole set gets to answer before the missing lines are named.
 /// The region has already started the scripts by the time the bot logs in, so
-/// this is a wait for a listener to be reached and not for a compile.
+/// this is a wait for a listener to be reached and not for a compile. The waits
+/// are bounded further by [`FIRST`], [`VISIT`] and [`ARRIVAL`]; a walk that is
+/// already under way when [`WAIT`] expires is finished and not abandoned, so
+/// the whole thing is bounded by [`ARRIVAL`] + [`WAIT`] + [`LAND`].
 const WAIT: Duration = Duration::from_secs(30);
+
+/// How long the first ask is given before the witness starts walking. A set
+/// whose objects stand near the login point answers here and the witness never
+/// moves, which is what every committed set does; this bounds how long a set
+/// that does not is left alone before the witness goes to it.
+const FIRST: Duration = Duration::from_secs(10);
+
+/// How long one object gets to answer its own ask before the witness walks to
+/// the next, so a script that never started does not spend the whole budget on
+/// the first object of a set that has several.
+const VISIT: Duration = Duration::from_secs(8);
+
+/// How long the login's own `AgentMovementComplete` is given, which is where the
+/// witness reads both the position it walks back to and the region handle a
+/// local teleport needs. The same wait and the same two fields
+/// `scenario::teleport_scenario` reads them from.
+const ARRIVAL: Duration = Duration::from_secs(10);
+
+/// How long one local teleport is given to land. The same wait `scenario` gives
+/// a teleport, for the same reason: a fall is physics and not a round trip.
+const LAND: Duration = Duration::from_secs(15);
 
 /// One drive step, the same as every scenario's.
 const STEP: Duration = Duration::from_millis(100);
 
-/// One line the witness waits for: the object that must say it, and the line.
+/// The pin's `[Chat] say_distance`, in metres: `WorldCommModule.cs` 103 at
+/// Pin10 for the ask and `ChatModule.cs` 47 for delivery of the reply.
+const SAY_RANGE: f32 = 20.0;
+
+/// How much of [`SAY_RANGE`] the witness keeps in hand. Both bounds compare
+/// squared distances and refuse an equality (`WorldCommModule.cs` 737,
+/// `ChatModule.cs` 451), and the region samples a position the walk does not
+/// reproduce exactly, so an object within [`SAY_RANGE`] - [`SLACK`] of the
+/// avatar is asked from where the avatar stands and only a walk that is really
+/// needed is made.
+const SLACK: f32 = 2.0;
+
+/// How far the avatar must be from where the region put it before the witness
+/// walks it back. Below this the walk is not worth a teleport, and the position
+/// the region samples on logout is the one it would have sampled anyway.
+const RETURN_SLACK: f32 = 0.5;
+
+/// How far horizontally a local teleport may land from its target before the
+/// witness calls the walk a failure rather than asking from there. The same
+/// tolerance `scenario::teleport_scenario` holds a teleport to, and horizontal
+/// for the same reason: a region may clamp the height it answers with, and a
+/// walk that lands across the region is a harness failure and not a script that
+/// did not start.
+const LAND_TOLERANCE: f32 = 5.0;
+
+/// One line the witness waits for: the object that must say it, the line, and
+/// where the object stands.
 #[derive(Clone, Debug)]
 pub struct Expected {
     /// The object's `prims.UUID`. That column is the part UUID
@@ -80,24 +148,30 @@ pub struct Expected {
     /// share it and two objects may not (`xtask/src/scripted_objects.rs`
     /// refuses a repeat), so the pair names one script.
     pub line: String,
+    /// The object's position in the region, in metres, and the place the
+    /// witness walks to when its line has not arrived from where the region put
+    /// the avatar. `set.json`'s `objects[].position`, which the installer stores
+    /// in the `GroupPosition*` columns and is therefore the region-local
+    /// coordinate both chat bounds measure in.
+    pub position: [f32; 3],
 }
 
 /// Log the chat account in, ask every script to say its line, and wait until
 /// every pair [`Harness::scripted_witnesses`] names has been heard from the
-/// object that owes it.
+/// object that owes it, walking to the ones that stay silent.
 ///
 /// The chat type is checked and both halves of the pair are matched exactly, so
 /// a witness line can only be heard from the script of the installed set that
 /// says it.
 pub async fn witness(http: &reqwest::Client, harness: &Harness) -> Result<String, String> {
+    if harness.scripted_witnesses.is_empty() {
+        return Err("the harness was asked to witness a set and names no lines".to_string());
+    }
     let expected: BTreeSet<(Uuid, String)> = harness
         .scripted_witnesses
         .iter()
         .map(|expected| (expected.object, expected.line.clone()))
         .collect();
-    if expected.is_empty() {
-        return Err("the harness was asked to witness a set and names no lines".to_string());
-    }
 
     // One account, and not the estate owner's. A live run's comparisons count
     // logins, and the estate owner is the account they count:
@@ -113,25 +187,58 @@ pub async fn witness(http: &reqwest::Client, harness: &Harness) -> Result<String
     // One account is enough to hear the answer even though the ask is spoken on
     // channel 0 and the reply is `llSay`: `ChatModule.cs` 294-329 at Pin10
     // broadcasts an object's chat through `scene.ForEachScenePresence` to every
-    // presence in range and excludes no sender, so the avatar that asked hears
-    // what the object replies.
+    // presence in range and excludes no sender — the only exclusions are a
+    // non-zero destination at 297, the DebugChannel owner-only case at 300, the
+    // child-agent parcel hide at 303-312 and the banned-or-restricted check at
+    // 322 — so the avatar that asked hears what the object replies.
     let (mut session, _) = scenario::enter(http, harness, &harness.chat, "last").await?;
 
-    let mut ask = world::say(session.agent(), ASK);
-    ask.chat_data.channel = 0;
-    session
-        .send(&ask, true)
-        .await
-        .map_err(|error| error.to_string())?;
-
     let mut heard: BTreeSet<(Uuid, String)> = BTreeSet::new();
+    let (start, handle) = arrival(&mut session, &expected, &mut heard).await?;
+    let mut here = start;
     let deadline = Instant::now() + WAIT;
-    while Instant::now() < deadline && heard.len() < expected.len() {
-        session
-            .drive(STEP)
-            .await
-            .map_err(|error| error.to_string())?;
-        drain(&mut session, &expected, &mut heard);
+
+    // The first ask goes out from where the region put the avatar. A set whose
+    // objects stand near the login point is witnessed without the witness moving
+    // at all, and the account's position is left as the region set it.
+    ask(&mut session).await?;
+    let until = deadline.min(Instant::now() + FIRST);
+    wait(&mut session, &expected, &mut heard, until).await?;
+
+    // Then one walk per object whose line has not arrived, and the ask again on
+    // landing. An object already inside the range is asked again without a walk,
+    // which is the one thing a late listener can still be waiting for.
+    let visits = visits_of(&harness.scripted_witnesses);
+    let mut visited: BTreeSet<Uuid> = BTreeSet::new();
+    loop {
+        let stuck: BTreeSet<Uuid> = expected
+            .difference(&heard)
+            .map(|(object, _)| *object)
+            .collect();
+        if stuck.is_empty() || Instant::now() >= deadline {
+            break;
+        }
+        let Some((object, target)) = next_visit(&visits, &stuck, &visited) else {
+            // Every missing line belongs to an object already visited, so
+            // walking again would only spend the budget.
+            break;
+        };
+        visited.insert(object);
+        if needs_walk(here, target) {
+            here = walk(&mut session, handle, target, &expected, &mut heard).await?;
+        }
+        ask(&mut session).await?;
+        let until = deadline.min(Instant::now() + VISIT);
+        wait(&mut session, &expected, &mut heard, until).await?;
+    }
+
+    // The account goes back where the region put it before it logs out, so the
+    // scenario that follows this witness starts where an unwitnessed run would
+    // have started it and not at an object: the pin stores the position an agent
+    // had when its connection closed (`ActivityDetector.cs` 100-124 at Pin10)
+    // and a following `enter(…, "last")` begins there.
+    if needs_return(here, start) {
+        walk(&mut session, handle, start, &expected, &mut heard).await?;
     }
 
     let missing: Vec<String> = expected
@@ -154,6 +261,165 @@ pub async fn witness(http: &reqwest::Client, harness: &Harness) -> Result<String
         "scripted objects: all {} witness lines heard",
         heard.len()
     ))
+}
+
+/// One visit per object, in the order the set names them, so an object carrying
+/// two scripts is walked to once and the walks run in a fixed order whatever the
+/// inbox does.
+fn visits_of(witnesses: &[Expected]) -> Vec<(Uuid, Vec3)> {
+    let mut out: Vec<(Uuid, Vec3)> = Vec::new();
+    for witness in witnesses {
+        let target = Vec3::new(
+            witness.position[0],
+            witness.position[1],
+            witness.position[2],
+        );
+        if !out.iter().any(|(seen, _)| *seen == witness.object) {
+            out.push((witness.object, target));
+        }
+    }
+    out
+}
+
+/// The next object to walk to: the first one the set names whose line has not
+/// arrived and that has not been visited. `None` when every missing line belongs
+/// to an object already visited, which is what ends the walk loop rather than
+/// sending the avatar round the region a second time.
+fn next_visit(
+    visits: &[(Uuid, Vec3)],
+    stuck: &BTreeSet<Uuid>,
+    visited: &BTreeSet<Uuid>,
+) -> Option<(Uuid, Vec3)> {
+    visits.iter().find_map(|(object, target)| {
+        (stuck.contains(object) && !visited.contains(object)).then_some((*object, *target))
+    })
+}
+
+/// Whether the avatar has to move at all. Both chat bounds measure from the
+/// avatar's position, so an object inside [`SAY_RANGE`] - [`SLACK`] of it is
+/// asked from where it stands.
+fn needs_walk(here: Vec3, target: Vec3) -> bool {
+    (here - target).length() > SAY_RANGE - SLACK
+}
+
+/// Whether the avatar is far enough from where the region put it to be worth
+/// walking back before it logs out.
+fn needs_return(here: Vec3, start: Vec3) -> bool {
+    (here - start).length() > RETURN_SLACK
+}
+
+/// Where the region put the avatar, and the region handle a local teleport
+/// needs. Both come from the login's own `AgentMovementComplete`, and a line
+/// heard on the way is kept rather than spent on the wait.
+async fn arrival(
+    session: &mut Session,
+    expected: &BTreeSet<(Uuid, String)>,
+    heard: &mut BTreeSet<(Uuid, String)>,
+) -> Result<(Vec3, u64), String> {
+    let mut start = None;
+    let mut handle = None;
+    let deadline = Instant::now() + ARRIVAL;
+    while Instant::now() < deadline && (start.is_none() || handle.is_none()) {
+        session
+            .drive(STEP)
+            .await
+            .map_err(|error| error.to_string())?;
+        while let Some(packet) = session.poll_inbox() {
+            start = world::movement_position(&packet).or(start);
+            if handle.is_none()
+                && let Some((_, seen)) = world::movement_look(&packet)
+            {
+                handle = Some(seen);
+            }
+            one(&packet, expected, heard);
+        }
+    }
+    let (Some(start), Some(handle)) = (start, handle) else {
+        return Err(
+            "the witness logged in and the region sent no AgentMovementComplete".to_string(),
+        );
+    };
+    Ok((start, handle))
+}
+
+/// Send the ask once, on channel 0, from wherever the avatar stands.
+async fn ask(session: &mut Session) -> Result<(), String> {
+    let mut request = world::say(session.agent(), ASK);
+    request.chat_data.channel = 0;
+    session
+        .send(&request, true)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Drive the session until every pair has been heard or `until` passes.
+async fn wait(
+    session: &mut Session,
+    expected: &BTreeSet<(Uuid, String)>,
+    heard: &mut BTreeSet<(Uuid, String)>,
+    until: Instant,
+) -> Result<(), String> {
+    while Instant::now() < until && heard.len() < expected.len() {
+        session
+            .drive(STEP)
+            .await
+            .map_err(|error| error.to_string())?;
+        drain(session, expected, heard);
+    }
+    Ok(())
+}
+
+/// Local-teleport the avatar to `target` and return where it landed. The
+/// region's own reply and not the request is what says where it went:
+/// `TeleportLocal.info.position`. A line heard on the way is kept.
+async fn walk(
+    session: &mut Session,
+    handle: u64,
+    target: Vec3,
+    expected: &BTreeSet<(Uuid, String)>,
+    heard: &mut BTreeSet<(Uuid, String)>,
+) -> Result<Vec3, String> {
+    session
+        .send(&world::teleport_to(session.agent(), handle, target), true)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut landed = None;
+    let mut failed = None;
+    let deadline = Instant::now() + LAND;
+    while landed.is_none() && failed.is_none() && Instant::now() < deadline {
+        session
+            .drive(STEP)
+            .await
+            .map_err(|error| error.to_string())?;
+        while let Some(packet) = session.poll_inbox() {
+            if let Some(position) = world::teleport_landed(&packet) {
+                landed = Some(position);
+            } else if let Some(reason) = world::teleport_failure(&packet) {
+                failed = Some(reason);
+            } else {
+                one(&packet, expected, heard);
+            }
+        }
+    }
+    if let Some(reason) = failed {
+        return Err(format!("the witness could not walk to {target}: {reason}"));
+    }
+    let landed = landed.ok_or_else(|| {
+        format!(
+            "the witness walked to {target} and the region sent no TeleportLocal \
+             (region handle {handle})"
+        )
+    })?;
+    let horizontal = (landed.x - target.x).hypot(landed.y - target.y);
+    if horizontal > LAND_TOLERANCE {
+        return Err(format!(
+            "the witness walked to {target} and landed at {landed}, {:.1} m off \
+             horizontally; an ask from there is out of range and the missing line \
+             would not be a verdict on the script",
+            horizontal
+        ));
+    }
+    Ok(landed)
 }
 
 /// Take every witness line this session has heard out of its inbox.
@@ -273,5 +539,116 @@ mod tests {
         let mut heard = BTreeSet::new();
         one(&chat(plate(), 0, LINE_1), &wanted(), &mut heard);
         assert!(heard.is_empty(), "the chat type is matched too");
+    }
+
+    fn expected(object: Uuid, line: &str, position: [f32; 3]) -> Expected {
+        Expected {
+            object,
+            line: line.to_owned(),
+            position,
+        }
+    }
+
+    /// The walks are the part of the witness a committed set does not reach, so
+    /// the choices they make are held here: one visit per object in the order
+    /// the set names them, the next silent object taken in that order, and the
+    /// loop ending rather than walking round the region twice when every
+    /// remaining line belongs to an object already visited.
+    #[test]
+    fn the_witness_walks_to_each_silent_object_once_and_in_set_order() {
+        let witnesses = vec![
+            expected(plate(), LINE_1, [128.0, 132.0, 26.5]),
+            expected(falling(), LINE_2, [24.0, 24.0, 26.5]),
+            expected(plate(), LINE_1, [128.0, 132.0, 26.5]),
+        ];
+        let visits = visits_of(&witnesses);
+        assert_eq!(
+            visits.iter().map(|(object, _)| *object).collect::<Vec<_>>(),
+            vec![plate(), falling()],
+            "an object carrying two scripts is visited once, in the set's order"
+        );
+
+        let both = BTreeSet::from([plate(), falling()]);
+        let none: BTreeSet<Uuid> = BTreeSet::new();
+        assert_eq!(
+            next_visit(&visits, &both, &none).map(|(object, _)| object),
+            Some(plate()),
+            "the first silent object the set names"
+        );
+
+        let visited = BTreeSet::from([plate()]);
+        assert_eq!(
+            next_visit(&visits, &both, &visited).map(|(object, _)| object),
+            Some(falling()),
+            "an object already visited is not walked to again"
+        );
+
+        // Every remaining line belongs to an object already walked to, which is
+        // the case that ends the loop rather than spending the budget a second
+        // time on an object whose script has already had its ask.
+        let all_visited = BTreeSet::from([plate(), falling()]);
+        let only_falling = BTreeSet::from([falling()]);
+        assert_eq!(
+            next_visit(&visits, &only_falling, &all_visited).map(|(object, _)| object),
+            None,
+            "the walk loop ends rather than visiting an object twice"
+        );
+
+        assert_eq!(
+            next_visit(&visits, &both, &none),
+            Some((plate(), Vec3::new(128.0, 132.0, 26.5))),
+            "the visit carries the position the set wrote"
+        );
+    }
+
+    /// The range the witness keeps in hand is inside the pin's, and the two
+    /// bounds it stands in for both refuse an equality, so the slack is not
+    /// cosmetic: an object at [`SAY_RANGE`] itself is walked to and one inside
+    /// [`SAY_RANGE`] - [`SLACK`] is asked from where the avatar stands.
+    #[test]
+    fn a_walk_is_only_made_for_an_object_out_of_say_range() {
+        // Where the region puts the avatar, as this tree's own login capture
+        // records it: `fixtures/login/flow/success.json` 27 reads
+        // `last_position` "128.5, 130.25, 30" out of a C# login. The review of
+        // 28 December 2026 brackets the same point from the other side — the
+        // committed `trivial` object at [128,132,26.5] was heard from it and the
+        // same object moved to [24,24,26.5] was not — which is what makes the
+        // two assertions below the pair rather than two numbers.
+        let here = Vec3::new(128.5, 130.25, 30.0);
+        let near = Vec3::new(128.0, 132.0, 26.5);
+        assert!(
+            !needs_walk(here, near),
+            "the committed trivial object stands {:.1} m away and is asked from here",
+            (here - near).length()
+        );
+        // The same object at the position the review of 28 December 2026 moved
+        // it to, which is out of range and was reported as a script that never
+        // started.
+        let moved = Vec3::new(24.0, 24.0, 26.5);
+        assert!(
+            needs_walk(here, moved),
+            "the review's moved object stands {:.1} m away and is walked to",
+            (here - moved).length()
+        );
+        assert!(
+            !needs_walk(here, here + Vec3::X * (SAY_RANGE - SLACK - 0.01)),
+            "inside the slack, no walk"
+        );
+        assert!(
+            needs_walk(here, here + Vec3::X * (SAY_RANGE - SLACK + 0.01)),
+            "outside the slack, a walk"
+        );
+        assert!(
+            needs_walk(here, here + Vec3::Y * SAY_RANGE),
+            "the bound is three-dimensional and an object at the range itself is out"
+        );
+        assert!(
+            !needs_return(here, here + Vec3::X * RETURN_SLACK),
+            "a drift inside the return slack is left where it is"
+        );
+        assert!(
+            needs_return(here, here + Vec3::X * (RETURN_SLACK + 0.1)),
+            "beyond it the avatar is walked back before it logs out"
+        );
     }
 }

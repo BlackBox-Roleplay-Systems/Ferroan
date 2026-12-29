@@ -2963,10 +2963,10 @@ fn run_bot(
         chat,
         region_log,
     )?;
-    // Q895: the set's witness pairs — line and the object that owes it — which
-    // the witness below waits for before any scenario runs, so an object whose
-    // script never started is reported as a failure of the set-up and never as a
-    // result of the test.
+    // Q895: the set's witness entries — line, the object that owes it, and where
+    // that object stands — which the witness below waits for before any scenario
+    // runs, so an object whose script never started is reported as a failure of
+    // the set-up and never as a result of the test.
     if let Some(name) = scripted {
         harness.scripted_witnesses = crate::scripted_objects::load(name)?.witnesses();
     }

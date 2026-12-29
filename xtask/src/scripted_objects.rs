@@ -165,6 +165,18 @@
 //! can never carry an object's UUID. An object that is visible but whose script
 //! did not start is a failure of this set-up and never a result of the test.
 //!
+//! The pair is also what makes a set reachable, because the set format accepts a
+//! position anywhere in the home region and the pin bounds chat by distance.
+//! `[Chat] say_distance` is 20 m (`WorldCommModule.cs` 103, read at 115, squared
+//! at 125, applied to the ask at 737) and `ChatModule.cs` 47 carries the same
+//! default for the reply, applied at 445-453; both bounds are three-dimensional.
+//! An object standing further than that from where the region puts the avatar
+//! would never hear the ask, so a set that placed one there was witnessed as a
+//! failure of its own set-up. [`Set::witnesses`] therefore carries each object's
+//! position beside its line and the waiter walks to the ones that stay silent,
+//! asking again on landing and putting the avatar back where the region put it
+//! before it logs out.
+//!
 //! # The later way
 //!
 //! A bot that rezzes an object and puts a script into it through the viewer's
@@ -296,8 +308,8 @@ pub(crate) struct Set {
 
 impl Set {
     /// What the bot's waiter must hear, in the order the set names them: one
-    /// entry per script, carrying its line and the UUID of the object whose
-    /// script says it.
+    /// entry per script, carrying its line, the UUID of the object whose script
+    /// says it, and where that object stands.
     ///
     /// The UUID is the pair's other half. `ChatModule.cs` 246 at Pin10 sends an
     /// object's chat with the object's own UUID as its sender, so the waiter can
@@ -305,6 +317,16 @@ impl Set {
     /// the set does not name. Two scripts of one object may share a line and two
     /// objects may not — the loader refuses a repeat — so the pair names one
     /// script.
+    ///
+    /// The position is what makes the pair reachable. The set format accepts a
+    /// position anywhere in the home region and the pin bounds chat by distance
+    /// — `[Chat] say_distance`, 20 m at `WorldCommModule.cs` 103 for the ask and
+    /// `ChatModule.cs` 47 for the reply, both applied as squared three-dimensional
+    /// distances at `WorldCommModule.cs` 737 and `ChatModule.cs` 451 — so an
+    /// object standing further than that from where the region puts the avatar
+    /// would never hear the ask. The waiter walks to it, and this is the place to
+    /// walk to: the same region-local coordinate the installer stores in the
+    /// `GroupPosition*` columns.
     pub fn witnesses(&self) -> Vec<ferroan_bot::scripted_objects::Expected> {
         let mut out = Vec::new();
         for object in &self.objects {
@@ -312,6 +334,7 @@ impl Set {
                 out.push(ferroan_bot::scripted_objects::Expected {
                     object: object.id,
                     line: script.witness.clone(),
+                    position: object.position,
                 });
             }
         }
@@ -1479,17 +1502,22 @@ mod tests {
             }
             // One pair per script, each carrying the uuid of the object its
             // script belongs to, so the waiter can match a heard line against
-            // the object that owes it and not against any sender.
+            // the object that owes it and not against any sender, and each
+            // carrying that object's position, so a waiter that has to walk to
+            // an out-of-range object walks to where the set put it.
             let witnesses = set.witnesses();
             assert_eq!(witnesses.len(), lines.len());
             for expected in &witnesses {
-                assert!(
-                    set.objects
-                        .iter()
-                        .any(|object| object.id == expected.object),
-                    "{name}: no object carries the uuid the pair names"
-                );
+                let owner = set
+                    .objects
+                    .iter()
+                    .find(|object| object.id == expected.object)
+                    .unwrap_or_else(|| panic!("{name}: no object carries the uuid the pair names"));
                 assert!(lines.contains(expected.line.as_str()));
+                assert_eq!(
+                    expected.position, owner.position,
+                    "{name}: the pair's position is not the object's own"
+                );
             }
         }
     }
@@ -1574,6 +1602,10 @@ mod tests {
         assert_eq!(witnesses.len(), 1, "one script, one pair");
         assert_eq!(witnesses[0].object, object.id);
         assert_eq!(witnesses[0].line, "ferroan scripted probe started");
+        assert_eq!(
+            witnesses[0].position, object.position,
+            "the pair carries the position the waiter walks to"
+        );
         let _ = fs::remove_dir_all(&dir);
 
         // Both named accounts, and an owner given as a uuid.

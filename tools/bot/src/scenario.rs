@@ -169,14 +169,18 @@ pub struct Harness {
     /// and to recover at most one lost C# region logout per user per run.
     /// A run shares one ledger across every bot run it makes.
     pub login_sessions: std::sync::Arc<crate::session_ledger::SessionLedger>,
-    /// What a scripted-object set's scripts must say, and from which object
-    /// (Q895, row P4.20d3c). [`crate::scripted_objects::witness`] waits for
-    /// every pair, so an object whose script never started is reported as a
-    /// failure of the set-up and not as a result of the test, and a line heard
-    /// from an object the set does not name is not a start. Empty for every run
-    /// that installed no set, and the caller that fills it in calls the witness
-    /// once per run rather than from [`run`]: a sequence scenario reaches `run`
-    /// once per scenario of its selection, and a set is witnessed once.
+    /// What a scripted-object set's scripts must say, from which object, and
+    /// where that object stands (Q895, row P4.20d3c).
+    /// [`crate::scripted_objects::witness`] waits for every pair, so an object
+    /// whose script never started is reported as a failure of the set-up and not
+    /// as a result of the test, and a line heard from an object the set does not
+    /// name is not a start. The position is what makes an out-of-range object
+    /// reachable: the pin bounds chat by distance, so the witness walks to the
+    /// objects that stay silent where they stand rather than reporting a set-up
+    /// failure that is only a long way off. Empty for every run that installed
+    /// no set, and the caller that fills it in calls the witness once per run
+    /// rather than from [`run`]: a sequence scenario reaches `run` once per
+    /// scenario of its selection, and a set is witnessed once.
     pub scripted_witnesses: Vec<crate::scripted_objects::Expected>,
 }
 

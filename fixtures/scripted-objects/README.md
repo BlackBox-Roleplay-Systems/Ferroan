@@ -32,7 +32,7 @@ where the scenario's own login expects it rather than at the witness's feet.
 | --- | --- |
 | `objects[].id` | the prim's `prims.UUID`, fixed so a run is reproducible |
 | `objects[].name` | `prims.Name` |
-| `objects[].position` | `[x, y, z]` metres, the part's **local** position in the home region |
+| `objects[].position` | `[x, y, z]` metres, the part's **local** position in the home region, and where the witness walks when its line has not arrived ([The witness](#the-witness)) |
 | `objects[].size` | `[x, y, z]` metres, `primshapes.ScaleX/Y/Z` |
 | `objects[].owner` | `estate`, `chat`, or a UUID; `prims.OwnerID`, `CreatorID`, `RezzerID` |
 | `objects[].physics` | `ObjectFlags` bit `0x1` (`PrimFlags.Physics`) |
@@ -163,6 +163,26 @@ now as a check on the data rather than as the guard: the ask comes from the
 witness's own avatar and can never carry an object's UUID. An object that is
 visible but whose script never started is a failure of the set-up, and the run
 reports it as such rather than as a result.
+
+The pair is also what makes a set **reachable**, because the pin bounds chat by
+distance and the format above accepts a position anywhere in the region.
+`[Chat] say_distance` is 20 m (`WorldCommModule.cs` 103, read at 115, squared at
+125, applied to the ask at 737) and `ChatModule.cs` 47 carries the same default
+for the reply, applied at 445-453; both bounds are three-dimensional,
+`Vector3.DistanceSquared`. An object standing further than that from where the
+region puts the avatar would never hear the ask, so the review of 28 December
+2026 moved the `trivial` object from `[128,132,26.5]` to `[24,24,26.5]` and the C#
+run turned from a pass into `1 of the 1 scripted witness lines never arrived` —
+a failure of the set-up that was only a long way off. The witness walks instead
+of reporting it: one local teleport per object whose line has not arrived, the
+ask again on landing, and the avatar walked back to where the region put it
+before it logs out, because `ActivityDetector.OnConnectionClose` 100-124 at Pin10
+stores the position an agent had when its connection closed and a following
+`enter(…, "last")` begins there. Every walk is bounded — 30 s for the whole
+wait, 10 s for the login's own arrival, 15 s for one teleport, 8 s for one
+object's answer — and a teleport that lands more than 5 m horizontally off its
+target is reported as a walk that failed and not as a script that did not start,
+since an ask from across the region is out of range whatever the script does.
 
 ## The sets
 
