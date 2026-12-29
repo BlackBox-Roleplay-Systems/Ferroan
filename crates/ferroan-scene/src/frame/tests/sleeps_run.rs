@@ -1526,10 +1526,11 @@ const DIALOG_PARSE_REFUSED: &str = "default {\n    state_entry() {\n        llDi
 /// each witnessed and 321 is witnessed by nothing. The reason it cannot be
 /// reached from here is that `return_host` resolves in a region start: the
 /// drive always carries its own part and its own item row, so the `None` arm
-/// that answers the null item never runs, and the one test that does read it
-/// (`return_objects_replay.rs`'s `return_null_item`, 2552-2561) reads it over
-/// a rig whose config sets `ChatThrottle = false`, where `chat_sleep` answers
-/// 0 and a mutation to 0 changes nothing. Closing that gap needs a rig whose
+/// that answers the null item never runs, and the one place that does read it
+/// (`return_objects_replay.rs`'s `return_null_item` fixture, 2562-2570, used as
+/// the expected answer at 1573, 1591 and 1632) reads it over a rig whose config
+/// sets `ChatThrottle = false`, where `chat_sleep` answers 0, the fixture's own
+/// literal is 0 and a mutation to 0 changes nothing. Closing that gap needs a rig whose
 /// part or row the store no longer holds, which is a harness of its own and
 /// not an assertion added here.
 ///
