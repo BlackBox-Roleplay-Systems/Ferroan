@@ -111,7 +111,13 @@
 //! The name scan is the pin's own and already ported:
 //! [`crate::remote_load::src_script_item`] is the `FindInventoryItem` walk over
 //! the task inventory, matching the name and `AssetType.LSLText` (10), and
-//! Q452's `llRemoteLoadScriptPin` already reaches it from a scene handler.
+//! Q452's `llRemoteLoadScriptPin` already reaches it from a scene handler. It
+//! now runs inside [`StoredScene::script_state_row`], which resolves the part
+//! and scans it under one read and answers [`ScriptNameScan`]'s three shapes —
+//! the null host, the null item, and the row's two figures — so no body here
+//! holds a part to scan one row of it (the review's NIT: `llGetScriptState` is
+//! what a crash monitor polls, and the part it used to clone is the whole
+//! stored part with every inventory row of it).
 //! Ferroan runs one engine, so `ResetScriptOfAnyEngine`'s three arms collapse
 //! to the first: [`ScriptThread::queue_region_reset`] is
 //! `ApiResetScript` → `ResetNow` (`PhloxEngine.cs` 2401-2405,
@@ -127,8 +133,9 @@
 //! and not as a refusal: `return;` from both void bodies and `return 0;` from
 //! the getter (`LSLSystemAPI.cs` 2839, 2924 and 2943), with no shout, because
 //! it sits ahead of `FindInventoryItem`. Ferroan reaches it twice in each
-//! body — an owner the stored map does not name, and a local id `script_part`
-//! holds nothing for — and both exits answer the call's own value. A refusal
+//! body — an owner the stored map does not name, and a local id
+//! [`StoredScene::script_state_row`] answers [`ScriptNameScan::NoHost`] for —
+//! and both exits answer the call's own value. A refusal
 //! would not be a smaller difference: [`SceneAnswer::Failed`] is a script
 //! exception, and `executor.rs` 8682 turns it into `SCENE_THROW`, so a caller
 //! whose part the region had let go would die on the first of the three calls
@@ -145,21 +152,7 @@
 //! `docs/found/Q509a.md` records what that leaves.
 
 use super::*;
-
-/// The three bodies' name scan (`LSLSystemAPI.cs` 19519-19527): the first task
-/// inventory row of the calling script's own part whose name matches and whose
-/// type is `AssetType.LSLText`.
-///
-/// `None` is the miss the three bodies shout for, and it carries two shapes the
-/// pin does not separate — a name the UTF-8 boundary cannot carry, which the
-/// pin's C# string never holds and which matches no row here either, and a name
-/// no row answers. The scan is the item's own and not its id: the pin reads
-/// `item.ItemID` off the row it found, and so does every arm below.
-fn script_state_item<'a>(items: &'a [InventoryItem], name: &[u8]) -> Option<&'a InventoryItem> {
-    std::str::from_utf8(name)
-        .ok()
-        .and_then(|name| crate::remote_load::src_script_item(items, name))
-}
+use crate::stored_scene::ScriptNameScan;
 
 /// The shout's text for a name the scan missed: the pin's
 /// `"<call>: script '<name>' not found"` at 2845, 2931 and 2949, cut and
@@ -180,6 +173,24 @@ fn script_state_miss_sleep(chat_throttle: bool) -> u32 {
 }
 
 impl Scene {
+    /// The miss all three bodies raise for a name the scan did not answer
+    /// (Q509a): the pin's `ScriptShoutError("<call>: script '<name>' not
+    /// found")` at 2845, 2931 and 2949, cut by `ShoutError` (658-663) and
+    /// spoken on DEBUG_CHANNEL inside the call, behind the 15 ms `ChatSleep`
+    /// (258-261) that [`script_state_miss_sleep`] carries. `value` is what the
+    /// call answers beside it — void from both setters and zero from the
+    /// getter, which is the pin's own figure at each of the three sites.
+    ///
+    /// The shout stands where the call that raised it stood, which is why the
+    /// generated shim speaks it before it pushes the value: the recording
+    /// carries the three misses in the order the script raises them.
+    fn script_state_miss(&self, call: &str, name: &[u8], value: SceneValue) -> SceneAnswer {
+        SceneAnswer::ValueDelayed {
+            value,
+            sleep_ms: script_state_miss_sleep(self.chat_throttle),
+            shout: Some(script_error_shout(&script_not_found_body(call, name))),
+        }
+    }
     /// `llResetOtherScript` (`LSLSystemAPI.cs` 2837-2853 at Pin10), the row's
     /// reset: name a script in the caller's own prim and restart it, whatever
     /// state it is in — with one exception the SL wiki's caveat draws and the
@@ -230,20 +241,17 @@ impl Scene {
                 "llResetOtherScript arrived without its script name".into(),
             );
         };
-        let Some(source) = self.objects.script_part(local_id) else {
-            return SceneAnswer::Value(SceneValue::Void);
+        // The pin's two lookups in its own order: the null host at 2839, ahead
+        // of the name scan, and the null item at 2845. One read answers both
+        // and copies neither the part nor its rows, so this body holds the two
+        // figures it needs and nothing else (the review's NIT).
+        let (item_id, stored_running) = match self.objects.script_state_row(local_id, name) {
+            ScriptNameScan::NoHost => return SceneAnswer::Value(SceneValue::Void),
+            ScriptNameScan::NoItem => {
+                return self.script_state_miss("llResetOtherScript", name, SceneValue::Void)
+            }
+            ScriptNameScan::Row(item_id, stored_running) => (item_id, stored_running),
         };
-        let Some(item) = script_state_item(&source.items, name) else {
-            return SceneAnswer::ValueDelayed {
-                value: SceneValue::Void,
-                sleep_ms: script_state_miss_sleep(self.chat_throttle),
-                shout: Some(script_error_shout(&script_not_found_body(
-                    "llResetOtherScript",
-                    name,
-                ))),
-            };
-        };
-        let item_id = item.item_id;
         let published = self
             .script_runtime
             .as_ref()
@@ -252,7 +260,7 @@ impl Scene {
         // is. A script running needs neither figure.
         let running = published
             .as_ref()
-            .map_or(item.running, |lifecycle| lifecycle.running);
+            .map_or(stored_running, |lifecycle| lifecycle.running);
         if !running && !published.is_some_and(|lifecycle| lifecycle.terminated) {
             return SceneAnswer::Value(SceneValue::Void);
         }
@@ -309,26 +317,22 @@ impl Scene {
         let Some(name) = call.args.texts.first() else {
             return SceneAnswer::Failed("llGetScriptState arrived without its script name".into());
         };
-        let Some(source) = self.objects.script_part(local_id) else {
-            return SceneAnswer::Value(SceneValue::Int(0));
-        };
-        let Some(item) = script_state_item(&source.items, name) else {
-            return SceneAnswer::ValueDelayed {
-                value: SceneValue::Int(0),
-                sleep_ms: script_state_miss_sleep(self.chat_throttle),
-                shout: Some(script_error_shout(&script_not_found_body(
-                    "llGetScriptState",
-                    name,
-                ))),
-            };
+        // The null host at 2924 and the null item at 2931, one read and no
+        // clone (the review's NIT: this is the call a crash monitor polls).
+        let (item_id, stored_running) = match self.objects.script_state_row(local_id, name) {
+            ScriptNameScan::NoHost => return SceneAnswer::Value(SceneValue::Int(0)),
+            ScriptNameScan::NoItem => {
+                return self.script_state_miss("llGetScriptState", name, SceneValue::Int(0))
+            }
+            ScriptNameScan::Row(item_id, stored_running) => (item_id, stored_running),
         };
         // The engine's own reading (2934-2935), or the stored flag where the
         // thread holds no session for the item (2938).
         let running = self
             .script_runtime
             .as_ref()
-            .and_then(|runtime| runtime.lifecycle(SessionId::Item(item.item_id)))
-            .map_or(item.running, |lifecycle| lifecycle.running);
+            .and_then(|runtime| runtime.lifecycle(SessionId::Item(item_id)))
+            .map_or(stored_running, |lifecycle| lifecycle.running);
         SceneAnswer::Value(SceneValue::Int(i32::from(running)))
     }
 
@@ -368,20 +372,16 @@ impl Scene {
         let Some(&run) = call.args.ints.first() else {
             return SceneAnswer::Failed("llSetScriptState arrived without its running flag".into());
         };
-        let Some(source) = self.objects.script_part(local_id) else {
-            return SceneAnswer::Value(SceneValue::Void);
+        // The null host at 2943 and the null item at 2949. This body reads the
+        // row's id and nothing else: the flag it writes is the call's own
+        // `run`, not the row's (2959).
+        let item_id = match self.objects.script_state_row(local_id, name) {
+            ScriptNameScan::NoHost => return SceneAnswer::Value(SceneValue::Void),
+            ScriptNameScan::NoItem => {
+                return self.script_state_miss("llSetScriptState", name, SceneValue::Void)
+            }
+            ScriptNameScan::Row(item_id, _) => item_id,
         };
-        let Some(item) = script_state_item(&source.items, name) else {
-            return SceneAnswer::ValueDelayed {
-                value: SceneValue::Void,
-                sleep_ms: script_state_miss_sleep(self.chat_throttle),
-                shout: Some(script_error_shout(&script_not_found_body(
-                    "llSetScriptState",
-                    name,
-                ))),
-            };
-        };
-        let item_id = item.item_id;
         let running = run != 0;
         if running
             && self
