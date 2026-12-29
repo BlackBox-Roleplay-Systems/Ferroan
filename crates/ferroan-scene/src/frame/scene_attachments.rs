@@ -104,19 +104,29 @@ impl TerrainFrame {
     }
 
     /// `EventManager.OnStartScript` for one prim (Q571b): the frame runs
-    /// `AttachmentsModule.OnScriptStarted` (290–295) and marks the worn group.
-    /// The pin's handler takes the item id beside the local id and never reads
-    /// it; the trigger sites are later rows, and the local id is the whole of
-    /// the event.
-    pub fn script_started(&self, local_id: u32) -> Result<(), TerrainError> {
-        self.push(Inbound::ScriptStarted { local_id })
+    /// [`Scene::script_started`], the broadcast's two subscribers — the
+    /// engine's general enable and `AttachmentsModule.OnScriptStarted`
+    /// (290–295), which marks the worn group. The pin's attachments handler
+    /// takes the item id beside the local id and never reads it; Q846 supplies
+    /// the id from the trigger and the engine half reads it.
+    ///
+    /// This is the region's own route to the trigger, for the sites that are
+    /// not a viewer packet — Q509a's `llSetScriptState`
+    /// (`LSLSystemAPI.cs` 2954–2957) is one. The viewer's `SetScriptRunning`
+    /// (Q846) is not: its apply arm is already on the frame thread and runs
+    /// the same [`Scene::script_started`], because an arm has no queue of its
+    /// own to push a post back onto.
+    pub fn script_started(&self, local_id: u32, item_id: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::ScriptStarted { local_id, item_id })
     }
 
     /// `EventManager.OnStopScript` for one prim (Q571b): the frame runs
+    /// [`Scene::script_stopped`], whose attachments half is
     /// `AttachmentsModule.OnScriptStopped` (297–309) and marks behind the
-    /// wearer's active-client check.
-    pub fn script_stopped(&self, local_id: u32) -> Result<(), TerrainError> {
-        self.push(Inbound::ScriptStopped { local_id })
+    /// wearer's active-client check. As [`Self::script_started`], the item id
+    /// rides from the trigger and the engine half reads it.
+    pub fn script_stopped(&self, local_id: u32, item_id: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::ScriptStopped { local_id, item_id })
     }
 }
 

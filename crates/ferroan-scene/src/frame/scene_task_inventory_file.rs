@@ -1053,8 +1053,13 @@ impl Scene {
         // the addressed part resolves to its linkset root and the root's place in
         // the attachment registry is the state, so a request naming a linkset member
         // is read for the group that holds it — the same resolution
-        // `scene_attachments.rs` 562 uses for its own worn-group refusal.
+        // `scene_attachments.rs` 568–573 uses for its own worn-group refusal.
         let attachment = self.objects.is_attachment(local_id);
+        // `allowed_script_editors` (Q846): `GetObjectPermissions` reads no such
+        // field, so this gate ignores it and it is carried so every gate in the
+        // scene sees the same region — the reading `scene_script_control.rs`
+        // 509–511 and 559–560 give for the two script gates.
+        let script_editors_admins_only = self.objects.script_editors_admins_only();
         self.with_target_attachment(local_id, attachment, |target| {
             let actor = ActionPermissions {
                 agent,
@@ -1071,6 +1076,7 @@ impl Scene {
                 presence,
                 administrator,
                 bypass_value: bypass,
+                script_editors_admins_only,
                 service_group_powers: &|group| groups.get(&group).copied(),
                 friend_grant: &no_friend_grant,
             };

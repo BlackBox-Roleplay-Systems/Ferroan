@@ -30,19 +30,50 @@ pub(super) enum Inbound {
         child: bool,
     },
     /// `EventManager.OnStartScript` for one prim (Q571b): the frame runs
-    /// `AttachmentsModule.OnScriptStarted` (290–295). The pin's handler takes
-    /// the item id beside the local id and never reads it, and the trigger
-    /// sites — `SetScriptRunning`, `llSetScriptState` and
-    /// `StopScriptInstance`'s companion starts — are later rows; the local id
-    /// is the whole of the event here.
+    /// [`Scene::script_started`], the broadcast's two subscribers — the
+    /// engine's general enable and `AttachmentsModule.OnScriptStarted`
+    /// (290–295). The pin's attachments handler takes the item id beside the
+    /// local id and never reads it; Q846 supplies the item id from the
+    /// viewer's `SetScriptRunning`, which is one of the trigger sites Q571b
+    /// left to a later row, and the engine half reads it.
     ScriptStarted {
         local_id: u32,
+        item_id: Uuid,
     },
     /// `EventManager.OnStopScript` for one prim (Q571b): the frame runs
+    /// [`Scene::script_stopped`], whose attachments half is
     /// `AttachmentsModule.OnScriptStopped` (297–309), behind the wearer's
-    /// active-client check.
+    /// active-client check. As [`Self::ScriptStarted`], the item id rides from
+    /// Q846's `SetScriptRunning` and the engine half reads it.
     ScriptStopped {
         local_id: u32,
+        item_id: Uuid,
+    },
+    /// `GetScriptRunning` (243), the viewer's Running checkbox asking (Q846).
+    /// The circuit's authenticated agent is the actor and not the packet's,
+    /// which carries no `AgentData` at all. The body is
+    /// [`Scene::get_script_running`] in `scene_script_control`.
+    GetScriptRunning {
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
+    },
+    /// `SetScriptRunning` (245), the viewer's Running checkbox written (Q846).
+    /// The packet's own `AgentData` is carried and not read, as at the pin;
+    /// the body is [`Scene::set_script_running`] in `scene_script_control`.
+    SetScriptRunning {
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
+        running: bool,
+    },
+    /// `ScriptReset` (246), the script editor's reset (Q846). As
+    /// [`Self::SetScriptRunning`], the packet's `AgentData` is carried and not
+    /// read; the body is [`Scene::reset_script`] in `scene_script_control`.
+    ScriptReset {
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
     },
     /// A permission question the granter's viewer answered (Q809, P4.12a): the
     /// `ScriptAnswerYes` (132) the circuit decoded, carrying the task and item
@@ -1149,37 +1180,29 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 viewer.initial.made_child();
             }
         }
-        Inbound::ScriptStarted { local_id } => {
-            // `AttachmentsModule.OnScriptStarted` (290–295): the group the
-            // prim belongs to, marked when it is worn. The handler carries no
-            // enabled check — `AddRegion` subscribes it only while registered
-            // (87–89), and the gate (116–118) and `RemoveRegion` (101–103)
-            // unsubscribe —
-            // so the module's registered state is this check. The mark is the
-            // `HasGroupChanged` P2.13d's `UpdateKnownItem` (1030) gates on.
-            if scene.attachments.registered() && scene.objects.is_attachment(local_id) {
-                scene.objects.mark_changed(local_id);
-            }
-        }
-        Inbound::ScriptStopped { local_id } => {
-            // `AttachmentsModule.OnScriptStopped` (297–309): the same mark,
-            // behind the wearer's presence and its client's active flag
-            // (305–307). The pin reads the group's `AttachedAvatar` field;
-            // Ferroan resolves the wearer from the presence-side list, the
-            // group-side registry carrying none (Q571a). The FIXME the pin
-            // carries above the lookup (301–303) notes the stop's cause — a
-            // manual stop or the detach path's own — is tangled at the pin
-            // too, and the mark does not read the cause.
-            if scene.attachments.registered()
-                && let Some(root) = scene.objects.root_local(local_id)
-                && scene.objects.is_attachment(root)
-                && scene
-                    .wearer_of(root)
-                    .is_some_and(|wearer| scene.wearer_active(wearer))
-            {
-                scene.objects.mark_changed(root);
-            }
-        }
+        // Both posts are `EventManager.TriggerStartScript` (1852–1871) and
+        // `TriggerStopScript` (1873–1892), the two triggers Q846's viewer
+        // packet raises from inside the frame; this is the region's own route
+        // to the same two bodies, and the item id is what the engine half
+        // reads.
+        Inbound::ScriptStarted { local_id, item_id } => scene.script_started(local_id, item_id),
+        Inbound::ScriptStopped { local_id, item_id } => scene.script_stopped(local_id, item_id),
+        Inbound::GetScriptRunning {
+            agent,
+            object_id,
+            item_id,
+        } => scene.get_script_running(agent, object_id, item_id),
+        Inbound::SetScriptRunning {
+            agent,
+            object_id,
+            item_id,
+            running,
+        } => scene.set_script_running(agent, object_id, item_id, running),
+        Inbound::ScriptReset {
+            agent,
+            object_id,
+            item_id,
+        } => scene.reset_script(agent, object_id, item_id),
         Inbound::ScriptAnswer {
             agent,
             task_id,

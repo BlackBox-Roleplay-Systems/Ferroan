@@ -168,6 +168,24 @@ pub enum PrimFlagEdit {
         use_physics: bool,
         phantom: bool,
     },
+    /// `SceneObjectGroup.ScriptSetTemporaryStatus`
+    /// (`SceneObjectGroup.cs` 3611-3614 at Pin10 7dbaf74dd6), the third group
+    /// status write and the one `PRIM_TEMP_ON_REZ` runs (Q504):
+    /// `UpdateFlags(UsesPhysics, makeTemporary, IsPhantom, IsVolumeDetect)` —
+    /// the same shape as [`PrimFlagEdit::ScriptStatusFlags`] with the temporary
+    /// bit the variable and the physics and phantom bits read off the group, so
+    /// neither of the other two status writes is disturbed by it.
+    ///
+    /// The keyframe stop `ScriptSetPhysicsStatus` runs is not this write's, and
+    /// the capacity and size re-check and the actor work `UpdatePrimFlags` hangs
+    /// off the flag writes stay on the physics row as they are for the two above
+    /// (D147). Not a viewer packet: the viewer's flag packet carries no
+    /// temporary bit of its own here.
+    ScriptTemporaryStatus {
+        local_id: u32,
+        /// `flag != 0` (`LSLSystemAPI.cs` 8024, 8030).
+        temporary: bool,
+    },
 }
 
 impl PrimFlagEdit {
@@ -178,7 +196,8 @@ impl PrimFlagEdit {
             | Self::Transfer { local_id }
             | Self::Adjust { local_id }
             | Self::ScriptVolumeDetect { local_id, .. }
-            | Self::ScriptStatusFlags { local_id, .. } => local_id,
+            | Self::ScriptStatusFlags { local_id, .. }
+            | Self::ScriptTemporaryStatus { local_id, .. } => local_id,
         }
     }
 }
@@ -298,6 +317,20 @@ pub(crate) fn apply_group(parts: &mut [ObjectPart], edit: &PrimFlagEdit) -> Flag
             }
             (false, false, false)
         }
+        PrimFlagEdit::ScriptTemporaryStatus { temporary, .. } => {
+            // `ScriptSetTemporaryStatus` (Q504): the same `UpdateFlags` under
+            // the group's own physics, phantom and volume-detect state, with the
+            // temporary bit the one the rule names. The group's three properties
+            // read the root part's flags (`SceneObjectGroup.cs` 498-527) and
+            // `UpdatePartFlags` gives every part the same four (5389).
+            let use_physics = parts[0].flags & PHYSICS != 0;
+            let phantom = parts[0].flags & PHANTOM != 0;
+            let volume = volume_on(&parts[0]);
+            for part in parts.iter_mut() {
+                update_prim_flags(part, use_physics, temporary, phantom, volume);
+            }
+            (false, false, false)
+        }
         PrimFlagEdit::Permissions {
             field,
             set,
@@ -388,7 +421,9 @@ fn crc_steps(parts: &[ObjectPart], before: &[ObjectPart], edit: &PrimFlagEdit) -
         // part whose four flags all stand early-returns before either
         // (4937-4941): every part whose flags changed schedules one and
         // advances the wire CRC once, as the flag packet's do.
-        PrimFlagEdit::ScriptVolumeDetect { .. } | PrimFlagEdit::ScriptStatusFlags { .. } => parts
+        PrimFlagEdit::ScriptVolumeDetect { .. }
+        | PrimFlagEdit::ScriptStatusFlags { .. }
+        | PrimFlagEdit::ScriptTemporaryStatus { .. } => parts
             .iter()
             .enumerate()
             .map(|(index, part)| (part.local_id, u32::from(part != &before[index])))

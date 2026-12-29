@@ -87,6 +87,27 @@ use uuid::Uuid;
 pub(crate) const INVALID_COLLISION_SOUND: Uuid =
     Uuid::from_u128(0xffff_ffff_ffff_ffff_ffff_ffff_ffff_ffff);
 
+/// The type `SceneObjectPart.CollisionSound`'s setter derives from the key it
+/// stores (`SceneObjectPart.cs` 1702-1707 at Pin10 7dbaf74dd6): `-1` for the
+/// all-ones key, which suppresses the sound, `0` for the zero key, the pin's
+/// "default collision sounds", and `1` for any other. The field's own comment
+/// at 1668-1669 spells the three out, and marks it `XmlIgnore` — "runtime thing..
+/// do not persist" — so it is a part field here and no column carries it, the
+/// same as Ferroan's `collision_sound_type`.
+///
+/// Q504's `PRIM_COLLISION_SOUND` write is its production caller: the rule names
+/// a key or a sound's inventory name and `PrimSetCollisionSound` (9875-9904)
+/// stores the resolved key through this setter.
+pub(crate) fn collision_sound_type(sound: Uuid) -> i8 {
+    if sound == INVALID_COLLISION_SOUND {
+        -1
+    } else if sound.is_nil() {
+        0
+    } else {
+        1
+    }
+}
+
 /// `CollisionSounds.m_PartPart` (105-113), the pin's flat 49-entry array
 /// spelled row-major as seven rows: the pin indexes it
 /// `thisMatScaled + otherMaterial` (161, 238), which reads row `this`,
@@ -559,6 +580,24 @@ mod tests {
         assert_eq!(material_index(7), 3, "Light reads as wood");
         assert_eq!(material_index(200), 3, "a stored material reads as wood");
         assert_eq!(material_index(u8::MAX), 3);
+    }
+
+    /// The three the `CollisionSound` setter derives (1702-1707), and the two
+    /// keys Q504's rule can name: the all-ones one through the empty string SL
+    /// reads as "suppress", and the zero one a script spells out or a fresh part
+    /// already holds. Any other key is the script-defined 1.
+    #[test]
+    fn collision_sound_type_is_derived_from_the_key_alone() {
+        assert_eq!(collision_sound_type(INVALID_COLLISION_SOUND), -1);
+        assert_eq!(collision_sound_type(Uuid::nil()), 0);
+        assert_eq!(
+            collision_sound_type(Uuid::parse_str("9b1d5f3e-2a47-4c81-9d0e-6f2a7c4b1e35").unwrap()),
+            1
+        );
+        // The all-ones key is not the zero key, so the setter's two tests do not
+        // overlap and the order they are written in cannot matter.
+        assert_ne!(INVALID_COLLISION_SOUND, Uuid::nil());
+        assert_eq!(collision_sound_type(Uuid::max()), -1);
     }
 
     /// The gate, the order and the cap, at the recording's own bits: every
