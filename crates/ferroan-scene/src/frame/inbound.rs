@@ -1936,6 +1936,17 @@ impl Avatar {
     /// producing the default box `[0.45, 0.6, 2.1]` and the default mass
     /// 1.954922.
     ///
+    /// The box sizes the mass here and nothing else. The actor is still created
+    /// at [`ferroan_physics::DEFAULT_AVATAR_SIZE`], the size
+    /// `frame/character.rs`'s `MarkerRequest` passes at 663 and the character
+    /// descriptor derives the capsule from
+    /// (`crates/ferroan-physics/src/character.rs` 351-352), so a wearer shaped
+    /// off the default answers a height-scaled mass and a default capsule where
+    /// the pin's one box sizes both — `_size = size` (102) and
+    /// `CapsuleFromSize(size, …)` (107, 115-121) beside the `_mass` at 108. The
+    /// capsule is `crates/ferroan-physics`'s port of that constructor and not
+    /// this file's; `docs/found/Q465a.md` records what that leaves.
+    ///
     /// The pin's error branch — an actor already held is logged and overwritten
     /// (5533-5538) — has no counterpart: [`Body::new_actor`] writes the same
     /// flag twice and clears the contact, as a new actor's does.
