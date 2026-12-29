@@ -3,7 +3,7 @@
 
 //! Q509a's three name-taking script calls driven through [`Scene::scene_call`],
 //! the door the three host bindings reach and the one
-//! `Request::ScriptScene`'s handler runs (`frame.rs` 14278) on the direct-call
+//! `Request::ScriptScene`'s handler runs (`frame.rs` 14389) on the direct-call
 //! path, with no heightmap and no physics worker behind it — the two arguments
 //! none of the three bodies reads. Every call below is addressed at the stored
 //! part by the calling script's own session and names a script in that part's
@@ -72,7 +72,7 @@ const STATE_NOTECARD: u128 = 0x509_0021;
 const STATE_ASSET: u128 = 0x509_0031;
 
 /// The local id `object_scene` hands the one part of the one group: it allocates
-/// 1, 2, 3, … in part order across the groups (`frame.rs` 41521-41534), and
+/// 1, 2, 3, … in part order across the groups (`frame.rs` 41582-41592), and
 /// `cube_group` builds a group of one.
 const STATE_LOCAL: u32 = 1;
 
@@ -121,7 +121,7 @@ const COUNTER: &str = concat!(
 /// `restart-running yes`). The line after it never runs, which is the pin's
 /// `killed-line-after no`, and the script is held with its reason standing
 /// rather than dropped — Q799's `TerminateWithError` port
-/// (`crates/ferroan-scripting/src/thread.rs` 4512-4586, `close_faulted`'s kill arm).
+/// (`crates/ferroan-scripting/src/thread.rs` 4509-4583, `close_faulted`'s kill arm).
 const CRASHER: &str = concat!(
     "default\n",
     "{\n",
@@ -694,7 +694,7 @@ fn a_name_that_is_not_a_script_misses_on_its_type_and_not_on_its_name() {
 /// witnesses is the read and the publication, and not that gate on its own — a
 /// build with the gate cut still passes here, five runs out of five, because the
 /// stop and the reset ride one FIFO command channel (`ScriptThread::submit`,
-/// `crates/ferroan-scripting/src/thread.rs` 5890-5901) in that order and
+/// `crates/ferroan-scripting/src/thread.rs` 5887-5898) in that order and
 /// `ResetNow`'s own `wasStopped` arm (3307-3308, 3345) then leaves the stopped
 /// script stopped. The pin carries that second arm too, and the two decline for
 /// different reasons: this rig settles between the calls, so the thread has
