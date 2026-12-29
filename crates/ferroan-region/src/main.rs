@@ -4600,6 +4600,251 @@ mod tests {
         scratch.assert_removed();
     }
 
+    /// The second seat `Harness::admit_other` names, as text, and the two rows
+    /// [`second_seat_rows`] writes for it.
+    ///
+    /// `admit_other` names a fixed agent, the fan-out's `JoinChat` test
+    /// (`GroupsMessagingModule.cs` 372-376 at Pin10 `7dbaf74dd6`) reaches only a
+    /// member whose role carries it, and [`HARNESS_SEAT_ROLE`] seats the first
+    /// viewer alone. The rows belong to the test that needs them and not to that
+    /// constant: no other test in this file seats a second East member, and a row
+    /// in the constant would reach every one of them.
+    const SECOND_SEAT: &str = "00000000-0000-0000-0000-000000000014";
+
+    /// East's Chat role, membership and role-membership rows for [`SECOND_SEAT`],
+    /// in the two tables [`CHAT_ROLE`] writes and for the same role id, so the
+    /// seat holds `JoinChat` and the fan-out's member lookup answers its powers.
+    fn second_seat_rows() -> String {
+        format!(
+            "INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID)\n\
+             VALUES ('00000000-0000-0000-0000-00000000000a','{SECOND_SEAT}',\
+             '00000000-0000-0000-0000-000000000030');\n\
+             INSERT INTO os_groups_rolemembership(GroupID,RoleID,PrincipalID)\n\
+             VALUES ('00000000-0000-0000-0000-00000000000a',\
+             '00000000-0000-0000-0000-000000000030','{SECOND_SEAT}');"
+        )
+    }
+
+    /// The presence service's answer for [`SECOND_SEAT`]: one row, in the shape
+    /// [`presence_rows`] builds from a recording's answer list and the shape
+    /// `fixtures/http-status/presence-getagents-200.json` records the pinned
+    /// connector's reply taking.
+    ///
+    /// The fan-out's online test (`GroupsMessagingModule.cs` 301-319) reads that
+    /// service, and the harness's own grid mock answers `Success` to `getagents`,
+    /// which the region's presence connector reads as no row at all. `visible`
+    /// would then be empty, the member loop would have nobody to reach, and the
+    /// invitation would never be built.
+    fn seat_online_row() -> String {
+        format!(
+            "<?xml version=\"1.0\"?><ServerResponse><presence0 type=\"List\">\
+             <UserID>{SECOND_SEAT}</UserID>\
+             <RegionID>00000000-0000-4000-8000-000000000002</RegionID>\
+             </presence0></ServerResponse>"
+        )
+    }
+
+    /// The row this stub answers the region's admission `verify` with for
+    /// [`SECOND_SEAT`], in the shape [`PresenceStub::VERIFY_ROW`] carries and
+    /// naming the seat the test admits. Admission verifies the seat's presence
+    /// over the presence URI, so a stub standing in for that endpoint has to name
+    /// the agent or the region refuses the login and the seat never registers.
+    fn seat_verify_row() -> String {
+        format!(
+            "<ServerResponse><result type=\"List\">\
+             <UserID>{SECOND_SEAT}</UserID>\
+             <RegionID>00000000-0000-0000-0000-000000000000</RegionID>\
+             </result></ServerResponse>"
+        )
+    }
+
+    /// Q754 end to end over the region harness, and the witness for the one link
+    /// the position's reachability rests on: a viewer's `SessionSend` rides UDP
+    /// into the region's circuit, the circuit's dialog switch reads
+    /// `MessageBlock.Position` off the same block as the other six fields and
+    /// posts it as one `SceneCall::GroupChat`, and the fan-out carries that
+    /// packet into the invitation it queues for a member who has not joined the
+    /// session yet (`AddAgentToSession`, `GroupsMessagingModule.cs` 599-643 at
+    /// Pin10).
+    ///
+    /// [`a_group_chat_session_start_reaches_the_module_over_the_wire`] witnesses
+    /// the circuit, the post and the closure for dialog 15, and
+    /// `a_nonfinite_position_component_arrives_off_the_wire` in
+    /// `crates/ferroan-region/tests/group_chat_session.rs` witnesses the reader
+    /// and the builder. Neither crossed the switch's fill of `position`, so both
+    /// would stay green if that one field were dropped or zeroed: the invitation
+    /// is the only element that carries it, and the only route to one is a
+    /// recipient the session has not invited yet. This test drives the packet the
+    /// fan-out carries and reads the element back out of the recipient's queue,
+    /// so the twelve bytes are witnessed end to end.
+    ///
+    /// The three components are `+Infinity`, `-Infinity` and a quiet NaN, and the
+    /// assertion holds what this tree's builder answers for them and not the
+    /// pin's: `LLSDxmlEncode2.AddElem(string, Vector3, osUTF8)` writes
+    /// `Infinity`, `-Infinity` and `NaN`, and the queue's own encoder writes the
+    /// low 8 bits of U+221E for the two infinities and `NaN` for the NaN. The
+    /// divergence is recorded in
+    /// `crates/ferroan-region/entries/group-chat-fanout-q754.md`, and AGENTS.md
+    /// §1 leaves the answer to a separate documented decision. What this test
+    /// witnesses is that the three components arrived: a switch that dropped the
+    /// field or zeroed it answers three zeros and fails here.
+    ///
+    /// The second seat opens no circuit. `add_agent_to_session` queues to the
+    /// caps registry and posts nothing to the wire, and the seat's registration
+    /// is the login `admit_other` makes, so a circuit here would add an arrival
+    /// and no witness.
+    #[tokio::test]
+    async fn a_group_chat_line_carries_its_position_to_the_invitation_over_the_wire() {
+        // East, the group `fixtures/group-memberships/seed.sql` stores, and the
+        // one seat holds `JoinChat` in once `HARNESS_SEAT_ROLE` is applied.
+        let east = Uuid::from_u128(0x0a);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let scratch = ferroan_testkit::TempDir::new("ferroan-q754-position-wire");
+        let (groups_db, user_db) = seeded_store(&scratch, true).await;
+        // The second seat's rows, over the seed and before the region opens the
+        // store. `seeded_store` closed its own pool and this one is closed before
+        // the harness opens the file, for the reason that test's note gives: a
+        // handle left open makes the folder's removal a sharing violation.
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                sqlx::sqlite::SqliteConnectOptions::new()
+                    .filename(&groups_db)
+                    .create_if_missing(false),
+            )
+            .await
+            .unwrap();
+        sqlx::raw_sql(&second_seat_rows())
+            .execute(&pool)
+            .await
+            .unwrap();
+        ferroan_db::close_sqlx_pool(&pool).await;
+
+        // The fan-out's online test reads this service, so the stub owns the URI
+        // and the harness's own grid mock keeps the grid-user keys.
+        let stub = PresenceStub::start(PresenceFraming::Declared(seat_online_row())).await;
+        let connection =
+            |path: &std::path::Path| format!("Data Source={};Version=3", path.display());
+        let mut harness = Harness::with_presence_service(
+            Some(Arc::clone(&frame)),
+            stub.uri.clone(),
+            format!(
+                "[Groups]\nEnabled=true\nModule=Groups Module V2\n\
+                 ServicesConnectorModule=Groups Local Service Connector\n\
+                 Realm=os_groups\nConnectionString={}\nMessagingModule={}\n\
+                 [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+                 [GridUserService]\nConnectionString={}\n",
+                connection(&groups_db),
+                ferroan_region::group_chat::MESSAGING_MODULE,
+                connection(&user_db),
+            ),
+        )
+        .await;
+        assert!(
+            harness.groups.registered(),
+            "the region's groups connector did not open, so the gate would answer off"
+        );
+
+        let (sender, sender_socket) = seated_viewer(&harness).await;
+        // Admission verifies the seat's presence over this same URI, and the stub
+        // answers one row, so it is switched to the seat this test admits second
+        // after the first seat is through the door.
+        stub.verify_as(seat_verify_row());
+        let other = harness.admit_other().await;
+        assert_eq!(
+            other.agent_id.to_string(),
+            SECOND_SEAT,
+            "the seat the membership rows and the presence row name is not the one \
+             `admit_other` admits, so the fan-out would reach nobody"
+        );
+
+        send_group_line(
+            &sender_socket,
+            sender,
+            other,
+            east,
+            [f32::INFINITY, f32::NEG_INFINITY, f32::NAN],
+            3,
+        )
+        .await;
+
+        // 619-635 then 637-639: the invitation and the list update, in that order.
+        let stored = queued_elements(&harness, other.agent_id, 2).await;
+        let invitation = stored
+            .iter()
+            .find(|element| {
+                std::str::from_utf8(element).is_ok_and(|text| text.contains("ChatterBoxInvitation"))
+            })
+            .expect("the fan-out queued an invitation for the second seat");
+        let text = std::str::from_utf8(invitation).expect("the queue stores UTF-8");
+        assert_eq!(
+            queued_reals(text),
+            ["\u{1e}", "-\u{1e}", "NaN"],
+            "the position the viewer sent did not reach the invitation the fan-out \
+             queued: the pin wrote `Infinity`, `-Infinity` and `NaN` for these three \
+             components and this element carries something else: {text}"
+        );
+
+        harness.finish().await.unwrap();
+        drop(harness);
+        scratch.assert_removed();
+    }
+
+    /// A `SessionSend` for `group` from `by` to `to`, carrying `position` in the
+    /// block's own twelve bytes — the packet a viewer's ChatterBox sends to talk
+    /// in a session it has already opened. The block needs its own sequence and
+    /// its own agent id, as [`send_group_start`] records, and `MessageBlock.ID`
+    /// carries the group the pin reads as `im.imSessionID` (`LLClientView.cs`
+    /// 9142 at Pin10). `ToAgentID` is the avatar this line is addressed to, which
+    /// is 571's `GetActiveClient` and 605's same call, and not the group as it is
+    /// for a start.
+    async fn send_group_line(
+        socket: &tokio::net::UdpSocket,
+        by: CircuitExpect,
+        to: CircuitExpect,
+        group: Uuid,
+        position: [f32; 3],
+        sequence: u32,
+    ) {
+        let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
+        packet.agent_data.agent_id = by.agent_id;
+        packet.agent_data.session_id = by.session_id;
+        packet.message_block.to_agent_id = to.agent_id;
+        packet.message_block.id = group;
+        packet.message_block.region_id = by.region_id;
+        packet.message_block.dialog = ferroan_client::DIALOG_SESSION_SEND;
+        packet.message_block.from_agent_name = b"Viewer\0Resident\0\0".to_vec();
+        packet.message_block.message = b"hold the line\0".to_vec();
+        packet.message_block.position.x = position[0];
+        packet.message_block.position.y = position[1];
+        packet.message_block.position.z = position[2];
+        send(socket, &packet, sequence).await;
+    }
+
+    /// Every `<real>` text in one queued document, in the order the builder wrote
+    /// them. The rule is the one
+    /// `a_nonfinite_position_component_arrives_off_the_wire`'s `real_texts` uses,
+    /// repeated here because that helper lives in the crate's integration tests
+    /// and this module cannot reach it.
+    ///
+    /// The invitation carries nothing else as a real — `type`, `source`,
+    /// `timestamp`, `offline`, `parent_estate_id`, `ttl` and `god_level` are
+    /// integers and `check_estate`, `limited_to_estate` and `from_group` are
+    /// booleans — so the three this returns are the position and an assertion on
+    /// them cannot be satisfied by some other element of the same document.
+    fn queued_reals(text: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let mut rest = text;
+        while let Some(open) = rest.find("<real>") {
+            let after = &rest[open + "<real>".len()..];
+            let close = after
+                .find("</real>")
+                .unwrap_or_else(|| panic!("no closing real in {text}"));
+            out.push(&after[..close]);
+            rest = &after[close..];
+        }
+        out
+    }
     /// Wait until every place in `posts` is free again, so the tasks the posts
     /// started have ended and the databases they read are idle. The timeout is
     /// the assertion's failure message, as [`queued_elements`]'s is.
@@ -7911,10 +8156,18 @@ mod tests {
     /// be a reply to it. The forms are recorded as the raw text and not as a
     /// parsed map, because the `[]` `ServerUtils.BuildQueryString` (355-376)
     /// writes on a list is the part a parsed map erases.
+    ///
+    /// `verify` is the row that answer carries, and [`PresenceStub::verify_as`]
+    /// replaces it: admission verifies the seat's presence over this same URI, so
+    /// a stub standing in for the presence endpoint has to name the agent the
+    /// test admits or the region refuses the login. The default names the agent
+    /// every harness admits, which is what the row was copied from the grid
+    /// mock's reply for.
     struct PresenceStub {
         uri: String,
         forms: Arc<Mutex<Vec<String>>>,
         reply: Arc<Mutex<PresenceFraming>>,
+        verify: Arc<Mutex<String>>,
     }
 
     impl PresenceStub {
@@ -7934,11 +8187,14 @@ mod tests {
         async fn start(framing: PresenceFraming) -> Self {
             let forms: Arc<Mutex<Vec<String>>> = Arc::default();
             let reply = Arc::new(Mutex::new(framing));
+            let verify = Arc::new(Mutex::new(PresenceStub::VERIFY_ROW.to_string()));
             let seen = Arc::clone(&forms);
             let answered = Arc::clone(&reply);
+            let verified = Arc::clone(&verify);
             let app = axum::Router::new().fallback(move |body: String| {
                 let seen = Arc::clone(&seen);
                 let answered = Arc::clone(&answered);
+                let verified = Arc::clone(&verified);
                 async move {
                     seen.lock()
                         .unwrap_or_else(|poison| poison.into_inner())
@@ -7962,11 +8218,16 @@ mod tests {
                         },
                         // The region's own `verify` and the departure `logout`
                         // read the same URI, and a presence reply is not a reply
-                        // to either. They get what the grid mock gives them, so
-                        // admission and departure behave here as they do on every
-                        // other harness and the stub's own claim stays about
-                        // `getagents` alone.
-                        "getagent" => axum::body::Body::from(PresenceStub::VERIFY_ROW),
+                        // to either. `verify` gets the row the test chose and
+                        // `logout` what the grid mock gives them, so admission
+                        // answers the agent this stub names and departure behaves
+                        // here as it does on every other harness.
+                        "getagent" => axum::body::Body::from(
+                            verified
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .clone(),
+                        ),
                         _ => axum::body::Body::from(PresenceStub::SUCCESS),
                     };
                     (
@@ -7978,7 +8239,12 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let uri = format!("http://{}", listener.local_addr().unwrap());
             tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-            Self { uri, forms, reply }
+            Self {
+                uri,
+                forms,
+                reply,
+                verify,
+            }
         }
 
         /// Switch the framing the next reply goes out in.
@@ -7987,6 +8253,17 @@ mod tests {
                 .reply
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner()) = framing;
+        }
+
+        /// Answer the region's admission `verify` with this row instead of
+        /// [`PresenceStub::VERIFY_ROW`], for a harness that seats an agent the
+        /// fixed row does not name. The row is the same shape and differs only in
+        /// the `UserID` the region compares against the seat it is admitting.
+        fn verify_as(&self, row: String) {
+            *self
+                .verify
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = row;
         }
 
         /// Every form the connector posted, in order, as raw text.

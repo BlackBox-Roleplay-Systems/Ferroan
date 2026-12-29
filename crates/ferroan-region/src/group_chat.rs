@@ -1970,10 +1970,10 @@ fn position_component(value: f32) -> Llsd {
 /// answers `GetGroupRecord` (608) with no cap of its own
 /// (`docs/limits/groups.reply-rows.md`), and 634 takes the whole of it — 300
 /// characters came back as 301 bytes from the pinned assembly. The bound above it
-/// is the viewer's event queue, which holds this element and reports its own two
-/// soft limits — `event.queue`, 256 elements per agent, and `event.queue-bytes`,
-/// 4 MiB per agent (`crates/ferroan-client/src/event_queue.rs` 203 and 213).
-/// That is a bound which reports, so the element needs no limit id of its own.
+/// is the viewer's event queue, which reports three limits and so needs no fourth:
+/// `event.bytes`, 256 KiB, bounds this element, and `EventQueue::enqueue` measures
+/// before it serializes, so no encode is spent on an element that large. The two
+/// behind it, `event.queue` and `event.queue-bytes`, are in `event_queue.rs` 203/213.
 ///
 /// The conversion is `invitation_bucket`, not `group_bucket`: 634 is
 /// `Utils.StringToBytes`, the one-argument OpenMetaverse overload, and 338 is
