@@ -1891,7 +1891,10 @@ fn a_refused_physics_change_takes_the_else_branch() {
     // The two facts the branch turns on, before the rule: no physics bit, and an
     // actor the region would refuse to make physical.
     assert!(
-        !rig.scene.objects.root_uses_physics(rig.root).unwrap_or(false),
+        !rig.scene
+            .objects
+            .root_uses_physics(rig.root)
+            .unwrap_or(false),
         "the rig's box already carries the physics bit, so this is not the \
          refused change the review measured"
     );
@@ -1914,7 +1917,10 @@ fn a_refused_physics_change_takes_the_else_branch() {
 
     // The flag the rule stores, and the actor the region refused to change.
     assert!(
-        rig.scene.objects.root_uses_physics(rig.root).unwrap_or(false),
+        rig.scene
+            .objects
+            .root_uses_physics(rig.root)
+            .unwrap_or(false),
         "the rule did not store the physics flag, so the branch below was never \
          in question"
     );

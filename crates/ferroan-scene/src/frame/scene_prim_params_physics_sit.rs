@@ -723,7 +723,10 @@ impl Scene {
         // the write above, reported rather than answered because neither caller
         // of this body answers a failure the pin does not answer.
         let mut recorded = stored;
-        if physical && facts.is_root && let Some(physics) = physics {
+        if physical
+            && facts.is_root
+            && let Some(physics) = physics
+        {
             match physics.scene_prim_state(local_id) {
                 Ok(Some(state)) => {
                     recorded = state.angular;
