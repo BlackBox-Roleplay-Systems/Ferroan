@@ -164,8 +164,11 @@
 //! - `physics_off_again_before_the_synchronization_drops_the_owed_spin`: FIX 2's
 //!   third drop, and the figure that decides it — the pin's setter zeroes
 //!   `_rotationalVelocity` (1386) turning physics off and the recreate builds the
-//!   next body from that zero. A owed value that survived the off would turn the
-//!   body the physics-on placement makes.
+//!   next body from that zero. An owed value that survived the off would turn the
+//!   body the physics-on placement makes. Its last leg is the second round's
+//!   FIX 3: `Stop()` at `SceneObjectPart.cs` 2517 zeroes the part's cache as well
+//!   (5951), so the omega rule that follows compares against a zero and turns the
+//!   body, where a stale `<0,0,1>` would have been skipped by 1081.
 //! - `a_second_synchronization_sends_no_owed_spin_again`: the value leaves the
 //!   store with the placement that sends it, so a root placed as dynamic again —
 //!   here through a phantom flip, which is none of the three keep branches — is
@@ -2322,14 +2325,23 @@ fn a_linksets_root_is_owed_the_spin_and_its_compound_takes_it() {
 /// (1399) then builds the static body with
 /// `desc.AngularVelocity = ToS(_rotationalVelocity)` (574). An owed spin carried
 /// into the body a later placement makes would therefore be a spin the pin does
-/// not give it. The part's own cache is untouched by all of this — the setter
-/// assigned it at 1113 before the actor write at 1118, and the getter's refresh
-/// at 1104 needs a physical actor — so the part keeps `<0,0,1>` while every body
-/// stands still.
+/// not give it.
 ///
-/// The second half is what makes the drop observable rather than a read of the
-/// store: turning physics back on places a body, and that body must be at rest
-/// under a part that still holds the spin.
+/// Q889's review FIX 3 (29 December, second round): the part's own cache goes
+/// with the actor on this transition, and this is the test that reads it.
+/// `DoPhysicsPropertyUpdate` calls `Stop()` at `SceneObjectPart.cs` 2517
+/// **before** it clears the actor's physical state at 2525, and `Stop()`
+/// (5948-5954) assigns zero to `AngularVelocity` at 5951 — which through the
+/// setter (1108-1120) clears the part's cache at 1111 and 1113 as well as the
+/// actor's, and per part and not per root, since those two assignments sit above
+/// the `ParentGroup.RootPart == this` gate at 1116. A part that kept `<0,0,1>`
+/// would answer the next omega rule's `NotEqual` at 1081 with a figure the pin's
+/// part no longer holds, so the last leg below asks for that spin again and the
+/// body has to turn: the gate admits only from a zero.
+///
+/// The middle of the test is what makes the drop observable rather than a read of
+/// the store: turning physics back on places a body, and that body must be at
+/// rest under a part the same `Stop()` cleared.
 #[test]
 fn physics_off_again_before_the_synchronization_drops_the_owed_spin() {
     let mut rig = velocity_mass_rig(vec![velocity_mass_group(false, [0.0, 0.0, 0.0, 1.0])]);
@@ -2357,9 +2369,10 @@ fn physics_off_again_before_the_synchronization_drops_the_owed_spin() {
     );
     assert_eq!(
         rig.stored(rig.root).1,
-        [0.0, 0.0, 1.0],
-        "the part did not take 11222's branch, so there was no spin to owe and \
-         no spin to drop"
+        [0.0, 0.0, 0.0],
+        "the part kept the spin `Stop()` (2517, assigning zero at 5951) clears, \
+         so the next omega rule would compare against a figure the pin's part no \
+         longer holds"
     );
     assert!(
         !rig.scene
@@ -2367,7 +2380,7 @@ fn physics_off_again_before_the_synchronization_drops_the_owed_spin() {
             .root_uses_physics(rig.root)
             .unwrap_or(false),
         "the last rule did not clear the physics bit, so the actor was never \
-         turned off and nothing was owed to drop"
+         turned off, no `Stop()` ran and nothing was owed to drop"
     );
 
     // The placement this call's own state asks for: the record is the static one
@@ -2399,9 +2412,35 @@ fn physics_off_again_before_the_synchronization_drops_the_owed_spin() {
     );
     assert_eq!(
         rig.stored(rig.root).1,
-        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0],
         "the placement disturbed the part's cache, which the pin's recreate does \
-         not touch"
+         not touch and which `Stop()` at 2517 had already zeroed"
+    );
+
+    // The consequence the review names, and the leg that keeps the first
+    // assertion from reading a part that never held a spin at all: the next omega
+    // rule compares against this cache (1081). A part that still held `<0,0,1>`
+    // would find the requested figure equal, skip the setter and leave this body
+    // at rest; the zero `Stop()` wrote lets it through, and the write reaches the
+    // dynamic body directly because the placement above already made one.
+    let call = params(
+        rig.root,
+        vec![
+            ListValue::Int(crate::prim_params::PRIM_OMEGA),
+            ListValue::Vector([0.0, 0.0, 1.0]),
+            ListValue::Float(2.0),
+            ListValue::Float(0.5),
+        ],
+    );
+    assert_void(
+        "llSetPrimitiveParams with PRIM_OMEGA, after the physics-on placement",
+        &rig.ask(&call),
+    );
+    rig.resync();
+    assert_turned(
+        "the body after an omega rule the zeroed cache let through",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 1.0],
     );
 }
 
@@ -2457,6 +2496,7 @@ fn a_second_synchronization_sends_no_owed_spin_again() {
          recreate does not: the owed spin is the body's and the body is gone"
     );
 }
+
 /// Q889's review FIX 1 of the second round (29 December): a root that loses its
 /// actor owes no spin to the replacement the next placement makes.
 ///

@@ -3474,9 +3474,20 @@ impl StoredScene {
     ///   A restored volume detector's actor is phantom even with the Phantom
     ///   flag clear (2350–2360), so clearing physics and volume detection
     ///   together removes it too.
-    fn track_actor_edits(&self, before: &[ObjectPart], after: &[ObjectPart]) {
+    ///
+    /// The answer is the parts whose physical actor this edit takes away, in
+    /// link order, and the caller owes each of them a silent zeroing of the
+    /// angular cache: `DoPhysicsPropertyUpdate` calls `Stop()` at 2517
+    /// **before** it clears the actor's physical state at 2525, and `Stop()`
+    /// (5948–5954) assigns zero to `AngularVelocity` at 5951, which through the
+    /// setter (1108–1120) clears the part's own cache and not only the actor's.
+    /// The order matters because the caller stores the parts this edit changed
+    /// wholesale afterwards, so a zero written here would be replaced by the
+    /// clone it was read from.
+    fn track_actor_edits(&self, before: &[ObjectPart], after: &[ObjectPart]) -> Vec<u32> {
+        let mut stopped = Vec::new();
         let (Some(before_root), Some(after_root)) = (before.first(), after.first()) else {
-            return;
+            return stopped;
         };
         let collidable = self.collidable_prims;
         let disabled = self.physical_prims_disabled.load(Ordering::Relaxed);
@@ -3551,6 +3562,9 @@ impl StoredScene {
                 _ => Actor::Nonphysical,
             };
             overrides.record(part, next, after_root.flags);
+            // The transition where the pin's actor was physical and this edit
+            // takes that away, which drops two things and keeps neither.
+            //
             // Q889's review FIX 2: physics turned off on the root **before** the
             // synchronization drops the spin that root was owed, and the figure
             // the pin's actor holds in that case is zero — which is why nothing
@@ -3561,14 +3575,27 @@ impl StoredScene {
             // under `_awayLock`; the `RecreateBody` that follows (1399) then
             // builds the static body with `desc.AngularVelocity =
             // ToS(_rotationalVelocity)` (574). Turning it on takes no branch here:
-            // the owed spin is exactly what that placement is owed.
-            if is_root
-                && matches!(actor, Actor::Physical { .. })
-                && !matches!(next, Actor::Physical { .. })
-            {
-                self.runtime().owed_spin.remove(&id);
+            // the owed spin is exactly what that placement is owed. The store is
+            // keyed by the root alone, so the root is the part that can hold one.
+            //
+            // Q889's review FIX 3 (29 December, second round): the part's own
+            // angular cache goes with the actor, and this is not the root's
+            // alone. `DoPhysicsPropertyUpdate` runs per part, so `Stop()` at
+            // 2517 reaches a child of a physical group too, and its
+            // `AngularVelocity = Vector3.Zero` (5951) assigns the cache at 1113
+            // for whichever part it met — 1116's root test gates the **actor**
+            // write and nothing above it. A cache left holding the old spin is
+            // what decides the next omega comparison, so the stale one has to go
+            // with the actor; the caller zeros it after the store, for the order
+            // this function's own note gives.
+            if matches!(actor, Actor::Physical { .. }) && !matches!(next, Actor::Physical { .. }) {
+                if is_root {
+                    self.runtime().owed_spin.remove(&id);
+                }
+                stopped.push(id);
             }
         }
+        stopped
     }
 
     /// Whether the part has a physics actor that is physical — the pin's
@@ -8379,48 +8406,60 @@ impl StoredScene {
             .collect();
         let before = parts.clone();
         let effect = crate::prim_flags::apply_group(&mut parts, edit);
-        self.track_actor_edits(&before, &parts);
+        let stopped = self.track_actor_edits(&before, &parts);
         self.note_temporary_storage(&parts, edit);
         self.note_temporary_expiry(&before, &parts);
-        if !effect.stored && effect.crc_delta.iter().all(|(_, steps)| *steps == 0) {
-            return effect;
-        }
-        let root = ids[0];
-        let Some((root_part, children)) = parts.split_first() else {
-            return effect;
-        };
-        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
-        for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
-            let steps = effect
-                .crc_delta
-                .iter()
-                .find(|(id, _)| *id == part.local_id)
-                .map(|(_, steps)| *steps)
-                .unwrap_or(0);
-            if part == previous && steps == 0 {
-                continue;
+        if effect.stored || !effect.crc_delta.iter().all(|(_, steps)| *steps == 0) {
+            let root = ids[0];
+            if let Some((root_part, children)) = parts.split_first() {
+                let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+                for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
+                    let steps = effect
+                        .crc_delta
+                        .iter()
+                        .find(|(id, _)| *id == part.local_id)
+                        .map(|(_, steps)| *steps)
+                        .unwrap_or(0);
+                    if part == previous && steps == 0 {
+                        continue;
+                    }
+                    let revised = match view.update.as_ref() {
+                        Ok(block) => {
+                            block.revise_steps(part, &linkset, root, steps, self.attachment(root))
+                        }
+                        Err(err) => Err(copy_update_error(err)),
+                    };
+                    let revised = Arc::new(revised);
+                    let mut runtime = self.runtime();
+                    if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                        prim.part = part.clone();
+                        prim.update = revised;
+                    } else if self.by_local_id.contains_key(&part.local_id) {
+                        runtime.posed.insert(
+                            part.local_id,
+                            PosedPart {
+                                part: Arc::new(part.clone()),
+                                update: revised,
+                            },
+                        );
+                    }
+                }
             }
-            let revised = match view.update.as_ref() {
-                Ok(block) => block.revise_steps(part, &linkset, root, steps, self.attachment(root)),
-                Err(err) => Err(copy_update_error(err)),
-            };
-            let revised = Arc::new(revised);
-            let mut runtime = self.runtime();
-            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
-                prim.part = part.clone();
-                prim.update = revised;
-            } else if self.by_local_id.contains_key(&part.local_id) {
-                runtime.posed.insert(
-                    part.local_id,
-                    PosedPart {
-                        part: Arc::new(part.clone()),
-                        update: revised,
-                    },
-                );
-            }
+            let window = self.persist_sample();
+            self.stamp_changed(&mut self.runtime(), root, window);
         }
-        let window = self.persist_sample();
-        self.stamp_changed(&mut self.runtime(), root, window);
+        // Q889's review FIX 3 (29 December, second round): `Stop()`'s zeroing of
+        // the angular cache, run where the store has landed. The loop above
+        // replaces a changed part wholesale (`prim.part = part.clone()`, or a
+        // fresh `PosedPart`), so a zero written before it would be replaced by
+        // the very clone it was read from; `zero_angular_velocity_silent` is the
+        // pin's shape here too — `AngularVelocity = Vector3.Zero` at 5951 is a
+        // direct property set under the setter's "Does not schedule update"
+        // (1096), so it revises no block and offers nothing, and the held block
+        // carries the zero at the next edit that revises it.
+        for local_id in stopped {
+            self.zero_angular_velocity_silent(local_id);
+        }
         effect
     }
 
