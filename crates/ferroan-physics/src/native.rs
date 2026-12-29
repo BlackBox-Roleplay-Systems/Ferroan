@@ -73022,23 +73022,26 @@ mod tests {
     /// through the slice listener.
     ///
     /// A stepping thread raises `stepping` when its listener callback is entered
-    /// and lowers it when the callback returns, both inside `Update2`. A
-    /// churning thread creates and destroys worlds and reads `stepping` after
-    /// each of the two map operations. A read that sees it raised means a world
-    /// operation completed while a listener step was running: the race that
-    /// leaves joltc's table holding no empty bucket, after which a create probes
-    /// forever.
+    /// and lowers it when the callback returns. Jolt runs that callback as a job
+    /// inside `Update2`, adds the job to the update's barrier and waits for the
+    /// barrier before `Update` returns, so with [`system_lock`] held across the
+    /// update the flag is raised and lowered by a thread that holds the lock the
+    /// whole way. A churning thread creates and destroys worlds and then takes
+    /// the lock itself and reads the flag inside it: a read that sees it raised
+    /// is a step in flight while this thread holds the map's one lock, two
+    /// threads in joltc's map at once, the race that leaves the table holding no
+    /// empty bucket, after which a create probes forever.
     ///
-    /// The read is the sound witness, and the order is what makes it so. A
-    /// churning create or destroy takes [`system_lock`], so once it returns the
-    /// stepping thread has released the lock, and the lowering happened before
-    /// that release. The read therefore cannot see a step that has already
-    /// ended. Without the lock the churning thread never waits, and the read
-    /// lands inside a step. [`WORLD_STRESS_LIMIT`] bounds the run, because a
-    /// thread spinning in that probe cannot be interrupted: the watchdog ends
-    /// the process on a timeout, and only stops the churning threads when the
-    /// run unwinds first, so a failure the test itself carries is not buried
-    /// under a reported hang. Run this test on its own.
+    /// The read has to be inside the lock. A read after a create or a destroy
+    /// returns cannot see a step that has ended, but it can see one that has not
+    /// started, because the stepper is woken by that release and raises the flag
+    /// before the read lands, so the shape reports a race that is not there.
+    ///
+    /// [`WORLD_STRESS_LIMIT`] bounds the run, because a thread spinning in that
+    /// probe cannot be interrupted: the watchdog ends the process on a timeout,
+    /// and only stops the churning threads when the run unwinds first, so a
+    /// failure the test itself carries is not buried under a reported hang. Run
+    /// this test on its own.
     #[test]
     fn many_threads_create_and_destroy_worlds_while_listeners_step() {
         /// Stepping threads. Each opens a world, steps it through the listener
@@ -73109,15 +73112,18 @@ mod tests {
             handles.push(std::thread::spawn(move || -> Result<(), NativeError> {
                 let _owner = crate::thread::OwnerGuard::enter();
                 while !stop.load(order) && finished.load(order) < STEADERS {
-                    // One create, then one destroy. Each takes the lock, so
-                    // each read below happens after the stepping thread let go.
+                    // The two map operations a world goes through.
                     let world = FlagWorld::open(16, GRAVITY_Z, &crate::JoltConfig::default())?;
-                    if stepping.load(order) {
-                        hits.fetch_add(1, order);
-                    }
                     drop(world);
-                    if stepping.load(order) {
-                        hits.fetch_add(1, order);
+                    // Then hold the lock and read inside it. A step that ended
+                    // lowered the flag before it let go, and a step that has not
+                    // started cannot start while this thread holds the lock, so
+                    // the read is either before every step or inside one.
+                    {
+                        let _held = system_lock();
+                        if stepping.load(order) {
+                            hits.fetch_add(1, order);
+                        }
                     }
                 }
                 Ok(())
