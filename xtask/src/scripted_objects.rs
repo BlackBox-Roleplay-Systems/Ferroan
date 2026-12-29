@@ -948,6 +948,10 @@ async fn install_region_store_at(db: &Path, set: &Set, region: &Uuid) -> Result<
 /// its asset cannot be served the run stops here with the store's path and the
 /// asset id named, rather than reaching a region that would log "asset ID ...
 /// could not be found" and start no script.
+///
+/// The same promise `install_region_store` makes holds here: an asset id the set
+/// names is refused before anything is written when the store already holds it,
+/// so a set cannot quietly replace an asset the served library carries.
 pub(crate) fn install_assets(store: &AssetStore, set: &Set) -> Result<(), String> {
     let path = store.path();
     if let AssetStore::Robust {
@@ -984,6 +988,16 @@ pub(crate) fn install_assets(store: &AssetStore, set: &Set) -> Result<(), String
 async fn install_assets_at(db: &Path, set: &Set) -> Result<(), String> {
     let mut conn = open(db).await?;
     let route = format!("the asset store {}", db.display());
+    let assets: Vec<String> = set
+        .objects
+        .iter()
+        .flat_map(|o| o.scripts.iter().map(|s| s.asset.to_string()))
+        .collect();
+    // Both stores this writes into are copies of a committed library the run
+    // serves, so an id the set names can already be in it. Replacing that row
+    // would leave `require_asset` passing on the set's own type and length while
+    // the library lost an asset another fixture served from.
+    refuse_taken(&mut conn, "assets", "UUID", &assets, &route).await?;
     for object in &set.objects {
         for script in &object.scripts {
             apply(
@@ -1943,6 +1957,67 @@ mod tests {
     }
 
     #[test]
+    fn the_asset_store_refuses_an_asset_id_the_served_store_already_carries() {
+        let dir = scratch("asset-clash");
+        let db = dir.join("assets.db");
+        fs::copy(crate::repo_root().join(ASSET_STORE_FIXTURE), &db).unwrap();
+        let set = sample();
+        let script = &set.objects[0].scripts[0];
+        let asset = script.asset.to_string();
+
+        // The store a run serves is not empty: the `--rust assets` arm copies
+        // the seeded library (`xtask/src/assets.rs` 279-289), which carries the
+        // texture its loader stored. One of those rows, under the id this set
+        // names, with a name and bytes of its own.
+        let library = b"default {\n    state_entry() { llOwnerSay(\"library\"); }\n}\n";
+        let mut row = Row::default();
+        row.text("UUID", &asset);
+        row.text("Name", "a source the served store carries");
+        row.text("Description", "");
+        // `Type` is the one field a replace would leave looking right, which is
+        // why the witness below is the name and the length and not the type.
+        row.int("Type", ASSET_TYPE_LSL_TEXT);
+        row.int("Local", 0);
+        row.int("Temporary", 0);
+        row.int("asset_flags", 0);
+        row.text("CreatorID", &set.objects[0].owner.to_string());
+        row.blob("Data", library);
+        execute(&db, &insert_sql("assets", &row).unwrap());
+
+        let error = install_assets(&AssetStore::Rust(db.clone()), &set)
+            .expect_err("an id the served store already holds must refuse");
+        assert!(error.contains(&asset), "{error}");
+        assert!(error.contains("assets.db"), "{error}");
+
+        // The refusal wrote nothing. `INSERT OR REPLACE` would have left the
+        // set's own source in the row, and `require_asset` reads the type and
+        // the length of exactly that row, so it would then have passed and the
+        // run would have started a region over an asset it had overwritten.
+        assert_ne!(library.len(), script.source.len());
+        let rows = with_rows(
+            &db,
+            "SELECT Name, length(Data), CAST(Data AS TEXT) FROM assets WHERE UUID = ?",
+            &asset,
+        );
+        assert_eq!(rows.len(), 1, "the store lost the row it already held");
+        assert_eq!(
+            rows[0].try_get::<String, _>(0).unwrap(),
+            "a source the served store carries"
+        );
+        assert_eq!(
+            rows[0].try_get::<i64, _>(1).unwrap(),
+            library.len() as i64,
+            "the refused install replaced the served asset"
+        );
+        assert_eq!(
+            rows[0].try_get::<String, _>(2).unwrap().as_bytes(),
+            &library[..]
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_sql_literal_carrying_a_quote_or_a_control_character() {
         let mut row = Row::default();
         row.text("Name", "it's a 'quoted' name");
@@ -2009,6 +2084,21 @@ mod tests {
                 };
                 conn.close().await.unwrap();
                 rows
+            })
+    }
+
+    /// One statement, run to completion and committed, on a store the caller
+    /// already holds. `with_rows` reads; this writes, so a test can put a row
+    /// in before it calls the install whose refusal it is witnessing.
+    fn execute(db: &Path, sql: &str) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut conn = open(db).await.unwrap();
+                apply(&mut conn, sql, "the test store").await.unwrap();
+                conn.close().await.unwrap();
             })
     }
 }
