@@ -3475,7 +3475,7 @@ fn reset_held(
     // Q509a: the reset cleared the reason and rewrote the owner's flag, so the
     // record the frame answers `llGetScriptState` from and gates
     // `llResetOtherScript` on moves with it. A restart out of a crash is the
-    // case the pin's own test holds (`StoppedScriptResetTests.cs` 234-259):
+    // case the pin's own test holds (`StoppedScriptResetTests.cs` 234-253):
     // by then the reason is gone and `running` is the flag this call turned on,
     // which is what lets the next `llResetOtherScript` of the same script pass
     // its own gate.
@@ -4839,7 +4839,7 @@ fn close_faulted(
         // its flag off, which is the pair `llResetOtherScript`'s gate reads —
         // the SL wiki's crash-monitor restart, which `llSetScriptState` cannot
         // perform (`LSLSystemAPI.cs` 2847-2852, `StoppedScriptResetTests.cs`
-        // 234-259). The mark is kept above for the same reason, and so is this.
+        // 234-253). The mark is kept above for the same reason, and so is this.
         publish_lifecycle(started, runtime, item);
         // The lane keeps the session's service bodies with it (Q799), because
         // the session is kept: the pin's `TerminateWithError`

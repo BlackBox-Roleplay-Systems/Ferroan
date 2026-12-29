@@ -39,7 +39,7 @@
 //! breath — is asserted below over a live script thread, where the thread may
 //! or may not have applied the queued request by the time the next call reads
 //! it; the deterministic witness of that window is the oracle's own recording
-//! at the pin, whose `StoppedScriptResetTests.cs` 291-323, 325-345 and 347-368
+//! at the pin, whose `StoppedScriptResetTests.cs` 291-318, 325-343 and 347-368
 //! hold it without a thread to race. And the live two-server comparison and a
 //! real viewer stay pending, as Q799's does: `tools/bot/` has no door that can
 //! put an LSL script into a rezzed object's inventory.
@@ -703,7 +703,7 @@ fn a_name_that_is_not_a_script_misses_on_its_type_and_not_on_its_name() {
 /// gate reddens `script_state_replay.rs`, whose target then says a third `up 1`
 /// the pin does not. The pin's own tests for the window are
 /// `StoppedScriptResetTests.cs`
-/// 291-323, 325-345 and 347-368, and the module doc names why the recording and
+/// 291-318, 325-343 and 347-368, and the module doc names why the recording and
 /// not this case is the deterministic witness of it.
 #[test]
 fn the_published_figure_answers_ahead_of_the_stored_flag() {

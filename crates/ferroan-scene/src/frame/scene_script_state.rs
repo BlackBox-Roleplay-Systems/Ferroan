@@ -100,7 +100,7 @@
 //! [`Scene::script_enabled`] publishes the requested figure when the queue
 //! takes the request and the thread's apply republishes the applied one, which
 //! is the pin's `finally` retiring the entry on its own `Seq` (2030-2034).
-//! `StoppedScriptResetTests.cs` 291-323, 325-345 and 347-368 are the three
+//! `StoppedScriptResetTests.cs` 291-318, 325-343 and 347-368 are the three
 //! tests that window carries at the pin, and the oracle's recording of this row
 //! is its deterministic witness here: `tests/script_state_replay.rs` fails
 //! `ss_pending_stop` in five runs of five with the publication cut, because one
@@ -368,7 +368,7 @@ impl Scene {
     /// gated either, and the gate's own text is what says so: 2952 asks
     /// `IsScriptTerminated` only behind `run != 0`, so the refusal is the
     /// start's and the stop rides through. No pin test covers that stop —
-    /// 291-323 stops `Target` (35-40), a script that is running and has said
+    /// 291-318 stops `Target` (35-40), a script that is running and has said
     /// `up 1`, and asserts the reset that follows it has no effect, which is
     /// the gate at 2851 declining it and not this body; the crash the file
     /// carries is 234-253's, and its start is refused at 261-283.

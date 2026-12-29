@@ -34,7 +34,7 @@
 // target went through too and a third appears. The target's preservation across
 // the stopped reset and the start it follows is the absence of that third line:
 // a start resumes a stopped script and does not re-enter it, which the pin's
-// own `StoppedScriptResetTests.cs` 193-215 holds with a posted touch and a
+// own `StoppedScriptResetTests.cs` 192-205 holds with a posted touch and a
 // harness read of the global, and which the count here holds with the entry's
 // own figure.
 //

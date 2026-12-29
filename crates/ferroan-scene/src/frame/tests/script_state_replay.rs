@@ -68,7 +68,7 @@
 //! emptiness between `ss_pending_start` and `ss_applied_start` is the stopped
 //! reset at 2852's near side: the gate declines it, and the start that follows
 //! resumes a stopped script rather than re-entering it, which is
-//! `StoppedScriptResetTests.cs` 193-215 at the pin with a posted touch and a
+//! `StoppedScriptResetTests.cs` 192-205 at the pin with a posted touch and a
 //! harness read of the global, and which is held here by the entry's own figure.
 //!
 //! Which line a wrong implementation fails was measured by applying each of the

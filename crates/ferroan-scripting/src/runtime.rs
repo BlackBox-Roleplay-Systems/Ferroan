@@ -669,7 +669,7 @@ impl SharedRuntime {
     /// `terminated = true`, so no figure written here can tell them apart; the
     /// measurement and what closing the gap would take are in
     /// `crates/ferroan-scripting/entries/script-state-p4-g12-12b-q509a.md`. No
-    /// pin test covers the sequence — `StoppedScriptResetTests.cs` 291-323 stops
+    /// pin test covers the sequence — `StoppedScriptResetTests.cs` 291-318 stops
     /// `Target` (35-40), a script that is running — and neither does the row's
     /// recording.
     pub fn publish_reset(&self, id: SessionId) {
