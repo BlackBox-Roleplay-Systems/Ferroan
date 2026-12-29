@@ -32,7 +32,7 @@
 //! because a part derezzed before its script rezzes never runs it at all.
 
 use super::*;
-use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
+use ferroan_scripting::{RanEvent, RegionNote, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const POSITION_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -335,6 +335,21 @@ fn position_frame(parts: Vec<ObjectPart>) -> TerrainFrame {
 /// `StartRegionScript` handler, the script thread's region-start command with
 /// the part's owner as the scene context, and the scene calls answered here,
 /// on the frame thread, in frame order (D39).
+///
+/// The start answers **one drive, not the whole sequence**: `ran_state_entry`
+/// and `finished` are that drive's readout, and the script thread's scheduler
+/// drives the rest. A scene call that leaves the script asleep parks the
+/// handler at the next safepoint and ends the drive holding the sleep it
+/// wrote — P4.23 (Q275) puts 200 ms behind each of the three pose writes, and
+/// the recording's script writes four of them inside one `state_entry` — so
+/// the says the section recorded arrive over several drives. The sink is
+/// handed the first drive's says and every later drive's, and the end of the
+/// run is the state entry's own completion note, so this drains the sink until
+/// that note arrives, the shape `camera_replay.rs`, `animation_replay.rs` and
+/// `controls_replay.rs` already carry, and both slots of the answer are the
+/// sink's list, which is the recording's. A drive the engine does not park is
+/// unchanged: its first note is the end of the run and its list is the first
+/// drive's.
 fn start_position_script(
     frame: &TerrainFrame,
     part: Uuid,
@@ -355,25 +370,47 @@ fn start_position_script(
         .unwrap()
         .blocking_wait()
         .unwrap();
-    let says = match outcome {
+    let (first_says, ran_state_entry, finished) = match outcome {
         RegionScriptOutcome::Started {
             says,
             ran_state_entry,
             finished,
             ..
-        } => {
-            assert!(ran_state_entry, "state_entry did not run");
-            assert!(finished, "the region start did not finish");
-            says
-        }
+        } => (says, ran_state_entry, finished),
         other => panic!("the section did not start: {other:?}"),
     };
-    let notes = match rx.recv_timeout(POSITION_WAIT) {
-        Ok(RegionNote::Says(says)) => says,
-        Ok(other) => panic!("the sink got {other:?}"),
-        Err(error) => panic!("no say note arrived: {error}"),
-    };
-    (says, notes)
+    let mut notes: Vec<HostSay> = Vec::new();
+    let mut done = false;
+    while !done {
+        match rx.recv_timeout(POSITION_WAIT) {
+            Ok(RegionNote::Says(says)) => notes.extend(says),
+            Ok(RegionNote::Ran(ran)) => {
+                done = ran
+                    .iter()
+                    .any(|&(event, ran_ok)| event == RanEvent::StateEntry && ran_ok);
+            }
+            Ok(other) => panic!("the sink got {other:?}"),
+            Err(error) => panic!(
+                "the section's start did not reach the end of its state entry within \
+                 {POSITION_WAIT:?}: {error}"
+            ),
+        }
+    }
+    assert!(
+        ran_state_entry || !notes.is_empty(),
+        "state_entry did not run: the first drive left it unrun and the sink got no say"
+    );
+    if ran_state_entry {
+        assert!(finished, "the region start did not finish");
+    }
+    // The sink is handed the first drive's says and then every later drive's,
+    // so the drive's own list is a prefix of the sink's. A park that dropped
+    // one or reordered the two would fail here rather than as a say count.
+    assert!(
+        notes.starts_with(&first_says),
+        "the sink's says do not begin with the first drive's: the two paths disagree"
+    );
+    (notes.clone(), notes)
 }
 
 /// The replay's read of one part's pose, through the stored scene's own read:
@@ -609,6 +646,21 @@ fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
         .expect("the frame did not answer")
 }
 
+/// The answer the pin's three pose writes give: the void they return with the
+/// `ScriptSleep(200)` behind it (`LSLSystemAPI.cs` 1992, 2017 and 2024 at
+/// Pin10), which P4.23 (Q275) carries on every path past the null host and,
+/// for `llSetRot`, past its null or deleted group. The figure is the
+/// production constant because what these runs measure is the write and the
+/// branch, not the number; `frame/tests/sleeps_run.rs` anchors the number to
+/// `fixtures/script-oracle/sleeps.txt`'s own `moves` section.
+fn pose_answer() -> SceneAnswer {
+    SceneAnswer::ValueDelayed {
+        value: SceneValue::Void,
+        sleep_ms: crate::sleeps::MOVE_SLEEP_MS,
+        shout: None,
+    }
+}
+
 /// The pin's null-host rule (D181, Q432c) that no recording can carry: a
 /// scene call whose part is gone — the owner names no live part, in either
 /// owner shape — answers what the pin's null host answers. The position reads
@@ -840,8 +892,8 @@ fn an_attached_root_takes_no_move_until_the_attach_row_lands() {
     );
     assert_eq!(
         answer,
-        SceneAnswer::Value(SceneValue::Void),
-        "the worn root's move is not the pin's void"
+        pose_answer(),
+        "the worn root's move is not the pin's void with its sleep"
     );
     let pose = read_pose(&frame, live);
     assert_eq!(
@@ -976,8 +1028,8 @@ fn a_child_of_an_attachment_still_takes_its_offset_move() {
     );
     assert_eq!(
         answer,
-        SceneAnswer::Value(SceneValue::Void),
-        "the attached child's move is not the pin's void"
+        pose_answer(),
+        "the attached child's move is not the pin's void with its sleep"
     );
     let child_pose = read_pose(&frame, child_uuid);
     assert_eq!(
@@ -1020,8 +1072,8 @@ fn a_child_of_an_attachment_still_takes_its_offset_move() {
     );
     assert_eq!(
         answer,
-        SceneAnswer::Value(SceneValue::Void),
-        "the attached child's capped move is not the pin's void"
+        pose_answer(),
+        "the attached child's capped move is not the pin's void with its sleep"
     );
     assert_eq!(
         read_pose(&frame, child_uuid).local_position,
@@ -1084,8 +1136,8 @@ fn the_child_cap_stops_the_offset_at_the_pins_zero_anchor() {
     );
     assert_eq!(
         answer,
-        SceneAnswer::Value(SceneValue::Void),
-        "the child's capped move is not the pin's void"
+        pose_answer(),
+        "the child's capped move is not the pin's void with its sleep"
     );
     let pose = read_pose(&frame, child_uuid);
     assert_eq!(
@@ -1270,8 +1322,8 @@ fn the_root_local_rot_stores_the_written_normalised_rotation() {
     );
     assert_eq!(
         answer,
-        SceneAnswer::Value(SceneValue::Void),
-        "the root's llSetLocalRot is not the pin's void answer"
+        pose_answer(),
+        "the root's llSetLocalRot is not the pin's void answer with its sleep"
     );
 
     // The recording's root read of the identical llSetRot write: z and w at

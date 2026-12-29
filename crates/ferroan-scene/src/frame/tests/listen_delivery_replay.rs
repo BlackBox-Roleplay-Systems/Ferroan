@@ -454,7 +454,7 @@ fn listens_ini(recording: &Listens) -> String {
     format!(
         "[Startup]\nphysics = Jolt\n\n[LL-Functions]\nmax_listens_per_region = {}\n\
          max_listens_per_script = {}\nmax_listen_events_per_second = {}\n\n\
-         [Chat]\nwhisper_distance = {}\nsay_distance = {}\nshout_distance = {}\n",
+         [Chat]\nwhisper_distance = {}\nsay_distance = {}\nshout_distance = {}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         recording.caps.1,
         recording.caps.0,
         recording.caps.2,

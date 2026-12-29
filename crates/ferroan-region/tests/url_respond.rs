@@ -164,8 +164,23 @@ const HTTPS_PORT: u32 = 43734;
 /// is not this config's business: the recording's three gate sections carry it
 /// and the two listings as stances of their own, and the fourth test runs each
 /// on the ini its own section recorded.
+///
+/// The `[InWorldz.Phlox]` section carries the chat switch **off**, which is this
+/// run's own reading and not the pin's declared default. P4.23 (Q275) puts
+/// `ChatSleep` at the say, so under the switch every `llSay` parks its handler
+/// behind its fifteen and one drive carries one line; this run reads a start's
+/// `ran_state_entry` and `finished` as the whole run's, and the fourth test reads
+/// the door's `Refused` off the same drive. No compared line depends on the
+/// switch: the recording carries no wake and no per-say state, its 202 and 219
+/// a `Waiting` and 210 and 228 two kills. So the switch goes off where
+/// a run reads one drive as a run, as `default_jolt_config`
+/// (`crates/ferroan-scene/src/frame.rs` 15999-16002) does for every run that
+/// carries no ini of its own, and the three other throttle keys stay at the pin's
+/// default because a section that names one key leaves the rest to it
+/// (`crates/ferroan-scripting/src/throttles.rs` 106-115).
 const CONFIG: &str = "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true\n\
-                      Allow_osSetContentType = true\n";
+                      Allow_osSetContentType = true\n\n[InWorldz.Phlox]\n\
+                      ChatThrottle = false\n";
 /// The tick every recorded request is stored under and the clock every poll
 /// reads. Both are the caller's and `elapsed` is a wrapping subtraction, so the
 /// run pins them and no case can time out on the wall clock while sixteen
@@ -243,12 +258,18 @@ struct Gate {
 
 impl Gate {
     /// The ini this run opens a region with: the `[OSSL]` keys the section
-    /// recorded, over the startup lines a region needs either way.
+    /// recorded, over the startup lines a region needs either way, and the chat
+    /// switch off for the reason `CONFIG`'s doc gives. A gate section's script
+    /// says `before` before the call, so under the switch the first drive parks
+    /// at that say and never reaches the gate — and the door's answer this run
+    /// reads off that drive, [`RegionScriptOutcome::Refused`] with the pin's stop
+    /// text beside the kill, is the whole of what the three stances witness.
     fn ini(&self) -> String {
         let mut text = String::from("[Startup]\nphysics = Jolt\n[OSSL]\n");
         for (key, value) in &self.config {
             let _ = writeln!(text, "{key} = {value}");
         }
+        text.push_str("\n[InWorldz.Phlox]\nChatThrottle = false\n");
         text
     }
 
