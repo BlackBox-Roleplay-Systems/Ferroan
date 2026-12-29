@@ -103,6 +103,7 @@
 
 use std::collections::BTreeMap;
 use std::net::TcpListener;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -897,9 +898,16 @@ async fn the_hypergrid_linker_console_matches_the_pin() {
                     "{label}: the console step names {named}, not the file this step wrote"
                 );
                 let opened = tokens.put(named);
+                // Compared as paths, not as text: the recording scrubs the temp
+                // directory with a forward slash whatever the host separator is
+                // (`LinkerMode.ScrubPath` replaces `tempDir +
+                // DirectorySeparatorChar` with the token and a `/`), so on a
+                // host whose separator is `\` the token puts back a path
+                // mixing both, and only `Path`'s own comparison calls the two
+                // the same file.
                 assert_eq!(
-                    opened,
-                    path.to_string_lossy(),
+                    Path::new(&opened),
+                    path.as_path(),
                     "{label}: the path the console step names is not the file this step wrote"
                 );
                 assert!(path.is_file(), "{label}: {} is not on disk", path.display());
