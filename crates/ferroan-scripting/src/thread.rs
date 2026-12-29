@@ -17290,6 +17290,133 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// The sensor post's own bound, read where the frame's sweep will read it
+    /// (Q845). [`ScriptThread::post_sensor`] refuses a post before the command
+    /// queues when its detect records cross [`POST_DETECT_RECORDS`], or when one
+    /// record's key, owner, group or name crosses its cap, and the refusal
+    /// reports on `script.sensor-post-detect` and not on the object post's
+    /// `script.object-post-detect`. The three tests above post well-formed
+    /// posts, so none of them fails when the `validate_sensor_post` call leaves
+    /// `post_sensor`, when a cap is lifted, or when the readout is reported
+    /// under the touch's id instead of the sweep's; this one fails on each of
+    /// those three.
+    ///
+    /// The numbers below are the published bounds and not the constants under
+    /// test, for the reason the lane-answer tests state: only a literal catches
+    /// a constant moving, and a constant that moves leaves
+    /// `docs/limits/script.sensor-post-detect.md` publishing a number neither
+    /// side enforces. The pin's own count bound sits under all of them —
+    /// `SensorMaxResults`, 32 by default, `SensorRepeat.cs` 53 at Pin10
+    /// `7dbaf74dd6`, the break out of the detection loop at 232-233 — and it
+    /// bounds no record's text, `DetectParams.Populate` filling a key, an owner,
+    /// a group and a name from the presence or part it read (`Helpers.cs`
+    /// 191-253), so the four text caps are Ferroan's own and this test is the
+    /// only place in the crate that reads them.
+    ///
+    /// The readout's route is read and not only its counter: the two ids are
+    /// different counters *and* different routes in the line, so a sensor post
+    /// reported under the touch's id moves neither of the sensor's two and the
+    /// line names the other id. The object id's own counter is not delta-checked
+    /// here because another test in this binary refuses an object post past the
+    /// same shared walk while this one runs, and a delta across that race would
+    /// be a flaky witness rather than a true one.
+    ///
+    /// The last post is at the count bound and is admitted, so a walk that
+    /// refused everything would not leave the five above green; that post is the
+    /// shape the frame's own sweep sends, at the pin's 32 or under.
+    #[test]
+    fn an_over_cap_sensor_post_is_refused_before_the_command_queues() {
+        assert_eq!(POST_DETECT_RECORDS, 64);
+        assert_eq!(POST_DETECT_KEY_BYTES, 64);
+        assert_eq!(POST_DETECT_NAME_BYTES, 255);
+        let mut thread = ScriptThread::start().unwrap();
+        // Only this test drives the id, so its delta is its own without a lock,
+        // the shape the chat-cut counter takes in `permissions.rs`.
+        let before = limit_hits(SCRIPT_SENSOR_POST_DETECT, "refuse");
+        let item_id = item(847);
+        // The record count, one past the bound. This is the id's first report in
+        // the process, so the ring keeps its line and the route is read off it.
+        over_cap_post(
+            &thread,
+            item_id,
+            SensorPost {
+                event: SensorEvent::Sensor,
+                detect: DetectVars::many(vec![DetectRecord::default(); 64 + 1]),
+            },
+        );
+        assert!(
+            ferroan_diag::render().contains(
+                "limit script.sensor-post-detect hard refuse \
+                 configured=64 observed=65 route=sensor-post"
+            ),
+            "the refused sweep left no readout naming its own id and the sweep's route"
+        );
+        // Each of the four text fields on its own, one byte past its cap, with
+        // the other three inside theirs so the field refused is the one named.
+        for over in [
+            DetectRecord {
+                key: "k".repeat(64 + 1),
+                ..DetectRecord::default()
+            },
+            DetectRecord {
+                owner: "o".repeat(64 + 1),
+                ..DetectRecord::default()
+            },
+            DetectRecord {
+                group: "g".repeat(64 + 1),
+                ..DetectRecord::default()
+            },
+            DetectRecord {
+                name: "n".repeat(255 + 1),
+                ..DetectRecord::default()
+            },
+        ] {
+            over_cap_post(
+                &thread,
+                item_id,
+                SensorPost {
+                    event: SensorEvent::NoSensor,
+                    detect: DetectVars::one(over),
+                },
+            );
+        }
+        assert_eq!(
+            limit_hits(SCRIPT_SENSOR_POST_DETECT, "refuse"),
+            before + 5,
+            "the five refusals did not each report on script.sensor-post-detect"
+        );
+        // The bound's other side: a post at the count bound and inside every
+        // text cap is admitted, so the cap is `>` and not `>=`. The item holds
+        // no session, so the command the post queues is dropped on the loop and
+        // nothing reaches a script.
+        thread
+            .post_sensor(
+                item_id,
+                SensorPost {
+                    event: SensorEvent::Sensor,
+                    detect: DetectVars::many(vec![DetectRecord::default(); 64]),
+                },
+            )
+            .expect("a post at the bound was refused");
+        assert_eq!(
+            limit_hits(SCRIPT_SENSOR_POST_DETECT, "refuse"),
+            before + 5,
+            "the post at the bound reported a refusal"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// One post [`ScriptThread::post_sensor`] must refuse: the answer is the
+    /// cap's engine error and not a queueing failure or a success, which is what
+    /// separates a refused bound from a post the thread would not take.
+    fn over_cap_post(thread: &ScriptThread, item: Uuid, post: SensorPost) {
+        let error = thread.post_sensor(item, post).unwrap_err();
+        assert!(
+            matches!(error, ScheduleError::Engine(_)),
+            "the sensor post's refusal is not the cap's: {error}"
+        );
+    }
+
     /// A delivery clears the damage handoff the last damage head published
     /// (Q474). The pin's `RunningEvent` is the event being run and
     /// `llAdjustDamage` shouts unless it is the `on_damage`
