@@ -261,9 +261,10 @@ pub use ossl_gate::{
     parse_openmetaverse_uuid,
 };
 pub use routing::{
-    Engine, EngineLayout, REFUSAL_REASON_BYTES, Refusal, RezRouting, StartRouting,
-    YENGINE_ONLY_ROUTE, choice_from_flags, header_engine, refuse_yengine_only,
-    refuse_yengine_only_if, resolve_engine, yengine_only,
+    Engine, EngineLayout, REFUSAL_REASON_BYTES, Refusal, RezRouting, SaveTarget, StartRouting,
+    YENGINE_ONLY_ROUTE, apply_save_target, choice_from_flags, header_engine, parse_save_target,
+    refuse_yengine_only, refuse_yengine_only_if, resolve_engine, save_target_here,
+    with_save_target, yengine_only,
 };
 pub use runtime::{DamageHandoff, HttpReleaseHook, ScriptTotals, SharedRuntime};
 pub use scene::{
@@ -332,9 +333,9 @@ pub use thread::{
     MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, POSTED_EVENTS, PostedEvents, PostedObjectEvent,
     PostedOutcome, REGION_HELD, REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE,
     RegionDelay, RegionEvent, RegionNote, RegionPump, RegionSink, RestoreRouting, RezError,
-    RunState, SAVE_BOUND, SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread,
-    SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, TOUCH_INTERVAL_MS,
-    ThreadError, Wake,
+    RunState, SAVE_BOUND, SLEEP_HEAP, SavedLifecycle, SavedScript, Schedule, ScheduleError,
+    ScriptLifecycle, ScriptThread, SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
+    TOUCH_INTERVAL_MS, ThreadError, Wake,
 };
 pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{

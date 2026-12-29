@@ -849,7 +849,7 @@ async fn login(frame: &TerrainFrame, agent: Uuid) {
                 }),
                 teleport_flags: 1 << 7,
                 rights: DeleteRights::default(),
-                viewer_god: false,
+                god: ferroan_scene::GodController::default(),
             },
         )
         .expect("the seat was accepted")

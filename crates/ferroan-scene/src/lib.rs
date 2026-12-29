@@ -129,6 +129,7 @@ pub mod fixed6;
 mod frame;
 pub mod frame_health;
 mod gltf;
+pub mod god_mode;
 pub mod health;
 mod height;
 pub mod http_request;
@@ -136,6 +137,7 @@ pub mod iar;
 mod initial;
 pub mod instant_message;
 pub mod inventory_edits;
+pub mod inventory_ops;
 mod inventory_order;
 pub mod inventory_rez;
 pub mod inventory_transfer;
@@ -191,6 +193,7 @@ pub mod remote_load;
 mod rez;
 mod row_cell;
 mod script_clock;
+pub mod script_compile_target;
 pub mod script_rez;
 pub mod script_store;
 pub mod server_teleport;
@@ -323,9 +326,10 @@ pub use frame::{
     OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox, OarObjectState, OarObjectsRefusal,
     ParcelSender, Pending, Presence, PresenceRow, SceneXmlFormat, SceneXmlLoadRefusal, Seat,
     StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainDecodeJob, TerrainFrame,
-    TerrainSaveJob, ViewerLink, landed_z, object_chat_packet,
+    TerrainSaveJob, ViewerAlert, ViewerLink, landed_z, object_chat_packet,
 };
 pub use frame_health::{FrameHealth, HealthReadout, HealthStamps};
+pub use god_mode::GodController;
 pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
 pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};
@@ -387,6 +391,7 @@ pub use store::{
 pub use take::{
     ASSET_TYPE_OBJECT, DerezAction, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT,
     FOLDER_TYPE_TRASH, FolderSpec, INV_TYPE_OBJECT, TakeBundle, TakeInbox, TakeJob, plan_bundles,
+    plan_bundles_named,
 };
 pub use terrain_brush::BrushInput;
 pub use viewer_environment::ViewerEnvironment;

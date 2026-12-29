@@ -170,14 +170,26 @@ impl Scene {
     /// caller. That is the pin's own shape for this save — `Save()` is an event
     /// invoke at `ArchiveReadRequest.cs` 775 with no answer channel — and the
     /// divergence it leaves is recorded in [docs/found/Q219b.md](../../../../docs/found/Q219b.md).
+    ///
+    /// The return is the admission's own verdict, in the same words the `done`
+    /// channel would have carried: `Ok(())` when the job is on the queue, `Err`
+    /// when the queue is full or closed and the job was dropped. The two callers
+    /// that pass `None` ignore it, because their refusal reaches the operator
+    /// through the readout and the line; Q520's write does not, because that call
+    /// answers a script and the script is entitled to know its setting did not
+    /// land. The pin has no such verdict to return — `rs.Save()` is an event
+    /// invoke and `osSetRegionSunSettings` answers void whatever the store does
+    /// with the row (`LSLSystemAPI.cs` 13549, `RegionSettings.cs` 120-123) — so
+    /// this is Ferroan's own bound showing itself, and the divergence is recorded
+    /// in [docs/found/Q520.md](../../../../docs/found/Q520.md).
     pub(super) fn admit_settings_save(
         &mut self,
         what: SettingsSave,
         done: Option<oneshot::Sender<Result<(), String>>>,
-    ) {
+    ) -> Result<(), String> {
         let job = SettingsSaveJob { what, done };
         match self.settings_save_tx.try_send(job) {
-            Ok(()) => {}
+            Ok(()) => Ok(()),
             Err(tokio::sync::mpsc::error::TrySendError::Full(job)) => {
                 refuse(
                     ferroan_diag::REGION_SETTINGS_SAVES,
@@ -186,9 +198,9 @@ impl Scene {
                     SETTINGS_SAVE_JOBS as u64 + 1,
                     "settings save",
                 );
-                let _ = job
-                    .done
-                    .map(|done| done.send(Err("the settings-save queue is full".to_owned())));
+                let text = "the settings-save queue is full".to_owned();
+                let _ = job.done.map(|done| done.send(Err(text.clone())));
+                Err(text)
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
                 // The `tracing` facade and not `log`: `ferroan_log::install`
@@ -206,9 +218,9 @@ impl Scene {
                 tracing::warn!(
                     "ferroan-scene: no settings-save worker; the region's settings were not saved"
                 );
-                let _ = job
-                    .done
-                    .map(|done| done.send(Err("the settings-save queue is closed".to_owned())));
+                let text = "the settings-save queue is closed".to_owned();
+                let _ = job.done.map(|done| done.send(Err(text.clone())));
+                Err(text)
             }
         }
     }

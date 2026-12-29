@@ -1,0 +1,1 @@
+gate-function-sip	osSetParcelSIPAddress("sip:gate@oracle.invalid"); llSay(0, "gate-function-sip");

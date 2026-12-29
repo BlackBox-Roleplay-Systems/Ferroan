@@ -139,6 +139,16 @@ pub const CLIENT_GROUP_REQUESTS: &str = "client.group-requests";
 /// counterpart, and a request past it is refused whole rather than answered
 /// partway.
 pub const CLIENT_GROUP_NAMES: &str = "client.group-names";
+/// The `GenericMessage` (261) bridges one circuit may have in flight (Q862).
+/// C# registers 261 async (`LLClientView.cs` 8536) and runs every method on the
+/// client's `m_asyncPacketProcess` job queue, bounded at 5000 jobs per client and
+/// dropped past that (`JobEngine.cs` 66, 182-216). Every Ferroan bridge holds one
+/// presence-service call with a 30 s timeout, so the per-circuit cap is much
+/// tighter, and it counts a different queue from `client.group-requests` and from
+/// `client.group-updates`: the two are never added together. A request past the
+/// cap is dropped with a readout and that message gets no reply, which is what
+/// the pin's 5000-job drop looks like from the viewer.
+pub const CLIENT_GENERIC_REQUESTS: &str = "client.generic-requests";
 /// A server-initiated teleport command dropped for an agent whose circuit
 /// seat queue is full (Q482c). The pin's `EntityTransferModule.Teleport` and
 /// `TeleportHome` run synchronously and have no queue; Ferroan's frame-to-
@@ -512,8 +522,72 @@ pub const BOT_PERSISTENT_CELL_BYTES: &str = "region.bot-persistent-cell-bytes";
 /// far past any patrolled route and bounds the teleport chain's recursion
 /// (713–720) at the same number. Charged under the route `bot.navigation`.
 pub const BOT_NAV_POINTS: &str = "region.bot-nav-points";
+/// Bytes one profile text field may carry at the two bot profile doors (Q637).
+/// The pin reads no cap on any of the three: `BotManager.cs` 1547-1550 stores
+/// `aboutText`, `email` and `profileURL` as given, and only `NPCAvatar`'s own
+/// `profileAbout` setter cuts, to the first 255 characters (101-111), which is
+/// at most 765 UTF-8 bytes and is a cap on the copy the NPC keeps and not on
+/// the `BotData` field beside it. Nothing sends any of the three from Ferroan's
+/// side: the fields are written only here, read only by `GetBotProfile`
+/// (1573-1576), and Ferroan answers no avatar-properties request. At the pin the
+/// bot's own client sends nothing either — `NPCAvatar.SendAvatarProperties`
+/// (1001-1005) is empty — but the recipient of a viewer's request is not the bot:
+/// `UserProfileModule` (1650-1652) writes the about text and the image into a
+/// reply addressed to the client that asked, and the builder cuts the text on
+/// the way (`Util.StringToBytes1024` at `LLClientView.cs` 3387), so no packet
+/// field is sized from the stored copy. 1024 is therefore a bound on a stored
+/// string and it is the class the packet builder writes profile text in
+/// (`LLClientView.cs` 3380-3397, `Util.cs` 2905-2916) — above the pin's own
+/// 255-character cut, so a text the pin keeps whole this keeps whole too.
+/// Charged before any of the three is copied or kept, under the route
+/// `bot.profile`.
+pub const BOT_PROFILE_BYTES: &str = "region.bot-profile-bytes";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
+/// One saved asset's bytes on the `UpdateScriptAgent` and
+/// `UpdateNotecardAgentInventory` uploaders (Q857): `SimpleBinaryHandler`'s
+/// `MaxDataSize = 10000000` at `UpdateItemAsset.cs` 131, the cap the pin sets
+/// on both savers and on neither `NewFileAgentInventory`'s. Charged under the
+/// route `save-asset`.
+pub const REGION_SAVE_UPLOAD_BYTES: &str = "region.save-upload-bytes";
+/// Waiting savers one region may hold (Q857). The pin holds none: every offer
+/// adds an `ItemUpdater` that `ExpiringCapBase.Start(30000)` removes, so the
+/// count is bounded by the expiry alone. Ferroan bounds it too and reports the
+/// refusal. Charged under the route `save-asset`.
+pub const REGION_SAVE_PENDING_UPLOADS: &str = "region.save-pending-uploads";
+/// Waiting savers one agent may hold (Q857), the same guard as
+/// `region.pending-uploads` on the same route.
+pub const REGION_SAVE_AGENT_UPLOADS: &str = "region.save-agent-uploads";
+/// One saved-asset capability reply (Q857), the same 2 MiB
+/// `inventory.fetch-llsd`, `region.object-media-llsd` and
+/// `region.experience-llsd` carry, on the savers' own route.
+pub const REGION_SAVE_LLSD: &str = "region.save-llsd";
+/// A `task_id`-bearing POST on either saver (Q857). The pin serves it: it
+/// saves into the object's task inventory through
+/// `Scene.CapsUpdateItemAsset` (`Scene.Inventory.cs` 750-770). Ferroan's
+/// object arm needs a task-inventory read and repoint door on the frame thread
+/// and has none yet, so the request is refused and reported rather than saved
+/// somewhere else. Configured 0 — nothing is served.
+pub const REGION_SAVE_TASK_REQUESTS: &str = "region.save-task-requests";
+/// The compile target one script offer names (Q857): the `target` text of the
+/// offer's own body, trimmed, in UTF-16 code units. The pin bounds nothing
+/// here — `UpdateItemAsset.cs` 67-69 takes the field with `OSD.AsString()` and
+/// `ScriptCompileTargets.Parse` (`ScriptCompileTarget.cs` 123-133) reads it
+/// whole — and Ferroan cannot retain it whole, because the offer body arrives
+/// under `region.cap-body-bytes` and a waiting saver holds the text. A target
+/// past the bound refuses the offer with an empty 404 rather than being cut
+/// short, since the rule reads the text to decide a script's engine and a cut
+/// text decides a different one. Charged under the route `save-asset`.
+pub const REGION_SAVE_COMPILE_TARGET: &str = "region.save-compile-target";
+/// The transport's own read bound on a saved item's uploader path
+/// (`SAVE_BODY_LIMIT`, `crates/ferroan-client/src/caps.rs`), 16 MiB and charged
+/// under the route `uploader` (Q857). The pin carries the limit on the handler
+/// instead, so the transport has to hand the handler a body past `MaxDataSize`
+/// for the handler to be the one that refuses it; that refusal is
+/// `region.save-upload-bytes`. `region.cap-body-bytes` is every other
+/// capability POST, including an ordinary inventory completion on the same
+/// route.
+pub const REGION_SAVE_BODY_BYTES: &str = "region.save-body-bytes";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
 /// The seed and event-queue poll request body (`SEED_BODY_LIMIT`,
 /// `crates/ferroan-client/src/caps.rs`), charged under the routes `seed` and
@@ -758,6 +832,20 @@ pub const REGION_PARCEL_INFO_CACHE: &str = "region.parcel-info-cache";
 /// never duplicate the text, so the bound is Ferroan's.
 pub const REGION_PARCEL_INFO_TEXT_BYTES: &str = "region.parcel-info-text-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
+/// The sim-wide prim count one parcel's land allows
+/// (`region.simwide-prims`, Q851). The bound is
+/// `LandObject.GetSimulatorMaxPrimCount` (`LandObject.cs` 463-483 at Pin10):
+/// the parcel's `SimwideArea` over the region's area, times
+/// `RegionInfo.ObjectCapacity` and `RegionSettings.ObjectBonus`, then clamped
+/// to the region capacity. `PrimLimitsModule.DoCommonChecks` (197-198) refuses
+/// a ground rez whose part count plus the parcel owner's sim-wide tally is
+/// greater than it, while `PrimLimitsModule` is listed in the region's
+/// `permissionmodules` (56-68, 74-86). The pin sends this same number as the
+/// `SimWideMaxPrims` element (`LLClientView.cs` 6830) and Ferroan already
+/// computes it in `ParcelMap::parcel_properties`; this is the second reader,
+/// and a refusal here reports the capacity as configured and the wanted count
+/// as observed.
+pub const REGION_SIMWIDE_PRIMS: &str = "region.simwide-prims";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 /// Buy jobs the frame's queue holds (`region.buy-jobs`, Q711). One job is one
 /// admitted `ObjectBuy` block whose sale type sends the item to the inventory
@@ -807,6 +895,23 @@ pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_CROSS_ATTACHMENTS: &str = "region.cross-attachments";
 pub const REGION_CROSS_IN_BYTES: &str = "region.cross-in-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
+/// Inventory operations the frame has admitted and the region has not answered
+/// yet (`region.inventory-op-jobs`, Q854). One job is one viewer
+/// `MoveInventoryItem` packet, and a place is taken when the frame admits it
+/// and freed when the frame applies that job's last delivery — or by the
+/// worker, where the job's read-backs found no row and post no completion —
+/// so the count holds jobs the worker has already taken and moved as well as
+/// the ones still sitting in the frame's channel. A packet carries up to 255
+/// blocks, because the template gives `InventoryData` a one-byte count, and the
+/// worker makes the one `MoveItems` call and every `GetItem` read-back for all
+/// of them, so this bounds packets in flight and not items. C# runs
+/// `Scene.MoveInventoryItem` (`Scene.Inventory.cs` 1685-1700) to completion on
+/// the packet's own handler thread, so the bound is a Ferroan one like
+/// `region.response-jobs` is: the frame thread does no I/O (D39). A full bound
+/// refuses the packet before any service call — nothing moves and the mover
+/// hears nothing. The pin has no queue to fill; a move the inventory service
+/// refuses still answers with its read-backs (`Scene.Inventory.cs` 1691-1692).
+pub const REGION_INVENTORY_OP_JOBS: &str = "region.inventory-op-jobs";
 /// Script-rez jobs the frame's queue holds (`region.script-rez-jobs`, Q450d).
 /// One job is one `llRezObject` or `llRezAtRoot` call that passed every check
 /// reading no asset and is waiting for the region's worker to read the object
@@ -884,6 +989,14 @@ pub const REGION_RESPONSE_WALK_FOLDERS: &str = "region.response-walk-folders";
 pub const REGION_RESPONSE_WALK_ITEMS: &str = "region.response-walk-items";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
+/// The configured `[Startup] UpdateTempCleaningEveryNSeconds` the temporary-object
+/// sweep's frame test divides by (`region.temp-cleaning-frames`, Q849). The key's
+/// name says seconds and its value counts frames (`Scene.cs` 1159 against 1857).
+/// Zero would make the frame test divide by zero and a value past the bound would
+/// space the sweep past reason; Ferroan refuses both at open and reports this
+/// limit, as the terrain interval does (`region.terrain-frames`) and the backup
+/// interval does (`region.backup-frames`). The default is 180.
+pub const REGION_TEMP_CLEANING_FRAMES: &str = "region.temp-cleaning-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
 /// Most bytes a `prims.linksetdata` cell can carry and still load into a
 /// store (Q667).
@@ -1111,6 +1224,22 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 /// rezzed the group on the ground by then, so what the dropped job leaves behind
 /// is the store's inventory row, for its own sweep, and not a lost object.
 pub const REGION_ITEM_DELETE_JOBS: &str = "region.item-delete-jobs";
+/// Attachment copies whose inventory add the frame has not heard back about
+/// (`region.attach-copy-waits`, Q512). One entry is one scripted wear's
+/// take-copy job, keyed by the item id the wear named for it, and carries the
+/// ground drop's pending delete while the copy is in flight. The pin's wear
+/// copy is synchronous — `AttachmentsModule.AddSceneObjectAsNewAttachmentInInv`
+/// 1198–1205 takes the item out of `CopyToInventory`'s own returned list and
+/// only then writes `FromItemID`, so `DetachSingleAttachmentToGround`'s
+/// `DeleteItems` at 891 always runs after the add — while Ferroan's copy rides
+/// to the region's worker (`crates/ferroan-region/src/take_drive.rs`) and the
+/// drop's delete rides to a second one
+/// (`crates/ferroan-region/src/item_delete.rs`), so the two can cross. The
+/// frame holds the delete until the copy's own reply says the item is in, and
+/// this bound holds the number of copies it can hold one for. A wear past the
+/// bound admits no copy and publishes no item id, which the pin's own 844–846
+/// guard reads as a temporary attachment the drop refuses, and reports here.
+pub const REGION_ATTACH_COPY_WAITS: &str = "region.attach-copy-waits";
 /// Inventory saves of worn attachments the frame has accepted and the region's
 /// save worker has not taken yet (`region.attachment-save-jobs`, Q571h). One
 /// job is one worn attachment leaving the scene. Three ways an avatar leaves
@@ -1336,6 +1465,22 @@ pub const MUTELIST_ROW_BYTES: &str = "mutelist.row-bytes";
 
 pub const CHILD_POSITION_ENDPOINTS: &str = "region.child-position-endpoints";
 pub const NEIGHBOUR_DNS: &str = "region.neighbour-dns";
+/// One name lookup the two outbound script doors make (Q843): the host's
+/// resolver is given a bounded wait and no more, on either of the two paths
+/// `ferroan-region`'s `system_resolver` is attached to — the region start, which
+/// resolves the hostnames the operator's `[Network]` lists carry, and the HTTP
+/// wire's worker, which resolves each request's own host. A lookup that runs
+/// past the wait answers the pin's lookup failure and reports here.
+pub const SCRIPT_OUTBOUND_DNS: &str = "region.script-outbound-dns";
+/// How many outbound name lookups the resolver's queue holds (Q843): the wait on
+/// one lookup bounds its own caller and nothing else, so while the one resolver
+/// thread is stuck in a `getaddrinfo` that cannot be cancelled, the questions put
+/// behind it would otherwise grow with script traffic and be answered to callers
+/// that already left. Admission past the bound answers the pin's lookup failure
+/// and reports here; a question whose caller's moment has passed is dropped
+/// instead of run, so the thread works on a question somebody is still waiting
+/// for.
+pub const SCRIPT_OUTBOUND_DNS_QUEUE: &str = "region.script-outbound-dns-queue";
 pub const LIVE_PORT_BASE: &str = "live.port-base";
 pub const CAPTURE_WRITER_QUEUE: &str = "capture.writer-queue";
 pub const CAPTURE_FILE_BYTES: &str = "capture.file-bytes";
@@ -1472,6 +1617,11 @@ pub const PARCEL_GOD_MARKS: &str = "parcel.god-marks";
 /// the same 255 and reports nothing; Ferroan cuts at the same 255 and reports
 /// it here, as `estate.floater-text` and `region.info-text` do.
 pub const PARCEL_MEDIA_TEXT: &str = "parcel.media-text";
+/// Bytes one script-supplied parcel URL may carry before the write refuses
+/// (Q521): `osSetParcelMusicURL` and `osSetParcelMediaURL` hand their text to
+/// `LandObject.SetMusicUrl`/`SetMediaUrl`, which store whatever the pin's
+/// absolute-`Uri` check accepts, and a script string has no length of its own.
+pub const PARCEL_SCRIPT_URL_BYTES: &str = "parcel.script-url-bytes";
 /// The rule the divide's metre walk runs under (Q649): the packet's four
 /// bounds inside the region, so the walk visits at most the region's square
 /// metres. The refusal reports the four bounds measured and the count that
@@ -1806,6 +1956,25 @@ pub const SCRIPT_HTTP_PENDING: &str = "script-http.pending";
 pub const SCRIPT_HTTP_THROTTLE_KEYS: &str = "script-http.throttle-keys";
 pub const SCRIPT_HTTP_FILTER_ENTRIES: &str = "script-http.filter-entries";
 pub const SCRIPT_HTTP_HOST_BYTES: &str = "script-http.host-bytes";
+/// How many bytes either `[Startup]` proxy key may carry (Q843). The pin hands
+/// both texts to `WebProxy` whole (`HttpRequestModule.cs` 101, 106) and lets its
+/// parser refuse what it cannot read, so the only bound the pin has is the one
+/// its parser puts. Ferroan refuses a value past this at the region's start and
+/// reports here, because the alternative readings are worse than the refusal:
+/// carrying the text would put an unbounded operator string on every request, and
+/// dropping the route would send script traffic past the proxy the operator
+/// configured and straight at the internet. The refusal is the install's own
+/// failure, which `startup.rs` answers with a warning and a region that starts
+/// without the two doors.
+pub const SCRIPT_HTTP_PROXY_BYTES: &str = "script-http.proxy-bytes";
+/// How many entries the `[Startup] HttpProxyExceptions` key may carry (Q843).
+/// The pin splits it on `;` and keeps every element (`HttpRequestModule.cs`
+/// 108-112), then compiles each one as a .NET regex in the `WebProxy`
+/// constructor, so an operator's list is bounded by neither a count nor a size
+/// and a long list is a long compile at every region start. Ferroan refuses past
+/// this many entries under the same install failure as
+/// [`SCRIPT_HTTP_PROXY_BYTES`](Self::SCRIPT_HTTP_PROXY_BYTES), and reports here.
+pub const SCRIPT_HTTP_PROXY_EXCEPTIONS: &str = "script-http.proxy-exceptions";
 pub const LSL_HTTP_URLS: &str = "lsl-http.urls";
 pub const LSL_HTTP_REQUESTS: &str = "lsl-http.requests";
 pub const LSL_HTTP_HEADER_COUNT: &str = "lsl-http.header-count";
@@ -2034,6 +2203,11 @@ pub const SCRIPT_KEY_VALUE_QUOTA_BYTES: &str = "script.key-value-quota-bytes";
 /// call, so the walk counts its applications and a rule whose applications
 /// would carry it past the cap does not run.
 pub const SCRIPT_PRIM_PARAMS_SET_APPLIES: &str = "script.prim-params-set-applies";
+/// The rule-body misses one prim-params setter walk collects into the answer
+/// it carries (Q504): the pin speaks each miss inside its rule and holds none,
+/// and Ferroan's answer carries every line the pin spoke so the shim speaks
+/// them inside the call, so a miss past the cap is counted and not collected.
+pub const SCRIPT_PRIM_PARAMS_SET_SHOUTS: &str = "script.prim-params-set-shouts";
 /// The rule × prim reads one prim-params getter walk performs (Q501): a rule
 /// the frame's reader does not answer contributes no entry for the answer's
 /// byte charge to trip on, so the walk counts its reads and a rule whose reads

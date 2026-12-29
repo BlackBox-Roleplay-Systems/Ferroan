@@ -349,11 +349,31 @@ pub struct InventoryItem {
     pub group_permissions: u32,
     pub flags: u32,
     pub experience_id: Uuid,
-    /// `TaskInventoryItem.ScriptRunning`: the Running checkbox and
-    /// `llSetScriptState`. True on every loaded item: it is this bool's
-    /// default, the stores never keep it, and the engine's stop and start
-    /// that write it are a later row. A fresh region start does not start an
-    /// item whose flag is off.
+    /// `TaskInventoryItem.ScriptRunning`, which the pin's own doc calls "used
+    /// ONLY during copy. It can't be relied on at other times!" and defers to
+    /// `IEntityInventory.TryGetScriptInstanceRunning()` for the true status
+    /// (`TaskInventoryItem.cs` 140–146, the constructor defaulting it true at
+    /// 172–176): `gatherScriptsAndQueryStates`
+    /// (`SceneObjectPartInventory.cs` 294–335) refreshes it from each engine's
+    /// `HasScript`, and no store keeps it — the pin's restore pushes it false
+    /// against a stopped row "with its Running flag at the default, true - the
+    /// DB never stores it" (`PhloxExecutionScheduler.cs` 485–489). The
+    /// viewer's checkbox does not write it under Phlox, the engine Ferroan
+    /// ports: `Scene.SetScriptRunning` (`Scene.Inventory.cs` 3561–3574) reaches
+    /// `ChangeEnabledStatus` alone through `PhloxEngine.OnStartScript` and
+    /// `OnStopScript` (1010–1020), and `SetItemRunningFlag` (999–1008) belongs
+    /// to `llSetScriptState` (`LSLSystemAPI.cs` 2959), another engine's same
+    /// call arriving here (`PhloxEngine.cs` 2383–2393), a reset reviving a
+    /// crash (866), `TerminateWithError` (3463) and that restore. YEngine is
+    /// the exception, its two handlers writing `m_Item.ScriptRunning`
+    /// (`XMREngine.cs` 1612–1631). Q846's checkbox therefore writes the
+    /// engine's general enable and leaves this bool alone, and an answer built
+    /// from it would be wrong on the first stopped script; `get_script_running`
+    /// answers from the engine. Here the bool is the copy's to carry —
+    /// `llRemoteLoadScriptPin`'s path is the one writer that lands it off, over
+    /// `remote_load.rs`'s `copy_item` — and the region start's walk and the
+    /// save's restore refusal to read. docs/found/Q846.md records the
+    /// correction.
     pub running: bool,
     /// `TaskInventoryItem.PermsGranter` and `PermsMask` (Q476): the grant the
     /// script's permission-gated calls read — the pin's `GetInventorySelf`

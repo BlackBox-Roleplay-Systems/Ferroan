@@ -24,8 +24,9 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to Rust for Ferroan from:
-//   Source/OpenSim.Framework/Util.cs (BuildFakeParcelID, BytesToUInt64Big,
-//     UIntsToLong, RegionHandleToWorldLoc)
+//   Source/OpenSim.Framework/Util.cs (BuildFakeParcelID, BuildFakeParcelID with
+//     z, ParseFakeParcelID, BytesToUInt64Big, UIntsToLong,
+//     RegionHandleToWorldLoc)
 //   Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs (GetLandObjectClippedXY)
 //   Source/OpenSim.Region.CoreModules/World/Land/LandObject.cs (UpdateGeometryValues)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -85,6 +86,43 @@ pub fn build_fake_parcel_id(region_handle: u64, x: u32, y: u32) -> Uuid {
         (x >> 8) as u8,
         0,
         0,
+        y as u8,
+        (y >> 8) as u8,
+        0,
+        0,
+    ];
+    Uuid::from_bytes(bytes)
+}
+
+/// `Util.BuildFakeParcelID(ulong, uint, uint, uint)`, `Util.cs` 2497-2507:
+/// [`build_fake_parcel_id`] with the four-argument form, which puts z
+/// little-endian at bytes 10-11 - the two the three-argument form leaves zero.
+/// `LureModule.OnStartLure`
+/// (`Source/OpenSim.Region.CoreModules/Avatar/Lure/LureModule.cs` 144-190 at
+/// Pin10 `7dbaf74dd6`) calls it at 158-162 with the lure target's
+/// `AbsolutePosition` and `Z + 2`, and the comment at 152-157 gives the reason:
+/// rounding Z up rather than casting it down stops a tall avatar being handed a
+/// teleport Z by a short one that drops it through or embeds it in a thin floor
+/// on arrival. The cast to `uint` is the pin's, so a negative Z wraps rather
+/// than saturating; the caller adds the two before casting, as 162 does.
+///
+/// `fixtures/parcel-id/cases.txt` carries the pin's own `fakez`, `lure` and
+/// `refused` lines for this packing, printed by `tools/parcel-id-oracle` from
+/// the pinned `Util.cs` and the pinned `OpenMetaverse.Utils`.
+pub fn build_fake_parcel_id_z(region_handle: u64, x: u32, y: u32, z: u32) -> Uuid {
+    let bytes = [
+        region_handle as u8,
+        (region_handle >> 8) as u8,
+        (region_handle >> 16) as u8,
+        (region_handle >> 24) as u8,
+        (region_handle >> 32) as u8,
+        (region_handle >> 40) as u8,
+        (region_handle >> 48) as u8,
+        (region_handle >> 56) as u8,
+        x as u8,
+        (x >> 8) as u8,
+        z as u8,
+        (z >> 8) as u8,
         y as u8,
         (y >> 8) as u8,
         0,
@@ -163,6 +201,43 @@ pub fn parse_fake_parcel_id(id: Uuid) -> Option<(u64, u32, u32)> {
         return None;
     }
     Some((region_handle, x, y))
+}
+
+/// `Util.ParseFakeParcelID(UUID, out ulong, out uint, out uint, out uint)`,
+/// `Util.cs` 2521-2528: the **non-validating** overload, and the one the lure
+/// reads with. `LureModule.OnTeleportLureRequest`
+/// (`Source/OpenSim.Region.CoreModules/Avatar/Lure/LureModule.cs` 192-201 at
+/// Pin10 `7dbaf74dd6`) calls it at 197 on the `LureID` a viewer's
+/// `TeleportLureRequest` carries and hands the three coordinates straight to
+/// `Scene.RequestTeleportLocation` at 200.
+///
+/// Unlike [`parse_fake_parcel_id` it has no validation at all — no `bytes[0]`,
+/// `bytes[4]`, `bytes[9]`, `bytes[13]`, `bytes[14]` or `bytes[15]` test and no
+/// `false` to return — so any UUID parses, a real one included, and the caller
+/// learns nothing from the read. That is the pin's shape and not an omission
+/// here: the destination a bogus id names is refused further down, by
+/// `EntityTransferModule.Teleport`'s own handle checks, which answer
+/// `SendTeleportFailed` rather than a parse error. The three reads are the
+/// pinned `OpenMetaverse.Utils` ones — little-endian `BytesToUInt64` over bytes
+/// 0-7 and `BytesToUInt(bytes, 8)` / `(bytes, 12)` masked to sixteen bits — and
+/// z is the **high** half of the word at offset 8, bytes 10-11, which is
+/// [`build_fake_parcel_id_z`]'s z slot and not x's.
+///
+/// `fixtures/parcel-id/cases.txt` carries the pin's own `lure` and `refused`
+/// lines: nine round trips over `handles[0]` and the four ids the validating
+/// overload refuses, each read back with this one and printed beside
+/// `validating=` so the two overloads are witnessed apart. The x = 20000 row is
+/// the one that matters — it puts 78 in bytes[9] against the `< 64` test, so
+/// the validating read answers false while this one answers 20000.
+pub fn parse_fake_parcel_id_with_z(id: Uuid) -> (u64, u32, u32, u32) {
+    let bytes = id.as_bytes();
+    let region_handle = u64::from_le_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ]);
+    let x = u16::from_le_bytes([bytes[8], bytes[9]]) as u32;
+    let z = u16::from_le_bytes([bytes[10], bytes[11]]) as u32;
+    let y = u16::from_le_bytes([bytes[12], bytes[13]]) as u32;
+    (region_handle, x, y, z)
 }
 
 /// `GetLandObjectClippedXY`'s cell arithmetic, `LandManagementModule.cs`
@@ -396,5 +471,247 @@ mod tests {
         // No cell carries the id.
         assert_eq!(last_cell(&[0; 16], 4, 4, 1), None);
         assert_eq!(last_cell(&[1; 16], 4, 4, 7), None);
+    }
+
+    /// `Util.BuildFakeParcelID(ulong, uint, uint, uint)`, `Util.cs` 2497-2507,
+    /// as `tools/parcel-id-oracle` records it in the eighteen `fakez` lines of
+    /// `fixtures/parcel-id/cases.txt`. Every byte string below is copied from
+    /// one of those lines and not computed here: the tool transcribes the pin's
+    /// packing and lets the pinned `OpenMetaverse.UUID` render it. The three
+    /// handles are the fixture's three and x and y are 4 and 8 throughout, so
+    /// the only field moving is z, over 0, 2, 8, 255, 256 and 300 — 256 and 300
+    /// past a byte mask and 300 not a power of two, so a port that masks z to a
+    /// byte or swaps the two halves of the word differs.
+    #[test]
+    fn the_four_argument_build_puts_z_at_bytes_ten_and_eleven() {
+        let cases: &[(u64, u32, [u8; 16])] = &[
+            (
+                281474976776192,
+                0,
+                [
+                    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x04, 0x00, 0x00, 0x00, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                281474976776192,
+                2,
+                [
+                    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x04, 0x00, 0x02, 0x00, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                281474976776192,
+                8,
+                [
+                    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x04, 0x00, 0x08, 0x00, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                281474976776192,
+                255,
+                [
+                    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x04, 0x00, 0xff, 0x00, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                281474976776192,
+                256,
+                [
+                    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x04, 0x00, 0x00, 0x01, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                281474976776192,
+                300,
+                [
+                    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x04, 0x00, 0x2c, 0x01, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                1099511628032256,
+                0,
+                [
+                    0x00, 0xe9, 0x03, 0x00, 0x00, 0xe8, 0x03, 0x00, 0x04, 0x00, 0x00, 0x00, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                1099511628032256,
+                2,
+                [
+                    0x00, 0xe9, 0x03, 0x00, 0x00, 0xe8, 0x03, 0x00, 0x04, 0x00, 0x02, 0x00, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                1099511628032256,
+                8,
+                [
+                    0x00, 0xe9, 0x03, 0x00, 0x00, 0xe8, 0x03, 0x00, 0x04, 0x00, 0x08, 0x00, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                1099511628032256,
+                255,
+                [
+                    0x00, 0xe9, 0x03, 0x00, 0x00, 0xe8, 0x03, 0x00, 0x04, 0x00, 0xff, 0x00, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                1099511628032256,
+                256,
+                [
+                    0x00, 0xe9, 0x03, 0x00, 0x00, 0xe8, 0x03, 0x00, 0x04, 0x00, 0x00, 0x01, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                1099511628032256,
+                300,
+                [
+                    0x00, 0xe9, 0x03, 0x00, 0x00, 0xe8, 0x03, 0x00, 0x04, 0x00, 0x2c, 0x01, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                1125899907104768,
+                0,
+                [
+                    0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x04, 0x00, 0x00, 0x00, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                1125899907104768,
+                2,
+                [
+                    0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x04, 0x00, 0x02, 0x00, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                1125899907104768,
+                8,
+                [
+                    0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x04, 0x00, 0x08, 0x00, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                1125899907104768,
+                255,
+                [
+                    0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x04, 0x00, 0xff, 0x00, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                1125899907104768,
+                256,
+                [
+                    0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x04, 0x00, 0x00, 0x01, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+            (
+                1125899907104768,
+                300,
+                [
+                    0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x04, 0x00, 0x2c, 0x01, 0x08,
+                    0x00, 0x00, 0x00,
+                ],
+            ),
+        ];
+        for &(handle, z, bytes) in cases {
+            assert_eq!(
+                build_fake_parcel_id_z(handle, 4, 8, z).as_bytes(),
+                &bytes,
+                "handle = {handle}, z = {z}"
+            );
+            // The three-argument form leaves the same two bytes zero, so a port
+            // that reached for it and dropped the height differs on every row
+            // but z = 0.
+            if z != 0 {
+                assert_ne!(
+                    build_fake_parcel_id_z(handle, 4, 8, z),
+                    build_fake_parcel_id(handle, 4, 8)
+                );
+            }
+        }
+    }
+
+    /// `Util.ParseFakeParcelID(UUID, out ulong, out uint, out uint, out uint)`,
+    /// `Util.cs` 2521-2528, as the `lure` lines of
+    /// `fixtures/parcel-id/cases.txt` record it: nine round trips over the
+    /// fixture's first handle, each built with the four-argument overload above
+    /// and read back with this one. x, y and z are kept apart in every row but
+    /// the first, so a read that answered x for z — which is what taking the
+    /// low half of the word at offset 8 gives — differs on eight of the nine.
+    #[test]
+    fn the_lure_read_recovers_the_three_coordinates() {
+        const HANDLE: u64 = 281474976776192;
+        let cases: &[(u32, u32, u32)] = &[
+            (4, 8, 2),
+            (2, 8, 4),
+            (4, 2, 8),
+            (8, 4, 2),
+            (0, 0, 0),
+            (255, 255, 257),
+            (300, 8, 2),
+            (4, 300, 2),
+            (20000, 8, 2),
+        ];
+        for &(x, y, z) in cases {
+            let id = build_fake_parcel_id_z(HANDLE, x, y, z);
+            assert_eq!(
+                parse_fake_parcel_id_with_z(id),
+                (HANDLE, x, y, z),
+                "x = {x}, y = {y}, z = {z}"
+            );
+        }
+    }
+
+    /// The two overloads witnessed apart, over the `refused` lines of
+    /// `fixtures/parcel-id/cases.txt`: each id fails the validating read at
+    /// `Util.cs` 2509-2519 and still parses at 2521-2528, which is the
+    /// difference `LureModule.OnTeleportLureRequest` depends on — it reads with
+    /// the non-validating one, so a lure id the cap would refuse still names a
+    /// destination here. The four ids are the fixture's: bytes[0] set, bytes[4]
+    /// set, bytes[14] set, and x = 20000 putting 78 in bytes[9] against the
+    /// `< 64` test.
+    #[test]
+    fn the_lure_read_accepts_what_the_validating_read_refuses() {
+        const HANDLE: u64 = 281474976776192;
+        let base = build_fake_parcel_id_z(HANDLE, 4, 8, 2);
+        let flip = |index: usize, value: u8| {
+            let mut bytes = *base.as_bytes();
+            bytes[index] = value;
+            Uuid::from_bytes(bytes)
+        };
+        let cases: &[(Uuid, u64, u32, u32, u32)] = &[
+            (flip(0, 1), 281474976776193, 4, 8, 2),
+            (flip(4, 2), 281483566710784, 4, 8, 2),
+            (flip(14, 1), HANDLE, 4, 8, 2),
+            (
+                build_fake_parcel_id_z(HANDLE, 20000, 8, 2),
+                HANDLE,
+                20000,
+                8,
+                2,
+            ),
+        ];
+        for &(id, handle, x, y, z) in cases {
+            // The validating read refuses every one of them.
+            assert!(parse_fake_parcel_id(id).is_none(), "{id}");
+            assert_eq!(parse_fake_parcel_id_with_z(id), (handle, x, y, z));
+        }
     }
 }
