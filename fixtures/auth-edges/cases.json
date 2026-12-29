@@ -154,6 +154,16 @@
     "salt_length": 32,
     "hash_length": 32
   },
+  "setauthinfo_fields": {
+    "request": "METHOD=setauthinfo\u0026PRINCIPAL=44444444-4444-4444-8444-444444444444\u0026AccountType=changed",
+    "body": "\u003C?xml version=\u00221.0\u0022?\u003E\n\u003CServerResponse\u003E\n  \u003CResult\u003ESuccess\u003C/Result\u003E\n\u003C/ServerResponse\u003E",
+    "stored": true,
+    "columns": "accountType,passwordHash,passwordSalt,webLoginKey",
+    "account_type": "changed",
+    "writes_key": true,
+    "writes_hash": true,
+    "writes_salt": true
+  },
   "list": {
     "request": "METHOD=setauthinfo\u0026PRINCIPAL=11111111-1111-4111-8111-111111111111\u0026AccountType[]=",
     "body": "\u003C?xml version=\u00221.0\u0022?\u003E\n\u003CServerResponse\u003E\n  \u003CResult\u003ESuccess\u003C/Result\u003E\n\u003C/ServerResponse\u003E",

@@ -405,7 +405,15 @@ fn apply_part(
             part.flags = flags;
             part.volume_detect = flags & FLAG_VOLUME != 0;
         }
-        "CollisionSound" => part.collision_sound = uuid_of(child),
+        // SceneObjectSerializer.cs 1128 assigns the saved uuid through the
+        // property, and the setter (SceneObjectPart.cs 1693-1712) derives the
+        // type from it: the XML and OAR readers are the pin's only path to a
+        // restored part's `CollisionSoundType`.
+        "CollisionSound" => {
+            let sound = uuid_of(child);
+            part.collision_sound = sound;
+            part.collision_sound_type = crate::collision_sounds::saved_collision_sound_type(sound);
+        }
         "CollisionSoundVolume" => part.collision_sound_volume = need_f32(child)?,
         "MediaUrl" => part.media_url = child.text(),
         "AttachedPos" => part.attached_pos = vec3_of(child)?,
