@@ -60,7 +60,13 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
-// This port remains available under the two licences above and forms part of
+// From HalcyonGrid/phlox (Source/Halcyon.Phlox/Glue/SyscallShim.cs, commit
+// e805a56), modified 2026 by Legion Builds. Licence: Apache License 2.0, see
+// licenses/Phlox.txt. This file was changed: it cites the pin's three inline
+// shims and their routing, and holds no VM, no glue layer and no syscall
+// dispatch of its own.
+//
+// This port remains available under the three licences above and forms part of
 // Ferroan's MIT-licensed work.
 //
 // Ported to Rust for Ferroan from
