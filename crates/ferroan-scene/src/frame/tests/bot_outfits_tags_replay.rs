@@ -725,13 +725,17 @@ fn check_save_verdicts(
 /// The reason one `ChangeBotOutfit` (1666–1691) call answered, the pin's
 /// `reason ?? "<null>"` over its three branches: 1670's literal, 1684's
 /// concatenation with the door's own name verbatim and unfolded, and the null
-/// 1630 leaves on every path the module's dropped bool covers.
+/// 1630 leaves on every path the module's dropped bool covers. The fourth,
+/// `PastBound`, is Q638's bound and has no pin counterpart: no fixture scenario
+/// carries a name past it, so no comparison below reaches this arm, and the
+/// marker it answers is one the fixture's reason vocabulary cannot produce.
 fn change_reason(verdict: &crate::npc::BotChangeOutfitVerdict) -> String {
     match verdict {
         crate::npc::BotChangeOutfitVerdict::Gate => "Bot not found or no permission".to_owned(),
         crate::npc::BotChangeOutfitVerdict::NotFound(name) => {
             format!("Outfit '{name}' not found")
         }
+        crate::npc::BotChangeOutfitVerdict::PastBound => "<past bound>".to_owned(),
         crate::npc::BotChangeOutfitVerdict::Applied => "<null>".to_owned(),
     }
 }
@@ -2522,6 +2526,285 @@ fn the_saved_look_bound_refuses_the_save_past_it_and_reports_it() {
         names,
         vec!["outfit".to_owned()],
         "the list holds the bound exactly"
+    );
+}
+
+/// Q638: the two bounds at the six doors that only look or only remove —
+/// [`TerrainFrame::remove_bot_outfit`], [`TerrainFrame::change_bot_outfit`],
+/// [`TerrainFrame::remove_bot_tag`], [`TerrainFrame::bot_has_tag`],
+/// [`TerrainFrame::bots_with_tag`] and [`TerrainFrame::remove_bots_with_tag`].
+/// The save and the add charge the same two bounds, but they grow a store and so
+/// guard what they keep; these six take the name or tag as a caller argument,
+/// nothing grows, and the pin reads no cap on any of them (1652–1776). The size
+/// arrives from outside, the post copies it onto the frame thread before the body
+/// runs, and the walk's copy is compared against every record's set — the widest
+/// of the six — so each door charges its bound on the caller's thread before the
+/// copy and refuses with the answer a miss answers: `()` and `PastBound` for the
+/// two names, false for the two per-bot tag doors, the empty list for the two
+/// walks. Each refusal reports once under the bound's own id, and the state the
+/// door was handed is untouched by all of them: the held tag still held, the
+/// saved outfit still listed, the bot still alive after the pass that would have
+/// removed it.
+///
+/// The at-bound argument is admitted silently on all six, so the guard is not one
+/// byte tight; the bound is bytes and not chars, so a multibyte argument of half
+/// the bound plus one char refuses as a one-byte-past argument does; and
+/// `change_bot_outfit` runs the gate the pin's 1670 runs, so a stranger's
+/// past-bound name answers `PastBound` and not `Gate` — the charge is ahead of
+/// the gate and not behind it, which is also what keeps 1684's miss reason from
+/// carrying an unbounded copy of the name on the reply.
+#[test]
+fn the_lookup_and_removal_doors_charge_their_bound_and_report_it() {
+    let _limits = crate::parcels::limits_lock();
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let owner = Uuid::from_u128(0x638_D001);
+    let stranger = Uuid::from_u128(0x638_D002);
+    login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+    let bot = frame
+        .create_bot(bot_input(owner, Uuid::nil(), "", true))
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the bot");
+    let name_bound = crate::bot::OUTFIT_NAME_BYTES;
+    let tag_bound = crate::bot::BOT_TAG_BYTES;
+    let held_name = "n".repeat(name_bound);
+    let held_tag = "t".repeat(tag_bound);
+    let over_name = "n".repeat(name_bound + 1);
+    let over_tag = "t".repeat(tag_bound + 1);
+    let wide_name = "é".repeat(name_bound / 2 + 1);
+    let wide_tag = "é".repeat(tag_bound / 2 + 1);
+    assert!(
+        matches!(
+            frame
+                .save_bot_outfit(bot, &held_name, owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            crate::npc::BotSaveOutfitVerdict::Saved(_)
+        ),
+        "the outfit at the bound saves"
+    );
+    assert!(
+        frame
+            .add_bot_tag(bot, &held_tag, owner)
+            .unwrap()
+            .blocking_wait()
+            .unwrap(),
+        "the tag at the bound is held"
+    );
+    let names_before = crate::parcels::limit_hits(ferroan_diag::BOT_OUTFIT_NAME_BYTES, "refuse");
+    let tags_before = crate::parcels::limit_hits(ferroan_diag::BOT_TAG_BYTES, "refuse");
+
+    // The two reads that grow nothing: at the bound they answer what the held
+    // state answers, and silently.
+    assert!(
+        frame
+            .bot_has_tag(bot, &held_tag)
+            .unwrap()
+            .blocking_wait()
+            .unwrap(),
+        "a tag at the bound reads true"
+    );
+    assert_eq!(
+        frame
+            .bots_with_tag(&held_tag)
+            .unwrap()
+            .blocking_wait()
+            .unwrap(),
+        vec![bot],
+        "a tag at the bound walks to its bot"
+    );
+    assert_eq!(
+        crate::parcels::limit_hits(ferroan_diag::BOT_TAG_BYTES, "refuse"),
+        tags_before,
+        "the two reads at the bound are silent"
+    );
+
+    // The four past-bound arguments, each answered as its door answers a miss.
+    frame
+        .remove_bot_outfit(owner, &over_name)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert!(
+        matches!(
+            frame
+                .change_bot_outfit(bot, &over_name, owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            crate::npc::BotChangeOutfitVerdict::PastBound
+        ),
+        "the change door refuses a past-bound name"
+    );
+    assert!(
+        matches!(
+            frame
+                .change_bot_outfit(bot, &wide_name, owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            crate::npc::BotChangeOutfitVerdict::PastBound
+        ),
+        "the change door's bound is bytes and not chars"
+    );
+    assert!(
+        matches!(
+            frame
+                .change_bot_outfit(bot, &over_name, stranger)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            crate::npc::BotChangeOutfitVerdict::PastBound
+        ),
+        "a stranger's past-bound name refuses ahead of the gate"
+    );
+    assert_eq!(
+        crate::parcels::limit_hits(ferroan_diag::BOT_OUTFIT_NAME_BYTES, "refuse"),
+        names_before + 4,
+        "the four name refusals report once each"
+    );
+    assert!(
+        !frame
+            .remove_bot_tag(bot, &over_tag, owner)
+            .unwrap()
+            .blocking_wait()
+            .unwrap(),
+        "the removal door refuses a past-bound tag"
+    );
+    assert!(
+        !frame
+            .remove_bot_tag(bot, &wide_tag, owner)
+            .unwrap()
+            .blocking_wait()
+            .unwrap(),
+        "the removal door's bound is bytes and not chars"
+    );
+    assert!(
+        !frame
+            .remove_bot_tag(bot, &over_tag, stranger)
+            .unwrap()
+            .blocking_wait()
+            .unwrap(),
+        "a stranger's past-bound tag refuses too"
+    );
+    assert!(
+        !frame
+            .bot_has_tag(bot, &over_tag)
+            .unwrap()
+            .blocking_wait()
+            .unwrap(),
+        "the read door refuses a past-bound tag"
+    );
+    assert!(
+        frame
+            .bots_with_tag(&over_tag)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .is_empty(),
+        "the walk answers the empty list a tag no record holds answers"
+    );
+    assert!(
+        frame
+            .remove_bots_with_tag(&over_tag, owner)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .is_empty(),
+        "the pass removes nothing rather than compare an unbounded tag"
+    );
+    assert_eq!(
+        crate::parcels::limit_hits(ferroan_diag::BOT_TAG_BYTES, "refuse"),
+        tags_before + 6,
+        "the six tag refusals report once each"
+    );
+
+    // Nothing the refusals touched: the held tag is still held, the outfit is
+    // still listed under its own key, and the bot survived the pass.
+    assert!(
+        frame
+            .bot_has_tag(bot, &held_tag)
+            .unwrap()
+            .blocking_wait()
+            .unwrap(),
+        "the refused removals left the held tag alone"
+    );
+    assert_eq!(
+        frame
+            .bot_outfit_names(owner)
+            .unwrap()
+            .blocking_wait()
+            .unwrap(),
+        vec![held_name.clone()],
+        "the refused removal and change left the outfit listed"
+    );
+    assert_eq!(
+        frame.bot_tags(bot).unwrap().blocking_wait().unwrap(),
+        vec![held_tag.clone()],
+        "the refused pass left the bot alive with its tag"
+    );
+    assert!(
+        matches!(
+            frame
+                .change_bot_outfit(bot, &held_name, owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            crate::npc::BotChangeOutfitVerdict::Applied
+        ),
+        "a name at the bound changes"
+    );
+
+    // The two removals at the bound run, and silently: the tag goes and the
+    // outfit goes, which is what tells the at-bound admission from a guard that
+    // refuses everything.
+    assert!(
+        frame
+            .remove_bot_tag(bot, &held_tag, owner)
+            .unwrap()
+            .blocking_wait()
+            .unwrap(),
+        "a tag at the bound removes"
+    );
+    assert_eq!(
+        crate::parcels::limit_hits(ferroan_diag::BOT_TAG_BYTES, "refuse"),
+        tags_before + 6,
+        "the removal at the bound is silent"
+    );
+    frame
+        .remove_bot_outfit(owner, &held_name)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert_eq!(
+        crate::parcels::limit_hits(ferroan_diag::BOT_OUTFIT_NAME_BYTES, "refuse"),
+        names_before + 4,
+        "the removal at the bound is silent too"
+    );
+    assert!(
+        frame
+            .bot_outfit_names(owner)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .is_empty(),
+        "the outfit at the bound was removed"
+    );
+    assert!(
+        frame
+            .remove_bots_with_tag(&held_tag, owner)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .is_empty(),
+        "the pass finds no bot holding the removed tag"
+    );
+    assert_eq!(
+        crate::parcels::limit_hits(ferroan_diag::BOT_TAG_BYTES, "refuse"),
+        tags_before + 6,
+        "the pass at the bound is silent"
     );
 }
 

@@ -235,7 +235,11 @@ impl Scene {
     /// so a name the store does not hold answers the same as one it does
     /// (`remove-outfit-unknown-name`), and a caller who never saved answers the
     /// same again. The name is folded and hashed and kept nowhere, so no bound
-    /// is charged here, as the pin reads none. The owner's outer entry stays,
+    /// is charged **here** — the pin reads none — but
+    /// `region.bot-outfit-name-bytes` is charged on it at the thin door
+    /// ([`TerrainFrame::remove_bot_outfit`]) before the post copies it, so the
+    /// bytes that reach this body are bounded and the bound is not this body's to
+    /// report. The owner's outer entry stays,
     /// empty or not, as [`crate::bot::OutfitStore::remove_outfit`] records, and
     /// nothing touches the record: `save-outfit-after-remove` reads the entry a
     /// [`Scene::remove_bot`] left behind.
@@ -266,8 +270,14 @@ impl Scene {
     /// [`crate::npc::BotChangeOutfitVerdict::Applied`] across all four and the
     /// recording carries the drop as `change-outfit-without-presence` and
     /// `change-outfit-child-presence`, the latter with the seat's values
-    /// untouched. No bound is charged on the name here: it is hashed and kept
-    /// nowhere, and the entry it finds is already bounded where it was saved.
+    /// untouched. No bound is charged on the name **here**, in the body: by the
+    /// time a request reaches this point the thin door
+    /// ([`TerrainFrame::change_bot_outfit`]) has already charged
+    /// `region.bot-outfit-name-bytes` on the caller's thread and answered
+    /// [`crate::npc::BotChangeOutfitVerdict::PastBound`] past it, so the name the
+    /// body hashes and folds is at most that bound — which is also what keeps
+    /// 1684's miss reason, the one place the name is carried out verbatim, from
+    /// being an unbounded copy on the reply the frame enqueues.
     pub(super) fn change_bot_outfit(
         &mut self,
         bot: Uuid,
@@ -320,7 +330,12 @@ impl Scene {
     /// `BotManager.RemoveTagFromBot` (`BotManager.cs` 1715–1720): the remove
     /// door's body. The gate as [`Self::add_bot_tag`] reads it, and 1719 is the
     /// remove: a tag the set does not hold answers the same as one it does
-    /// (`tag-remove-missing`). Nothing grows, so no bound is charged.
+    /// (`tag-remove-missing`). Nothing grows here, so no bound is charged here —
+    /// but the tag's bytes ran at the thin door
+    /// ([`TerrainFrame::remove_bot_tag`]) under `region.bot-tag-bytes` before the
+    /// post copied them, and a past-bound tag never reaches this body at all: it
+    /// answers the false below without running the gate, which is the answer a
+    /// miss answers and the shape the pin's own `Contains` takes.
     pub(super) fn remove_bot_tag(&mut self, bot: Uuid, tag: &str, owner: Uuid) -> bool {
         if !self.bot_door_gate(bot, owner) {
             return false;

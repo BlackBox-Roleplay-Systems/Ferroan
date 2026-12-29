@@ -171,9 +171,25 @@ pub(crate) const SAVE_ROUTE: &str = "bot.save-appearance";
 /// apart in the readout.
 pub(crate) const BOT_SAVE_OUTFIT_ROUTE: &str = "bot.save-outfit";
 
-/// The route the tag doors report the two tag bounds' refusals under (Q638):
-/// the pin's `AddTagToBot` (`BotManager.cs` 1708–1713) reads no cap, and the
-/// route names the door in the readout.
+/// The route the remove door Q638's review added the name bound to reports under
+/// (Q638): the pin's `RemoveOutfitFromDatabase` (`BotManager.cs` 1652–1664) is
+/// the second reader of the owner's entry and takes the same name, so it carries
+/// the same bound under its own route name and the readout tells the three
+/// outfit doors apart.
+pub(crate) const BOT_REMOVE_OUTFIT_ROUTE: &str = "bot.remove-outfit";
+
+/// The route the change door's name bound reports under (Q638): the pin's
+/// `ChangeBotOutfit` (`BotManager.cs` 1666–1691) looks the name up and, on a
+/// miss, builds its reason from it at 1684, so the bound covers both the lookup
+/// key and the copy the miss reply enqueues.
+pub(crate) const BOT_CHANGE_OUTFIT_ROUTE: &str = "bot.change-outfit";
+
+/// The route the five tag doors report the two tag bounds' refusals under
+/// (Q638): the pin's `AddTagToBot` (`BotManager.cs` 1708–1713),
+/// `RemoveTagFromBot` (1715–1720), `BotHasTag` (1722–1727), `GetBotTags`
+/// (1729–1734) and `GetBotsWithTag`/`RemoveBotsWithTag` (1736–1776) all read no
+/// cap, and one route covers the class — the bound, not the door, is what the
+/// readout reports.
 pub(crate) const BOT_TAG_ROUTE: &str = "bot.tag";
 
 /// Bytes one outfit name may carry at the bot create door and at the two
@@ -1190,9 +1206,17 @@ pub fn permits(bot: Uuid, owner: Uuid, caller: Uuid) -> bool {
     bot == caller || caller.is_nil() || owner.is_nil() || owner == caller
 }
 
-/// Charge the outfit-name bound before the name is folded, hashed or kept
-/// (`BotManager.cs` 424, 491–504 reads no cap), reporting
+/// Charge the outfit-name bound on the caller's thread, before the post copies
+/// the name onto the frame thread and before anything folds, hashes or keeps it
+/// (`BotManager.cs` 424, 491–504 and 1628–1691 read no cap), reporting
 /// `region.bot-outfit-name-bytes` under `route` and answering false past it.
+/// One number, five routes: [`CREATE_ROUTE`] at the create door and again in
+/// [`OutfitStore::store_outfit`]'s defensive re-charge, [`SAVE_ROUTE`] at the
+/// save-appearance door, and the three Q638 added at the thin doors of
+/// `save_bot_outfit` ([`BOT_SAVE_OUTFIT_ROUTE`]), `remove_bot_outfit`
+/// ([`BOT_REMOVE_OUTFIT_ROUTE`]) and `change_bot_outfit`
+/// ([`BOT_CHANGE_OUTFIT_ROUTE`]). The route names the door that hit the bound,
+/// so the readout says which call was refused and not only which number.
 pub(crate) fn outfit_name_within_bound(outfit_name: &str, route: &str) -> bool {
     if outfit_name.len() > OUTFIT_NAME_BYTES {
         ferroan_diag::refuse(
@@ -1230,9 +1254,14 @@ pub(crate) fn outfit_look_within_bound(look: &NpcAppearance, route: &str) -> boo
     true
 }
 
-/// Charge the tag bound before the set keeps the tag (`BotManager.cs`
-/// 1708–1713 reads no cap), reporting `region.bot-tag-bytes` under `route` and
-/// answering false past it (Q638).
+/// Charge the tag bound before the post copies the tag onto the frame thread
+/// and before anything keeps it or compares it (`BotManager.cs` 1708–1776 reads
+/// no cap on any of it), reporting `region.bot-tag-bytes` under `route` and
+/// answering false past it (Q638). One number, one route, five doors: the add
+/// that grows the set and the four the pin's own methods only look up or drop —
+/// `remove_bot_tag`, `bot_has_tag`, `bots_with_tag` and `remove_bots_with_tag`
+/// — all under [`BOT_TAG_ROUTE`]. The walk's copy is the widest of the five,
+/// since the body compares it against every record's set rather than one.
 pub(crate) fn tag_within_bound(tag: &str, route: &str) -> bool {
     if tag.len() > BOT_TAG_BYTES {
         ferroan_diag::refuse(

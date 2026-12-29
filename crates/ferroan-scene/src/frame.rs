@@ -10518,13 +10518,25 @@ impl TerrainFrame {
     /// `BotManager.RemoveOutfitFromDatabase` (`BotManager.cs` 1652–1664,
     /// Q638): the two sibling removals under the owner's entry, one lock, no
     /// gate and no reason — the pin's method answers void, so this does too.
-    /// The name is folded and hashed and kept nowhere, so no bound is charged,
-    /// as the pin reads none.
+    /// The name is folded and hashed and kept nowhere, and the pin reads no cap
+    /// on it, so the bound runs here on the caller's thread before the post
+    /// copies it: `region.bot-outfit-name-bytes` under
+    /// [`crate::bot::BOT_REMOVE_OUTFIT_ROUTE`], and a past-bound name refuses the
+    /// door with the answer's `()` and no pin counterpart, the shape
+    /// [`crate::npc::BotSaveOutfitVerdict::PastBound`] takes at the save door.
     pub fn remove_bot_outfit(
         &self,
         owner: Uuid,
         outfit_name: &str,
     ) -> Result<Pending<()>, TerrainError> {
+        if !crate::bot::outfit_name_within_bound(
+            outfit_name,
+            crate::bot::BOT_REMOVE_OUTFIT_ROUTE,
+        ) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(());
+            return Ok(Pending(rx));
+        }
         let (reply, answer) = pending();
         self.request(Request::RemoveBotOutfit {
             owner,
@@ -10539,13 +10551,27 @@ impl TerrainFrame {
     /// (1672–1680), then `SetNPCAppearance` (1688–1690) — whose bool the pin
     /// drops at 1690, so the answer is [`crate::npc::BotChangeOutfitVerdict`],
     /// never a failure past the gate and the lookup. The name is looked up and
-    /// kept nowhere, so no bound is charged, as the pin reads none.
+    /// kept nowhere except the miss reply's copy at 1684, and the pin reads no
+    /// cap on it, so the bound runs here on the caller's thread before the post
+    /// copies it: `region.bot-outfit-name-bytes` under
+    /// [`crate::bot::BOT_CHANGE_OUTFIT_ROUTE`], and a past-bound name refuses the
+    /// door with [`crate::npc::BotChangeOutfitVerdict::PastBound`]. The bound is
+    /// what makes the miss reply's own copy of the name bounded, since a
+    /// past-bound name never reaches the body that builds it.
     pub fn change_bot_outfit(
         &self,
         bot: Uuid,
         outfit_name: &str,
         owner: Uuid,
     ) -> Result<Pending<crate::npc::BotChangeOutfitVerdict>, TerrainError> {
+        if !crate::bot::outfit_name_within_bound(
+            outfit_name,
+            crate::bot::BOT_CHANGE_OUTFIT_ROUTE,
+        ) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(crate::npc::BotChangeOutfitVerdict::PastBound);
+            return Ok(Pending(rx));
+        }
         let (reply, answer) = pending();
         self.request(Request::ChangeBotOutfit {
             bot,
@@ -10590,13 +10616,22 @@ impl TerrainFrame {
     /// `BotManager.RemoveTagFromBot` (`BotManager.cs` 1715–1720, Q638): the
     /// gate, then the record's tag set drops the tag if it holds it. The answer
     /// is whether the door ran, for the reason the add door answers it; nothing
-    /// grows, so no bound is charged.
+    /// grows, and the pin reads no cap, so the tag's bytes are charged here on
+    /// the caller's thread before the post copies them —
+    /// `region.bot-tag-bytes` under [`crate::bot::BOT_TAG_ROUTE`] — and a
+    /// past-bound tag refuses the door with the answer's false, the same answer
+    /// the add door gives and the same shape the pin's own `Contains` miss takes.
     pub fn remove_bot_tag(
         &self,
         bot: Uuid,
         tag: &str,
         owner: Uuid,
     ) -> Result<Pending<bool>, TerrainError> {
+        if !crate::bot::tag_within_bound(tag, crate::bot::BOT_TAG_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(false);
+            return Ok(Pending(rx));
+        }
         let (reply, answer) = pending();
         self.request(Request::RemoveBotTag {
             bot,
@@ -10610,8 +10645,16 @@ impl TerrainFrame {
     /// `BotManager.BotHasTag` (`BotManager.cs` 1722–1727, Q638): the record's
     /// tag set, for any caller in the region — 1724 reads `GetBot` (267–274)
     /// and not the gate the write doors run, as Q637's profile read does. The
-    /// answer is false for an id the session does not hold (1725).
+    /// answer is false for an id the session does not hold (1725). The tag's
+    /// bytes are charged here for the reason the removal door's are, and a
+    /// past-bound tag answers the same false a miss answers, the readout naming
+    /// the bound.
     pub fn bot_has_tag(&self, bot: Uuid, tag: &str) -> Result<Pending<bool>, TerrainError> {
+        if !crate::bot::tag_within_bound(tag, crate::bot::BOT_TAG_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(false);
+            return Ok(Pending(rx));
+        }
         let (reply, answer) = pending();
         self.request(Request::BotHasTag {
             bot,
@@ -10636,8 +10679,17 @@ impl TerrainFrame {
     /// — the empty tag is `GetAllBots()` (1740), every record; any other tag is
     /// the literal `Tags.Contains(tag)` (1748). No gate runs: the walk reads
     /// every record and the door has no caller argument at all. The answer is
-    /// the sorted id list, the recording's order.
+    /// the sorted id list, the recording's order. The tag's bytes are charged
+    /// here for the reason the removal door's are — the walk compares the queued
+    /// copy against every record's set, so an unbounded tag is the widest of the
+    /// six — and a past-bound tag answers the empty list, which is what a tag no
+    /// record holds answers and what the empty-tag branch never reaches.
     pub fn bots_with_tag(&self, tag: &str) -> Result<Pending<Vec<Uuid>>, TerrainError> {
+        if !crate::bot::tag_within_bound(tag, crate::bot::BOT_TAG_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(Vec::new());
+            return Ok(Pending(rx));
+        }
         let (reply, answer) = pending();
         self.request(Request::BotsWithTag {
             tag: tag.to_owned(),
@@ -10650,12 +10702,20 @@ impl TerrainFrame {
     /// owner-filtered walk with the literal `Contains` (1763, 1767) — **no**
     /// empty-tag branch, unlike the read beside it (1740) — then `RemoveBot`
     /// (558–574) per doomed id (1774–1775). The answer is the ids the pass
-    /// removed, in removal order; the pin's method answers void.
+    /// removed, in removal order; the pin's method answers void. The tag's bytes
+    /// are charged here for the reason the read beside it's are, and a
+    /// past-bound tag answers the empty list, so the pass removes nothing rather
+    /// than comparing an unbounded tag against every record.
     pub fn remove_bots_with_tag(
         &self,
         tag: &str,
         owner: Uuid,
     ) -> Result<Pending<Vec<Uuid>>, TerrainError> {
+        if !crate::bot::tag_within_bound(tag, crate::bot::BOT_TAG_ROUTE) {
+            let (tx, rx) = oneshot::channel();
+            let _ = tx.send(Vec::new());
+            return Ok(Pending(rx));
+        }
         let (reply, answer) = pending();
         self.request(Request::RemoveBotsWithTag {
             tag: tag.to_owned(),

@@ -1242,9 +1242,20 @@ pub enum BotChangeOutfitVerdict {
     /// lookup is keyed on the **caller's** owner argument too (1672–1673), so
     /// the outfit an owner saved is not found under a nil caller. The variant
     /// carries the door's own name, and the reason the pin builds at 1684 is
-    /// `"Outfit '" + outfitName + "' not found"` — the name verbatim, unfolded
-    /// and uncapped, as the concatenation carries it.
+    /// `"Outfit '" + outfitName + "' not found"` — the name verbatim, unfolded,
+    /// as the concatenation carries it. Q638 charges the door's name bound
+    /// before the post, so the copy this variant owns is at most
+    /// `region.bot-outfit-name-bytes` and the reply the frame enqueues for a
+    /// miss is bounded with it.
     NotFound(String),
+    /// A bound the pin reads no cap for, with no pin reason: the name's bytes at
+    /// the door, under `region.bot-outfit-name-bytes` and the route
+    /// `bot.change-outfit`. The shape [`BotSaveOutfitVerdict::PastBound`] takes,
+    /// and for the same reason — the pin's reason vocabulary carries none for a
+    /// refusal it never made. A past-bound name never reaches the frame thread,
+    /// so the miss reply at [`crate::frame::SceneFrame::change_bot_outfit`]'s
+    /// body cannot carry an unbounded name.
+    PastBound,
     /// 1688–1690: the module's call ran or refused, and the refusal was
     /// dropped. 1690 discards `SetNPCAppearance`'s `bool`
     /// (`NPCModule.cs` 121–149), which answers false for a missing presence, a
