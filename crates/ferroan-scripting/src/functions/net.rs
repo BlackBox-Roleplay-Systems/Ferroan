@@ -25,7 +25,12 @@
 // The .NET 10 rules below the ported code — the culture-aware IndexOf, the
 // float and int parse grammars — were probed against that pin's runtime and
 // are behaviour, not copied code; the recorded tables live in dotnet_tables.rs
-// beside this file and docs/found/Q362.md records the probes.
+// beside this file and docs/found/Q362.md records the probes. The two
+// `Convert` string methods at the foot of this file are measured the same
+// way and not ported: the branches they follow are .NET's own, in the
+// runtime and not in any file at the pin, so there is no source file or
+// line range to cite. Q877 recorded them through the `convert-numbers`
+// set and docs/found/Q877.md holds the table.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -553,11 +558,13 @@ pub fn try_parse_float(text: &str) -> Option<f32> {
 ///
 /// This is `double.TryParse`'s boundary as Q362 recorded it and Q502's review
 /// left it alone. The measured .NET boundary is wider than the trim above: the
-/// parser carries the six whites and a trailing NUL run, and refuses the
-/// nineteen code points `str::trim` takes with it. [`try_parse_double_convert`]
-/// and [`convert_to_number_body`] are ports of that wider boundary for the
-/// callers the review named; this function keeps answering the rows the
-/// recording carries.
+/// parser carries the six whites and a trailing NUL run, and refuses before a
+/// digit the nineteen code points `str::trim` takes with it.
+/// [`convert_to_number_body`] is that boundary on its own, and
+/// [`convert_to_double`] and [`convert_to_single`] are the two `Convert` methods
+/// that read it over a word arm wider still, which Q877 measured and the
+/// `convert-numbers` recording carries; this function keeps answering the rows
+/// `prim-params`'s recording carries.
 pub fn try_parse_double(text: &str) -> Option<f64> {
     match parse_number(text, true, true)? {
         NumberText::Nan => Some(f64::NAN),
@@ -566,18 +573,21 @@ pub fn try_parse_double(text: &str) -> Option<f64> {
         } else {
             f64::INFINITY
         }),
-        NumberText::Digits { text } => text.parse::<f64>().ok(),
+        NumberText::Digits { text, .. } => text.parse::<f64>().ok(),
     }
 }
 
-/// The six characters .NET's number parsers carry as surrounding white under
-/// en-US: U+0009 through U+000D and U+0020, and nothing else. The other nineteen
-/// code points `char::is_whitespace` takes — U+0085, U+00A0, U+1680,
-/// U+2000 through U+200A, U+2028, U+2029, U+202F, U+205F and U+3000, which is
-/// what `str::trim` takes with them — are not white to .NET, so a leading or
-/// trailing one of them throws where a trim would carry it. The six are ASCII,
-/// so no UTF-8 continuation byte can match one and the byte scans in
-/// [`convert_to_number_body`] are exact.
+/// The six characters the digit arm of .NET's number parser carries as
+/// surrounding white under en-US: U+0009 through U+000D and U+0020, and nothing
+/// else. The other nineteen code points `char::is_whitespace` takes — U+0085,
+/// U+00A0, U+1680, U+2000 through U+200A, U+2028, U+2029, U+202F, U+205F and
+/// U+3000, which is what `str::trim` takes with them — are not white to this
+/// arm, so a leading or trailing one of them throws before a digit where a trim
+/// would carry it. They *are* white to the word arm, which Q877 measured and
+/// `convert_number` reads over the whole of `str::trim`'s set instead, and the
+/// `convert-numbers` recording carries both halves at every one of the
+/// twenty-five. The six are ASCII, so no UTF-8 continuation byte can match one
+/// and the byte scans in [`convert_to_number_body`] are exact.
 fn is_convert_white(byte: u8) -> bool {
     matches!(byte, b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r' | b' ')
 }
@@ -610,9 +620,11 @@ fn is_convert_white(byte: u8) -> bool {
 /// `"NaN"` and throws only on `"0x10"` and `"Infinity"`.
 ///
 /// The word arms of the second are not boundary rows, and
-/// [`try_parse_double_convert`] answers them there: `"nan"` and the "∞" symbol
-/// take the surrounding white and refuse a trailing NUL, so `"NaN\0"` throws
-/// where this boundary hands back `"NaN"`.
+/// `convert_number` answers them on a wider boundary of its own: `"nan"` and
+/// the "∞" symbol take the whole of `str::trim`'s white and refuse a NUL at
+/// either end, so `"NaN\0"` throws where this boundary hands back `"NaN"` and
+/// `"\u{202F}NaN"` carries where this boundary leaves the space in. The
+/// `convert-numbers` recording carries both halves, at every white code point.
 pub fn convert_to_number_body(text: &str) -> Option<&str> {
     let bytes = text.as_bytes();
     let mut start = 0;
@@ -635,51 +647,129 @@ pub fn convert_to_number_body(text: &str) -> Option<&str> {
     Some(&text[start..end])
 }
 
-/// Whether a text ends in the NUL run the digit arms carry: the white .NET takes
-/// off the end first, then a NUL. The word arms stop at the white, so this is
-/// what tells `"NaN\0"` from `"NaN"` and `"∞\0"` from `"∞"`.
-fn ends_with_convert_nul(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut end = bytes.len();
-    while end > 0 && is_convert_white(bytes[end - 1]) {
-        end -= 1;
-    }
-    end > 0 && bytes[end - 1] == 0
+/// `Convert.ToDouble(text)` over a script's string under en-US, which answers
+/// every row the `convert-numbers` recording carries.
+///
+/// The text goes through two arms with two different boundaries, and the split
+/// is measured rather than inferred: all twenty-five `White_Space` code points
+/// at both ends of `"NaN"` and of the en-US infinity symbol, the six ASCII
+/// whites among them, each beside a digit and beside a signed word, and each
+/// near miss — U+001C through U+001F, U+00AD, U+180E, U+200B, U+202E — beside
+/// the same. The word arm takes the whole of `str::trim`'s set, which is the
+/// same twenty-five, so `"\u{202F}NaN"` is NaN here and in C#. The digit arm
+/// takes the six ASCII whites and a trailing NUL run and no more, so
+/// `"\u{202F}5"` is a `FormatException` in both, while `"5\t\0"` is 5 in both
+/// and `"5\0\t"` throws in both: the NUL run comes off the end first and the
+/// white after it, and a white past the NUL is a character the grammar refuses.
+///
+/// The two widths agree on every recorded row's accept or refuse. What they
+/// differ in is precision, so each parses in its own width rather than narrowing
+/// a double, and each spells NaN with the runtime's own sign bit: .NET's NaN is
+/// negative, `0xFFF8_0000_0000_0000` here and `0xFFC0_0000` at f32, where Rust's
+/// `f64::NAN` carries no sign. Overflow answers the infinity and underflow zero,
+/// left to the runtime's correctly rounded parse by `parse_number_trimmed`.
+pub fn convert_to_double(text: &str) -> Option<f64> {
+    convert_to_double_counted(text).map(|(value, _digits)| value)
 }
 
-/// `Convert.ToDouble(text, Culture.NumberFormatInfo)`'s text arm: the boundary
-/// [`convert_to_number_body`] removes and then the en-US grammar
-/// `parse_number_trimmed` reads, with no trim of its own between the two.
-///
-/// The trim has to be bypassed rather than reused. [`try_parse_double`] begins
-/// `let t = text.trim();`, and Rust's `str::trim` takes the nineteen code points
-/// .NET refuses — so a text of `"\u{a0}12\u{a0}"` would carry 12 here where the
-/// pin throws, the boundary having left those two characters in the body for the
-/// grammar to refuse.
-///
-/// The word arms are the one row where the boundary and the grammar part, and
-/// they answer the white and not the NULs: `"NaN\0"` is a `FormatException`
-/// where `"NaN"` is NaN, and the same for `"nan\0"`, `"NAN\0"`, `"∞\0"`,
-/// `"+∞\0"` and `"-∞\0"`, while `"12\0"`, `"12.7\0"`, `"1e3\0"` and `"1,000\0"`
-/// all carry. The guard is on the whole text and not on the body because the
-/// body has already lost the NUL run.
-pub fn try_parse_double_convert(text: &str) -> Option<f64> {
-    let body = convert_to_number_body(text)?;
-    let number = parse_number_trimmed(body, true, true)?;
-    if matches!(number, NumberText::Nan | NumberText::Infinity { .. })
-        && ends_with_convert_nul(text)
-    {
-        return None;
+/// `Convert.ToDouble(text)` together with the digit count the grammar
+/// collected, for the one caller that bounds it: `llListStatistics`'s element
+/// conversion, where `script.stat-digits`
+/// (`docs/limits/script.stat-digits.md`) refuses an element past 4,096
+/// collected digits and reports the count. The count is the mantissa's — the
+/// grouping commas and the exponent's digits aside, and before any zero trim —
+/// which is what the shim's own budget counted while the statistics arm had a
+/// parser of its own. A word answers no digits, and so does a text the grammar
+/// refuses.
+pub fn convert_to_double_counted(text: &str) -> Option<(f64, usize)> {
+    match convert_number(text)? {
+        NumberText::Nan => Some((f64::from_bits(0xFFF8_0000_0000_0000), 0)),
+        NumberText::Infinity { negative } => Some((
+            if negative {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            },
+            0,
+        )),
+        NumberText::Digits { text, digits } => Some((text.parse::<f64>().ok()?, digits)),
     }
-    match number {
-        NumberText::Nan => Some(f64::NAN),
+}
+
+/// `Convert.ToSingle(text)`: the same body and the same answers as
+/// [`convert_to_double`] on every row the recording carries, at f32's width.
+///
+/// The one place a row could part is a digit string whose value f32 cannot hold
+/// exactly, and there the two agree too: .NET rounds to nearest and so does
+/// Rust's parse, and both answer the infinity on overflow.
+/// `"12345678901234567890"` answers `43e56a95319d63e1` in the double section
+/// and `5f2b54aa` in the single's, and each width parses the text once at its
+/// own width rather than narrowing a double, which would round twice.
+pub fn convert_to_single(text: &str) -> Option<f32> {
+    match convert_number(text)? {
+        NumberText::Nan => Some(f32::from_bits(0xFFC0_0000)),
         NumberText::Infinity { negative } => Some(if negative {
-            f64::NEG_INFINITY
+            f32::NEG_INFINITY
         } else {
-            f64::INFINITY
+            f32::INFINITY
         }),
-        NumberText::Digits { text } => text.parse::<f64>().ok(),
+        NumberText::Digits { text, .. } => text.parse::<f32>().ok(),
     }
+}
+
+/// The one body both widths read: the word arm first over the whole text's
+/// Unicode trim, then the digit arm over [`convert_to_number_body`]'s six
+/// whites and trailing NUL run.
+///
+/// The word arm answers only the two words. A text that trims to digits falls
+/// through to the digit arm rather than being answered here, because the trim it
+/// used is wider than the digit arm's boundary and carrying its digits would
+/// accept `"\u{202F}5"`, which the pin throws on.
+///
+/// The word arm is asked directly and not by running [`parse_number_trimmed`]
+/// over the text and keeping the answer only when it was a word. That walk
+/// normalizes the whole text into a `String` before the caller can ask, so every
+/// plain decimal — every element the statistics arm carries, and every prim-rule
+/// text that is not a word — paid for a normalized string it threw away and then
+/// paid the digit arm to build the same one again. It is the same test over the
+/// same bytes: [`word_form`] is what [`parse_number_trimmed`] runs for itself, so
+/// the grammar keeps one definition and the word arm costs a compare.
+fn convert_number(text: &str) -> Option<NumberText> {
+    let (negative, rest) = split_sign(text.trim());
+    if let Some(word) = word_form(rest, negative) {
+        return Some(word);
+    }
+    let body = convert_to_number_body(text)?;
+    // `words` is false here on purpose: a word the boundary hands back is the
+    // `FormatException` the NUL rows record, `"NaN\0"` among them, and the word
+    // arm above has already answered the texts that carry.
+    parse_number_trimmed(body, true, false)
+}
+
+/// The one leading ASCII sign [`parse_number_trimmed`] takes off a text: `+`
+/// reads positive and `-` negative, and a text without one — an empty one among
+/// them — reads positive with the whole text left.
+fn split_sign(text: &str) -> (bool, &str) {
+    match text.as_bytes().first() {
+        Some(b'+') => (false, &text[1..]),
+        Some(b'-') => (true, &text[1..]),
+        _ => (false, text),
+    }
+}
+
+/// The word arm over a text whose sign [`split_sign`] has already taken: `nan`
+/// case-insensitively, or the en-US PositiveInfinitySymbol "∞" (U+221E), which
+/// with the sign answers the two infinities. The word `infinity` is not a symbol
+/// under en-US and .NET rejects it (the en-US probe; the invariant shape kept the
+/// word until the recording's culture moved), so it is not carried here either.
+fn word_form(rest: &str, negative: bool) -> Option<NumberText> {
+    if rest.eq_ignore_ascii_case("nan") {
+        return Some(NumberText::Nan);
+    }
+    if rest == "\u{221E}" {
+        return Some(NumberText::Infinity { negative });
+    }
+    None
 }
 
 /// The component parse the OpenMetaverse `TryParse` walkers make
@@ -702,7 +792,12 @@ enum NumberText {
     /// The digits with the grouping commas removed and the sign applied, ready
     /// for the runtime's own correctly rounded parse. Overflow answers the
     /// infinity and underflow zero there, as the probe found for both widths.
-    Digits { text: String },
+    /// `digits` is how many of the text's own digits the grammar collected to
+    /// build it: the mantissa's, with the grouping commas and the exponent's
+    /// digits aside and before any zero trim. The `script.stat-digits` bound
+    /// (`docs/limits/script.stat-digits.md`) reads that count on the statistics
+    /// path and no other caller reads it.
+    Digits { text: String, digits: usize },
 }
 
 /// The en-US grammar over the text, with Rust's `str::trim` taking the
@@ -719,28 +814,10 @@ fn parse_number(text: &str, allow_thousands: bool, words: bool) -> Option<Number
 /// refused by the grammar below rather than carried, because
 /// [`convert_to_number_body`] is the boundary .NET 10 measured for `Convert`.
 fn parse_number_trimmed(t: &str, allow_thousands: bool, words: bool) -> Option<NumberText> {
-    let bytes = t.as_bytes();
-    let mut i = 0;
-    let mut neg = false;
-    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
-        neg = bytes[i] == b'-';
-        i += 1;
-    }
-    let rest = &t[i..];
+    let (neg, rest) = split_sign(t);
     let rb = rest.as_bytes();
-    if words {
-        let lower = rest.to_ascii_lowercase();
-        if lower == "nan" {
-            return Some(NumberText::Nan);
-        }
-        // The en-US PositiveInfinitySymbol is "∞" (U+221E), and the sign
-        // above is already consumed: "∞", "+∞" and "-∞" answer the two
-        // infinities. The word "infinity" is not a symbol under en-US and
-        // .NET rejects it (the en-US probe; the invariant shape kept the
-        // word until the recording's culture moved).
-        if rest == "\u{221E}" {
-            return Some(NumberText::Infinity { negative: neg });
-        }
+    if words && let Some(word) = word_form(rest, neg) {
+        return Some(word);
     }
     if rb.is_empty() {
         return None;
@@ -770,6 +847,11 @@ fn parse_number_trimmed(t: &str, allow_thousands: bool, words: bool) -> Option<N
             }
         }
     }
+    // The mantissa's own digits, counted where the walk stops before the
+    // exponent: the grouping commas are not digits and the exponent's digits
+    // are not part of the mantissa, so neither is counted, and the count is
+    // taken before any zero trim. `script.stat-digits` bounds it.
+    let digits = rb[..j].iter().filter(|byte| byte.is_ascii_digit()).count();
     if j < rb.len() && (rb[j] == b'e' || rb[j] == b'E') {
         j += 1;
         if j < rb.len() && (rb[j] == b'+' || rb[j] == b'-') {
@@ -800,7 +882,7 @@ fn parse_number_trimmed(t: &str, allow_thousands: bool, words: bool) -> Option<N
     if norm.ends_with('.') {
         norm.push('0');
     }
-    Some(NumberText::Digits { text: norm })
+    Some(NumberText::Digits { text: norm, digits })
 }
 
 fn parse_float(text: &str, allow_thousands: bool, words: bool) -> Option<f32> {
@@ -811,7 +893,7 @@ fn parse_float(text: &str, allow_thousands: bool, words: bool) -> Option<f32> {
         } else {
             f32::INFINITY
         }),
-        NumberText::Digits { text } => text.parse::<f32>().ok(),
+        NumberText::Digits { text, .. } => text.parse::<f32>().ok(),
     }
 }
 
@@ -1724,9 +1806,16 @@ mod tests {
     /// refuse and then more. The second column is what
     /// [`convert_to_number_body`] hands back — `None` being the
     /// `FormatException` — and the third is `Convert.ToDouble`'s own answer,
-    /// which is also [`try_parse_double_convert`]'s.
+    /// which is also [`convert_to_double`]'s.
+    ///
+    /// The third column is the runtime's bits and not Rust's where the two part:
+    /// .NET's NaN carries the sign, so the ten word rows below answer
+    /// `DOTNET_NAN` and not `f64::NAN`, which carries none. A column written
+    /// from the function under test would agree with itself and witness nothing.
     #[test]
     fn the_convert_boundary_probes_answer_the_same() {
+        // `Convert.ToDouble("NaN")`'s bits: the quiet NaN with the sign set.
+        const DOTNET_NAN: f64 = f64::from_bits(0xFFF8_0000_0000_0000);
         let cases: &[(&str, Option<&str>, Option<f64>)] = &[
             ("12", Some("12"), Some(12.0)),
             (" 12 ", Some("12"), Some(12.0)),
@@ -1766,16 +1855,16 @@ mod tests {
                 Some("99999999999999999999"),
                 Some(1e20),
             ),
-            ("NaN", Some("NaN"), Some(f64::NAN)),
-            ("nan", Some("nan"), Some(f64::NAN)),
-            ("NAN", Some("NAN"), Some(f64::NAN)),
-            ("NaN ", Some("NaN"), Some(f64::NAN)),
-            ("NaN\t", Some("NaN"), Some(f64::NAN)),
-            ("NaN\n", Some("NaN"), Some(f64::NAN)),
-            ("NaN  ", Some("NaN"), Some(f64::NAN)),
-            ("  NaN", Some("NaN"), Some(f64::NAN)),
-            ("\tNaN", Some("NaN"), Some(f64::NAN)),
-            ("nan ", Some("nan"), Some(f64::NAN)),
+            ("NaN", Some("NaN"), Some(DOTNET_NAN)),
+            ("nan", Some("nan"), Some(DOTNET_NAN)),
+            ("NAN", Some("NAN"), Some(DOTNET_NAN)),
+            ("NaN ", Some("NaN"), Some(DOTNET_NAN)),
+            ("NaN\t", Some("NaN"), Some(DOTNET_NAN)),
+            ("NaN\n", Some("NaN"), Some(DOTNET_NAN)),
+            ("NaN  ", Some("NaN"), Some(DOTNET_NAN)),
+            ("  NaN", Some("NaN"), Some(DOTNET_NAN)),
+            ("\tNaN", Some("NaN"), Some(DOTNET_NAN)),
+            ("nan ", Some("nan"), Some(DOTNET_NAN)),
             ("\u{221e}", Some("\u{221e}"), Some(f64::INFINITY)),
             ("\u{221e} ", Some("\u{221e}"), Some(f64::INFINITY)),
             ("\u{221e}\t", Some("\u{221e}"), Some(f64::INFINITY)),
@@ -1842,7 +1931,7 @@ mod tests {
         ];
         for (text, body, value) in cases {
             assert_eq!(convert_to_number_body(text), *body, "text {text:?}");
-            let got = try_parse_double_convert(text).map(|v| v.to_bits());
+            let got = convert_to_double(text).map(|v| v.to_bits());
             assert_eq!(got, value.map(|v| v.to_bits()), "text {text:?}");
         }
     }
@@ -1857,19 +1946,108 @@ mod tests {
         // zero and then throws at LSLSystemAPI.cs 8408, while a trim carries the
         // space and this grammar answers 0 — the divergence Q362 recorded.
         assert_eq!(try_parse_double("\u{a0}0"), Some(0.0));
-        assert_eq!(try_parse_double_convert("\u{a0}0"), None);
+        assert_eq!(convert_to_double("\u{a0}0"), None);
         // `llUnescapeURL("0%00")` reverses it: the NUL is a character .NET's
         // parser carries at the end of a number and this grammar refuses.
-        assert_eq!(try_parse_double_convert("0\0"), Some(0.0));
+        assert_eq!(convert_to_double("0\0"), Some(0.0));
         assert_eq!(try_parse_double("0\0"), None);
         // The word arm is the one row where the boundary and the grammar part
         // inside `Convert` itself, so neither of the two above witnesses it.
         assert_eq!(convert_to_number_body("NaN\0"), Some("NaN"));
-        assert_eq!(try_parse_double_convert("NaN\0"), None);
-        assert!(
-            try_parse_double_convert("NaN").is_some_and(|value| value.is_nan()),
-            "the word without the NUL carries"
+        assert_eq!(convert_to_double("NaN\0"), None);
+        assert_eq!(
+            convert_to_double("NaN").map(|value| value.to_bits()),
+            Some(0xFFF8_0000_0000_0000),
+            "the word without the NUL carries, with the runtime's sign bit"
         );
+    }
+
+    /// The two arms part on the white code points, which is the row Q877 is: a
+    /// thin space before a digit throws in both widths while the same space
+    /// before either word carries, and a sign beside the space throws where the
+    /// sign is not adjacent to the word.
+    #[test]
+    fn the_two_convert_arms_part_on_the_white_code_points() {
+        const INFINITY: char = '\u{221E}';
+        const DOUBLE_NAN: f64 = f64::from_bits(0xFFF8_0000_0000_0000);
+        const SINGLE_NAN: f32 = f32::from_bits(0xFFC0_0000);
+        // The twenty-five code points the recording measures both runtimes to
+        // carry as white: the six ASCII ones `is_convert_white` names and the
+        // nineteen more `str::trim` takes with them.
+        let whites: Vec<char> = "\t\n\u{000B}\u{000C}\r \u{0085}\u{00A0}\u{1680}"
+            .chars()
+            .chain((0x2000u32..=0x200A).filter_map(char::from_u32))
+            .chain("\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}".chars())
+            .collect();
+        assert_eq!(whites.len(), 25, "the literal above carries what it claims");
+        // The digit arm: the six ASCII whites carry, the nineteen more throw.
+        assert_eq!(convert_to_double("5"), Some(5.0));
+        assert_eq!(convert_to_single("5"), Some(5.0));
+        let thin = '\u{202F}'.to_string();
+        assert_eq!(convert_to_double(&format!("{thin}5")), None);
+        assert_eq!(convert_to_single(&format!("{thin}5")), None);
+        assert_eq!(convert_to_double(&format!("5{thin}")), None);
+        assert_eq!(convert_to_double(&format!("{thin}-5")), None);
+        assert_eq!(convert_to_double(&format!("+{thin}{INFINITY}")), None);
+        assert_eq!(convert_to_double(&format!("-{thin}{INFINITY}")), None);
+        // The word arm: every one of the twenty-five carries at both ends, at
+        // both widths, and the sign has to be adjacent to the word.
+        for &white in &whites {
+            let text = white.to_string();
+            let after = format!("{text}NaN");
+            let before = format!("NaN{text}");
+            assert_eq!(
+                convert_to_double(&after).map(|v| v.to_bits()),
+                Some(DOUBLE_NAN.to_bits()),
+                "word after {white:?}"
+            );
+            assert_eq!(
+                convert_to_single(&after).map(|v| v.to_bits()),
+                Some(SINGLE_NAN.to_bits()),
+                "word after {white:?} at f32"
+            );
+            assert_eq!(
+                convert_to_double(&before).map(|v| v.to_bits()),
+                Some(DOUBLE_NAN.to_bits()),
+                "word before {white:?}"
+            );
+            assert_eq!(
+                convert_to_double(&format!("{text}{INFINITY}")),
+                Some(f64::INFINITY),
+                "infinity after {white:?}"
+            );
+            assert_eq!(
+                convert_to_double(&format!("{text}-{INFINITY}")),
+                Some(f64::NEG_INFINITY),
+                "signed infinity after {white:?}"
+            );
+            assert_eq!(
+                convert_to_double(&format!("+{text}{INFINITY}")),
+                None,
+                "the sign must be adjacent: {white:?}"
+            );
+            // A NUL is not white to either arm, so a word beside one throws
+            // however much white surrounds it.
+            assert_eq!(convert_to_double(&format!("{text}NaN\0")), None);
+            assert_eq!(convert_to_double(&format!("{text}\0NaN")), None);
+        }
+        // The near misses are not white to either arm, and `str::trim` refuses
+        // them too, which is why the two runtimes agree here.
+        let nears: Vec<char> = "\u{001C}\u{001D}\u{001E}\u{001F}\u{AD}\u{180E}"
+            .chars()
+            .chain("\u{200B}\u{202E}".chars())
+            .collect();
+        assert_eq!(nears.len(), 8);
+        for &near in &nears {
+            let text = near.to_string();
+            assert_eq!(convert_to_double(&format!("{text}NaN")), None, "{near:?}");
+            assert_eq!(convert_to_double(&format!("{text}5")), None, "{near:?}");
+            assert_eq!(convert_to_double(&format!("5{text}")), None, "{near:?}");
+            assert_eq!(convert_to_single(&format!("{text}{INFINITY}")), None);
+        }
+        // "Infinity" is not the en-US symbol, in either arm and at either width.
+        assert_eq!(convert_to_double("Infinity"), None);
+        assert_eq!(convert_to_single("Infinity"), None);
     }
 
     /// probe1: the CastToInt answers, including the throw. The high-half rows

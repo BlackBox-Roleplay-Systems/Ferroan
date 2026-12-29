@@ -444,6 +444,24 @@ pub struct EstateInfo {
     /// is never null, so the zero test is the whole of what is left and
     /// [`crate::estate_floater`] applies it.
     pub bans: Vec<EstateBan>,
+    /// `AllowedExperiences` (`EstateSettings.cs` 281-287), the estate's
+    /// allowed Experience ids in the order the store returned. The
+    /// `estateexperiencedelta` worker's allow arms write it (Q720) and
+    /// `SendEstateExperienceLists` (`EstateManagementModule.cs` 1305-1309)
+    /// sends it as the third of the three lists the `setexperience` reply
+    /// carries. The cap is `Constants.EstateAccessLimits.AllowedExperiences`
+    /// 8 (`Constants.cs` 105), the same constant the block list reuses.
+    pub allowed_experiences: Vec<Uuid>,
+    /// `KeyExperiences` (289-295), the estate's trusted ("key") Experience
+    /// ids. Capped by `Constants.EstateAccessLimits.KeyExperiences` 8
+    /// (`Constants.cs` 106), its own constant.
+    pub key_experiences: Vec<Uuid>,
+    /// `BlockedExperiences` (297-305), the estate's blocked Experience ids.
+    /// The pin's comment there calls it "A third list next to
+    /// AllowedExperiences + KeyExperiences, same shape/persistence", and its
+    /// cap reuses `AllowedExperiences` 8 with no constant of its own
+    /// (`EstateSettings.cs` 526-529).
+    pub blocked_experiences: Vec<Uuid>,
     /// `ParentEstateID` (80), default 1.
     pub parent_estate_id: u32,
     /// `PricePerMeter` (94), default 1.
@@ -524,6 +542,11 @@ impl Default for EstateInfo {
             allowed: Vec::new(),
             groups: Vec::new(),
             bans: Vec::new(),
+            // The three Experience lists start empty (`EstateSettings.cs`
+            // 281, 289 and 299), the store's rows being the only source.
+            allowed_experiences: Vec::new(),
+            key_experiences: Vec::new(),
+            blocked_experiences: Vec::new(),
             parent_estate_id: 1,
             price_per_meter: 1,
             redirect_grid_x: 0,
@@ -573,6 +596,9 @@ impl EstateInfo {
             allowed: estate.users.clone(),
             groups: estate.groups.clone(),
             bans: estate.bans.clone(),
+            allowed_experiences: estate.allowed_experiences.clone(),
+            key_experiences: estate.key_experiences.clone(),
+            blocked_experiences: estate.blocked_experiences.clone(),
             parent_estate_id: estate.parent_estate_id,
             price_per_meter: estate.price_per_meter,
             redirect_grid_x: estate.redirect_grid_x,

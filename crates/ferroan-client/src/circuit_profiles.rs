@@ -614,6 +614,7 @@ mod tests {
         CircuitExpect {
             agent_id: agent,
             session_id: Uuid::from_u128(0x51),
+            generation: Uuid::nil(),
             circuit_code: 1,
             region_id: Uuid::nil(),
         }

@@ -328,10 +328,23 @@ fn refuse_reply_limit(observed: u64) {
 /// prebuilt library under `Library/`. The captured bodies cannot tell an order
 /// apart, because each carries this one member; the writer writes them in
 /// ordinal order, which is the rule the reply side's captures record.
-pub fn link_region_params(region_name: &str) -> Vec<XmlValue> {
+///
+/// `None` is the pin's null and not an absent member: 84 assigns
+/// `info.RegionName` whatever it holds, and `fixtures/grid/linker.json` records
+/// the two spellings the writer gives it — `<value />` for the null the
+/// preferred `link-region` form leaves (steps 13 and 19) and `<string />` for
+/// the empty string the deprecated form and every link-file section pass (the
+/// sixteen bodies behind them). Collapsing the null to the empty string, as
+/// this used to, writes the second spelling for both and leaves eighteen of the
+/// capture's twenty-three bodies differing in that one member (Q37a2b's finding
+/// 4).
+pub fn link_region_params(region_name: Option<&str>) -> Vec<XmlValue> {
     vec![XmlValue::struct_of(vec![(
         "region_name".to_owned(),
-        XmlValue::Text(region_name.to_owned()),
+        match region_name {
+            Some(name) => XmlValue::Text(name.to_owned()),
+            None => XmlValue::Nil,
+        },
     )])]
 }
 
@@ -406,10 +419,14 @@ pub struct LinkReport {
 
 /// `LinkRegion` (73–159): post `link_region` to `server_uri` with `region_name`
 /// as its one member, and read the reply into the seven outs.
+///
+/// `region_name` is `None` for the pin's null, which goes out as `<value />`
+/// rather than as an empty `<string />`; [`link_region_params`] names the two
+/// captures.
 pub async fn link_region(
     sender: &dyn GatekeeperSender,
     server_uri: &str,
-    region_name: &str,
+    region_name: Option<&str>,
 ) -> Result<LinkReport, ConnectorError> {
     let mut link = RemoteLink::defaults();
     tracing::debug!("[GATEKEEPER SERVICE CONNECTOR]: Linking to {server_uri}");

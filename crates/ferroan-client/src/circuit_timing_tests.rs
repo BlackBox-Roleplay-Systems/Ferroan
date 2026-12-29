@@ -28,6 +28,7 @@ fn identity() -> CircuitExpect {
     CircuitExpect {
         agent_id: Uuid::from_u128(1),
         session_id: Uuid::from_u128(2),
+        generation: Uuid::nil(),
         circuit_code: 42,
         region_id: Uuid::from_u128(3),
     }

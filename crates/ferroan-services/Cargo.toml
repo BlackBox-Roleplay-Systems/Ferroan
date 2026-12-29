@@ -42,12 +42,19 @@ thiserror = "2.0.21"
 # `net` is the linker's DNS lookup and the login's host-name lookup
 # (`login/endpoint.rs`), the same feature `ferroan-region`'s neighbour
 # resolution already pulls in; `sync` is the lock `TryCreateLink` holds across
-# the gatekeeper call and the login's `watch`, which shares one name's answer
+# the gatekeeper call, the login's `watch`, which shares one name's answer
 # with the logins that arrive while its lookup is in flight — `Notify` cannot,
 # because a `Notified` registers on its first poll and a driver answering
-# between a joiner's check and its wait is missed. Both were dev-only features
-# before P1.14a2a.
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
+# between a joiner's check and its wait is missed — and the hypergrid link
+# file's one-shot reply channel. Both `net` and `sync` were dev-only features
+# before P1.14a2a. `io-util` is the socket readers in `login/god_kill.rs` and
+# `login/launch.rs`; it was arriving through feature unification from those and
+# is declared here so they do not depend on another crate's features. `fs` was
+# the link file's bounded read of an operator's path and left with it when that
+# read moved onto its own thread outside the runtime
+# (`grid/hypergrid_console.rs`'s `read_worker_tx`), where the standard library's
+# blocking open and read are the runtime's business no longer.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync", "io-util"] }
 tracing = "0.1"
 # The pin canonicalises every hypergrid address through .NET's `Uri`
 # (`Util.buildHGRegionURI` 621–640, `HypergridLinker.TryCreateLinkImpl`
