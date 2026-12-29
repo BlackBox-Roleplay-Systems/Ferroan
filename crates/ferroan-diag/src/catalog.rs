@@ -2386,6 +2386,14 @@ pub const SCRIPT_URL_ANSWER: &str = "script.url-answer";
 /// Ferroan's own per-event count bound and the text cap on each record's
 /// key, owner, group and name, refused before the copy.
 pub const SCRIPT_OBJECT_POST_DETECT: &str = "script.object-post-detect";
+/// The detect records one sensor sweep's post may carry (Q845): the same cap
+/// and the same text caps as `script.object-post-detect`, refused before the
+/// command queues and reported under this id so the readout names the sweep and
+/// not a touch. The pin bounds the count at the region's own `SensorMaxResults`
+/// (`SensorRepeat.cs` 53 at Pin10, 32 by default, the break out of the
+/// detection loop at 232-233), which is under this cap, so the refusal is the
+/// guard it reads as and not a pin divergence.
+pub const SCRIPT_SENSOR_POST_DETECT: &str = "script.sensor-post-detect";
 /// The entries one held session's posted-object-event log keeps (Q272):
 /// the recording's readback of what its touch and collision events became.
 pub const SCRIPT_POSTED_EVENTS: &str = "script.posted-events";
