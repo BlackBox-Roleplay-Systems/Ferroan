@@ -726,6 +726,18 @@ mod tests {
     /// The packet names an exchange test waits for the region to report.
     const REGION_HANDSHAKE_REPLY: &str = "RegionHandshakeReply";
     const COMPLETE_AGENT_MOVEMENT: &str = "CompleteAgentMovement";
+    /// How long the fake seed server holds a reply, after it has read the
+    /// request and before it writes the answer. A delay moves the client's
+    /// acceptance of the reply from before a wait to inside it, which is what a
+    /// test of that wait needs: the acceptance is the branch a session must not
+    /// mistake for readiness.
+    const SEED_REPLY_DELAY: Duration = Duration::from_millis(250);
+    /// The return visit's own budget, and the wait this test is about. The
+    /// delayed seed reply is served inside it with room to spare — eight times
+    /// the delay — and what the visit never gets is the fresh region evidence
+    /// the wait runs out on. A reply that never landed would leave the caps
+    /// below empty and fail there by name rather than pass quietly.
+    const RETURN_VISIT_BUDGET: Duration = Duration::from_secs(2);
 
     fn agent() -> Agent {
         Agent {
@@ -1073,8 +1085,23 @@ mod tests {
     /// below, so it cannot say the reply reached the client, and a server that
     /// answered with an empty map would set it just the same. A test that must
     /// show the seed succeeded uses [`seed_succeeded`], which waits on the
-    /// client's own parsed reply and compares it against [`seed_reply`].
+    /// client's own parsed reply and compares it against [`seed_reply`]. A test
+    /// that must show the acceptance happened *inside* a wait of its own uses
+    /// [`serve_seed_after`] to hold the reply past that wait's first pumps and
+    /// then reads [`seed_reply`] off the session, which starts with no caps.
     async fn serve_seed(hit: std::sync::Arc<AtomicBool>) -> String {
+        serve_seed_after(hit, Duration::ZERO).await
+    }
+
+    /// [`serve_seed`], holding the reply for `delay` between reading the
+    /// request and writing the answer.
+    ///
+    /// The flag is set where it was, before the reply is written, so it stays
+    /// the server's half of the exchange and no receipt for the client. The
+    /// delay is what moves the acceptance: a reply held past the first pumps of
+    /// a wait is accepted inside that wait, and a session that called itself
+    /// ready on the seed alone ends the wait there and is caught.
+    async fn serve_seed_after(hit: std::sync::Arc<AtomicBool>, delay: Duration) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
@@ -1085,6 +1112,7 @@ mod tests {
             assert!(text.contains("GetTexture"));
             assert!(text.contains("EventQueueGet"));
             hit.store(true, Ordering::SeqCst);
+            tokio::time::sleep(delay).await;
             let body = b"<?xml version=\"1.0\"?><llsd><map><key>GetTexture</key><string>http://127.0.0.1/texture</string><key>EventQueueGet</key><string>http://127.0.0.1/events</string></map></llsd>";
             let header = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/llsd+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -1510,26 +1538,39 @@ mod tests {
         build_packet(&arrival(), 42, false, false, &[], &mut stale);
         session.inbox.push_back(parse_packet(&stale).unwrap());
         let hit = std::sync::Arc::new(AtomicBool::new(false));
-        let seed = serve_seed(hit.clone()).await;
+        // The visit posts the seed itself, as a teleport does, and the server
+        // holds the reply past the visit's first pumps, so the acceptance
+        // happens inside the wait below and not before it. A session that
+        // called itself ready on the seed alone would end the wait there and
+        // fail the first assertion. The stage the wait ends in cannot be the
+        // seed's doing — the visit clears `handshake_sent` and no region ever
+        // answers it — so the seed riding inside the budget does not move what
+        // this test asserts, and the assertion stays on the missing evidence.
+        let seed = serve_seed_after(hit.clone(), SEED_REPLY_DELAY).await;
         let http = crate::login::http_client().unwrap();
-        // The seed succeeds before the return visit is timed, and what the
-        // client parsed out of the reply is the witness that it did: the server
-        // signals when it has read the request and before it writes the reply,
-        // so neither its flag nor its report can say the client consumed a
-        // successful answer. Served here, the seed is also none of what the
-        // 300 ms below buys, which is the fresh region evidence.
-        let fetched = seed_succeeded(&mut session, &http, &seed).await;
+        assert!(
+            session.caps().is_empty(),
+            "the visit must be what consumes the seed, and the session already \
+             holds caps before it"
+        );
         let result = session
-            .resume_as_root(&http, "", Duration::from_millis(300))
+            .resume_as_root(&http, &seed, RETURN_VISIT_BUDGET)
             .await;
-        assert!(matches!(result, Err(SessionError::Timeout("handshake"))));
+        assert!(
+            matches!(result, Err(SessionError::Timeout("handshake"))),
+            "the return visit ended in {result:?}; the seed's reply is not fresh \
+             region evidence, so the wait has to run out on the missing handshake"
+        );
         assert!(hit.load(Ordering::SeqCst), "the seed request completed");
-        // The seed had succeeded before the visit and still holds after it.
-        // What the return visit demanded was fresh region evidence, and the
-        // caps, the identity and the sequence the previous visit left behind
-        // are not that evidence.
-        assert_eq!(session.caps(), &fetched);
+        // The visit consumed the reply it posted: it held no caps before the
+        // visit and holds the two the server wrote after it, and the wait's
+        // loop can only have taken them from a reply that landed before its
+        // deadline. What the visit demanded besides that was fresh region
+        // evidence, and the caps, the identity and the sequence the previous
+        // visit left behind are not that evidence.
+        assert_eq!(session.caps(), &seed_reply());
         assert_eq!(session.region_id(), None);
+        assert_eq!(session.arrived_generation, None);
         assert!(session.poll_inbox().is_none());
     }
 
