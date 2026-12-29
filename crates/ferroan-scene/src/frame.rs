@@ -2899,10 +2899,10 @@ impl LiveGodFlags {
 /// (Q876's third review finding). It had no writer in production — login left
 /// it at its default — while every gate it fed read the pin's `sp.IsGod`
 /// (`GodController.cs` 128), so each of those arms answered false in a shipped
-/// region. The mark now comes from the viewer's own `GodController`, read by
-/// [`Scene::presence_is_god`]; the object-permission door reads that one source
-/// for admission at `PermissionsModule.cs` 1272 and the trash decision takes
-/// the same flag at `Scene.Inventory.cs` 2962, so neither can disagree with the
+/// region. The mark now comes from the viewer's own `GodController`, read
+/// inline by the object-permission door at `PermissionsModule.cs` 1272 and
+/// through [`Scene::presence_is_god`] by the trash decision at
+/// `Scene.Inventory.cs` 2962, so neither can disagree with the
 /// other. A second source for the same predicate is what made the dead one
 /// invisible, and the rule the region installs on the parcel map
 /// (`ferroan-region`'s `main.rs` 324–331) is exactly such a second source:
