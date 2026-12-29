@@ -1,5 +1,0 @@
-# `live.temp-object-rows`
-
-| id | value | where | soft or hard | configurable | C# at the pin |
-| --- | --- | --- | --- | --- | --- |
-| `live.temp-object-rows` | 8 rows per temporary-object recording | `xtask/src/temp_objects.rs` | hard | no | No C# counterpart. Q892's recording holds one row per viewer per object, and the scenario rezzes two objects and seats two viewers, so four rows are the contract and eight is the bound: a ninth is a file this comparator was not written for, and refusing it says so rather than judging a shape it would silently drop rows from. The bound is a count and not a size because the shape is what carries the meaning — the comparator keys every row by viewer and object, requires both viewers over both objects, and refuses a repeated key, so a file that grows by adding rows is a file whose verdict would change without any of its figures changing. The readout names this id, the bound and the observed count through `ferroan_diag`, and the returned error names the line that arrived past it. The byte bound is separate, under `live.temp-object-recording-bytes`. |

@@ -50,9 +50,6 @@ const RECORDING_BYTES: u64 = 64 * 1024;
 /// Ferroan arm reads it back from `fixtures/temp-objects-live/`.
 const FILE: &str = "judgement.json";
 const DOCUMENT_BYTES: u64 = 64 * 1024;
-/// Two viewers over two objects is the contract, so eight rows are the bound
-/// and a ninth is a file this comparator was not written for.
-const MAX_ROWS: usize = 8;
 const FIELDS: usize = 8;
 const FIELD_BYTES: usize = 32;
 /// `ResetExpire`'s span, `SceneObjectPart.cs` 2153-2156.
@@ -68,7 +65,13 @@ const SWEEP_CITATION: &str = "Scene.cs:391 and 1857 Frame % m_update_temp_cleani
 
 /// The two viewers and the two objects, in the order the document reads them.
 /// Naming them here rather than taking them from the file is what makes the
-/// judgement independent of the order the rows were written in.
+/// judgement independent of the order the rows were written in, and it is also
+/// the whole of the recording's row bound: `parse_recording` refuses a viewer
+/// or an object outside these two arrays and refuses a repeated pair, so a
+/// recording holds at most `VIEWERS.len() * KEYS.len()` rows and a fifth cannot
+/// arrive at all. No separate row count is therefore catalogued. A bound of
+/// eight placed there could never fire on four pairs, and would refuse a
+/// legitimate recording the day a third viewer was added to either array.
 const VIEWERS: [&str; 2] = ["owner", "chat"];
 const KEYS: [&str; 2] = ["a", "b"];
 
@@ -112,12 +115,26 @@ pub(super) fn extract(root: &Path, home_log: &Path, ferroan: bool) -> Result<Str
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let path = dir.join(FILE);
     std::fs::write(&path, &text).map_err(|error| error.to_string())?;
-    Ok(format!(
-        "temp-objects: {} datagram(s) in the capture, {} kill(s) of the first box on each viewer; judgement in {}",
-        udp.len(),
-        document.objects[0].killed[0].packets,
-        path.display()
-    ))
+    Ok(pass_line(udp.len(), &document.objects[0].killed, &path))
+}
+
+/// The C# arm's pass line. It names one figure per viewer, because the two
+/// circuits are counted separately and `first_died_on_every_viewer` only asks
+/// that each of them is over zero: quoting one circuit's count and saying "on
+/// each viewer" would print the owner's figure as the second viewer's whenever
+/// the two disagree. Two committed documents quote this line — `docs/LIVE.md`
+/// as the format and `fixtures/temp-objects-live/README.md` as the run's own
+/// output — so changing it changes both.
+fn pass_line(udp: usize, killed: &[Killed], judgement: &Path) -> String {
+    let counts = killed
+        .iter()
+        .map(|killed| format!("{} kill datagram(s) on {}", killed.packets, killed.viewer))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "temp-objects: {udp} datagram(s) in the capture, the first box took {counts}; judgement in {}",
+        judgement.display()
+    )
 }
 
 fn fixture_dir() -> PathBuf {
@@ -160,20 +177,6 @@ fn parse_recording(text: &str) -> Result<BTreeMap<(&'static str, &'static str), 
     for (number, line) in text.lines().enumerate() {
         if line.starts_with('#') || line.trim().is_empty() {
             continue;
-        }
-        if rows.len() == MAX_ROWS {
-            ferroan_diag::refuse(
-                ferroan_diag::LIVE_TEMP_OBJECT_ROWS,
-                ferroan_diag::Kind::Hard,
-                MAX_ROWS as u64,
-                rows.len() as u64 + 1,
-                ROUTE,
-            );
-            return Err(format!(
-                "recording line {} is past its {} rows",
-                number + 1,
-                MAX_ROWS
-            ));
         }
         let fields: Vec<&str> = line.split(' ').collect();
         if fields.len() != FIELDS {
@@ -564,10 +567,11 @@ mod tests {
 
     use super::*;
 
-    /// The four rows the bot writes, in the order it writes them. The local ids
-    /// are large and distinct on purpose: they are the figures a reader would
-    /// most easily find leaked into a published document, and they are also the
-    /// figures the capture is matched on.
+    /// The four rows the bot writes, in the order it writes them, in the shape
+    /// `recording_text` emits and the shape the live run's file actually held.
+    /// The local ids are large and distinct on purpose: they are the figures a
+    /// reader would most easily find leaked into a published document, and they
+    /// are also the figures the capture is matched on.
     const ROWS: [&str; 4] = [
         // The owner's first box: marked temporary, never cleared, killed twice
         // on its own circuit inside the pin's window.
@@ -575,10 +579,14 @@ mod tests {
         // The owner's second box: marked temporary, mark taken off again, never
         // killed, and still answering an object request after the first died.
         "owner b 4113 536870913 1 - 0 yes",
-        // The second viewer's own kill of the first box.
-        "chat a 4112 536870913 - 68437 2 -",
+        // The second viewer's own kill of the first box. It edits nothing, so
+        // both its flag columns are dashes: the producer writes
+        // `("-".to_string(), "-".to_string())` for this viewer and
+        // `the_second_viewers_rows_carry_no_word_of_its_own` in the bot crate
+        // asserts exactly that, and both live runs' files read this way.
+        "chat a 4112 - - 68437 2 -",
         // The second viewer's second box, which never died either.
-        "chat b 4114 536870913 1 - 0 -",
+        "chat b 4114 - - - 0 -",
     ];
 
     fn recording(order: &[&str]) -> String {
@@ -746,7 +754,7 @@ mod tests {
             ROWS[1],
             // 5 s before the pin's lifetime: the second viewer's clock says the
             // kill came early while the capture's says it came inside.
-            "chat a 4112 536870913 - 55000 2 -",
+            "chat a 4112 - - 55000 2 -",
             ROWS[3],
         ]);
         let judged = judge(
@@ -791,5 +799,104 @@ mod tests {
         let error = parse_recording(&recording(&[ROWS[0], ROWS[1], ROWS[2]]))
             .expect_err("a three-row recording must be refused");
         assert!(error.contains("no chat row for object b"), "{error}");
+    }
+
+    /// The second viewer edits nothing, so its rows carry a dash in both flag
+    /// columns — the shape `recording_text` emits, the shape both live runs'
+    /// files held, and the shape `docs/LIVE.md` describes. This pins that shape
+    /// in the fixture *and* the fact that the comparator reads only the owner's:
+    /// a chat row carrying a flag word judges the same as one carrying a dash,
+    /// so no verdict can rest on a figure the producer never writes.
+    #[test]
+    fn the_second_viewers_flag_columns_are_not_read() {
+        for row in [ROWS[2], ROWS[3]] {
+            let fields: Vec<&str> = row.split(' ').collect();
+            assert_eq!(fields[3], "-", "the fixture's chat row carries a set");
+            assert_eq!(fields[4], "-", "the fixture's chat row carries a clear");
+        }
+        let edited = [
+            ROWS[0],
+            ROWS[1],
+            "chat a 4112 536870913 - 68437 2 -",
+            ROWS[3],
+        ];
+        assert_eq!(
+            render(&document(&ROWS, &capture())).expect("the dashes render"),
+            render(&document(&edited, &capture())).expect("the word renders"),
+            "a chat row's flag column changed the judgement"
+        );
+    }
+
+    /// What closes the row count, now that no row bound is catalogued: the key
+    /// set. A fifth row cannot name a viewer or an object outside `VIEWERS` and
+    /// `KEYS`, and a repeat of one of the four pairs is refused where it
+    /// arrives, so the map never grows past four entries. A count bound placed
+    /// above that could never fire, and would refuse a legitimate recording the
+    /// day a third viewer was added.
+    #[test]
+    fn the_row_count_is_closed_by_the_key_set() {
+        let repeated = parse_recording(&recording(&[
+            ROWS[0],
+            ROWS[1],
+            ROWS[2],
+            ROWS[3],
+            "owner a 4115 - - 0 0 -",
+        ]))
+        .expect_err("a repeated pair must be refused");
+        assert!(
+            repeated.contains("repeats the owner row for object a"),
+            "{repeated}"
+        );
+        let stranger = parse_recording(&recording(&[
+            ROWS[0],
+            ROWS[1],
+            ROWS[2],
+            ROWS[3],
+            "third a 4115 - - 0 0 -",
+        ]))
+        .expect_err("an unknown viewer must be refused");
+        assert!(stranger.contains("an unknown viewer"), "{stranger}");
+    }
+
+    /// The byte bound is the one bound on this file that can fire, and it fires
+    /// before the read allocates the whole file: the handle is asked for the
+    /// bound plus one byte, so the refusal costs that one byte.
+    #[test]
+    fn a_recording_past_its_byte_bound_is_refused() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-temp-object-bytes");
+        let path = dir.path().join("region.temp-objects.txt");
+        std::fs::write(&path, vec![b'#'; RECORDING_BYTES as usize + 1]).unwrap();
+        let error = read_recording(&path).unwrap_err();
+        assert!(
+            error.contains(ferroan_diag::LIVE_TEMP_OBJECT_RECORDING_BYTES),
+            "{error}"
+        );
+    }
+
+    /// The two circuits are counted separately, so the pass line names both. A
+    /// run whose owner took two kill datagrams and whose second viewer took five
+    /// still passes `first_died_on_every_viewer`, and the line must not answer
+    /// that with the owner's figure under words claiming every viewer.
+    #[test]
+    fn the_pass_line_names_both_circuits_when_their_counts_differ() {
+        let killed = [
+            Killed {
+                viewer: "owner",
+                packets: 2,
+                time: "in-window",
+            },
+            Killed {
+                viewer: "chat",
+                packets: 5,
+                time: "in-window",
+            },
+        ];
+        let line = pass_line(531, &killed, Path::new("/run/temp-objects/judgement.json"));
+        assert!(line.contains("2 kill datagram(s) on owner"), "{line}");
+        assert!(line.contains("5 kill datagram(s) on chat"), "{line}");
+        assert!(
+            !line.contains("each viewer"),
+            "the line claims a figure for viewers it did not count: {line}"
+        );
     }
 }

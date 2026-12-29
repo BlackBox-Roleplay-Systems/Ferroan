@@ -1607,10 +1607,6 @@ pub const LIVE_PHYSICS_LOG_BYTES: &str = "live.physics-log-bytes";
 /// oversized file costs the bound plus one byte and a refusal rather than an
 /// allocation. The readout names this id, the bound and the observed length.
 pub const LIVE_TEMP_OBJECT_RECORDING_BYTES: &str = "live.temp-object-recording-bytes";
-/// The rows one Q892 temporary-object recording may hold: two viewers over two
-/// objects, so eight. The comparator refuses a ninth rather than judge a file
-/// it was not written for, and reports this id when it does.
-pub const LIVE_TEMP_OBJECT_ROWS: &str = "live.temp-object-rows";
 
 pub const LIVE_HG_LOG_BYTES: &str = "live.hg-log-bytes";
 /// One probe reply the hypergrid pair's recording reads from a grid's Robust
