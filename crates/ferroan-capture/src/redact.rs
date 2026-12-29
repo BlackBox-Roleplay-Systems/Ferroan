@@ -544,7 +544,7 @@ mod tests {
             ..UUIDNameReply::default()
         };
         let mut bytes = Vec::new();
-        ferroan_protocol::build_packet(&reply, 7, true, false, &[], &mut bytes);
+        ferroan_protocol::build_packet(&reply, 7, true, false, &[], &mut bytes).unwrap();
         let record = Record {
             kind: Kind::UdpOut,
             time_ms: 0,
@@ -568,7 +568,7 @@ mod tests {
         message.circuit_code.session_id = Uuid::from_u128(0x1111);
         message.circuit_code.id = Uuid::from_u128(0x2222);
         let mut raw = Vec::new();
-        packet::build_packet(&message, 7, true, false, &[], &mut raw);
+        packet::build_packet(&message, 7, true, false, &[], &mut raw).unwrap();
         let records = vec![Record {
             kind: Kind::UdpIn,
             time_ms: 1,
@@ -645,7 +645,7 @@ Content-Type: text/xml\r\n\
         message.circuit_code.session_id = Uuid::from_u128(0x1111);
         message.circuit_code.id = Uuid::from_u128(0x2222);
         let mut raw = Vec::new();
-        packet::build_packet(&message, 7, true, false, &[], &mut raw);
+        packet::build_packet(&message, 7, true, false, &[], &mut raw).unwrap();
         raw.push(0xab);
         let records = vec![
             Record {

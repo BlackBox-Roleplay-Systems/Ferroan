@@ -108,39 +108,6 @@ pub const LAND_MANAGE_BANNED: u64 = 1_073_741_824;
 /// its visible bucket is empty.
 pub const MAX_PARCEL_ACCESS: usize = 65_536;
 
-/// The reply's fixed wire bytes (Q651): the **four** bytes a `Low` message id
-/// writes — `FF FF` and a big-endian `u16` (`ferroan-protocol`'s `MsgId::encode`,
-/// `src/lib.rs` 70-81, and the generated `Msg::ID` for this packet is
-/// `MsgId::Low(216)`) — `Data`'s 28 (AgentID 16, SequenceID 4, Flags 4,
-/// LocalID 4) and the variable list's one-byte count, `message_template.msg`
-/// 4892-4905. 33 and not 31: counting that id as two bytes under-reports
-/// every refused bucket by two, and `circuit_tests` now asserts the exact
-/// counts, which is what caught it.
-const REPLY_FIXED_BYTES: usize = 33;
-/// One `List` block: ID 16, Time 4, Flags 4 (4900-4905).
-const REPLY_BLOCK_BYTES: usize = 24;
-
-/// The largest access or ban bucket one `ParcelAccessListReply` carries under
-/// `udp.datagram` (Q651). Ferroan's encoder bounds the raw payload plus the
-/// six-byte header (`ferroan-client`'s `encode_payload`), so the budget is what
-/// `MAX_DATAGRAM` leaves for the blocks. The pin sends this packet whole up to
-/// 55 blocks and splits it from 56 up (`LLUDPServer.cs` 691-701), which this
-/// crate does not do (`docs/PROTOCOL.md`, `docs/found/Q651.md`);
-/// `circuit_tests::the_access_list_reply_budget_constant_is_the_encoder_s_own`
-/// pins the number against the encoder in both directions.
-pub const MAX_REPLY_ENTRIES: usize = (ferroan_protocol::packet::MAX_DATAGRAM
-    .saturating_sub(ferroan_protocol::packet::HEADER_SIZE)
-    .saturating_sub(REPLY_FIXED_BYTES))
-    / REPLY_BLOCK_BYTES;
-
-/// The raw datagram bytes a bucket of `rows` blocks puts on the wire: the
-/// header `encode_payload` adds, the reply's fixed bytes and one block per row.
-/// It is the observed value a refused bucket reports under `udp.datagram`, and
-/// the number the encoder's own check computes for the same message.
-pub fn reply_datagram_bytes(rows: usize) -> usize {
-    ferroan_protocol::packet::HEADER_SIZE + REPLY_FIXED_BYTES + REPLY_BLOCK_BYTES * rows
-}
-
 /// One reply bucket, as `SendAccessList` sends it: the access bucket then the
 /// ban bucket (1098-1112), each with its own `AccessList` value as the flag.
 #[derive(Debug, Clone, PartialEq)]
@@ -149,25 +116,32 @@ pub struct ListReply {
     /// stamps this value on every block of the packet, including the one zero
     /// entry an empty bucket sends (6907-6917).
     pub flags: u32,
-    /// The entries in stored order. The parcel's local id is not part of the
-    /// bucket: the frame reads the packet's `LocalID` (6899) off the parcel.
-    /// An empty bucket arrives as the single zero entry `new LandAccessEntry()`
-    /// (1100, 1108): a nil agent, expiry 0 and the unnamed flags value 0; the
-    /// wire block's flags are the bucket's, not the entry's.
+    /// Every unexpired row of the bucket, in stored order. The parcel's local
+    /// id is not part of the bucket: the frame reads the packet's `LocalID`
+    /// (6899) off the parcel. An empty bucket arrives as the single zero entry
+    /// `new LandAccessEntry()` (1100, 1108): a nil agent, expiry 0 and the
+    /// unnamed flags value 0; the wire block's flags are the bucket's, not the
+    /// entry's.
     ///
-    /// A refused bucket (`overflow`) carries no entries at all, so a caller
-    /// that ignores the flag cannot send a truncated bucket by mistake.
+    /// The whole bucket and not a budgeted prefix of it, which is what the pin
+    /// does: 1083-1096 walk `LandData.ParcelAccessList` and copy every
+    /// unexpired row of the two sent buckets, and 1098-1112 hand each complete
+    /// list to `SendLandAccessListData`, which assigns `replyPacket.List =
+    /// list.ToArray()` (6915) whatever its length and puts the packet on the
+    /// task category (6917). There is no count, no cap and no eviction on that
+    /// path, and the packet leaves through the shared split path
+    /// (`LLUDPServer.cs` 691-701), so a bucket of any size reaches the wire as
+    /// several datagrams. Q651 bounded this reply at 169 rows against
+    /// `udp.datagram` and refused a bucket past it; Q884 removed that bound,
+    /// because the encoder splits now and the refusal cost a valid list
+    /// (`docs/found/Q884.md`).
+    ///
+    /// What still bounds the copy is the stored list's own cap,
+    /// [`MAX_PARCEL_ACCESS`] — 65,536 rows, `region.parcel-access-update` — and
+    /// on the send side the circuit's reliable window: a bucket whose datagrams
+    /// outnumber the window is refused whole with `udp.unacked` rather than
+    /// queued a datagram at a time.
     pub entries: Vec<LandAccess>,
-    /// Ferroan's guard, not the pin's (Q651): the bucket holds more unexpired
-    /// rows than `udp.datagram` lets leave in one datagram, so the walk stopped
-    /// copying it at `MAX_REPLY_ENTRIES` and the frame refuses this reply
-    /// instead of building a message the encoder would drop. The pin has no
-    /// such refusal — it splits the packet (1098-1112 send whatever the bucket
-    /// holds) — and `docs/found/Q651.md` records the divergence.
-    pub overflow: bool,
-    /// The bucket's unexpired row count, the number `overflow` was decided on
-    /// and the one the refusal reports as `udp.datagram`'s observed value.
-    pub rows: usize,
 }
 
 /// `LandObject.SendAccessList` (1075-1113): the two buckets in the pin's
@@ -179,63 +153,36 @@ pub struct ListReply {
 /// stored flags (1087-1090), not a mask test: a row stored under `Both` (3) or
 /// an experience flag joins neither bucket.
 ///
-/// Ferroan's guard, not the pin's, is the `overflow` and `rows` pair: a bucket
-/// holding more unexpired rows than `udp.datagram` lets leave in one datagram
-/// is counted exactly and not copied, so the frame can refuse it before it
-/// builds a message the encoder would drop.
+/// The walk is the pin's and drops nothing. 1083-1096 copy every unexpired row
+/// into its bucket and 1098-1112 send both, complete, whatever the count: the
+/// only rows that do not travel are the expired ones (1085), the flags the pin
+/// buckets but never sends (1091-1094, Q662) and every other stored value.
 pub fn list_replies(parcel: &Parcel, now: i32) -> [ListReply; 2] {
     let mut access: Vec<LandAccess> = Vec::new();
     let mut ban: Vec<LandAccess> = Vec::new();
-    let mut rows = [0usize; 2];
-    let mut over = [false; 2];
     for entry in &parcel.access {
         // 1085: the expiry keeps a future row and the never-expiring one.
         if entry.expires > now || entry.expires == 0 {
-            let (target, row, overflow) = match entry.flags {
-                ACCESS => (&mut access, &mut rows[0], &mut over[0]),
-                BAN => (&mut ban, &mut rows[1], &mut over[1]),
+            let target = match entry.flags {
+                ACCESS => &mut access,
+                BAN => &mut ban,
                 // 1091-1094: the pin buckets 8 and 0x10 into lists it never
                 // sends (Q662), and every other stored value joins nothing.
                 _ => continue,
             };
-            // The count is exact even once the bucket is refused: it is the
-            // number the readout reports.
-            *row += 1;
-            if *overflow || target.len() == MAX_REPLY_ENTRIES {
-                // Ferroan's guard, not the pin's: past the budget the bucket
-                // cannot leave in one datagram, so the walk stops copying it.
-                // Counting here costs a comparison per row; copying a bucket
-                // the encoder then drops costs the rows and the message.
-                *overflow = true;
-                continue;
-            }
             target.push(entry.clone());
         }
     }
     [
         ListReply {
             flags: ACCESS,
-            entries: bucket_entries(access, over[0]),
-            overflow: over[0],
-            rows: rows[0],
+            entries: or_zero_entry(access),
         },
         ListReply {
             flags: BAN,
-            entries: bucket_entries(ban, over[1]),
-            overflow: over[1],
-            rows: rows[1],
+            entries: or_zero_entry(ban),
         },
     ]
-}
-
-/// 1098-1105 and 1106-1112: an empty bucket goes as one zero entry, and a
-/// refused bucket goes as nothing at all.
-fn bucket_entries(entries: Vec<LandAccess>, overflow: bool) -> Vec<LandAccess> {
-    if overflow {
-        Vec::new()
-    } else {
-        or_zero_entry(entries)
-    }
 }
 
 /// 1098-1105 and 1106-1112: an empty bucket goes as one zero entry. The entry
@@ -1685,46 +1632,38 @@ mod tests {
         );
     }
 
-    /// `udp.datagram`'s block budget on the reply side: a bucket past
-    /// `MAX_REPLY_ENTRIES` is refused before it is copied — its rows are counted
-    /// exactly and it carries no entries — while the bucket that fits is
-    /// untouched, and the other bucket is never affected by either.
+    /// The pin's walk copies the whole bucket (1083-1112), so a bucket past the
+    /// 169 rows Q651's reply bound stopped at arrives complete and in stored
+    /// order, and the other bucket is untouched by either. The bound the copy
+    /// has now is the stored list's own, so the rows run from the last bucket
+    /// the old bound copied, through the first one it dropped, to the cap.
     #[test]
-    fn the_reply_budget_refuses_a_bucket_past_it() {
-        let parcel = parcel_with_rows(MAX_REPLY_ENTRIES + 1);
-        let [access, ban] = list_replies(&parcel, REF_SECS);
-        assert!(access.overflow, "the bucket past the budget is refused");
-        assert_eq!(
-            access.rows,
-            MAX_REPLY_ENTRIES + 1,
-            "the refused bucket's count is exact"
-        );
-        assert!(
-            access.entries.is_empty(),
-            "a refused bucket carries no entries, so no caller can send a \
-             truncated bucket by ignoring the flag"
-        );
-        assert!(!ban.overflow);
-        assert_eq!(ban.rows, 0);
-        assert_eq!(
-            ban.entries,
-            vec![LandAccess {
-                agent: Uuid::nil(),
-                flags: 0,
-                expires: 0
-            }],
-            "the empty ban bucket is still the one zero entry"
-        );
-
-        let parcel = parcel_with_rows(MAX_REPLY_ENTRIES);
-        let [access, _ban] = list_replies(&parcel, REF_SECS);
-        assert!(!access.overflow, "the budget itself is not refused");
-        assert_eq!(access.rows, MAX_REPLY_ENTRIES);
-        assert_eq!(access.entries.len(), MAX_REPLY_ENTRIES);
-        assert_eq!(
-            access.entries.last().map(|entry| entry.agent),
-            Some(Uuid::from_u128(MAX_REPLY_ENTRIES as u128)),
-            "stored order is kept to the last row"
-        );
+    fn the_whole_bucket_is_copied_and_the_old_budget_is_only_a_number() {
+        for rows in [169, 170, MAX_PARCEL_ACCESS] {
+            let parcel = parcel_with_rows(rows);
+            let [access, ban] = list_replies(&parcel, REF_SECS);
+            assert_eq!(
+                access.entries.len(),
+                rows,
+                "every unexpired row of a {rows}-row bucket is copied"
+            );
+            let agents: Vec<Uuid> = access.entries.iter().map(|entry| entry.agent).collect();
+            assert_eq!(
+                agents,
+                (1..=rows)
+                    .map(|index| Uuid::from_u128(index as u128))
+                    .collect::<Vec<_>>(),
+                "stored order is kept to the last row of a {rows}-row bucket"
+            );
+            assert_eq!(
+                ban.entries,
+                vec![LandAccess {
+                    agent: Uuid::nil(),
+                    flags: 0,
+                    expires: 0
+                }],
+                "the empty ban bucket is the one zero entry (1106-1112)"
+            );
+        }
     }
 }

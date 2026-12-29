@@ -971,7 +971,7 @@ mod tests {
         reliable: bool,
     ) {
         let mut bytes = Vec::new();
-        build_packet(msg, *seq, reliable, false, &[], &mut bytes);
+        build_packet(msg, *seq, reliable, false, &[], &mut bytes).unwrap();
         *seq = seq.wrapping_add(1);
         let _ = sock.send_to(&bytes, to).await;
     }

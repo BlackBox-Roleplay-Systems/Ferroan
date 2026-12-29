@@ -214,7 +214,11 @@ pub(crate) enum AesCall {
     Text(Vec<u8>),
     /// The API's `ShoutError` argument: the shim speaks
     /// `Script error: ` plus this text on DEBUG_CHANNEL and the call answers
-    /// `""`, and the script keeps running (11888-11889).
+    /// `""`, and the script keeps running (11888-11889). The pin raises these
+    /// four through the **bare** `ShoutError` and not through
+    /// `ScriptShoutError` (269-272), so no `ChatSleep` follows and the
+    /// diagnostic parks nothing — [`Outcome::ShoutPlain`], and not
+    /// [`Outcome::Shout`].
     Shout(&'static str),
     /// The script dies; the text is the .NET exception message the pin's
     /// kill shout carries.
@@ -323,14 +327,18 @@ pub(crate) fn ossl_aes_decrypt_from_entry(
 /// the `Script error: ` prefix `ShoutError` adds (LSLSystemAPI.cs 658-662),
 /// the kill carries the .NET message the pin's `TerminateWithError` stops
 /// with, and [`ferroan_pure_call`] stays the only writer of the caller's
-/// `err`. The internal case — impossible in practice, the key is a SHA-256
-/// output and the IV a checked 16 bytes — rides [`Outcome::Throw`]: the shim
-/// raises a Lua error with `err` for the throw and the internal status
-/// alike, so the text is the whole observable and there is no difference.
+/// `err`. The shout rides [`Outcome::ShoutPlain`] and not [`Outcome::Shout`]:
+/// the pin raises all four through the bare `ShoutError` (11888-11889), which
+/// is the send and not the send plus `ChatSleep` (257-261, 269-272), so the
+/// diagnostic leaves the calling script unparked. The internal case —
+/// impossible in practice, the key is a SHA-256 output and the IV a checked
+/// 16 bytes — rides [`Outcome::Throw`]: the shim raises a Lua error with `err`
+/// for the throw and the internal status alike, so the text is the whole
+/// observable and there is no difference.
 fn aes_outcome(call: AesCall) -> Outcome {
     match call {
         AesCall::Text(bytes) => Outcome::Str(bytes),
-        AesCall::Shout(text) => Outcome::Shout(format!("Script error: {text}").into()),
+        AesCall::Shout(text) => Outcome::ShoutPlain(format!("Script error: {text}").into()),
         AesCall::Kill(message) => Outcome::Kill(message.into()),
         AesCall::Internal => {
             Outcome::Throw("osAES: the cipher could not take the key or the IV".into())
@@ -857,7 +865,8 @@ mod tests {
 
     /// The boundary mapping behind the four `result=outcome` markers
     /// (Q432b): the text rides through, the shout takes the `Script error: `
-    /// prefix `ShoutError` adds, the kill's .NET message rides bare, and the
+    /// prefix `ShoutError` adds and rides the bare variant the pin raises for
+    /// all four (11888-11889), the kill's .NET message rides bare, and the
     /// impossible internal case rides the throw — the shim raises its Lua
     /// error with `err` for both statuses, so the text is the observable.
     #[test]
@@ -867,9 +876,18 @@ mod tests {
             _ => panic!("a text answer became another outcome"),
         }
         match aes_outcome(AesCall::Shout(SHOUT_ENCRYPT)) {
-            Outcome::Shout(text) => {
+            Outcome::ShoutPlain(text) => {
                 assert_eq!(text, "Script error: osAESEncrypt: Failed to encrypt!")
             }
+            // The bare form and the wrapper differ in nothing the text
+            // carries, so the paused variant is named here rather than left
+            // to the catch-all: a regression that put the four `osAES`
+            // refusals back on `ScriptShoutError` would park the script behind
+            // its own diagnostic and this arm would not see it.
+            Outcome::Shout(text) => panic!(
+                "the osAES refusal took the paused variant and would park the \
+                 script: {text}"
+            ),
             _ => panic!("a shout answer became another outcome"),
         }
         match aes_outcome(AesCall::Kill(

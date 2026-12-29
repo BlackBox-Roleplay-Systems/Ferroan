@@ -1185,7 +1185,7 @@ fn oslistenregex_answers_through_the_frame() {
     // The master switch is the first test the generated arm runs, and its text
     // is the pin's bare `Check()`'s.
     let off = listen_handles_frame(
-        "[Startup]\nphysics = Jolt\n\n[OSSL]\nAllowOSFunctions = false\n",
+        "[Startup]\nphysics = Jolt\n\n[OSSL]\nAllowOSFunctions = false\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         GATE_PART,
     );
     match listen_handles_scene_call(

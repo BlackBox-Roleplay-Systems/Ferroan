@@ -78,12 +78,13 @@ const TP_VIA_LOCATION: u32 = 16;
 /// The shipped ceiling: no `[OSSL]` key at all, so `OSFunctionThreatLevel`
 /// reads its own default VeryLow (`OsslGate.cs` 93-107 at Pin10) and the two
 /// Severe bodies are refused while the `TlNone` ones are not.
-const TP_SHIPPED_INI: &str = "[Startup]\nphysics = Jolt\n";
+const TP_SHIPPED_INI: &str =
+    "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 /// The Severe ceiling the two Severe bodies need.
-const TP_SEVERE_INI: &str = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = Severe\n";
+const TP_SEVERE_INI: &str = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = Severe\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 /// The master switch off: every gated body dies on the switch's own text and
 /// the one ungated body answers.
-const TP_DISABLED_INI: &str = "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = false\n";
+const TP_DISABLED_INI: &str = "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = false\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 
 /// One admitted group: the script's part, its owner, its group tag, and — when
 /// `grant` names one — the script item row the grant leg reads, carrying that

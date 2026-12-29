@@ -424,11 +424,22 @@ pub fn sim_stats_message(
 /// The header sequence is 0. Forty-one stats follow in `StatsIndex` order.
 /// [`PHYSICS_STEP_MS`] is slot 22. The three script floats come from `wire`.
 /// The extended region block is present and empty.
-pub fn script_sim_stats_packet(region: &RegionReport, wire: &ScriptWire) -> Vec<u8> {
+///
+/// The stat list is [`VIEWER_STAT_IDS`], a fixed 41-entry table, so the
+/// generated body cannot reach the 255 count byte and the encoder refuses
+/// nothing here. The refusal is answered rather than unwrapped because a
+/// message that reached it would have to move onto
+/// [`ferroan_protocol::Msg::split_datagrams`], which carries every block, and
+/// not widen this one datagram; answering nothing at all would queue a
+/// truncated list, which is what the refusal exists to prevent.
+pub fn script_sim_stats_packet(
+    region: &RegionReport,
+    wire: &ScriptWire,
+) -> Result<Vec<u8>, ferroan_protocol::split::SplitError> {
     let message = sim_stats_message(region, wire);
     let mut out = Vec::new();
-    ferroan_protocol::build_packet(&message, 0, false, false, &[], &mut out);
-    out
+    ferroan_protocol::build_packet(&message, 0, false, false, &[], &mut out)?;
+    Ok(out)
 }
 
 /// The sim FPS and the physics dilation a frame already measured.

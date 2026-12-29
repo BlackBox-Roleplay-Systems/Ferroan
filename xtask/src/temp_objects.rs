@@ -735,7 +735,7 @@ mod tests {
 
     fn datagram<M: Msg>(kind: Kind, time_ms: u64, message: &M) -> Record {
         let mut bytes = Vec::new();
-        ferroan_protocol::build_packet(message, 1, true, false, &[], &mut bytes);
+        ferroan_protocol::build_packet(message, 1, true, false, &[], &mut bytes).unwrap();
         Record {
             kind,
             time_ms,

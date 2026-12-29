@@ -1460,7 +1460,8 @@ fn e2e_frame() -> TerrainFrame {
         true,
         true,
         String::new(),
-        Config::parse("[Startup]\nphysics = Jolt\n").expect("the region ini parses"),
+        Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
+            .expect("the region ini parses"),
     )
     .expect("the frame opens")
 }

@@ -1123,6 +1123,24 @@ int ferroan_executor_region_post(FerroanRegion *region, int32_t kind, int32_t ar
  */
 int ferroan_executor_region_handles(FerroanRegion *region, int32_t kind);
 
+/*
+ * The region's [InWorldz.Phlox] ChatThrottle for every script the calling
+ * thread runs from now on (Q275). nonzero: the switch is on, and the chat call
+ * this shim serves leaves the 15 ms behind it as the pin's ChatSleep does under
+ * the shipped default (LSLSystemAPI.cs 257-261, PhloxEngine.cs 184-185 and
+ * 304). Zero: the switch is off and the call leaves no pause, which is the
+ * pin's own first test of ChatSleep (259). A thread that never called this runs
+ * with the switch off, which is the harness's reading and not the pin's default:
+ * the only production caller installs it before any script runs
+ * (crates/ferroan-scene/src/frame/run.rs 510), and a thread with no install is
+ * the pin's CLI harness, which drives a script to completion with no scheduler
+ * behind a park. t_chat_throttle's own comment and CHAT_THROTTLE's doc in
+ * executor.rs name the same reason for the two sides of this flag. The flag is
+ * copied into the shim's own thread-local, so no size crosses in and no bound
+ * is owed. Returns 0.
+ */
+int ferroan_executor_set_chat_throttle(int on);
+
 /* Frees the kept region start. A null pointer does nothing. */
 void ferroan_executor_region_close(FerroanRegion *region);
 

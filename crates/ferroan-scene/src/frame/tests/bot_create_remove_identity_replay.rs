@@ -1784,7 +1784,11 @@ fn a_gone_host_answers_the_zero_caller() {
 /// (`frame/tests/iw_search_replay.rs`'s `iws_chat_frame`): no `[InWorldz.Phlox]`
 /// section at all and the key at `true` are two readings of one default and must
 /// agree (`crates/ferroan-scripting/src/throttles.rs` 73-76, 89-98), and only
-/// `false` drops the pause.
+/// `false` drops the pause. The base ini below therefore carries no
+/// `[InWorldz.Phlox]` section: writing one unconditionally would make `None` a
+/// fourth reading — the shared test set-up's `ChatThrottle = false` — instead of
+/// the pin's default, and the two readings must agree is the claim this helper
+/// exists to witness.
 fn bot_cri_chat_frame(chat_throttle: Option<bool>) -> TerrainFrame {
     let mut text = String::from("[Startup]\nphysics = Jolt\n");
     if let Some(on) = chat_throttle {
