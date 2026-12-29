@@ -1271,6 +1271,15 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::GroupNames(_)
             | SceneCall::GroupTitles(_)
             | SceneCall::GroupProfile(_) => Ok(SceneReply::Missing),
+            // Q866's five group finance and vote requests answer Missing too:
+            // the pin's five handlers invoke events no module subscribes at
+            // Pin10, and this stub answers them the way the region's own arm
+            // does — no record, no reply.
+            SceneCall::GroupAccountSummary(_)
+            | SceneCall::GroupAccountDetails { .. }
+            | SceneCall::GroupAccountTransactions { .. }
+            | SceneCall::GroupActiveProposals { .. }
+            | SceneCall::GroupVoteHistory { .. } => Ok(SceneReply::Missing),
             // Q860's (261) generic messages are answered by the profiles module
             // and not by a scene, so this stub answers them the way the region's
             // own bridge answers with the connector unregistered.
@@ -7925,6 +7934,444 @@ async fn the_parcel_freeze_and_eject_target_is_the_packets_own_id() {
             other => panic!("expected a parcel eject post, got {other:?}"),
         }
     }
+}
+
+// ---- Q866: the group finance and vote doors ----
+
+/// The two ids the five requests name beside the circuit's own: the group and
+/// the request or transaction id. The recorded datagrams cannot tell these
+/// apart from the agent and the session, because every UUID cell of an oracle
+/// body carries one fill — `the_parcel_freeze_and_eject_target_is_the_packets_
+/// own_id` above gives the reason the distinct case exists, and the five doors
+/// need it for the same one.
+const DISTINCT_GROUP: Uuid = Uuid::from_u128(0x4444_4444_4444_4444_4444_4444_4444_4444);
+const DISTINCT_REQUEST: Uuid = Uuid::from_u128(0x5555_5555_5555_5555_5555_5555_5555_5555);
+
+/// The four UUID cells of a group finance or vote body, read by hand at the
+/// offsets the template's block order gives. `AgentData`'s AgentID and
+/// SessionID sit at 0 and 16 for all five. The third cell is the
+/// (353)/(355)/(357) `AgentData` GroupID or the (359)/(361) `GroupData`
+/// GroupID at 32: the two vote packets' `AgentData` stops at SessionID and
+/// carries the group in its own `GroupData` block. The fourth is the
+/// (353)/(355)/(357) `MoneyData` RequestID or the (359)/(361)
+/// `TransactionData` TransactionID at 48 (`message_template.msg` 7744-7756,
+/// 7881-7895 and 7931-7945). `body_len` is the template's own: 72 for the
+/// three `MoneyData` requests, 64 for the two `TransactionData` ones.
+fn finance_body_uuids(body: &[u8], body_len: usize) -> [Uuid; 4] {
+    assert_eq!(body.len(), body_len, "the body is the template's own");
+    let mut ids = [DISTINCT_AGENT; 4];
+    for (slot, offset) in ids.iter_mut().zip([0usize, 16, 32, 48]) {
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&body[offset..offset + 16]);
+        *slot = Uuid::from_bytes(bytes);
+    }
+    ids
+}
+
+/// One of the five recorded Q866 datagrams through a circuit of its own, and
+/// the sink its calls went to. The shape `posts_for` gives, with the finance
+/// messages' own body: four UUID cells and, for the three `MoneyData`
+/// requests, the two interval fields at 64 and 68 — `oracle_fill_body`'s
+/// 52-byte shape cannot serve a 72- or 64-byte body.
+async fn posts_for_finance(name: &str, number: u16, body_len: usize) -> Arc<Mutex<Vec<SceneCall>>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet")
+        .join(format!("{name}.bin"));
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    let packet = parse_packet(&bytes).unwrap();
+    assert_eq!(
+        packet.id,
+        ferroan_protocol::MsgId::Low(number),
+        "{name} carries the number message_template.msg declares"
+    );
+    assert!(
+        valid_packet_ids(&packet, &fill_expect()),
+        "{name}'s ids match the circuit's"
+    );
+    for (cell, id) in finance_body_uuids(&packet.body, body_len)
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(id, ORACLE_FILL_UUID, "the UUID at body cell {cell}");
+    }
+    if body_len == 72 {
+        for offset in [64usize, 68] {
+            let mut interval = [0u8; 4];
+            interval.copy_from_slice(&packet.body[offset..offset + 4]);
+            assert_eq!(
+                i32::from_le_bytes(interval),
+                ORACLE_FILL_U32 as i32,
+                "the interval at body bytes {offset}..{}",
+                offset + 4
+            );
+        }
+    }
+    let (mut state, seen) = recording_state();
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), &fill_expect(), &packet, bytes.len())
+        .await
+        .unwrap();
+    seen
+}
+
+/// The five recorded Q866 datagrams each post the call the pin's handler
+/// would have invoked its event with: `HandleGroupAccountSummaryRequest`
+/// (`LLClientView.cs` 11833-11837) reads `AgentData.GroupID` alone — the
+/// `MoneyData` block's RequestID, IntervalDays and CurrentInterval never ride
+/// the event — `HandleGroupAccountDetailsRequest` (11827-11831) and
+/// `HandleGroupTransactionsDetailsRequest` (11839-11844) read GroupID and
+/// RequestID, and `HandleGroupActiveProposalsRequest` (11821-11825) and
+/// `HandleGroupVoteHistoryRequest` (11815-11819) read `GroupData.GroupID` and
+/// `TransactionData.TransactionID`. The datagrams carry one fill in every
+/// cell, so this test proves the arms fire and post once each; which cell
+/// feeds which field is the distinct case below.
+#[tokio::test]
+async fn the_five_group_finance_and_vote_datagrams_post() {
+    let seen = posts_for_finance("GroupAccountSummaryRequest", 353, 72).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the summary datagram posts once");
+        match &calls[0] {
+            SceneCall::GroupAccountSummary(group) => {
+                assert_eq!(*group, ORACLE_FILL_UUID);
+            }
+            other => panic!("expected a group account summary post, got {other:?}"),
+        }
+    }
+
+    let seen = posts_for_finance("GroupAccountDetailsRequest", 355, 72).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the details datagram posts once");
+        match &calls[0] {
+            SceneCall::GroupAccountDetails { group, request_id } => {
+                assert_eq!(*group, ORACLE_FILL_UUID);
+                assert_eq!(*request_id, ORACLE_FILL_UUID);
+            }
+            other => panic!("expected a group account details post, got {other:?}"),
+        }
+    }
+
+    let seen = posts_for_finance("GroupAccountTransactionsRequest", 357, 72).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the transactions datagram posts once");
+        match &calls[0] {
+            SceneCall::GroupAccountTransactions { group, request_id } => {
+                assert_eq!(*group, ORACLE_FILL_UUID);
+                assert_eq!(*request_id, ORACLE_FILL_UUID);
+            }
+            other => panic!("expected a group account transactions post, got {other:?}"),
+        }
+    }
+
+    let seen = posts_for_finance("GroupActiveProposalsRequest", 359, 64).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the proposals datagram posts once");
+        match &calls[0] {
+            SceneCall::GroupActiveProposals {
+                group,
+                transaction_id,
+            } => {
+                assert_eq!(*group, ORACLE_FILL_UUID);
+                assert_eq!(*transaction_id, ORACLE_FILL_UUID);
+            }
+            other => panic!("expected a group active proposals post, got {other:?}"),
+        }
+    }
+
+    let seen = posts_for_finance("GroupVoteHistoryRequest", 361, 64).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the vote history datagram posts once");
+        match &calls[0] {
+            SceneCall::GroupVoteHistory {
+                group,
+                transaction_id,
+            } => {
+                assert_eq!(*group, ORACLE_FILL_UUID);
+                assert_eq!(*transaction_id, ORACLE_FILL_UUID);
+            }
+            other => panic!("expected a group vote history post, got {other:?}"),
+        }
+    }
+}
+
+/// One hand-built datagram through a circuit of its own, and the sink its
+/// calls went to, with the four UUID cells read by hand before the circuit
+/// sees it: the agent, the session, the group and the request or transaction,
+/// all four different.
+async fn posts_for_distinct_finance<M: Msg>(
+    message: &M,
+    expect: &CircuitExpect,
+    body_len: usize,
+) -> Arc<Mutex<Vec<SceneCall>>> {
+    let bytes = wire(message, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(
+        valid_packet_ids(&packet, expect),
+        "the packet's agent and session are the circuit's"
+    );
+    let ids = finance_body_uuids(&packet.body, body_len);
+    assert_eq!(
+        ids[0], expect.agent_id,
+        "the AgentID cell is the circuit's own agent"
+    );
+    assert_eq!(
+        ids[1], expect.session_id,
+        "the SessionID cell is the circuit's own session"
+    );
+    assert!(
+        ids.windows(2).all(|pair| pair[0] != pair[1])
+            && ids[0] != ids[2]
+            && ids[1] != ids[3]
+            && ids[0] != ids[3],
+        "the four UUID cells differ"
+    );
+    let (mut state, seen) = recording_state();
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    seen
+}
+
+/// The posts take each id from its own cell. A port that posted the circuit's
+/// agent, the packet's session, or the request id where the handler reads the
+/// group — or read the group where it reads the transaction — would pass
+/// `the_five_group_finance_and_vote_datagrams_post` byte for byte, because
+/// every cell of a recorded datagram holds one fill. The (353)'s post is the
+/// group alone: the pin's handler reads `AgentData.GroupID` and invokes
+/// `OnGroupAccountSummaryRequest` with the client, the agent and the group
+/// (`LLClientView.cs` 11833-11837), so the request id, the interval days and
+/// the current interval stay in the packet and have no room in the post —
+/// which the bare-id variant shape says at compile time, and the 7 and 1
+/// set below witness on the wire.
+#[tokio::test]
+async fn the_finance_posts_take_each_id_from_its_own_cell() {
+    let expect = distinct_expect();
+    let group = DISTINCT_GROUP;
+    let request = DISTINCT_REQUEST;
+
+    let mut summary = ferroan_protocol::msgs::GroupAccountSummaryRequest::default();
+    summary.agent_data.agent_id = DISTINCT_AGENT;
+    summary.agent_data.session_id = DISTINCT_SESSION;
+    summary.agent_data.group_id = group;
+    summary.money_data.request_id = request;
+    summary.money_data.interval_days = 7;
+    summary.money_data.current_interval = 1;
+    let seen = posts_for_distinct_finance(&summary, &expect, 72).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the summary packet posts once");
+        match &calls[0] {
+            SceneCall::GroupAccountSummary(posted) => assert_eq!(
+                *posted, group,
+                "the summary post is the packet's GroupID cell, not its agent, its session or its request id"
+            ),
+            other => panic!("expected a group account summary post, got {other:?}"),
+        }
+    }
+
+    let mut details = ferroan_protocol::msgs::GroupAccountDetailsRequest::default();
+    details.agent_data.agent_id = DISTINCT_AGENT;
+    details.agent_data.session_id = DISTINCT_SESSION;
+    details.agent_data.group_id = group;
+    details.money_data.request_id = request;
+    details.money_data.interval_days = 7;
+    details.money_data.current_interval = 1;
+    let seen = posts_for_distinct_finance(&details, &expect, 72).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the details packet posts once");
+        match &calls[0] {
+            SceneCall::GroupAccountDetails {
+                group: posted_group,
+                request_id,
+            } => {
+                assert_eq!(
+                    *posted_group, group,
+                    "the details post is the packet's GroupID cell"
+                );
+                assert_eq!(
+                    *request_id, request,
+                    "the details post is the packet's RequestID cell, not its group, its agent or its session"
+                );
+            }
+            other => panic!("expected a group account details post, got {other:?}"),
+        }
+    }
+
+    let mut transactions = ferroan_protocol::msgs::GroupAccountTransactionsRequest::default();
+    transactions.agent_data.agent_id = DISTINCT_AGENT;
+    transactions.agent_data.session_id = DISTINCT_SESSION;
+    transactions.agent_data.group_id = group;
+    transactions.money_data.request_id = request;
+    transactions.money_data.interval_days = 7;
+    transactions.money_data.current_interval = 1;
+    let seen = posts_for_distinct_finance(&transactions, &expect, 72).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the transactions packet posts once");
+        match &calls[0] {
+            SceneCall::GroupAccountTransactions {
+                group: posted_group,
+                request_id,
+            } => {
+                assert_eq!(
+                    *posted_group, group,
+                    "the transactions post is the packet's GroupID cell"
+                );
+                assert_eq!(
+                    *request_id, request,
+                    "the transactions post is the packet's RequestID cell"
+                );
+            }
+            other => panic!("expected a group account transactions post, got {other:?}"),
+        }
+    }
+
+    let mut proposals = ferroan_protocol::msgs::GroupActiveProposalsRequest::default();
+    proposals.agent_data.agent_id = DISTINCT_AGENT;
+    proposals.agent_data.session_id = DISTINCT_SESSION;
+    proposals.group_data.group_id = group;
+    proposals.transaction_data.transaction_id = request;
+    let seen = posts_for_distinct_finance(&proposals, &expect, 64).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the proposals packet posts once");
+        match &calls[0] {
+            SceneCall::GroupActiveProposals {
+                group: posted_group,
+                transaction_id,
+            } => {
+                assert_eq!(
+                    *posted_group, group,
+                    "the proposals post is the packet's GroupData GroupID cell"
+                );
+                assert_eq!(
+                    *transaction_id, request,
+                    "the proposals post is the packet's TransactionData TransactionID cell, not its group"
+                );
+            }
+            other => panic!("expected a group active proposals post, got {other:?}"),
+        }
+    }
+
+    let mut history = ferroan_protocol::msgs::GroupVoteHistoryRequest::default();
+    history.agent_data.agent_id = DISTINCT_AGENT;
+    history.agent_data.session_id = DISTINCT_SESSION;
+    history.group_data.group_id = group;
+    history.transaction_data.transaction_id = request;
+    let seen = posts_for_distinct_finance(&history, &expect, 64).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the vote history packet posts once");
+        match &calls[0] {
+            SceneCall::GroupVoteHistory {
+                group: posted_group,
+                transaction_id,
+            } => {
+                assert_eq!(
+                    *posted_group, group,
+                    "the vote history post is the packet's GroupData GroupID cell"
+                );
+                assert_eq!(
+                    *transaction_id, request,
+                    "the vote history post is the packet's TransactionData TransactionID cell"
+                );
+            }
+            other => panic!("expected a group vote history post, got {other:?}"),
+        }
+    }
+}
+
+/// A foreign session drops the (355) at the generic id check before any arm,
+/// and the (353) cut mid-cell — 8 bytes into the GroupID cell — drops at the
+/// arm's own decode: a short read that is not at the body's end is
+/// [`ferroan_protocol`]'s `Eof`, so the `if let Ok` guard the five arms carry
+/// posts nothing rather than the circuit reading a half-built request. The id
+/// check is Ferroan's reading of the template's `IdCheck{agent: 0, session:
+/// 16}`, which the pin's handlers rely on before they read `c.m_agentId`.
+#[tokio::test]
+async fn a_foreign_session_or_a_mid_cell_cut_posts_nothing_for_the_five() {
+    let (mut state, seen) = recording_state();
+    let mut foreign = ferroan_protocol::msgs::GroupAccountDetailsRequest::default();
+    foreign.agent_data.agent_id = ORACLE_FILL_UUID;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    foreign.agent_data.group_id = ORACLE_FILL_UUID;
+    foreign.money_data.request_id = ORACLE_FILL_UUID;
+    let bytes = wire(&foreign, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &fill_expect()));
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), &fill_expect(), &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let mismatch = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert!(mismatch.is_empty(), "the mismatch posted nothing");
+    }
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/GroupAccountSummaryRequest.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    let cut = &bytes[..bytes.len() - 32];
+    let packet = parse_packet(cut).unwrap();
+    assert_eq!(
+        packet.body.len(),
+        40,
+        "the body ends 8 bytes into the GroupID cell"
+    );
+    let (mut cut_state, cut_seen) = recording_state();
+    let io = FakeIo::default();
+    cut_state
+        .handle(&io, peer(), &fill_expect(), &packet, cut.len())
+        .await
+        .unwrap();
+    let cut_calls = cut_seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(cut_calls.is_empty(), "the mid-cell cut posted nothing");
+}
+
+/// The same datagram cut at a cell boundary decodes, and the arm posts the
+/// fields the body does carry: the template reader fills a field missing from
+/// the end of a body with zeroes (`ferroan-protocol`'s `Reader::take`, and its
+/// tests), so a 48-byte body reads the GroupID cell
+/// and zeroes the whole `MoneyData` block — the pin's handler would be invoked
+/// with the zeroed request id, and the (353)'s post is the group alone anyway.
+/// The arm adds no strictness of its own beyond the decoder's.
+#[tokio::test]
+async fn a_body_cut_at_a_cell_boundary_decodes_with_the_missing_block_zeroed() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/GroupAccountSummaryRequest.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    let cut = &bytes[..bytes.len() - 24];
+    let packet = parse_packet(cut).unwrap();
+    assert_eq!(
+        packet.body.len(),
+        48,
+        "the body is the template's less the MoneyData block"
+    );
+    let (mut state, seen) = recording_state();
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), &fill_expect(), &packet, cut.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "the boundary cut posts the summary once");
+    assert!(
+        matches!(
+            &calls[0],
+            SceneCall::GroupAccountSummary(group) if *group == ORACLE_FILL_UUID
+        ),
+        "the summary post is the group cell the body carries, got {:?}",
+        calls[0]
+    );
 }
 
 // ---- Q651: the access and ban list packets ----

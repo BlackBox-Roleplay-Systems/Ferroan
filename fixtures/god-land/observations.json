@@ -78,6 +78,386 @@
       "Land land show"
     ]
   },
+  "landConsole": {
+    "package": {
+      "name": "OpenMetaverse",
+      "version": "1.2.0.0"
+    },
+    "enums": {
+      "parcelFlags": [
+        {
+          "name": "None",
+          "value": 0
+        },
+        {
+          "name": "AllowFly",
+          "value": 1
+        },
+        {
+          "name": "AllowOtherScripts",
+          "value": 2
+        },
+        {
+          "name": "ForSale",
+          "value": 4
+        },
+        {
+          "name": "AllowLandmark",
+          "value": 8
+        },
+        {
+          "name": "AllowTerraform",
+          "value": 16
+        },
+        {
+          "name": "AllowDamage",
+          "value": 32
+        },
+        {
+          "name": "CreateObjects",
+          "value": 64
+        },
+        {
+          "name": "ForSaleObjects",
+          "value": 128
+        },
+        {
+          "name": "UseAccessGroup",
+          "value": 256
+        },
+        {
+          "name": "UseAccessList",
+          "value": 512
+        },
+        {
+          "name": "UseBanList",
+          "value": 1024
+        },
+        {
+          "name": "UsePassList",
+          "value": 2048
+        },
+        {
+          "name": "ShowDirectory",
+          "value": 4096
+        },
+        {
+          "name": "AllowDeedToGroup",
+          "value": 8192
+        },
+        {
+          "name": "ContributeWithDeed",
+          "value": 16384
+        },
+        {
+          "name": "SoundLocal",
+          "value": 32768
+        },
+        {
+          "name": "SellParcelObjects",
+          "value": 65536
+        },
+        {
+          "name": "AllowPublish",
+          "value": 131072
+        },
+        {
+          "name": "MaturePublish",
+          "value": 262144
+        },
+        {
+          "name": "UrlWebPage",
+          "value": 524288
+        },
+        {
+          "name": "UrlRawHtml",
+          "value": 1048576
+        },
+        {
+          "name": "RestrictPushObject",
+          "value": 2097152
+        },
+        {
+          "name": "DenyAnonymous",
+          "value": 4194304
+        },
+        {
+          "name": "LindenHome",
+          "value": 8388608
+        },
+        {
+          "name": "AllowGroupScripts",
+          "value": 33554432
+        },
+        {
+          "name": "CreateGroupObjects",
+          "value": 67108864
+        },
+        {
+          "name": "AllowAPrimitiveEntry",
+          "value": 134217728
+        },
+        {
+          "name": "AllowGroupObjectEntry",
+          "value": 268435456
+        },
+        {
+          "name": "AllowVoiceChat",
+          "value": 536870912
+        },
+        {
+          "name": "UseEstateVoiceChan",
+          "value": 1073741824
+        },
+        {
+          "name": "DenyAgeUnverified",
+          "value": 2147483648
+        }
+      ],
+      "landingType": [
+        {
+          "name": "None",
+          "value": 0
+        },
+        {
+          "name": "LandingPoint",
+          "value": 1
+        },
+        {
+          "name": "Direct",
+          "value": 2
+        }
+      ],
+      "parcelStatus": [
+        {
+          "name": "Leased",
+          "value": 0
+        },
+        {
+          "name": "LeasePending",
+          "value": 1
+        },
+        {
+          "name": "Abandoned",
+          "value": 2
+        },
+        {
+          "name": "None",
+          "value": -1
+        }
+      ],
+      "parcelCategory": [
+        {
+          "name": "None",
+          "value": 0
+        },
+        {
+          "name": "Linden",
+          "value": 1
+        },
+        {
+          "name": "Adult",
+          "value": 2
+        },
+        {
+          "name": "Arts",
+          "value": 3
+        },
+        {
+          "name": "Business",
+          "value": 4
+        },
+        {
+          "name": "Educational",
+          "value": 5
+        },
+        {
+          "name": "Gaming",
+          "value": 6
+        },
+        {
+          "name": "Hangout",
+          "value": 7
+        },
+        {
+          "name": "Newcomer",
+          "value": 8
+        },
+        {
+          "name": "Park",
+          "value": 9
+        },
+        {
+          "name": "Residential",
+          "value": 10
+        },
+        {
+          "name": "Shopping",
+          "value": 11
+        },
+        {
+          "name": "Stage",
+          "value": 12
+        },
+        {
+          "name": "Other",
+          "value": 13
+        },
+        {
+          "name": "Any",
+          "value": -1
+        }
+      ]
+    },
+    "unnamed": {
+      "parcelStatus": "99",
+      "landingType": "99",
+      "parcelCategory": "99",
+      "parcelFlagsNone": "None",
+      "parcelFlagsUnnamedBit": "16777217",
+      "parcelFlagsUnnamedBitAlone": "16777216",
+      "parcelFlagsUnnamedBetween": "50331649",
+      "parcelFlagsAllNamed": "AllowFly, AllowOtherScripts, ForSale, AllowLandmark, AllowTerraform, CreateObjects, ShowDirectory, AllowDeedToGroup, SoundLocal, UrlWebPage, UrlRawHtml, AllowAPrimitiveEntry, AllowVoiceChat"
+    },
+    "regionName": "Fixture",
+    "regionHandle": 4398046513152,
+    "standIns": {
+      "parcelOwner": "00000000-0000-4000-8000-0000000000a1",
+      "parcelOwnerName": "Resident One",
+      "absentResident": "Absent Resident",
+      "primCounts": {
+        "owner": 11,
+        "group": 7,
+        "others": 5,
+        "selected": 3,
+        "total": 26,
+        "simulator": 100
+      }
+    },
+    "parcel": {
+      "record": {
+        "localId": 1,
+        "globalId": "00000000-0000-4000-8000-0000000000c1",
+        "name": "A parcel name that runs past the forty character column",
+        "description": "the A parcel name that runs past the forty character column description",
+        "ownerId": "00000000-0000-4000-8000-0000000000a1",
+        "groupId": "00000000-0000-0000-0000-000000000000",
+        "isGroupOwned": false,
+        "flags": 672706655,
+        "category": 4,
+        "status": 1,
+        "salePrice": 512,
+        "claimPrice": 256,
+        "authBuyerId": "00000000-0000-4000-8000-0000000000b1",
+        "landingType": 1,
+        "userLocation": [
+          128.5,
+          64,
+          22
+        ],
+        "userLookAt": [
+          130,
+          66.25,
+          22
+        ],
+        "musicUrl": "https://example.test/music",
+        "mediaUrl": "https://example.test/media",
+        "mediaId": "00000000-0000-0000-0000-000000000000",
+        "mediaType": "video/test",
+        "mediaDescription": "Screen",
+        "mediaAutoScale": 1,
+        "mediaWidth": 1024,
+        "mediaHeight": 768,
+        "mediaLoop": true,
+        "obscureMedia": false,
+        "obscureMusic": true,
+        "passPrice": 96,
+        "passHours": 12.5,
+        "dwell": 45,
+        "snapshotId": "00000000-0000-0000-0000-000000000000",
+        "auctionId": 7,
+        "otherCleanTime": 300,
+        "seeAvs": true,
+        "anyAvSounds": true,
+        "groupAvSounds": true,
+        "area": 65536,
+        "simwideArea": 0,
+        "access": []
+      },
+      "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+      "claimDate": 1700000000,
+      "startPoint": [
+        0,
+        0
+      ],
+      "endPoint": [
+        256,
+        256
+      ],
+      "aabbMin": [
+        0,
+        0,
+        0
+      ],
+      "aabbMax": [
+        256,
+        256,
+        0
+      ],
+      "ownerName": "Resident One"
+    },
+    "summary": {
+      "header": "Land information for Fixture",
+      "columns": [
+        {
+          "name": "Parcel Name",
+          "width": 40
+        },
+        {
+          "name": "ID",
+          "width": 3
+        },
+        {
+          "name": "Area",
+          "width": 6
+        },
+        {
+          "name": "Starts",
+          "width": 15
+        },
+        {
+          "name": "Ends",
+          "width": 15
+        },
+        {
+          "name": "Owner",
+          "width": 35
+        },
+        {
+          "name": "fakeID",
+          "width": 38
+        }
+      ],
+      "cells": [
+        "A parcel name that runs past the forty character column",
+        "1",
+        "65536",
+        "\u003C0, 0\u003E",
+        "\u003C256, 256\u003E",
+        "Resident One",
+        "00080000-0004-0000-fc00-0000fc000000"
+      ],
+      "indent": 0,
+      "spacing": 2,
+      "text": "Land information for Fixture\nParcel Name                               ID   Area    Starts           Ends             Owner                                fakeID                                \nA parcel name that runs past the forty character column  1    65536   \u003C0, 0\u003E           \u003C256, 256\u003E       Resident One                         00080000-0004-0000-fc00-0000fc000000  \n"
+    },
+    "detail": {
+      "localId": 1,
+      "text": "Parcel name               : A parcel name that runs past the forty character column\nLocal ID                  : 1\nFake ID                   : 00080000-0004-0000-fc00-0000fc000000\nDescription               : the A parcel name that runs past the forty character column description\nSnapshot ID               : 00000000-0000-0000-0000-000000000000\nArea                      : 65536\nAABB Min                  : \u003C0, 0, 0\u003E\nAABB Max                  : \u003C256, 256, 0\u003E\nOwner                     : Resident One\nIs group owned?           : False\nGroupID                   : 00000000-0000-0000-0000-000000000000\nStatus                    : LeasePending\nFlags                     : AllowFly, AllowOtherScripts, ForSale, AllowLandmark, AllowTerraform, CreateObjects, ShowDirectory, AllowDeedToGroup, SoundLocal, UrlWebPage, UrlRawHtml, AllowAPrimitiveEntry, AllowVoiceChat\nLanding Type              : LandingPoint\nUser Location             : \u003C128.5, 64, 22\u003E\nUser look at              : \u003C130, 66.25, 22\u003E\nOther clean time          : 300\nMax Prims                 : 15000\nSimwide Max Prims (owner) : 0\nOwner Prims               : 11\nGroup Prims               : 7\nOther Prims               : 5\nSelected Prims            : 3\nTotal Prims               : 26\nSimWide Prims (owner)     : 100\nMusic URL                 : https://example.test/music\nObscure Music             : True\nMedia ID                  : 00000000-0000-0000-0000-000000000000\nMedia Autoscale           : True\nMedia URL                 : https://example.test/media\nMedia Type                : video/test\nMedia Description         : Screen\nMedia Width               : 1024\nMedia Height              : 768\nMedia Loop                : True\nObscure MOAP              : False\nParcel Category           : Business\nClaim Date                : 1700000000\nClaim Price               : 256\nPass Hours                : 12.5\nPass Price                : 96\nAuction ID                : 7\nAuthorized Buyer ID       : 00000000-0000-4000-8000-0000000000b1\nSale Price                : 512\n"
+    },
+    "missing": "No parcel found with local ID 99",
+    "badText": "ERROR: not-a-number is not a valid integer"
+  },
   "cases": [
     {
       "input": {

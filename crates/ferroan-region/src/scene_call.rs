@@ -641,6 +641,22 @@ pub(super) fn scene_call_with_address(
         | SceneCall::GroupNames(_)
         | SceneCall::GroupProfile(_)
         | SceneCall::GroupTitles(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q866's five group finance and vote requests take no routing: the
+        // circuit posts them and the answer is this arm. The pin's five
+        // handlers (`LLClientView.cs` 11815-11844) invoke events that no
+        // module subscribes at Pin10 `7dbaf74dd6` in any configuration — the
+        // declarations are `IClientAPI.cs` 1007-1015 and `LLClientView.cs`
+        // 269-277, and nothing in the tree joins one — and the five `Send*`
+        // methods that would answer them are dead (1496 and 1552 commented
+        // out "not in use and broken"; 1613, 1636 and 1669 with no caller),
+        // so the pin's answer to the (353), (355), (357), (359) and (361) is
+        // silence, with or without a money server. The money server that
+        // would subscribe is Q38b to Q38h.
+        SceneCall::GroupAccountSummary(_)
+        | SceneCall::GroupAccountDetails { .. }
+        | SceneCall::GroupAccountTransactions { .. }
+        | SceneCall::GroupActiveProposals { .. }
+        | SceneCall::GroupVoteHistory { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // Q860's (261) generic messages take the same routing: the login-scene
         // closure answers them from the profiles bridge, which is where the pin's
         // `UserProfileModule` does it too, and the frame holds no profile record
@@ -2059,5 +2075,49 @@ mod tests {
             recorded_local_flags,
             "the local carries the same flag word, `ViaLure` and nothing folded into it"
         );
+    }
+
+    /// The five group finance and vote calls answer [`super::SceneReply::Missing`]
+    /// and nothing else, whatever the frame holds: the pin's five handlers
+    /// (`LLClientView.cs` 11815-11844) invoke events that no module subscribes
+    /// at Pin10 `7dbaf74dd6` in any configuration — the declarations are
+    /// `IClientAPI.cs` 1007-1015 and `LLClientView.cs` 269-277, and nothing in
+    /// the tree joins one — and the five `Send*` methods that would answer them
+    /// are dead (1496 and 1552 commented out "not in use and broken"; 1613,
+    /// 1636 and 1669 with no caller). The money server that would subscribe is
+    /// Q38b to Q38h; until then this arm is the region's whole answer, and the
+    /// circuit posts nothing for a `Missing`, which is the silence the money
+    /// oracle records over the pin's own `LLClientView`.
+    #[test]
+    fn the_five_group_finance_and_vote_calls_answer_missing() {
+        let frame = ferroan_scene::TerrainFrame::start_without_map().expect("the frame starts");
+        let agent = uuid::Uuid::from_u128(0x99);
+        let group = uuid::Uuid::from_u128(0x66);
+        let request = uuid::Uuid::from_u128(0x77);
+        let calls = [
+            super::SceneCall::GroupAccountSummary(group),
+            super::SceneCall::GroupAccountDetails {
+                group,
+                request_id: request,
+            },
+            super::SceneCall::GroupAccountTransactions {
+                group,
+                request_id: request,
+            },
+            super::SceneCall::GroupActiveProposals {
+                group,
+                transaction_id: request,
+            },
+            super::SceneCall::GroupVoteHistory {
+                group,
+                transaction_id: request,
+            },
+        ];
+        for call in calls {
+            assert!(matches!(
+                super::scene_call(&frame, agent, call),
+                super::SceneAnswer::Ready(Ok(super::SceneReply::Missing))
+            ));
+        }
     }
 }
