@@ -2518,7 +2518,19 @@ async fn the_delivered_message_carries_the_thirteen_fields() {
 async fn a_group_past_the_fanout_bound_asks_presence_for_the_cut_list_only() {
     let mut extra = String::from(CHAT_ROLE);
     extra.push_str("INSERT INTO os_groups_membership(GroupID,PrincipalID,SelectedRoleID) VALUES ");
-    for index in 0..(MAX_FANOUT as u32 + 8) {
+    // The figure `docs/limits/region.group-chat-fanout.md` registers, written out
+    // as a literal and not read off `MAX_FANOUT`: the store is seeded from it and
+    // the cut is measured against it, so a bound read off the constant moves with
+    // it and this test stays green while the registered figure goes unwitnessed —
+    // the defect `cdd50d39e3` fixed for `MAX_DELIVERIES`. The assertion ties the
+    // two together, so the number is written once and a change to either side has
+    // to say so here.
+    const BOUND: usize = 1024;
+    assert_eq!(
+        MAX_FANOUT, BOUND,
+        "the fan-out's cut is the figure the limit file registers"
+    );
+    for index in 0..(BOUND as u32 + 8) {
         if index > 0 {
             extra.push(',');
         }
@@ -2548,7 +2560,7 @@ async fn a_group_past_the_fanout_bound_asks_presence_for_the_cut_list_only() {
     );
     assert_eq!(
         asked[0].len(),
-        MAX_FANOUT,
+        BOUND,
         "the fan-out walked past its bound, or short of it"
     );
     assert_eq!(
@@ -2578,7 +2590,18 @@ async fn a_group_past_the_fanout_bound_asks_presence_for_the_cut_list_only() {
 async fn the_online_cache_holds_its_bound_and_asks_again_past_it() {
     let zero = "00000000-0000-0000-0000-000000000000";
     let mut extra = String::new();
-    for index in 0..=(MAX_PRESENCE_CACHE as u32) {
+    // The figure `docs/limits/region.group-chat-presence-cache.md` registers,
+    // written out as a literal and not read off `MAX_PRESENCE_CACHE`: the store is
+    // seeded with it, the loop below runs over it and `filled` is derived from it,
+    // so a bound read off the constant moves with all three and this test stays
+    // green while the registered figure goes unwitnessed. The assertion ties the
+    // two together.
+    const BOUND: usize = 256;
+    assert_eq!(
+        MAX_PRESENCE_CACHE, BOUND,
+        "the online cache's bound is the figure the limit file registers"
+    );
+    for index in 0..=(BOUND as u32) {
         let group = Uuid::from_u128(0x1_0000 + u128::from(index));
         let role = Uuid::from_u128(0x2_0000 + u128::from(index));
         let name = format!("Chat{index:05}");
@@ -2606,10 +2629,10 @@ VALUES ('{group}','00000000-0000-0000-0000-000000000001','{role}');\n"
     let (chat, book) = seamed(gate(""), &region, &caps);
     let before = limit_hits(ferroan_diag::REGION_GROUP_CHAT_PRESENCE_CACHE, "refuse");
 
-    // The first `MAX_PRESENCE_CACHE` groups fill the cache and the last is
-    // refused. Each line reaches the fan-out, and each group is asked of
-    // presence once: the cache is the only thing between a group and its ask.
-    for index in 0..=(MAX_PRESENCE_CACHE as u32) {
+    // The first `BOUND` groups fill the cache and the last is refused. Each line
+    // reaches the fan-out, and each group is asked of presence once: the cache is
+    // the only thing between a group and its ask.
+    for index in 0..=(BOUND as u32) {
         let group = Uuid::from_u128(0x1_0000 + u128::from(index));
         assert_eq!(
             chat.on_instant_message(member(), &sent(member(), member(), group, Vec::new()))
@@ -2618,7 +2641,7 @@ VALUES ('{group}','00000000-0000-0000-0000-000000000001','{role}');\n"
             "group {index} did not reach the fan-out"
         );
     }
-    let filled = MAX_PRESENCE_CACHE + 1;
+    let filled = BOUND + 1;
     assert_eq!(
         book.asks(),
         filled,
@@ -2644,7 +2667,7 @@ VALUES ('{group}','00000000-0000-0000-0000-000000000001','{role}');\n"
     );
     // The refused group is not cached, so its second line asks again — which is
     // what the pin does on a miss, and the whole of what the refusal costs.
-    let past = Uuid::from_u128(0x1_0000 + u128::from(MAX_PRESENCE_CACHE as u32));
+    let past = Uuid::from_u128(0x1_0000 + u128::from(BOUND as u32));
     assert_eq!(
         chat.on_instant_message(member(), &sent(member(), member(), past, Vec::new()))
             .await,
