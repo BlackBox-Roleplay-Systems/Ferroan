@@ -1951,6 +1951,7 @@ mod replay {
     use std::collections::{BTreeMap, BTreeSet, HashMap};
 
     use crate::iar::{FolderContents, IarFolderContents, PushFolder, PushItem, folder_packets};
+    use crate::inventory_ops::{MoveItem, MoveJob, MoveSlot};
 
     const ID: &str = "«id»";
     const ID_HEX: &str = "«id-hex»";
@@ -2041,6 +2042,19 @@ mod replay {
         /// response case — what the pinned module decided, moved, sent and
         /// walked for each shape of the acceptor's answer.
         responses: Vec<ResponseRecorded>,
+        /// Q854 (P5.101): the viewer's own inventory moves, one per recorded
+        /// packet shape — the service calls the pinned `Scene.MoveInventoryItem`
+        /// made, the rows it read back and the `BulkUpdateInventory` elements
+        /// its mover's viewer was sent.
+        moves: Vec<MoveRecorded>,
+        /// The events `Scene.SubscribeToClientInventoryEvents`
+        /// (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 3670-3690) binds
+        /// on an `IClientAPI`, sorted by the oracle. `OnChangeInventoryItemFlags`
+        /// is not among them, which is the whole of the parity claim for packet
+        /// 271: the pin's handler
+        /// (`LLClientView.cs` 11647-11655) returns when the event has no
+        /// subscriber, and nothing in the pin subscribes it.
+        inventory_subscriptions: Vec<String>,
     }
 
     /// The recording's `uuid` block, written by `tools/give-oracle/Program.cs`'s
@@ -2344,6 +2358,53 @@ mod replay {
         group_mask: u32,
         flags: u32,
         creation_date: i32,
+    }
+
+    /// Q854 (P5.101): one recorded inventory move — the blocks the packet
+    /// carried and the shape the rig's store held, then what the pinned
+    /// `Scene.MoveInventoryItem` (`Scene.Inventory.cs` 1685-1700) did with them.
+    #[derive(Debug, Deserialize)]
+    struct MoveRecorded {
+        input: MoveInput,
+        expected: MoveExpected,
+    }
+
+    /// One recorded move's packet: `LLClientView.HandleMoveInventoryItem`
+    /// (`LLClientView.cs` 10525-10545) builds one `InventoryItemBase` per
+    /// `InventoryData` block, and the oracle records the decoded fields rather
+    /// than a wire packet, because the decode is Ferroan circuit's and is proved
+    /// by `an_inventory_move_packet_posts_the_scene_call`.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct MoveInput {
+        name: String,
+        items: Vec<MoveBlock>,
+        /// The ids the rig's store holds nothing for: the pin's `GetItem`
+        /// answers null and the block sends nothing (1696-1698).
+        missing: Vec<Uuid>,
+        /// What the rig's fake `MoveItems` answers, inverted: the pin discards
+        /// it but warns (1691-1692), and the read-backs run whatever it said.
+        move_refused: bool,
+    }
+
+    /// One `InventoryData` block: `ItemID`, `FolderID` and
+    /// `Util.FieldToString(NewName)` (`Util.cs` 1680-1740).
+    #[derive(Debug, Deserialize)]
+    struct MoveBlock {
+        id: Uuid,
+        folder: Uuid,
+        name: String,
+    }
+
+    /// What the pinned scene did: the calls in order, the `MoveItems` lines, the
+    /// rows it read back and the elements its mover's viewer was sent.
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct MoveExpected {
+        calls: Vec<String>,
+        moved: Vec<String>,
+        bulk_updates: Vec<RecordedFolderItem>,
+        elements: Vec<String>,
     }
 
     /// One recorded walk packet: the agent, the one transaction the pin drew
@@ -3262,7 +3323,7 @@ mod replay {
                 "{name}: the queued element"
             );
             if input.present {
-                assert_element(name, &expected.elements[0], &copy, recipient);
+                assert_element(name, &expected.elements[0], &copy, recipient, true);
             }
             assert_removed(name, expected, input);
             assert_message(name, expected, &copy, input, recipient);
@@ -3706,6 +3767,282 @@ mod replay {
         }
     }
 
+    /// Q854 (P5.101): one recorded read-back row, over the names
+    /// `GenerateBulkUpdateItemDataBlock` carries it (`Scene.cs` 2843-2859
+    /// routes an `InventoryItemBase` to the event queue's element builder, and
+    /// the oracle's `DescribeFolderItem` at `tools/give-oracle/Program.cs` 1342
+    /// records the same fields under those names). This is the row the region's
+    /// worker builds from a `GETITEM` answer —
+    /// `crates/ferroan-region/src/inventory_ops_drive.rs`'s
+    /// `a_recorded_move_makes_one_move_call_then_one_read_back_per_block` proves
+    /// that half field by field — so the element below is the one that row
+    /// produces.
+    fn move_row_to_copy(row: &RecordedFolderItem) -> GiveCopy {
+        GiveCopy {
+            id: row.item_id,
+            owner: row.owner,
+            asset_id: row.asset_id,
+            name: row.name.clone(),
+            description: row.description.clone(),
+            asset_type: row.asset_type,
+            inv_type: row.inv_type,
+            folder: row.folder,
+            flags: row.flags,
+            creator_id: row.creator_id.to_string(),
+            // The row carries no creator data: `DescribeFolderItem` does not
+            // record one and the element writes no `CreatorData` key, so the
+            // read-back's own empty element is what the service held.
+            creator_data: String::new(),
+            base_permissions: row.base_mask,
+            current_permissions: row.owner_mask,
+            next_permissions: row.next_mask,
+            everyone_permissions: row.everyone_mask,
+            group_permissions: row.group_mask,
+            group_id: row.group_id,
+            group_owned: row.group_owned,
+            sale_price: row.sale_price,
+            // `InventoryItemBase.SaleType` is a `byte` (345) and the client
+            // stores it as an `int`, which is the narrowing the element's
+            // `AddElem` overloads do.
+            sale_type: row.sale_type as u8,
+            creation_date: row.creation_date,
+        }
+    }
+
+    /// Q854 (P5.101): every recorded inventory move replayed against the
+    /// recording's own facts — the blocks the packet carried, the rows the
+    /// pinned `Scene.MoveInventoryItem` (`Scene.Inventory.cs` 1685-1700) read
+    /// back, and the `BulkUpdateInventory` element each row produced on the
+    /// mover's viewer, byte for byte with the four tokens asserted rather than
+    /// substituted.
+    ///
+    /// The other halves are proved where they run: the decode from the wire
+    /// packet to the job is `crates/ferroan-client/src/circuit_tests.rs`'s, and
+    /// the worker's calls, principal and ordering are
+    /// `crates/ferroan-region/src/inventory_ops_drive.rs`'s, as the offer's and
+    /// the response's splits are between here, `give_drive.rs` and
+    /// `response_drive.rs`.
+    #[test]
+    fn every_recorded_move_replays() {
+        let fixture = fixture();
+        // The recording's exact case set, not a floor: every move shape this
+        // test compares is covered by exactly one recorded case, so a dropped
+        // or renamed case must redden the replay instead of silently dropping
+        // its comparison while the test stays green.
+        let mut names: Vec<&str> = fixture
+            .moves
+            .iter()
+            .map(|case| case.input.name.as_str())
+            .collect();
+        let mut expected = [
+            "move-two-items",
+            "move-missing-row",
+            "move-refused",
+            "move-no-blocks",
+        ];
+        expected.sort_unstable();
+        names.sort_unstable();
+        assert_eq!(names, expected, "the fixture's move cases");
+
+        for case in &fixture.moves {
+            let name = case.input.name.as_str();
+            // 10535: `new InventoryItemBase(datablock.ItemID, c.m_agentId)` —
+            // the owner is the circuit's agent, and 1686-1687 give that same
+            // agent to `MoveItems` and to every read-back. No block names an
+            // agent, so the job's actor is the mover's and not a field the
+            // viewer controls.
+            let job = MoveJob {
+                actor: sender(),
+                items: case
+                    .input
+                    .items
+                    .iter()
+                    .map(|block| MoveItem {
+                        id: block.id,
+                        folder: block.folder,
+                        name: block.name.clone(),
+                    })
+                    .collect(),
+                // No place in the bound: this test reads the recording's blocks
+                // and not the frame's admission, and the frame is what reserves
+                // one.
+                slot: MoveSlot::none(),
+            };
+            assert_eq!(job.actor, sender(), "{name}: the mover");
+            // Nothing asserts `job.items` against `case.input.items` here:
+            // the job is built from those blocks four lines above, so the
+            // two would be one expression and the comparison could never
+            // fail. The recording's witness of the job's blocks is the
+            // `moved` lines below, which name the item and the destination
+            // per block in packet order. The packet's own `NewName` is in
+            // no expected field, because the connector reads only `ID` and
+            // `Folder` (docs/found/Q854.md), and the decode that carries it
+            // is `crates/ferroan-client/src/circuit_tests.rs`'s.
+            // The recording's own call order, cross-checked against the blocks
+            // and the rows: 1691 one `MoveItems` for the whole list, 1694-1699
+            // one `GetItem` per block and one send per row that came back. The
+            // pin makes the move call whatever the list holds, including the
+            // empty one; Ferroan skips it there, which the region's
+            // `a_packet_with_no_blocks_makes_no_call` records as the divergence.
+            let calls = |wanted: &str| {
+                case.expected
+                    .calls
+                    .iter()
+                    .filter(|call| call.as_str() == wanted)
+                    .count()
+            };
+            assert_eq!(calls("moveItems"), 1, "{name}: the pin moves once");
+            assert_eq!(
+                calls("getItem"),
+                job.items.len(),
+                "{name}: one read-back per block"
+            );
+            assert_eq!(
+                calls("bulkUpdate"),
+                case.expected.bulk_updates.len(),
+                "{name}: one send per row"
+            );
+            // 1691-1694: the answer is discarded and the read-backs run
+            // whatever it said, so a refusal makes the same calls and reads the
+            // same rows back as the move it refused.
+            if case.input.move_refused {
+                let served = fixture
+                    .moves
+                    .iter()
+                    .find(|other| other.input.name == "move-two-items")
+                    .expect("the fixture carries the served two-block move");
+                assert_eq!(
+                    case.expected.calls, served.expected.calls,
+                    "{name}: a refusal changes no call"
+                );
+                assert_eq!(
+                    case.expected
+                        .bulk_updates
+                        .iter()
+                        .map(|row| row.item_id)
+                        .collect::<Vec<_>>(),
+                    served
+                        .expected
+                        .bulk_updates
+                        .iter()
+                        .map(|row| row.item_id)
+                        .collect::<Vec<_>>(),
+                    "{name}: a refusal reads the same rows back"
+                );
+            }
+            // The move lines name the mover as their principal, and one per
+            // block, so a packet cannot move a list it did not carry.
+            assert_eq!(
+                case.expected.moved.len(),
+                job.items.len(),
+                "{name}: one move line per block"
+            );
+            for (line, block) in case.expected.moved.iter().zip(&job.items) {
+                let mut parts = line.split(':');
+                assert_eq!(parts.next(), Some("moveItems"), "{name}: the call");
+                assert_eq!(
+                    parts.next().and_then(|text| Uuid::parse_str(text).ok()),
+                    Some(sender()),
+                    "{name}: the principal"
+                );
+                assert_eq!(
+                    parts.next().and_then(|text| Uuid::parse_str(text).ok()),
+                    Some(block.id),
+                    "{name}: the moved item"
+                );
+                assert_eq!(
+                    parts.next().and_then(|text| Uuid::parse_str(text).ok()),
+                    Some(block.folder),
+                    "{name}: the destination"
+                );
+                assert!(parts.next().is_none(), "{name}: a move line has four terms");
+            }
+            // 1696-1698: one row and one element per block the service had, and
+            // nothing for a block it had nothing for — the rig's `Missing` list.
+            assert_eq!(
+                case.expected.bulk_updates.len(),
+                case.expected.elements.len(),
+                "{name}: one element per row"
+            );
+            assert_eq!(
+                case.expected.bulk_updates.len() + case.input.missing.len(),
+                job.items.len(),
+                "{name}: every block is served or missing"
+            );
+            for (row, element) in case
+                .expected
+                .bulk_updates
+                .iter()
+                .zip(&case.expected.elements)
+            {
+                let copy = move_row_to_copy(row);
+                assert!(
+                    !case.input.missing.contains(&row.item_id),
+                    "{name}: a missing block has no row"
+                );
+                // The element the mover's viewer was sent, over the row the
+                // service held: byte for byte, with the item's id, the
+                // transaction, the stamp and the CRC asserted against what
+                // Ferroan built and then replaced with the recording's token.
+                assert_element(name, element, &copy, sender(), false);
+            }
+        }
+    }
+
+    /// Q854 (P5.101), packet 271 (`ChangeInventoryItemFlags`, Unencoded): dead
+    /// at the pin. `Scene.SubscribeToClientInventoryEvents`
+    /// (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 3670-3690) binds the
+    /// events recorded here and not `OnChangeInventoryItemFlags`, so
+    /// `LLClientView.HandleChangeInventoryItemFlags` (11647-11655) finds no
+    /// subscriber, returns, and no viewer is told of a change. Ferroan's parity
+    /// answer is no arm for the packet, and the claim is checkable only against
+    /// the recording: a pin move that subscribes the event changes this array
+    /// and reddens this test, where a grep beside the code would not.
+    #[test]
+    fn the_recorded_subscriptions_leave_the_flags_packet_unbound() {
+        let fixture = fixture();
+        let bound: BTreeSet<&str> = fixture
+            .inventory_subscriptions
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            bound.len(),
+            fixture.inventory_subscriptions.len(),
+            "the oracle sorted the list without a repeat"
+        );
+        // 3672-3689: eighteen `+=` bindings, and the count is the claim — a
+        // nineteenth would be a subscription this test has to answer.
+        assert_eq!(bound.len(), 18, "the events 3670-3690 binds");
+        for event in &bound {
+            assert!(
+                event.starts_with("On"),
+                "a recorded subscription is an IClientAPI event: {event}"
+            );
+        }
+        // Four of the five packets the row (P5.101) names have their event
+        // bound here: the move, the update, the copy and the link. Only the
+        // move is ported, so the other three are live gaps rather than parity —
+        // the pin binds their events and a viewer sending them is answered. The
+        // fifth, the flags packet, has no event bound at all, asserted absent
+        // below, which is why Ferroan has no arm for it either.
+        for event in [
+            "OnMoveInventoryItem",
+            "OnUpdateInventoryItem",
+            "OnCopyInventoryItem",
+        ] {
+            assert!(bound.contains(event), "the pin binds {event}");
+        }
+        assert!(
+            bound.contains("OnLinkInventoryItem"),
+            "the pin binds the link event too, though no handler port yet"
+        );
+        assert!(
+            !bound.contains("OnChangeInventoryItemFlags"),
+            "the flags packet is dead at the pin"
+        );
+    }
+
     /// The bucket the response oracle built into the acceptor's packet
     /// (`tools/give-oracle/Program.cs`'s `ResponseBucket`): a decline or an
     /// accept forwards the three plain bytes unchanged; the task accept's
@@ -4140,7 +4477,20 @@ mod replay {
         let _ = (input.sale_price, input.sale_type);
     }
 
-    fn assert_element(name: &str, recorded: &str, copy: &GiveCopy, recipient: Uuid) {
+    /// `drawn_id` separates the two recordings. The give's copy id is a
+    /// `UUID.Random()` the oracle cannot record, so `Placehold`
+    /// (`tools/give-oracle/Program.cs` 1501-1513, which replaces only the ids
+    /// in `rig.Added`) strips it to `«id»` and this asserts Ferroan's own drawn
+    /// id into the token. A move's read-back carries the id the packet named, so
+    /// the oracle recorded it literally and the byte-for-byte comparison below
+    /// covers the id instead of canonicalising it away.
+    fn assert_element(
+        name: &str,
+        recorded: &str,
+        copy: &GiveCopy,
+        recipient: Uuid,
+        drawn_id: bool,
+    ) {
         let transaction = Uuid::from_u128(0x725);
         // The bulk mask, not the create-update one: `tokenise` below asserts
         // the element carries this value, and the recording strips the
@@ -4160,7 +4510,9 @@ mod replay {
         // 2855-2859: the queue is handed the viewer's own agent id, which is
         // the recipient the copy was made for.
         let mut element = bulk_update_element(recipient, transaction, copy);
-        tokenise(&mut element, "ItemID", &copy.id.to_string(), ID);
+        if drawn_id {
+            tokenise(&mut element, "ItemID", &copy.id.to_string(), ID);
+        }
         tokenise(
             &mut element,
             "TransactionID",
@@ -4184,10 +4536,18 @@ mod replay {
             element, recorded,
             "{name}: the bulk-update element, byte for byte"
         );
-        // The four tokens are the recording's own, so an element that carried
-        // the wrong id, stamp or CRC would have failed the assertions above
-        // rather than canonicalising into agreement.
-        assert!(element.contains(ID), "{name}: the copy's id");
+        // The tokens are the recording's own, so an element that carried the
+        // wrong id, stamp or CRC would have failed the assertions above rather
+        // than canonicalising into agreement.
+        if drawn_id {
+            assert!(element.contains(ID), "{name}: the copy's id");
+        } else {
+            assert!(
+                element.contains(copy.id.to_string().as_str()),
+                "{name}: the read-back's own id"
+            );
+            assert!(!element.contains(ID), "{name}: a move's id is not a token");
+        }
         assert!(element.contains(CRC), "{name}: the CRC");
     }
 

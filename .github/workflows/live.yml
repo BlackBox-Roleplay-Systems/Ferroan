@@ -225,7 +225,11 @@ jobs:
     # reason: it waits out the pin's own thirty second freeze timer, so its
     # weight is one build plus about forty seconds.
     # It carries a third, `set-home verify` (Q658b), which postdates
-    # that measurement, with no measured weight of its own either.
+    # that measurement, with no measured weight of its own either. The job
+    # carries a fourth, `land-restriction verify` (Q511c), for the same
+    # reason: it builds one `TestScene` per recorded case and re-runs all
+    # twenty-six of them, so its weight is one build of the pin's land
+    # modules plus twenty-six scenes and no timer to wait out.
     timeout-minutes: 55
     steps:
       - name: Check out source
@@ -263,6 +267,7 @@ jobs:
           cargo xtask prim-count verify
           cargo xtask return verify
           cargo xtask autoreturn verify
+          cargo xtask temp-objects verify
           cargo xtask set-home verify
           cargo xtask parcel-info verify
           cargo xtask parcel-select verify
@@ -277,6 +282,8 @@ jobs:
           cargo xtask physics-sit verify
           cargo xtask stand-pose verify
           cargo xtask local-teleport verify
+          cargo xtask land-restriction verify
+          cargo xtask lure-acceptance verify
           cargo xtask remote-admin verify
           cargo xtask console-prompt verify
           cargo xtask dynamic-texture verify
@@ -319,6 +326,11 @@ jobs:
     # pessimistic end if the cache is not warm. That host has 64 cores against
     # this runner's 4, so all of them are lower bounds, and no CI run is
     # measured here.
+    # Q854 adds `http move-reply-verify` to the same step. It runs the
+    # `HttpOracle` project `http verify` has already built in this job, under
+    # the same artifacts path and from the same project file, so its build is
+    # incremental and the step adds six loopback calls and no build of the
+    # pin's projects; the estimate above is unchanged.
     timeout-minutes: 30
     steps:
       - name: Check out source
@@ -345,6 +357,7 @@ jobs:
           cargo xtask http auth-verify
           cargo xtask http estate-verify
           cargo xtask http map-verify
+          cargo xtask http move-reply-verify
           cargo xtask avatar appearance-verify
           cargo xtask avatar bakes-verify
           cargo xtask asset verify

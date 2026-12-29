@@ -1,0 +1,14 @@
+format 1
+revision 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+source the real Tranquillity XInventoryServicesConnector and the pin's ServerUtils; controlled loopback HTTP reply injection
+
+move-truncated
+move-refused
+move-accepted
+move-no-server-response
+move-truncated-chunked
+move-bare-ampersand
+move-uppercase-hex-ref
+getitem-truncated
+getitem-refused
+getitem-truncated-chunked

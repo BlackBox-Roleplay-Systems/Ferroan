@@ -971,6 +971,147 @@ async fn handle_packet(state: &mut State, io: &FakeIo, expect: &CircuitExpect, r
         .unwrap();
 }
 
+/// A `TeleportLureRequest` (71) on the wire. The two ids ride because the
+/// packet has them and the pin reads them without checking them; no decision
+/// here turns on either. `lure_id` and `teleport_flags` are the packet's whole
+/// payload beside them, so a caller can name either.
+fn lure_request(agent: Uuid, session: Uuid, lure_id: Uuid, flags: u32, sequence: u32) -> Vec<u8> {
+    let mut message = ferroan_protocol::msgs::TeleportLureRequest::default();
+    message.info.agent_id = agent;
+    message.info.session_id = session;
+    message.info.lure_id = lure_id;
+    message.info.teleport_flags = flags;
+    wire(&message, sequence, &[])
+}
+
+/// The lure the pin's own oracle builds: `fixtures/parcel-id/cases.txt`
+/// `lure x=4 y=8 z=2`, `Util.BuildFakeParcelID(ulong, uint, uint, uint)`
+/// (`Util.cs` 2497-2507) over the fixture's first region handle.
+fn lure_id() -> Uuid {
+    Uuid::parse_str("00000100-0000-0100-0400-020008000000").unwrap()
+}
+
+/// One recorded post: the agent the circuit's own endpoint holds, and the call
+/// the frame's arm made for it. Under a name because `clippy::type_complexity`
+/// refuses the nested tuple a helper's return carries, the way
+/// `frame/tests/targets_replay.rs` 220-232 does for its own.
+type LurePost = (Uuid, SceneCall);
+
+/// A seated state whose every post is recorded with the agent it was posted
+/// for, for the lure's two tests. The agent is recorded because the pin's
+/// handler reads the caller off the client and not off the packet, so the pair
+/// is what the arm decides.
+fn lure_recorder() -> (State, FakeIo, Arc<Mutex<Vec<LurePost>>>) {
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push((agent, call));
+        Ok(SceneReply::Applied).into()
+    }));
+    (state, FakeIo::default(), seen)
+}
+
+/// Q863: the packet reaches the region's post with the lure id and the teleport
+/// flags the viewer sent, and nothing else. The pin's
+/// `HandleTeleportLureRequest` (`LLClientView.cs` 12280-12287) raises
+/// `OnTeleportLureRequest` with those two and returns, and
+/// `LureModule.OnTeleportLureRequest` (192-201) parses the id and calls
+/// `Scene.RequestTeleportLocation`; the frame owns both halves, so the post is
+/// the whole of what the circuit does with the packet.
+///
+/// The lure id is the pin's own fake parcel id — `fixtures/parcel-id/cases.txt`
+/// `lure x=4 y=8 z=2`, built by `Util.BuildFakeParcelID(ulong, uint, uint, uint)`
+/// (`Util.cs` 2497-2507) over the fixture's first handle — so the value that
+/// crosses this door is the one the luring region packs, and the frame's read
+/// of it is `land_id.rs`'s five-argument parse.
+#[tokio::test]
+async fn a_teleport_lure_request_posts_the_lure_id_and_its_flags() {
+    let expect = identity(Uuid::from_u128(1));
+    let (mut state, io, seen) = lure_recorder();
+    let request = lure_request(
+        expect.agent_id,
+        expect.session_id,
+        lure_id(),
+        0x0000_020a,
+        7,
+    );
+    handle_packet(&mut state, &io, &expect, &request).await;
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    match seen.as_slice() {
+        [
+            (
+                posted_agent,
+                SceneCall::TeleportLureRequest {
+                    lure_id: posted,
+                    flags,
+                },
+            ),
+        ] => {
+            assert_eq!(*posted_agent, expect.agent_id);
+            assert_eq!(*posted, lure_id());
+            assert_eq!(*flags, 0x0000_020a);
+        }
+        other => panic!("expected the lure request, got {other:?}"),
+    }
+}
+
+/// The packet is **not** identity-checked, and the test says so in the pin's
+/// direction. `LLUDPServer.cs` 1327-1331 validates a packet only
+/// `if (packet.NeedValidateIDs)`, `TeleportLureRequestPacket`'s constructor
+/// leaves that false (OpenMetaverse `_Packets_.cs` 10682, confirmed against the
+/// 1.2.9 assembly), and `HandleTeleportLureRequest` (12280-12287) compares
+/// neither id before it raises the event — so a request whose embedded `Info`
+/// ids belong to somebody else still posts, for the agent the circuit's own
+/// endpoint holds. The manager ruled this on 28 December 2026: Ferroan drops a
+/// packet for a wrong agent or session id only where the pinned packet sets
+/// `NeedValidateIDs` or the pin's handler compares the ids itself, and this
+/// packet does neither.
+///
+/// The three cases are the three mismatches, and each asserts the post happens
+/// with the circuit's agent and not the packet's: an arm that compares the pair
+/// again posts nothing here and reddens, and one that posted the embedded agent
+/// would move a presence the packet never named.
+#[tokio::test]
+async fn a_teleport_lure_request_posts_for_the_circuits_agent_whatever_the_embedded_ids_say() {
+    let expect = identity(Uuid::from_u128(1));
+    let wrong_agent = Uuid::from_u128(2);
+    let wrong_session = Uuid::from_u128(3);
+    for (agent, session) in [
+        (expect.agent_id, wrong_session),
+        (wrong_agent, expect.session_id),
+        (wrong_agent, wrong_session),
+    ] {
+        let (mut state, io, seen) = lure_recorder();
+        let request = lure_request(agent, session, lure_id(), 0, 7);
+        handle_packet(&mut state, &io, &expect, &request).await;
+        let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        match seen.as_slice() {
+            [
+                (
+                    posted_agent,
+                    SceneCall::TeleportLureRequest {
+                        lure_id: posted, ..
+                    },
+                ),
+            ] => {
+                assert_eq!(
+                    *posted_agent, expect.agent_id,
+                    "posted for agent {posted_agent}, not the circuit's, for packet agent {agent}, session {session}"
+                );
+                assert_eq!(*posted, lure_id());
+            }
+            other => panic!(
+                "expected the lure request for agent {agent}, session {session}, got {other:?}"
+            ),
+        }
+    }
+}
+
 fn stored_pose(position: [f32; 3]) -> LoginPose {
     LoginPose {
         position,
@@ -993,6 +1134,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                 poses.insert(agent, position);
                 Ok(SceneReply::Pose(stored_pose(position)))
             }
+            SceneCall::TeleportLureRequest { .. } => Ok(SceneReply::Applied),
             SceneCall::Teleport(request) => {
                 poses.insert(agent, request.position);
                 Ok(SceneReply::Moved(SceneMove {
@@ -1004,7 +1146,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             SceneCall::AgentUpdate(_)
             | SceneCall::InventoryOffer(_)
             | SceneCall::InventoryResponse(_)
+            | SceneCall::InventoryMove(_)
             | SceneCall::AlwaysRun(_)
+            | SceneCall::InTransit(_)
             | SceneCall::AgentAnimation(_)
             | SceneCall::SetAppearance(_)
             | SceneCall::HandshakeReply(_)
@@ -1127,6 +1271,15 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::GroupNames(_)
             | SceneCall::GroupTitles(_)
             | SceneCall::GroupProfile(_) => Ok(SceneReply::Missing),
+            // Q866's five group finance and vote requests answer Missing too:
+            // the pin's five handlers invoke events no module subscribes at
+            // Pin10, and this stub answers them the way the region's own arm
+            // does — no record, no reply.
+            SceneCall::GroupAccountSummary(_)
+            | SceneCall::GroupAccountDetails { .. }
+            | SceneCall::GroupAccountTransactions { .. }
+            | SceneCall::GroupActiveProposals { .. }
+            | SceneCall::GroupVoteHistory { .. } => Ok(SceneReply::Missing),
             // The circuit posts the title it took off the activate's answer to
             // the frame (Q758), and a post with no answer reads as `Applied`.
             SceneCall::GroupTitle(_) => Ok(SceneReply::Applied),
@@ -1150,6 +1303,12 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                     .collect();
                 Ok(SceneReply::Places(places))
             }
+            // Q846's three script-control calls are one post and no answer, so
+            // the stub gives the applied reply the region's own `queued` gives
+            // a post that took.
+            SceneCall::GetScriptRunning { .. }
+            | SceneCall::SetScriptRunning { .. }
+            | SceneCall::ScriptReset { .. } => Ok(SceneReply::Applied),
         };
         result.into()
     })
@@ -4227,6 +4386,132 @@ async fn a_server_within_region_spec_lands_like_the_viewer_s() {
     assert_eq!(local.info.teleport_flags, crate::teleport::VIA_LOCATION);
     assert_eq!(state.arrival.position, [40.0, 200.0, 30.0]);
     assert_eq!(*shared.lock().unwrap(), [40.0, 200.0, 30.0]);
+}
+
+/// Q511c's script door on the circuit side, and the one server-teleport spec
+/// that is a packet and not a run. `ScenePresence.LocalTeleport`
+/// (`ScenePresence.cs` 1988 at Pin10 `7dbaf74dd6`) calls
+/// `ControllingClient.SendLocalTeleport(newpos, lookat, tpflags)` and nothing
+/// else, and `LLClientView.SendLocalTeleport` (2242-2256) puts one
+/// `TeleportLocal` on `ThrottleOutPacketType.Task` - the queued category, which
+/// is what [`State::enqueue_task`] is and why the pin's own comment there says
+/// so. The `TeleportStart` in front of the pair
+/// `a_server_within_region_spec_lands_like_the_viewer_s` asserts belongs to
+/// `EntityTransferModule.TeleportAgentWithinRegion` (752), the viewer's door,
+/// and `LocalTeleport` never reaches the entity-transfer module, so this spec
+/// sends the local packet **alone**: the `vec![TeleportLocal::ID]` below is the
+/// one assertion here that separates the two doors on the wire, and a start in
+/// that list would mean the script door had been given the module's packet. The
+/// seat's own pose and the region's shared pose both follow the position the
+/// frame already wrote, and the flags are the pin's flying word, `ViaLocation`
+/// and `IsFlying` together (1962-1964) - the word 8208 the `door-moved` row of
+/// `fixtures/land-restriction/land-restriction.txt` records.
+#[tokio::test]
+async fn a_server_local_teleport_spec_sends_the_local_packet_alone() {
+    use ferroan_protocol::msgs::TeleportLocal;
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    let shared = region.position.clone();
+    let (mut state, expect, io) = seated_teleport(region);
+    let places = Arc::new(Mutex::new(HashMap::new()));
+    state.login_scene = Some(recording_scene(Arc::clone(&places)));
+    let flags = crate::teleport::VIA_LOCATION | crate::teleport::IS_FLYING;
+    let command =
+        ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::RequestLocalTeleport {
+            position: [40.0, 200.0, 30.0],
+            look_at: [1.0, 0.0, 0.0],
+            flags,
+        });
+    state
+        .server_teleport_command(&io, peer(), &expect, command)
+        .await
+        .unwrap();
+    release_throttled(&mut state, &io).await;
+    assert_eq!(message_ids(&io), vec![TeleportLocal::ID]);
+    let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+    let packet = parse_packet(&bytes).unwrap();
+    let local = packet.decode::<TeleportLocal>().unwrap();
+    assert_eq!(local.info.agent_id, expect.agent_id);
+    assert_eq!(local.info.location_id, crate::teleport::LOCATION_ID);
+    assert_eq!(local.info.position.to_array(), [40.0, 200.0, 30.0]);
+    assert_eq!(local.info.look_at.to_array(), [1.0, 0.0, 0.0]);
+    assert_eq!(local.info.teleport_flags, flags);
+    assert_eq!(state.arrival.position, [40.0, 200.0, 30.0]);
+    assert_eq!(state.arrival.look_at, [1.0, 0.0, 0.0]);
+    assert_eq!(*shared.lock().unwrap(), [40.0, 200.0, 30.0]);
+}
+
+/// The pending-teleport bound on this door, and the silence of its refusal.
+/// `osLocalTeleportAgent` is a script call, so a script can make it in a loop
+/// and the queued task list would otherwise grow without limit; the pin sets no
+/// bound and Ferroan does, at the same count the viewer's door uses, reporting
+/// through `udp.pending-teleports`. Two things separate this refusal from
+/// `teleport_to`'s and both are asserted here.
+///
+/// First, the count is taken by [`State::enqueue_task`], which increments for
+/// any `TeleportLocal` it is handed and not by `teleport_to`, so the bound does
+/// fire on this door: the first spec takes it to one and the two hundred and
+/// fifty-sixth to the cap, and a door whose enqueue were dropped would answer
+/// zero on the first assertion rather than passing silently.
+///
+/// Second, the refusal sends **nothing**, where the viewer's door answers a
+/// `TeleportFailed` packet synchronously and would show up in `io.sent` at
+/// once. The frame has already written the pose when the spec arrives, so the
+/// viewer's next terse update puts it right and a refusal here has nothing to
+/// correct; a packet would be a claim the avatar did not move that the viewer
+/// would then have to be told was false.
+#[tokio::test]
+async fn a_local_teleport_past_the_bound_is_refused_without_a_packet() {
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    let (mut state, expect, io) = seated_teleport(region);
+    let places = Arc::new(Mutex::new(HashMap::new()));
+    state.login_scene = Some(recording_scene(Arc::clone(&places)));
+    let sent_before = io.sent.lock().unwrap().len();
+    let queued_before = state.pending_task.len();
+    let command = || {
+        ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::RequestLocalTeleport {
+            position: [40.0, 200.0, 30.0],
+            look_at: [1.0, 0.0, 0.0],
+            flags: crate::teleport::VIA_LOCATION,
+        })
+    };
+    state
+        .server_teleport_command(&io, peer(), &expect, command())
+        .await
+        .unwrap();
+    assert_eq!(
+        state.pending_teleports, 1,
+        "the first spec did not take the bound on this door"
+    );
+    for _ in 1..MAX_PENDING_TELEPORTS {
+        state
+            .server_teleport_command(&io, peer(), &expect, command())
+            .await
+            .unwrap();
+    }
+    assert_eq!(state.pending_teleports, MAX_PENDING_TELEPORTS);
+    assert_eq!(
+        state.pending_task.len(),
+        queued_before + MAX_PENDING_TELEPORTS
+    );
+    state
+        .server_teleport_command(&io, peer(), &expect, command())
+        .await
+        .unwrap();
+    assert_eq!(
+        state.pending_teleports, MAX_PENDING_TELEPORTS,
+        "the bound did not hold on the door a script can loop"
+    );
+    assert_eq!(
+        state.pending_task.len(),
+        queued_before + MAX_PENDING_TELEPORTS,
+        "the refused spec was queued anyway"
+    );
+    assert_eq!(
+        io.sent.lock().unwrap().len(),
+        sent_before,
+        "the refusal sent a packet; the viewer's door answers a TeleportFailed \
+         here and this one answers nothing"
+    );
 }
 
 /// Q482c: the pair a server `WithinRegion` spec lands is the pair of
@@ -7645,6 +7930,444 @@ async fn the_parcel_freeze_and_eject_target_is_the_packets_own_id() {
             other => panic!("expected a parcel eject post, got {other:?}"),
         }
     }
+}
+
+// ---- Q866: the group finance and vote doors ----
+
+/// The two ids the five requests name beside the circuit's own: the group and
+/// the request or transaction id. The recorded datagrams cannot tell these
+/// apart from the agent and the session, because every UUID cell of an oracle
+/// body carries one fill — `the_parcel_freeze_and_eject_target_is_the_packets_
+/// own_id` above gives the reason the distinct case exists, and the five doors
+/// need it for the same one.
+const DISTINCT_GROUP: Uuid = Uuid::from_u128(0x4444_4444_4444_4444_4444_4444_4444_4444);
+const DISTINCT_REQUEST: Uuid = Uuid::from_u128(0x5555_5555_5555_5555_5555_5555_5555_5555);
+
+/// The four UUID cells of a group finance or vote body, read by hand at the
+/// offsets the template's block order gives. `AgentData`'s AgentID and
+/// SessionID sit at 0 and 16 for all five. The third cell is the
+/// (353)/(355)/(357) `AgentData` GroupID or the (359)/(361) `GroupData`
+/// GroupID at 32: the two vote packets' `AgentData` stops at SessionID and
+/// carries the group in its own `GroupData` block. The fourth is the
+/// (353)/(355)/(357) `MoneyData` RequestID or the (359)/(361)
+/// `TransactionData` TransactionID at 48 (`message_template.msg` 7744-7756,
+/// 7881-7895 and 7931-7945). `body_len` is the template's own: 72 for the
+/// three `MoneyData` requests, 64 for the two `TransactionData` ones.
+fn finance_body_uuids(body: &[u8], body_len: usize) -> [Uuid; 4] {
+    assert_eq!(body.len(), body_len, "the body is the template's own");
+    let mut ids = [DISTINCT_AGENT; 4];
+    for (slot, offset) in ids.iter_mut().zip([0usize, 16, 32, 48]) {
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&body[offset..offset + 16]);
+        *slot = Uuid::from_bytes(bytes);
+    }
+    ids
+}
+
+/// One of the five recorded Q866 datagrams through a circuit of its own, and
+/// the sink its calls went to. The shape `posts_for` gives, with the finance
+/// messages' own body: four UUID cells and, for the three `MoneyData`
+/// requests, the two interval fields at 64 and 68 — `oracle_fill_body`'s
+/// 52-byte shape cannot serve a 72- or 64-byte body.
+async fn posts_for_finance(name: &str, number: u16, body_len: usize) -> Arc<Mutex<Vec<SceneCall>>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet")
+        .join(format!("{name}.bin"));
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    let packet = parse_packet(&bytes).unwrap();
+    assert_eq!(
+        packet.id,
+        ferroan_protocol::MsgId::Low(number),
+        "{name} carries the number message_template.msg declares"
+    );
+    assert!(
+        valid_packet_ids(&packet, &fill_expect()),
+        "{name}'s ids match the circuit's"
+    );
+    for (cell, id) in finance_body_uuids(&packet.body, body_len)
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(id, ORACLE_FILL_UUID, "the UUID at body cell {cell}");
+    }
+    if body_len == 72 {
+        for offset in [64usize, 68] {
+            let mut interval = [0u8; 4];
+            interval.copy_from_slice(&packet.body[offset..offset + 4]);
+            assert_eq!(
+                i32::from_le_bytes(interval),
+                ORACLE_FILL_U32 as i32,
+                "the interval at body bytes {offset}..{}",
+                offset + 4
+            );
+        }
+    }
+    let (mut state, seen) = recording_state();
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), &fill_expect(), &packet, bytes.len())
+        .await
+        .unwrap();
+    seen
+}
+
+/// The five recorded Q866 datagrams each post the call the pin's handler
+/// would have invoked its event with: `HandleGroupAccountSummaryRequest`
+/// (`LLClientView.cs` 11833-11837) reads `AgentData.GroupID` alone — the
+/// `MoneyData` block's RequestID, IntervalDays and CurrentInterval never ride
+/// the event — `HandleGroupAccountDetailsRequest` (11827-11831) and
+/// `HandleGroupTransactionsDetailsRequest` (11839-11844) read GroupID and
+/// RequestID, and `HandleGroupActiveProposalsRequest` (11821-11825) and
+/// `HandleGroupVoteHistoryRequest` (11815-11819) read `GroupData.GroupID` and
+/// `TransactionData.TransactionID`. The datagrams carry one fill in every
+/// cell, so this test proves the arms fire and post once each; which cell
+/// feeds which field is the distinct case below.
+#[tokio::test]
+async fn the_five_group_finance_and_vote_datagrams_post() {
+    let seen = posts_for_finance("GroupAccountSummaryRequest", 353, 72).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the summary datagram posts once");
+        match &calls[0] {
+            SceneCall::GroupAccountSummary(group) => {
+                assert_eq!(*group, ORACLE_FILL_UUID);
+            }
+            other => panic!("expected a group account summary post, got {other:?}"),
+        }
+    }
+
+    let seen = posts_for_finance("GroupAccountDetailsRequest", 355, 72).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the details datagram posts once");
+        match &calls[0] {
+            SceneCall::GroupAccountDetails { group, request_id } => {
+                assert_eq!(*group, ORACLE_FILL_UUID);
+                assert_eq!(*request_id, ORACLE_FILL_UUID);
+            }
+            other => panic!("expected a group account details post, got {other:?}"),
+        }
+    }
+
+    let seen = posts_for_finance("GroupAccountTransactionsRequest", 357, 72).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the transactions datagram posts once");
+        match &calls[0] {
+            SceneCall::GroupAccountTransactions { group, request_id } => {
+                assert_eq!(*group, ORACLE_FILL_UUID);
+                assert_eq!(*request_id, ORACLE_FILL_UUID);
+            }
+            other => panic!("expected a group account transactions post, got {other:?}"),
+        }
+    }
+
+    let seen = posts_for_finance("GroupActiveProposalsRequest", 359, 64).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the proposals datagram posts once");
+        match &calls[0] {
+            SceneCall::GroupActiveProposals {
+                group,
+                transaction_id,
+            } => {
+                assert_eq!(*group, ORACLE_FILL_UUID);
+                assert_eq!(*transaction_id, ORACLE_FILL_UUID);
+            }
+            other => panic!("expected a group active proposals post, got {other:?}"),
+        }
+    }
+
+    let seen = posts_for_finance("GroupVoteHistoryRequest", 361, 64).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the vote history datagram posts once");
+        match &calls[0] {
+            SceneCall::GroupVoteHistory {
+                group,
+                transaction_id,
+            } => {
+                assert_eq!(*group, ORACLE_FILL_UUID);
+                assert_eq!(*transaction_id, ORACLE_FILL_UUID);
+            }
+            other => panic!("expected a group vote history post, got {other:?}"),
+        }
+    }
+}
+
+/// One hand-built datagram through a circuit of its own, and the sink its
+/// calls went to, with the four UUID cells read by hand before the circuit
+/// sees it: the agent, the session, the group and the request or transaction,
+/// all four different.
+async fn posts_for_distinct_finance<M: Msg>(
+    message: &M,
+    expect: &CircuitExpect,
+    body_len: usize,
+) -> Arc<Mutex<Vec<SceneCall>>> {
+    let bytes = wire(message, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(
+        valid_packet_ids(&packet, expect),
+        "the packet's agent and session are the circuit's"
+    );
+    let ids = finance_body_uuids(&packet.body, body_len);
+    assert_eq!(
+        ids[0], expect.agent_id,
+        "the AgentID cell is the circuit's own agent"
+    );
+    assert_eq!(
+        ids[1], expect.session_id,
+        "the SessionID cell is the circuit's own session"
+    );
+    assert!(
+        ids.windows(2).all(|pair| pair[0] != pair[1])
+            && ids[0] != ids[2]
+            && ids[1] != ids[3]
+            && ids[0] != ids[3],
+        "the four UUID cells differ"
+    );
+    let (mut state, seen) = recording_state();
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    seen
+}
+
+/// The posts take each id from its own cell. A port that posted the circuit's
+/// agent, the packet's session, or the request id where the handler reads the
+/// group — or read the group where it reads the transaction — would pass
+/// `the_five_group_finance_and_vote_datagrams_post` byte for byte, because
+/// every cell of a recorded datagram holds one fill. The (353)'s post is the
+/// group alone: the pin's handler reads `AgentData.GroupID` and invokes
+/// `OnGroupAccountSummaryRequest` with the client, the agent and the group
+/// (`LLClientView.cs` 11833-11837), so the request id, the interval days and
+/// the current interval stay in the packet and have no room in the post —
+/// which the bare-id variant shape says at compile time, and the 7 and 1
+/// set below witness on the wire.
+#[tokio::test]
+async fn the_finance_posts_take_each_id_from_its_own_cell() {
+    let expect = distinct_expect();
+    let group = DISTINCT_GROUP;
+    let request = DISTINCT_REQUEST;
+
+    let mut summary = ferroan_protocol::msgs::GroupAccountSummaryRequest::default();
+    summary.agent_data.agent_id = DISTINCT_AGENT;
+    summary.agent_data.session_id = DISTINCT_SESSION;
+    summary.agent_data.group_id = group;
+    summary.money_data.request_id = request;
+    summary.money_data.interval_days = 7;
+    summary.money_data.current_interval = 1;
+    let seen = posts_for_distinct_finance(&summary, &expect, 72).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the summary packet posts once");
+        match &calls[0] {
+            SceneCall::GroupAccountSummary(posted) => assert_eq!(
+                *posted, group,
+                "the summary post is the packet's GroupID cell, not its agent, its session or its request id"
+            ),
+            other => panic!("expected a group account summary post, got {other:?}"),
+        }
+    }
+
+    let mut details = ferroan_protocol::msgs::GroupAccountDetailsRequest::default();
+    details.agent_data.agent_id = DISTINCT_AGENT;
+    details.agent_data.session_id = DISTINCT_SESSION;
+    details.agent_data.group_id = group;
+    details.money_data.request_id = request;
+    details.money_data.interval_days = 7;
+    details.money_data.current_interval = 1;
+    let seen = posts_for_distinct_finance(&details, &expect, 72).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the details packet posts once");
+        match &calls[0] {
+            SceneCall::GroupAccountDetails {
+                group: posted_group,
+                request_id,
+            } => {
+                assert_eq!(
+                    *posted_group, group,
+                    "the details post is the packet's GroupID cell"
+                );
+                assert_eq!(
+                    *request_id, request,
+                    "the details post is the packet's RequestID cell, not its group, its agent or its session"
+                );
+            }
+            other => panic!("expected a group account details post, got {other:?}"),
+        }
+    }
+
+    let mut transactions = ferroan_protocol::msgs::GroupAccountTransactionsRequest::default();
+    transactions.agent_data.agent_id = DISTINCT_AGENT;
+    transactions.agent_data.session_id = DISTINCT_SESSION;
+    transactions.agent_data.group_id = group;
+    transactions.money_data.request_id = request;
+    transactions.money_data.interval_days = 7;
+    transactions.money_data.current_interval = 1;
+    let seen = posts_for_distinct_finance(&transactions, &expect, 72).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the transactions packet posts once");
+        match &calls[0] {
+            SceneCall::GroupAccountTransactions {
+                group: posted_group,
+                request_id,
+            } => {
+                assert_eq!(
+                    *posted_group, group,
+                    "the transactions post is the packet's GroupID cell"
+                );
+                assert_eq!(
+                    *request_id, request,
+                    "the transactions post is the packet's RequestID cell"
+                );
+            }
+            other => panic!("expected a group account transactions post, got {other:?}"),
+        }
+    }
+
+    let mut proposals = ferroan_protocol::msgs::GroupActiveProposalsRequest::default();
+    proposals.agent_data.agent_id = DISTINCT_AGENT;
+    proposals.agent_data.session_id = DISTINCT_SESSION;
+    proposals.group_data.group_id = group;
+    proposals.transaction_data.transaction_id = request;
+    let seen = posts_for_distinct_finance(&proposals, &expect, 64).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the proposals packet posts once");
+        match &calls[0] {
+            SceneCall::GroupActiveProposals {
+                group: posted_group,
+                transaction_id,
+            } => {
+                assert_eq!(
+                    *posted_group, group,
+                    "the proposals post is the packet's GroupData GroupID cell"
+                );
+                assert_eq!(
+                    *transaction_id, request,
+                    "the proposals post is the packet's TransactionData TransactionID cell, not its group"
+                );
+            }
+            other => panic!("expected a group active proposals post, got {other:?}"),
+        }
+    }
+
+    let mut history = ferroan_protocol::msgs::GroupVoteHistoryRequest::default();
+    history.agent_data.agent_id = DISTINCT_AGENT;
+    history.agent_data.session_id = DISTINCT_SESSION;
+    history.group_data.group_id = group;
+    history.transaction_data.transaction_id = request;
+    let seen = posts_for_distinct_finance(&history, &expect, 64).await;
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1, "the vote history packet posts once");
+        match &calls[0] {
+            SceneCall::GroupVoteHistory {
+                group: posted_group,
+                transaction_id,
+            } => {
+                assert_eq!(
+                    *posted_group, group,
+                    "the vote history post is the packet's GroupData GroupID cell"
+                );
+                assert_eq!(
+                    *transaction_id, request,
+                    "the vote history post is the packet's TransactionData TransactionID cell"
+                );
+            }
+            other => panic!("expected a group vote history post, got {other:?}"),
+        }
+    }
+}
+
+/// A foreign session drops the (355) at the generic id check before any arm,
+/// and the (353) cut mid-cell — 8 bytes into the GroupID cell — drops at the
+/// arm's own decode: a short read that is not at the body's end is
+/// [`ferroan_protocol`]'s `Eof`, so the `if let Ok` guard the five arms carry
+/// posts nothing rather than the circuit reading a half-built request. The id
+/// check is Ferroan's reading of the template's `IdCheck{agent: 0, session:
+/// 16}`, which the pin's handlers rely on before they read `c.m_agentId`.
+#[tokio::test]
+async fn a_foreign_session_or_a_mid_cell_cut_posts_nothing_for_the_five() {
+    let (mut state, seen) = recording_state();
+    let mut foreign = ferroan_protocol::msgs::GroupAccountDetailsRequest::default();
+    foreign.agent_data.agent_id = ORACLE_FILL_UUID;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    foreign.agent_data.group_id = ORACLE_FILL_UUID;
+    foreign.money_data.request_id = ORACLE_FILL_UUID;
+    let bytes = wire(&foreign, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &fill_expect()));
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), &fill_expect(), &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let mismatch = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert!(mismatch.is_empty(), "the mismatch posted nothing");
+    }
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/GroupAccountSummaryRequest.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    let cut = &bytes[..bytes.len() - 32];
+    let packet = parse_packet(cut).unwrap();
+    assert_eq!(
+        packet.body.len(),
+        40,
+        "the body ends 8 bytes into the GroupID cell"
+    );
+    let (mut cut_state, cut_seen) = recording_state();
+    let io = FakeIo::default();
+    cut_state
+        .handle(&io, peer(), &fill_expect(), &packet, cut.len())
+        .await
+        .unwrap();
+    let cut_calls = cut_seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(cut_calls.is_empty(), "the mid-cell cut posted nothing");
+}
+
+/// The same datagram cut at a cell boundary decodes, and the arm posts the
+/// fields the body does carry: the template reader fills a field missing from
+/// the end of a body with zeroes (`ferroan-protocol`'s `Reader::take`, and its
+/// tests), so a 48-byte body reads the GroupID cell
+/// and zeroes the whole `MoneyData` block — the pin's handler would be invoked
+/// with the zeroed request id, and the (353)'s post is the group alone anyway.
+/// The arm adds no strictness of its own beyond the decoder's.
+#[tokio::test]
+async fn a_body_cut_at_a_cell_boundary_decodes_with_the_missing_block_zeroed() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/GroupAccountSummaryRequest.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    let cut = &bytes[..bytes.len() - 24];
+    let packet = parse_packet(cut).unwrap();
+    assert_eq!(
+        packet.body.len(),
+        48,
+        "the body is the template's less the MoneyData block"
+    );
+    let (mut state, seen) = recording_state();
+    let io = FakeIo::default();
+    state
+        .handle(&io, peer(), &fill_expect(), &packet, cut.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "the boundary cut posts the summary once");
+    assert!(
+        matches!(
+            &calls[0],
+            SceneCall::GroupAccountSummary(group) if *group == ORACLE_FILL_UUID
+        ),
+        "the summary post is the group cell the body carries, got {:?}",
+        calls[0]
+    );
 }
 
 // ---- Q651: the access and ban list packets ----
@@ -12133,6 +12856,319 @@ async fn an_update_waits_while_the_always_run_before_it_is_refused() {
     assert!(matches!(&seen[1], SceneCall::AgentUpdate(update) if update.sequence == 6));
 }
 
+/// The region's own crossing word reaches the frame from the hop and from the
+/// settlement, and no viewer packet carries either (Q511c).
+///
+/// The pin raises `IsInTransit` inside
+/// `EntityTransferModule.TeleportAgentWithinRegion` (`EntityTransferModule.cs`
+/// 1007) and clears it at every exit of that transfer, 1103 being the failure
+/// exit before `SendTeleportFailed`. The frame reads the word through the door a
+/// script reaches, so a viewer that stops moving after a crossing must not leave
+/// it stale in the admitting direction, and a transfer that fails must not leave
+/// it stale in the other one.
+#[tokio::test(start_paused = true)]
+async fn a_source_hop_posts_both_crossing_transitions_to_the_frame() {
+    let expect = identity(Uuid::from_u128(1));
+    let hop = crate::source_hop::SourceHop::new(|_request, _out| Box::pin(async {}));
+    let mut state = State::new(
+        captured_config(),
+        ArrivalConfig {
+            teleport: Some(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0])),
+            source_hop: Some(hop),
+            ..ArrivalConfig::default()
+        },
+    );
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    open_viewer(&mut state, &io, expect).await;
+    let region = state.arrival.teleport.clone().unwrap();
+    state.begin_hop_for(
+        &expect,
+        256,
+        [10.0, 10.0, 30.0],
+        [1.0, 0.0, 0.0],
+        crate::teleport::VIA_LOCATION,
+        peer(),
+        &region,
+    );
+    assert!(
+        state.in_transit,
+        "the circuit's own copy is raised with the hop"
+    );
+    let raised = seen
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    assert!(
+        raised
+            .iter()
+            .any(|call| matches!(call, SceneCall::InTransit(true))),
+        "and the frame hears the raise at once, before any movement update arrives: {raised:?}"
+    );
+    state.apply_hop(&io, HopCommand::Settle).await.unwrap();
+    assert!(!state.in_transit, "and is cleared on the settle");
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(
+        matches!(seen.last(), Some(SceneCall::InTransit(false))),
+        "the settle posts the clear last, so the frame's copy cannot be left marked by a viewer that sends nothing further: {seen:?}"
+    );
+}
+
+/// A refused `SetAlwaysRun` holds the update behind it and not the crossing word
+/// (Q511c).
+///
+/// The always-run's refusal used to return from `flush_motion` early, which would
+/// now also swallow the crossing transition posted behind it. The hold is a flag
+/// on the update alone, so the region's word — which is not a viewer's and does
+/// not wait on a packet — still goes out, and an update carrying a stale word
+/// still cannot land after the transition that supersedes it.
+#[tokio::test(start_paused = true)]
+async fn a_refused_always_run_holds_the_update_but_not_the_crossing_word() {
+    let expect = identity(Uuid::from_u128(1));
+    let hop = crate::source_hop::SourceHop::new(|_request, _out| Box::pin(async {}));
+    let mut state = State::new(
+        captured_config(),
+        ArrivalConfig {
+            teleport: Some(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0])),
+            source_hop: Some(hop),
+            ..ArrivalConfig::default()
+        },
+    );
+    state.peer = Some(peer());
+    let refuse_run = Arc::new(AtomicBool::new(true));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (store, refuse) = (Arc::clone(&seen), Arc::clone(&refuse_run));
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        if matches!(call, SceneCall::AlwaysRun(_)) && refuse.load(Ordering::Relaxed) {
+            return Err(crate::circuit::SceneRefused).into();
+        }
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut run = ferroan_protocol::msgs::SetAlwaysRun::default();
+    run.agent_data.agent_id = expect.agent_id;
+    run.agent_data.session_id = expect.session_id;
+    run.agent_data.always_run = true;
+    let bytes = wire(&run, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let mut message = ferroan_protocol::msgs::AgentUpdate::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(state.always_run.is_some() && state.pending_update.is_some());
+    assert!(seen.lock().unwrap().is_empty(), "both are held");
+    let region = state.arrival.teleport.clone().unwrap();
+    state.begin_hop_for(
+        &expect,
+        256,
+        [10.0, 10.0, 30.0],
+        [1.0, 0.0, 0.0],
+        crate::teleport::VIA_LOCATION,
+        peer(),
+        &region,
+    );
+    let raised = seen
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    assert!(
+        matches!(raised.last(), Some(SceneCall::InTransit(true))),
+        "the crossing word went out behind the hop's own departure and while both viewer posts were still held: {raised:?}"
+    );
+    assert!(
+        !raised
+            .iter()
+            .any(|call| matches!(call, SceneCall::AlwaysRun(_) | SceneCall::AgentUpdate(_))),
+        "and neither of them went out ahead of it"
+    );
+    assert!(
+        state.always_run.is_some() && state.pending_update.is_some(),
+        "and the hold is on the two viewer posts, not on the region's own"
+    );
+    refuse_run.store(false, Ordering::Relaxed);
+    state.maintain(&io).await.unwrap();
+    let drained = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        drained.len(),
+        4,
+        "the hop's departure, the crossing word already posted, and the two waits draining behind it: {drained:?}"
+    );
+    assert!(matches!(drained[1], SceneCall::InTransit(true)));
+    assert!(matches!(drained[2], SceneCall::AlwaysRun(true)));
+    assert!(
+        matches!(
+            &drained[3],
+            SceneCall::AgentUpdate(update) if update.sequence == 5 && update.in_transit
+        ),
+        "and the update lands behind the always-run it was held for, carrying the word the hop raised and not the one its packet was stamped with"
+    );
+}
+
+/// A movement update the viewer sends inside the transfer window is dropped, and
+/// the crossing's own two notifications still go out (Q511c).
+///
+/// The pin takes the drop off the presence at the moment it handles the update:
+/// `LLClientView.HandleAgentUpdate` returns on `SceneAgent.IsInTransit`
+/// (`LLClientView.cs` 8833-8845 at Pin10 `7dbaf74dd6`), so a packet that arrives
+/// while the avatar is on its way to another region is never handled and the
+/// movement waits for the next update the viewer sends after the crossing.
+/// Holding that update instead and posting it when the transfer settles lands it
+/// *behind* the crossing it arrived during: the word the frame's guard reads is
+/// the circuit's at post time, the settle has cleared it, and the movement takes
+/// effect after a transfer that may have failed. The pin's own failure exit sends
+/// `SendTeleportFailed` and clears `IsInTransit` on the next line
+/// (`EntityTransferModule.cs` 1102-1103), so a held update posts behind both.
+///
+/// The two notifications are the region's own and not the viewer's, so they go
+/// out whatever the movement does: the raise at the hop's start and the clear at
+/// the settle, the second covering a transfer that ends without one.
+#[tokio::test]
+async fn a_movement_update_received_during_a_crossing_is_discarded() {
+    let expect = identity(Uuid::from_u128(1));
+    let hop = crate::source_hop::SourceHop::new(|_request, _out| Box::pin(async {}));
+    let mut state = State::new(
+        captured_config(),
+        ArrivalConfig {
+            teleport: Some(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0])),
+            source_hop: Some(hop),
+            ..ArrivalConfig::default()
+        },
+    );
+    state.peer = Some(peer());
+    let refuse_run = Arc::new(AtomicBool::new(true));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (store, refuse) = (Arc::clone(&seen), Arc::clone(&refuse_run));
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        if matches!(call, SceneCall::AlwaysRun(_)) && refuse.load(Ordering::Relaxed) {
+            return Err(crate::circuit::SceneRefused).into();
+        }
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    // The always-run hold is what keeps an update off the frame past the hop.
+    // Without it the update would post where it arrived and this case would be
+    // about a post that is never held.
+    let mut run = ferroan_protocol::msgs::SetAlwaysRun::default();
+    run.agent_data.agent_id = expect.agent_id;
+    run.agent_data.session_id = expect.session_id;
+    run.agent_data.always_run = true;
+    let bytes = wire(&run, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(state.always_run.is_some(), "the always-run is held");
+
+    // The transfer starts and the frame hears the raise at once.
+    let region = state.arrival.teleport.clone().unwrap();
+    state.begin_hop_for(
+        &expect,
+        256,
+        [10.0, 10.0, 30.0],
+        [1.0, 0.0, 0.0],
+        crate::teleport::VIA_LOCATION,
+        peer(),
+        &region,
+    );
+    assert!(state.in_transit, "the circuit carries the hop");
+
+    // Sequence 5 arrives inside the transfer window, behind that hold.
+    let mut message = ferroan_protocol::msgs::AgentUpdate::default();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+
+    // The transfer settles however it ended, and the hold is released.
+    state.apply_hop(&io, HopCommand::Settle).await.unwrap();
+    assert!(!state.in_transit, "and the circuit's copy is cleared");
+    refuse_run.store(false, Ordering::Relaxed);
+    state.maintain(&io).await.unwrap();
+
+    let drained = seen
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    let landed = drained
+        .iter()
+        .filter_map(|call| match call {
+            SceneCall::AgentUpdate(update) if update.sequence == 5 => Some(update.in_transit),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        landed.is_empty(),
+        "the frame never receives sequence 5, which arrived during the crossing; it landed \
+         carrying the crossing word {landed:?}: {drained:?}"
+    );
+    assert!(
+        state.pending_update.is_none(),
+        "and the drop is at receipt, not a hold the settle later drains"
+    );
+    assert!(
+        drained
+            .iter()
+            .any(|call| matches!(call, SceneCall::InTransit(true))),
+        "and the raise still goes out, the region's own and not the viewer's: {drained:?}"
+    );
+    assert!(
+        drained
+            .iter()
+            .any(|call| matches!(call, SceneCall::InTransit(false))),
+        "and so does the clear the settle posts: {drained:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_refused_update_is_held_and_posted_by_maintenance() {
     let expect = identity(Uuid::from_u128(1));
@@ -15499,6 +16535,184 @@ async fn an_inventory_response_packet_posts_the_scene_call() {
             );
         }
     }
+}
+
+/// Q854: the viewer's own inventory move posts [`SceneCall::InventoryMove`]
+/// with the circuit's agent and every block the packet carried, in packet
+/// order. `LLClientView.HandleMoveInventoryItem`
+/// (`Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs` 10525-10545
+/// at Pin10 `7dbaf74dd6`) builds one `InventoryItemBase` per `InventoryData`
+/// block with `datablock.ItemID`, `c.m_agentId` as the owner, `datablock.FolderID`
+/// and `Util.FieldToString(datablock.NewName)`, and raises `OnMoveInventoryItem`
+/// once for the whole list; `Scene.SubscribeToClientInventoryEvents`
+/// (`Scene.cs` 3670-3690) subscribed it and `Scene.MoveInventoryItem`
+/// (`Scene.Inventory.cs` 1685-1700) moves with `remoteClient.AgentId`. So no id
+/// in the packet can address another agent's inventory: the packet's
+/// `AgentData.AgentID` is never read here, and `NeedValidateIDs` dropped a
+/// mismatched packet before this switch ran.
+///
+/// The two counts are the wire format's and are not bounded twice: the block
+/// list's count is one byte (`Reader::block_count`) and each `NewName` is a
+/// `Variable 1` field whose length is one byte (`Reader::var1`). The name below
+/// is read through `ferroan_protocol::field_to_string`, the port of
+/// `Util.FieldToString` (`Util.cs` 1680-1740), and the unterminated block pins
+/// that this is the read and not the simpler NUL-cut `field_str`: the pin drops
+/// the last byte whatever terminated the field, and the move still carries the
+/// name it dropped to — the handler's own comment at 10540 records that it
+/// often comes out empty.
+#[tokio::test]
+async fn an_inventory_move_packet_posts_the_scene_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let moves: Arc<Mutex<Vec<(Uuid, ferroan_scene::inventory_ops::MoveItems)>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let moves = Arc::clone(&moves);
+        Arc::new(move |agent, call| {
+            let mut moves = moves.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryMove(items) = call {
+                moves.push((agent, items));
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let first = Uuid::from_u128(0x854_0001);
+    let second = Uuid::from_u128(0x854_0002);
+    let folder = Uuid::from_u128(0x854_00f0);
+    let other = Uuid::from_u128(0x854_00f1);
+
+    let mut packet = ferroan_protocol::msgs::MoveInventoryItem::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.inventory_data = vec![
+        ferroan_protocol::msgs::move_inventory_item::InventoryData {
+            item_id: first,
+            folder_id: folder,
+            new_name: b"Renamed\0".to_vec(),
+        },
+        ferroan_protocol::msgs::move_inventory_item::InventoryData {
+            item_id: second,
+            folder_id: other,
+            // No terminator: `FieldToString` still drops the last byte, so this
+            // reads "Lea" and not "Leaf" as `field_str` would.
+            new_name: b"Leaf".to_vec(),
+        },
+    ];
+    let bytes = wire(&packet, 1, &[]);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let moves = moves.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(moves.len(), 1, "one packet posts one move");
+    let (agent, posted) = &moves[0];
+    assert_eq!(
+        *agent, expect.agent_id,
+        "the move is addressed to the circuit's agent"
+    );
+    assert_eq!(
+        posted.items.len(),
+        2,
+        "both blocks survive, in packet order"
+    );
+    assert_eq!(posted.items[0].id, first, "the block's own item id");
+    assert_eq!(posted.items[0].folder, folder, "the block's own folder id");
+    assert_eq!(posted.items[0].name, "Renamed", "FieldToString's read");
+    assert_eq!(posted.items[1].id, second);
+    assert_eq!(posted.items[1].folder, other);
+    assert_eq!(
+        posted.items[1].name, "Lea",
+        "an unterminated name loses its last byte, as FieldToString does and field_str would not"
+    );
+}
+
+/// A packet with no `InventoryData` blocks still posts, with an empty list:
+/// the pin's handler builds `items` outside its `foreach` (10532-10543) and
+/// raises `OnMoveInventoryItem` whatever the packet carried, and
+/// `Scene.MoveInventoryItem` then runs `MoveItems` and the read-back loop over
+/// the empty list. Ferroan's worker skips the service call for an empty list —
+/// the one divergence `docs/found/Q854.md` records — but the door still posts,
+/// so the region sees the packet and answers nothing rather than dropping it
+/// where the viewer cannot tell the difference.
+#[tokio::test]
+async fn an_inventory_move_packet_with_no_blocks_still_posts() {
+    let expect = identity(Uuid::from_u128(1));
+    let moves: Arc<Mutex<Vec<ferroan_scene::inventory_ops::MoveItems>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let moves = Arc::clone(&moves);
+        Arc::new(move |_agent, call| {
+            let mut moves = moves.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let SceneCall::InventoryMove(items) = call {
+                moves.push(items);
+            }
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let mut packet = ferroan_protocol::msgs::MoveInventoryItem::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    let bytes = wire(&packet, 1, &[]);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let moves = moves.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(moves.len(), 1, "an empty packet still posts one move");
+    assert!(moves[0].items.is_empty(), "with no blocks in it");
+}
+
+/// Packet 271 (`ChangeInventoryItemFlags`, Unencoded) posts nothing, and the
+/// recording is why that is parity rather than a gap.
+/// `Scene.SubscribeToClientInventoryEvents`
+/// (`Source/OpenSim.Region.Framework/Scenes/Scene.cs` 3670-3690) binds eighteen
+/// `IClientAPI` events and not `OnChangeInventoryItemFlags`, so the pin's own
+/// handler (`LLClientView.cs` 11647-11655) finds no subscriber, returns, and no
+/// viewer is told of a flag change. The eighteen are recorded in
+/// `fixtures/give/cases.json`'s `inventorySubscriptions` and read by
+/// `the_recorded_subscriptions_leave_the_flags_packet_unbound` in
+/// `crates/ferroan-scene/src/inventory_transfer.rs`, so a pin move that
+/// subscribes the event reddens that test and this one becomes the gap to close.
+///
+/// The packet still clears `valid_packet_ids` (7138-7151): its `AgentData`
+/// carries both ids, so a mismatched agent is dropped before this and a matching
+/// one reaches the dispatch, which has no arm for it.
+#[tokio::test]
+async fn a_flags_packet_posts_no_scene_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let calls: Arc<Mutex<Vec<SceneCall>>> = Arc::default();
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state.login_scene = Some({
+        let calls = Arc::clone(&calls);
+        Arc::new(move |_agent, call| {
+            calls
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(call);
+            Ok(SceneReply::Applied).into()
+        })
+    });
+
+    let mut packet = ferroan_protocol::msgs::ChangeInventoryItemFlags::default();
+    packet.agent_data.agent_id = expect.agent_id;
+    packet.agent_data.session_id = expect.session_id;
+    packet.inventory_data = vec![
+        ferroan_protocol::msgs::change_inventory_item_flags::InventoryData {
+            item_id: Uuid::from_u128(0x854_0011),
+            flags: 0x0001_e000,
+        },
+    ];
+    let bytes = wire(&packet, 1, &[]);
+    handle_packet(&mut state, &io, &expect, &bytes).await;
+
+    let calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert!(
+        calls.is_empty(),
+        "the flags packet reaches no scene call: {calls:?}"
+    );
 }
 
 /// The name read the way `Util.FieldToString` reads it, through the real path:
@@ -20564,6 +21778,689 @@ async fn a_group_chat_session_dialog_posts_the_scene_call() {
             "dialog {want}: im.imSessionID is MessageBlock.ID"
         );
     }
+}
+
+/// The OpenMetaverse oracle's datagram for one of the template's script packets,
+/// at the revision `fixtures/oracle/manifest.json` names, with the header's
+/// sequence — bytes 1 to 5, big-endian (`packet.rs` 245–247) — written as
+/// `sequence`.
+///
+/// Every capture in `fixtures/oracle/packet/` carries the generator's sequence 0
+/// (`docs/PROTOCOL.md` 171), and a circuit notes a reliable packet's sequence and
+/// drops a repeat as a replay (`circuit.rs` 3436–3443). Three of them on one
+/// circuit therefore need three sequences, the way `posts_for` gives each of its
+/// two datagrams a circuit of its own. The body is untouched, and the captures
+/// are not zero-coded, so nothing else in the datagram moves.
+fn script_capture(name: &str, sequence: u32) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet")
+        .join(format!("{name}.bin"));
+    let mut bytes = std::fs::read(&path)
+        .unwrap_or_else(|error| panic!("the {name} packet fixture at {path:?}: {error}"));
+    bytes[1..5].copy_from_slice(&sequence.to_be_bytes());
+    bytes
+}
+
+/// The recording `tools/script-control-oracle` writes, read here for its
+/// `datagram` lines alone. `frame/tests/script_control.rs` reads the same file
+/// for its `element` lines and holds the digest and the pin line for both.
+const SCRIPT_CONTROL_CASES: &str = include_str!("../../../fixtures/script-control/cases.txt");
+const SCRIPT_CONTROL_DIGEST: &str = include_str!("../../../fixtures/script-control/digest.txt");
+
+/// One recorded datagram: its case name, the message and number the fixture
+/// names, the ids it records as text, the `Running` byte where the message
+/// carries one, the committed capture a fill case must equal, and its bytes.
+struct RecordedDatagram {
+    case: String,
+    message: String,
+    number: u16,
+    agent: Option<String>,
+    session: Option<String>,
+    object: String,
+    item: String,
+    running: Option<bool>,
+    equals: Option<String>,
+    bytes: Vec<u8>,
+}
+
+/// Every recorded datagram, in the order the tool wrote them, behind the digest
+/// and the pin line: a hand-edited case cannot pass as a recorded one.
+fn script_control_datagrams() -> Vec<RecordedDatagram> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(SCRIPT_CONTROL_CASES.as_bytes());
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(
+        digest,
+        SCRIPT_CONTROL_DIGEST.trim(),
+        "the fixture is tools/script-control-oracle's output"
+    );
+    assert!(
+        SCRIPT_CONTROL_CASES.contains("# pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a "),
+        "the fixture's own header names the pin it was recorded at"
+    );
+
+    let mut out = Vec::new();
+    for line in SCRIPT_CONTROL_CASES.lines() {
+        let Some(rest) = line.strip_prefix("datagram case=") else {
+            continue;
+        };
+        // The hex is last and no field before it holds a space, so the split is
+        // on the key and not on whitespace.
+        let (head, hex) = rest
+            .split_once(" hex=")
+            .expect("a datagram line records its hex");
+        let bytes = (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).expect("a recorded datagram is hex"))
+            .collect::<Vec<u8>>();
+        let mut fields = head.split(' ');
+        let case = fields
+            .next()
+            .expect("a datagram line names its case")
+            .to_owned();
+        let (
+            mut message,
+            mut number,
+            mut agent,
+            mut session,
+            mut object,
+            mut item,
+            mut running,
+            mut equals,
+        ) = (None, None, None, None, None, None, None, None);
+        for field in fields {
+            let (key, value) = field
+                .split_once('=')
+                .expect("a datagram field is key=value");
+            match key {
+                "message" => message = Some(value),
+                "type" => {
+                    number = Some(
+                        value
+                            .parse()
+                            .expect("a recorded message number is a number"),
+                    )
+                }
+                "agent" => agent = Some(value),
+                "session" => session = Some(value),
+                "object" => object = Some(value),
+                "item" => item = Some(value),
+                "running" => {
+                    running = Some(value.parse().expect("a recorded flag is true or false"))
+                }
+                "equals" => equals = Some(value),
+                other => panic!("the fixture records an unknown datagram field {other}"),
+            }
+        }
+        out.push(RecordedDatagram {
+            case,
+            message: message
+                .expect("a datagram line records its message")
+                .to_owned(),
+            number: number.expect("a datagram line records its message number"),
+            agent: agent.map(str::to_owned),
+            session: session.map(str::to_owned),
+            object: object
+                .expect("a datagram line records its object id")
+                .to_owned(),
+            item: item
+                .expect("a datagram line records its item id")
+                .to_owned(),
+            running,
+            equals: equals.map(str::to_owned),
+            bytes,
+        });
+    }
+    out
+}
+
+/// Q846's three script-control packets at the wire, and the one agent each may
+/// name as its actor.
+///
+/// The (243) `GetScriptRunning` the Running checkbox reads, the (245) it writes
+/// and the (246) the script editor's reset sends each post one `SceneCall`
+/// carrying the circuit's own authenticated agent, and not the packet's
+/// `AgentData`: `LLClientView.HandleGetScriptRunning`, `HandleSetScriptRunning`
+/// and `HandleScriptReset` (`LLClientView.cs` 11481–11497 at Pin10) hand the
+/// client view `c` to the event, and the two scene handlers that read an agent
+/// id take it off there — `Scene.SetScriptRunning`
+/// (`Scene.Inventory.cs` 3561–3574) reads `controllingClient.AgentId` at 3563,
+/// and `Scene.PacketHandlers.ProcessScriptReset`
+/// (`Scene.PacketHandlers.cs` 480–491) does the same at 487 before
+/// `CanResetScript` — while `Scene.GetScriptRunning`
+/// (`Scene.Inventory.cs` 3576–3579) reads none and forwards the client view on.
+/// The two `AgentData` blocks 245 and 246 carry are therefore carried and
+/// ignored, and 243 carries no `AgentData` at all.
+///
+/// Every id in the three captures is the generator's fill
+/// `00112233-4455-6677-8899-aabbccddeeff`, so the circuit's expect carries the
+/// same fill and `valid_packet_ids` holds 245's and 246's `AgentID` and
+/// `SessionID` against it before the chain runs — which is also what makes the
+/// forged pair at the foot of this case the witness of the claim: a packet
+/// naming another agent or another session is dropped at that check and posts
+/// nothing, so the only agent that can reach a post is the circuit's own. 243
+/// has no ids to hold, since `id_check` answers `None` for a message whose
+/// `AgentData` block is absent.
+///
+/// The second half gives every slot its own value, the way
+/// `the_pinned_script_answer_yes_datagram_posts_the_circuits_agent` does for
+/// `ScriptAnswerYes`: the capture's one fill cannot tell a mapping apart, so a
+/// transposition of `ObjectID` and `ItemID` in any of the three arms passes here
+/// and fails there. That half encodes with Ferroan's own writer and decodes with
+/// Ferroan's own reader, so it witnesses Ferroan's mapping and not the wire's;
+/// [`the_pinned_script_control_datagrams_post_the_ids_they_record`] holds the
+/// same three arms against datagrams the pinned library wrote with two ids that
+/// differ from each other, which is where a transposition is red on pinned bytes.
+#[tokio::test]
+async fn the_three_script_control_packets_post_the_circuits_agent() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push((agent, call));
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    // The three captures, in template order and on three sequences: 243 posts
+    // the read, 245 the write with its `Running` byte `01`, and 246 the reset.
+    for (index, name) in ["GetScriptRunning", "SetScriptRunning", "ScriptReset"]
+        .into_iter()
+        .enumerate()
+    {
+        let bytes = script_capture(name, index as u32 + 1);
+        let packet = parse_packet(&bytes).unwrap();
+        assert!(
+            valid_packet_ids(&packet, &expect),
+            "{}'s ids are held against the circuit",
+            name
+        );
+        handle_packet(&mut state, &io, &expect, &bytes).await;
+    }
+    let capture_posts: Vec<(Uuid, SceneCall)> = seen
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    assert_eq!(
+        capture_posts.len(),
+        3,
+        "each of the three packets posted once"
+    );
+    for (index, (agent, call)) in capture_posts.iter().enumerate() {
+        assert_eq!(
+            *agent, expect.agent_id,
+            "post {index}: the actor is the circuit's authenticated agent"
+        );
+        match (index, call) {
+            (0, SceneCall::GetScriptRunning { object_id, item_id }) => {
+                assert_eq!(*object_id, fill, "243's ObjectID");
+                assert_eq!(*item_id, fill, "243's ItemID");
+            }
+            (
+                1,
+                SceneCall::SetScriptRunning {
+                    object_id,
+                    item_id,
+                    running,
+                },
+            ) => {
+                assert_eq!(*object_id, fill, "245's ObjectID");
+                assert_eq!(*item_id, fill, "245's ItemID");
+                assert!(*running, "245's `Running` byte is 01");
+            }
+            (2, SceneCall::ScriptReset { object_id, item_id }) => {
+                assert_eq!(*object_id, fill, "246's ObjectID");
+                assert_eq!(*item_id, fill, "246's ItemID");
+            }
+            other => panic!("expected Q846's three calls in order, got {other:?}"),
+        }
+    }
+
+    // The synthetic three: one value per slot, and 245's checkbox unticked, so
+    // the `false` direction reaches the post too.
+    let mut ask = ferroan_protocol::msgs::GetScriptRunning::default();
+    ask.script.object_id = Uuid::from_u128(0x8460_0001);
+    ask.script.item_id = Uuid::from_u128(0x8460_0011);
+    let mut write = ferroan_protocol::msgs::SetScriptRunning::default();
+    write.agent_data.agent_id = expect.agent_id;
+    write.agent_data.session_id = expect.session_id;
+    write.script.object_id = Uuid::from_u128(0x8460_0002);
+    write.script.item_id = Uuid::from_u128(0x8460_0012);
+    write.script.running = false;
+    let mut reset = ferroan_protocol::msgs::ScriptReset::default();
+    reset.agent_data.agent_id = expect.agent_id;
+    reset.agent_data.session_id = expect.session_id;
+    reset.script.object_id = Uuid::from_u128(0x8460_0003);
+    reset.script.item_id = Uuid::from_u128(0x8460_0013);
+    let synthetic = [
+        wire(&ask, 9, &[]),
+        wire(&write, 10, &[]),
+        wire(&reset, 11, &[]),
+    ];
+    for bytes in synthetic {
+        let packet = parse_packet(&bytes).unwrap();
+        assert!(
+            valid_packet_ids(&packet, &expect),
+            "the synthetic ids match"
+        );
+        handle_packet(&mut state, &io, &expect, &bytes).await;
+    }
+    let synthetic_posts: Vec<(Uuid, SceneCall)> = seen
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    assert_eq!(
+        synthetic_posts.len(),
+        6,
+        "the synthetic three posted beside the captures"
+    );
+    match &synthetic_posts[3].1 {
+        SceneCall::GetScriptRunning { object_id, item_id } => {
+            assert_eq!(
+                *object_id,
+                Uuid::from_u128(0x8460_0001),
+                "ObjectID posts as object_id"
+            );
+            assert_eq!(
+                *item_id,
+                Uuid::from_u128(0x8460_0011),
+                "ItemID posts as item_id"
+            );
+        }
+        other => panic!("expected the read, got {other:?}"),
+    }
+    match &synthetic_posts[4].1 {
+        SceneCall::SetScriptRunning {
+            object_id,
+            item_id,
+            running,
+        } => {
+            assert_eq!(*object_id, Uuid::from_u128(0x8460_0002));
+            assert_eq!(*item_id, Uuid::from_u128(0x8460_0012));
+            assert!(!*running, "an unticked checkbox posts `false`");
+        }
+        other => panic!("expected the write, got {other:?}"),
+    }
+    match &synthetic_posts[5].1 {
+        SceneCall::ScriptReset { object_id, item_id } => {
+            assert_eq!(*object_id, Uuid::from_u128(0x8460_0003));
+            assert_eq!(*item_id, Uuid::from_u128(0x8460_0013));
+        }
+        other => panic!("expected the reset, got {other:?}"),
+    }
+
+    // The forged pair. `AgentData`'s two ids are the first two ids in 245's and
+    // 246's bodies, which start after the six-byte header and the four-byte
+    // message number, so each is overwritten in place and the circuit holds it
+    // against itself: nothing posts. The sequence stays the capture's 0 because
+    // the id gate runs ahead of the replay gate (`circuit.rs` 3418 before 3442),
+    // so a forged packet is dropped whichever sequence it carries.
+    for name in ["SetScriptRunning", "ScriptReset"] {
+        let bytes = script_capture(name, 0);
+        let (_, id_len) =
+            ferroan_protocol::MsgId::decode(&bytes[ferroan_protocol::packet::HEADER_SIZE..])
+                .unwrap();
+        let agent_at = ferroan_protocol::packet::HEADER_SIZE + id_len;
+        for (offset, other) in [(agent_at, 99u128), (agent_at + 16, 98)] {
+            let mut forged = bytes.clone();
+            forged[offset..offset + 16].copy_from_slice(Uuid::from_u128(other).as_bytes());
+            let packet = parse_packet(&forged).unwrap();
+            assert!(
+                !valid_packet_ids(&packet, &expect),
+                "{name}'s forged id at {offset} is held against the circuit"
+            );
+            handle_packet(&mut state, &io, &expect, &forged).await;
+        }
+    }
+    let forged_posts: Vec<(Uuid, SceneCall)> = seen
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    assert_eq!(
+        forged_posts.len(),
+        6,
+        "no forged claim posted a script-control call beside the six real ones"
+    );
+}
+
+/// The ids a recorded datagram's `AgentData` block carries, held against the
+/// circuit's own agent and session. 243 has no `AgentData` block at all, so the
+/// read's actor is the circuit's authenticated agent and there is no packet id to
+/// hold; 245 and 246 carry the fill in both slots, which is what lets the forged
+/// pair at the foot of `the_three_script_control_packets_post_the_circuits_agent`
+/// be dropped at that check.
+fn held_against_the_circuit(datagram: &RecordedDatagram, fill: &Uuid) {
+    if datagram.agent.is_some() {
+        assert_eq!(
+            datagram.agent.as_deref(),
+            Some(fill.to_string().as_str()),
+            "{}: its AgentID is the circuit's own",
+            datagram.case
+        );
+        assert_eq!(
+            datagram.session.as_deref(),
+            Some(fill.to_string().as_str()),
+            "{}: its SessionID is the circuit's own",
+            datagram.case
+        );
+    } else {
+        assert!(
+            datagram.session.is_none(),
+            "{}: no AgentData block, so no session either",
+            datagram.case
+        );
+    }
+}
+
+/// Q846's three script-control datagrams as the pinned library wrote them, with
+/// the two ids the shared capture cannot tell apart.
+///
+/// [`the_three_script_control_packets_post_the_circuits_agent`] feeds the shared
+/// captures, and every `LLUUID` field in all 478 of them carries the one fill
+/// value `00112233-4455-6677-8899-aabbccddeeff`
+/// (`tools/reference-oracle/Packets.cs` 80, `docs/PROTOCOL.md` 159), so an arm
+/// that swapped `ObjectID` and `ItemID` posts the same pair either way and is
+/// caught there only by its synthetic half — which encodes with Ferroan's own
+/// writer and decodes with Ferroan's own reader, and so witnesses Ferroan's
+/// mapping and not the wire's.
+///
+/// This leg removes that. The bytes are `tools/script-control-oracle`'s: it fills
+/// and encodes each message with the generated packet classes the pinned
+/// `UtopiaSkye.OpenMetaverse` 1.2.9 assemblies carry
+/// (`OpenMetaverse.Packets.GetScriptRunningPacket` and its two siblings, over
+/// `message_template.msg` 5451–5460, 5475–5490 and 5492–5505) and gives the two
+/// ids different values, so a transposition in any of the three arms posts the
+/// wrong pair and is red on pinned bytes. The fourth line carries `Running` `00`,
+/// the one state the shared capture does not carry, so the byte is read and not
+/// assumed.
+///
+/// The three fill lines are the same three messages under the shared fill value,
+/// each tagged `equals=packet/<Message>.bin`, and each is required to equal the
+/// committed capture byte for byte: that ties this leg to the other one and shows
+/// the two id pairs are the only difference between them.
+#[tokio::test]
+async fn the_pinned_script_control_datagrams_post_the_ids_they_record() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    // The two ids the recording gives a prim's object and its script item, and
+    // which differ from each other.
+    let part = Uuid::from_u128(0x8460_0001);
+    let item = Uuid::from_u128(0x8460_0011);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push((agent, call));
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut distinct = Vec::new();
+    let mut fills: Vec<RecordedDatagram> = Vec::new();
+    for datagram in script_control_datagrams() {
+        // The message number the fixture names is the number its own bytes carry,
+        // read back with the protocol's decoder and not with the fixture's text.
+        let (id, _) = ferroan_protocol::MsgId::decode(
+            &datagram.bytes[ferroan_protocol::packet::HEADER_SIZE..],
+        )
+        .unwrap();
+        assert_eq!(
+            id,
+            ferroan_protocol::MsgId::Low(datagram.number),
+            "{}: the recorded number is the number the datagram carries",
+            datagram.case
+        );
+
+        match &datagram.equals {
+            Some(equals) => {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/oracle")
+                    .join(equals);
+                let captured = std::fs::read(&path)
+                    .unwrap_or_else(|error| panic!("the {equals} fixture at {path:?}: {error}"));
+                assert_eq!(
+                    datagram.bytes, captured,
+                    "{} is the committed capture",
+                    datagram.case
+                );
+                assert_eq!(
+                    datagram.object,
+                    fill.to_string(),
+                    "{}: its object id",
+                    datagram.case
+                );
+                assert_eq!(
+                    datagram.item,
+                    fill.to_string(),
+                    "{}: its item id",
+                    datagram.case
+                );
+                held_against_the_circuit(&datagram, &fill);
+                if let Some(running) = datagram.running {
+                    assert!(
+                        running,
+                        "{}: the shared capture's `Running` byte is 01",
+                        datagram.case
+                    );
+                }
+                fills.push(datagram);
+            }
+            None => distinct.push(datagram),
+        }
+    }
+    assert_eq!(
+        fills
+            .iter()
+            .map(|datagram| datagram.case.as_str())
+            .collect::<Vec<_>>(),
+        ["get-fill", "set-running-fill", "reset-fill"],
+        "the recording holds the three fill lines, in the order it records them"
+    );
+    assert_eq!(
+        distinct.len(),
+        4,
+        "the recording holds three messages plus the stopped write"
+    );
+
+    // The four distinct lines, each on its own sequence, through the circuit's own
+    // door. The sequence moves because a circuit drops a repeat as a replay and
+    // two of the four are the same message.
+    for (sequence, datagram) in (1u32..).zip(distinct.iter()) {
+        assert_eq!(
+            datagram.object,
+            part.to_string(),
+            "{}: the recording is of this object id",
+            datagram.case
+        );
+        assert_eq!(
+            datagram.item,
+            item.to_string(),
+            "{}: the recording is of this item id",
+            datagram.case
+        );
+        held_against_the_circuit(datagram, &fill);
+        let mut bytes = datagram.bytes.clone();
+        bytes[1..5].copy_from_slice(&sequence.to_be_bytes());
+        let packet = parse_packet(&bytes).unwrap();
+        assert!(
+            valid_packet_ids(&packet, &expect),
+            "{}'s ids are held against the circuit",
+            datagram.case
+        );
+        handle_packet(&mut state, &io, &expect, &bytes).await;
+    }
+
+    let posts: Vec<(Uuid, SceneCall)> = seen
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone();
+    assert_eq!(posts.len(), 4, "each recorded datagram posted once");
+    for (index, (agent, _)) in posts.iter().enumerate() {
+        assert_eq!(
+            *agent, expect.agent_id,
+            "post {index}: the actor is the circuit's authenticated agent"
+        );
+    }
+    for (datagram, (_, call)) in distinct.iter().zip(&posts) {
+        match (datagram.message.as_str(), call) {
+            ("GetScriptRunning", SceneCall::GetScriptRunning { object_id, item_id }) => {
+                assert_eq!(*object_id, part, "243's ObjectID posts as object_id");
+                assert_eq!(*item_id, item, "243's ItemID posts as item_id");
+            }
+            (
+                "SetScriptRunning",
+                SceneCall::SetScriptRunning {
+                    object_id,
+                    item_id,
+                    running,
+                },
+            ) => {
+                assert_eq!(*object_id, part, "245's ObjectID posts as object_id");
+                assert_eq!(*item_id, item, "245's ItemID posts as item_id");
+                assert_eq!(
+                    *running,
+                    datagram.running.expect("245 records its `Running` byte"),
+                    "245's `Running` byte posts as running"
+                );
+            }
+            ("ScriptReset", SceneCall::ScriptReset { object_id, item_id }) => {
+                assert_eq!(*object_id, part, "246's ObjectID posts as object_id");
+                assert_eq!(*item_id, item, "246's ItemID posts as item_id");
+            }
+            (message, call) => {
+                panic!(
+                    "{} posted {call:?}, which is not its {message} call",
+                    datagram.case
+                )
+            }
+        }
+    }
+}
+
+/// Q846's answer at the wire: the `ScriptRunningReply` (244) the frame built for
+/// a `GetScriptRunning` leaves the task outbox as the pinned capture's packet —
+/// `fixtures/oracle/packet/ScriptRunningReply.bin`, the OpenMetaverse oracle's
+/// datagram for the template's `ScriptRunningReply Low 244 NotTrusted Unencoded`
+/// (`message_template.msg` 5462–5472) at the revision
+/// `fixtures/oracle/manifest.json` names.
+///
+/// `LLClientView.SendScriptRunningReply` (`LLClientView.cs` 3697–3717 at Pin10)
+/// writes it through `OutPacket(scriptRunningReply, ThrottleOutPacketType.Task)`
+/// at 3706, so the circuit gives it the task outbox and the two payload flags
+/// `encode_payload` derives from the template's `Unencoded` and the capture's
+/// own flag byte 64 — `PacketFlags::RELIABLE` (0x40) with `ZEROCODED` (0x80)
+/// off, the same pair `the_script_question_leaves_the_outbox_as_the_captured_packet`
+/// holds for 188. The packet carries no `AgentData`, so there is no session for
+/// the circuit to stamp.
+///
+/// The second message is the capture's own field one step further: `Running`
+/// false and another item id, so an arm that hardcoded the capture's fields
+/// would answer the first and hand the second back as the first's bytes.
+#[tokio::test]
+async fn the_script_running_reply_leaves_the_outbox_as_the_captured_packet() {
+    use ferroan_protocol::{Msg, msgs::ScriptRunningReply};
+
+    let bytes = script_capture("ScriptRunningReply", 0);
+    let packet = parse_packet(&bytes).unwrap();
+    assert_eq!(packet.id, <ScriptRunningReply as Msg>::ID);
+    assert_eq!(packet.id, ferroan_protocol::MsgId::Low(244));
+    assert!(packet.reliable(), "`OutPacket` writes a reliable packet");
+    assert_eq!(
+        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED,
+        0,
+        "the template marks 244 Unencoded and the send path writes it plain"
+    );
+
+    let captured = ScriptRunningReply::decode(&packet.body).unwrap();
+    let stepped = ScriptRunningReply {
+        script: ferroan_protocol::msgs::script_running_reply::Script {
+            item_id: Uuid::from_u128(0x8460_0021),
+            running: false,
+            ..captured.script.clone()
+        },
+    };
+
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut packets = source.packets.lock().unwrap();
+        packets.push(crate::AvatarPacket::ScriptRunningReply(Box::new(captured)));
+        packets.push(crate::AvatarPacket::ScriptRunningReply(Box::new(stepped)));
+    }
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    let now = state.throttle_clock.now_secs();
+    assert!(state.throttle.try_spend(TASK, 10_000_000, now));
+    state.maintain(&io).await.unwrap();
+
+    let queued: Vec<_> = state
+        .pending_task
+        .iter()
+        .filter(|payload| {
+            ferroan_protocol::MsgId::decode(&payload.bytes).map(|(id, _)| id)
+                == Ok(ScriptRunningReply::ID)
+        })
+        .collect();
+    assert_eq!(queued.len(), 2, "both answers left the outbox");
+    for payload in queued.iter() {
+        assert!(payload.reliable, "`SendScriptRunningReply` is reliable");
+        assert_eq!(
+            payload.coding,
+            Coding::Plain,
+            "the template marks 244 Unencoded"
+        );
+    }
+    assert_eq!(
+        queued[0].bytes,
+        bytes[ferroan_protocol::packet::HEADER_SIZE..],
+        "the coded part of the capture"
+    );
+    let (_, id_len) = ferroan_protocol::MsgId::decode(&queued[1].bytes).unwrap();
+    let decoded = ScriptRunningReply::decode(&queued[1].bytes[id_len..]).unwrap();
+    assert_eq!(decoded.script.item_id, Uuid::from_u128(0x8460_0021));
+    assert!(
+        !decoded.script.running,
+        "the unticked checkbox answers false"
+    );
+    assert_ne!(queued[1].bytes, queued[0].bytes);
 }
 
 /// The answer the stub scene gives for one record — a case or one of
