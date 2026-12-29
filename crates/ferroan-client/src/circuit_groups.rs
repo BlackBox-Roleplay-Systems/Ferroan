@@ -1,17 +1,17 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The circuit's groups bridge (Q758, row P5.24a): the four group requests a
-//! viewer posts — the (368) activate, the (237) names, the (375) titles and the
-//! (351) profile — each one spawned off the circuit's own loop and answered on a
-//! bounded channel the serve loop reads, the packets those answers turn into,
-//! and the one caps event the (368)'s membership rows leave as while the viewing
-//! agent's event queue is open. C# registers all four async (`LLClientView.cs`
-//! 8534 and 8680-8683) and runs them on the client's `m_asyncPacketProcess` job
-//! queue, so the loop keeps answering pings, resends, ACKs and `AgentUpdate`s
-//! while the group service is asked; this file is that half of the shape, and
-//! [`super::State::request_agent_data_update`] — Q745's (386) bridge — is the
-//! one it copies.
+//! The circuit's groups bridge (Q758, row P5.24a; Q762, row P5.24b): the five
+//! group requests a viewer posts — the (368) activate, the (237) names, the
+//! (366) members, the (375) titles and the (351) profile — each one spawned off
+//! the circuit's own loop and answered on a bounded channel the serve loop reads,
+//! the packets those answers turn into, and the one caps event the (368)'s
+//! membership rows leave as while the viewing agent's event queue is open. C#
+//! registers all five async (`LLClientView.cs` 8534 and 8680-8683) and runs them
+//! on the client's `m_asyncPacketProcess` job queue, so the loop keeps answering
+//! pings, resends, ACKs and `AgentUpdate`s while the group service is asked; this
+//! file is that half of the shape, and [`super::State::request_agent_data_update`]
+//! — Q745's (386) bridge — is the one it copies.
 //!
 //! Q758 moved these out of `circuit.rs` and edited no body, so a feature that
 //! adds one of them lands here and not in `circuit.rs`, which is busy: the
@@ -87,18 +87,18 @@ pub(super) fn agent_group_data_update_event(agent: Uuid, rows: &[SceneGroupMembe
 
 impl State {
     /// One group request bridge (Q758), the [`Self::request_agent_data_update`]
-    /// shape for the 368, 237, 375 and 351: a spawned task that never touches
-    /// this circuit's loop, the in-flight count against [`MAX_GROUP_REQUESTS`],
-    /// and the finished answer back on the bounded channel the serve loop reads.
-    /// C# registers all four async (`LLClientView.cs` 8534 and 8680-8683) and
-    /// runs them on the client's `m_asyncPacketProcess` job queue, so the loop
-    /// keeps answering pings, resends, ACKs and `AgentUpdate`s while the group
-    /// service is asked. The same-agent check the three packets with an
-    /// `AgentData` block need already ran: `valid_packet_ids` is generated from
-    /// the template for every message whose block carries both ids, as it is for
-    /// these, and a 237 carries no ids at all and the pin checks none
-    /// (`LLClientView.cs` 8967-8981 reads the module and the presence, not the
-    /// packet's agent).
+    /// shape for the 368, 237, 366, 375 and 351: a spawned task that never
+    /// touches this circuit's loop, the in-flight count against
+    /// [`MAX_GROUP_REQUESTS`], and the finished answer back on the bounded
+    /// channel the serve loop reads. C# registers all five async
+    /// (`LLClientView.cs` 8534 and 8680-8683) and runs them on the client's
+    /// `m_asyncPacketProcess` job queue, so the loop keeps answering pings,
+    /// resends, ACKs and `AgentUpdate`s while the group service is asked. The
+    /// same-agent check the four packets with an `AgentData` block need already
+    /// ran: `valid_packet_ids` is generated from the template for every message
+    /// whose block carries both ids, as it is for these, and a 237 carries no
+    /// ids at all and the pin checks none (`LLClientView.cs` 8967-8981 reads the
+    /// module and the presence, not the packet's agent).
     ///
     /// `answer` turns the region's reply into the packets the serve loop queues;
     /// a [`SceneReply::Missing`] — the shipped configuration's unregistered
@@ -207,6 +207,35 @@ impl State {
             Ok(SceneReply::GroupNames(names)) => Some(GroupRequest::Names(names)),
             _ => None,
         })
+    }
+
+    /// `HandleGroupMembersRequest` (`LLClientView.cs` 11941-11985): the two ids
+    /// the blocks echo ride the answer, and the member list comes from the module
+    /// with the handler's own null-module return behind it — the region answers
+    /// [`SceneReply::Missing`] when no connector is registered, which posts
+    /// nothing, as 11943-11944 does. The handler tests no permission: no
+    /// membership, no power, no god gate, and no test that the group exists.
+    /// Registered async at 8683, so the bridge runs off this loop and the blocks
+    /// of 25 are cut where the answer lands.
+    pub(super) fn request_group_members(
+        &mut self,
+        expect: &CircuitExpect,
+        request: &GroupMembersRequest,
+    ) -> Result<(), CircuitError> {
+        let group = request.group_data.group_id;
+        let request_id = request.group_data.request_id;
+        self.request_group(
+            expect,
+            SceneCall::GroupMembers(group),
+            move |result| match result {
+                Ok(SceneReply::GroupMembers(members)) => Some(GroupRequest::Members {
+                    group,
+                    request_id,
+                    members,
+                }),
+                _ => None,
+            },
+        )
     }
 
     /// `HandleGroupTitlesRequest` (`LLClientView.cs` 11846-11876): the reply
@@ -382,6 +411,78 @@ impl State {
                     id,
                     group_name: string_to_bytes(&name, 255),
                 });
+            if let Err(error) = self.enqueue_task(&reply)
+                && !matches!(error, CircuitError::TooLarge)
+            {
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// `LLClientView.HandleGroupMembersRequest` (11941-11985): one 367 per block
+    /// of at most [`GROUP_MEMBERS_BLOCK`] members, each carrying the circuit's own
+    /// `AgentID` (11964), the request's own `GroupID` and `RequestID`
+    /// (11965-11966), and — at 11967 — the **whole** list's length in
+    /// `GroupData.MemberCount` and not the block's. That one number is what a
+    /// viewer reads as how many members the group has, so the last block carries
+    /// the total beside its remainder and a viewer that counts blocks learns the
+    /// same total from both.
+    ///
+    /// A group with no members answers **no packet at all**, because
+    /// `while (indx < memberCount)` (11952) never runs; a group with members
+    /// always answers at least one. The two are told apart by the list's length
+    /// and not by a flag, which is why [`SceneReply::GroupMembers`] answers an
+    /// empty list with an empty list and not with
+    /// [`SceneReply::Missing`].
+    ///
+    /// Both strings go through `Util.StringToBytes256` (11977 and 11979), and the
+    /// title's null test at 11979 answers the empty array, which
+    /// [`string_to_bytes`] already answers for the empty string, so the row
+    /// carries a `String` and not an `Option` ([`SceneGroupMember`]).
+    ///
+    /// The block count is finite without a bound of this file's: the member list
+    /// comes from the groups service, whose reads the store bounds at
+    /// `groups.store-rows` (100,000 rows per read), so at most 4,000 blocks one
+    /// request can queue and the readout for passing that bound is the store's.
+    /// Q824's row records why no count of the service's sits on the member lists.
+    /// The blocks go on the task outbox like every other reply, whose own window
+    /// is `udp.unacked`, so a viewer that stops acknowledging stalls the rest of
+    /// them rather than losing them.
+    pub(super) fn send_group_members(
+        &mut self,
+        expect: &CircuitExpect,
+        group: Uuid,
+        request_id: Uuid,
+        members: Vec<SceneGroupMember>,
+    ) -> Result<(), CircuitError> {
+        // The pin's `memberCount` is a C# `int` (11950) and the block's field is
+        // an S32, so a list longer than `i32::MAX` cannot be counted truthfully.
+        // The store's bound makes that unreachable; the saturating conversion
+        // keeps an unreachable from becoming a panic on a path that reads a list
+        // from outside, and a count past the ceiling is the smaller of the two
+        // lies rather than a wrapped negative one.
+        let total = i32::try_from(members.len()).unwrap_or(i32::MAX);
+        for block in members.chunks(GROUP_MEMBERS_BLOCK) {
+            let mut reply = GroupMembersReply::default();
+            reply.agent_data.agent_id = expect.agent_id;
+            reply.group_data.group_id = group;
+            reply.group_data.request_id = request_id;
+            reply.group_data.member_count = total;
+            for member in block {
+                reply.member_data.push(group_members_reply::MemberData {
+                    agent_id: member.agent_id,
+                    contribution: member.contribution,
+                    // `Util.StringToBytes256(m.OnlineStatus)` (11977), with no
+                    // null test: the span of a null string is the empty span.
+                    online_status: string_to_bytes(&member.online_status, 255),
+                    agent_powers: member.agent_powers,
+                    // `m.Title == null ? [] : Util.StringToBytes256(m.Title)`
+                    // (11979): the null arm and the empty arm are the same bytes.
+                    title: string_to_bytes(&member.title, 255),
+                    is_owner: member.is_owner,
+                });
+            }
             if let Err(error) = self.enqueue_task(&reply)
                 && !matches!(error, CircuitError::TooLarge)
             {

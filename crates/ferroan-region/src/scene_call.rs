@@ -641,16 +641,18 @@ pub(super) fn scene_call_with_address(
             // answer is the post's own: accepted, nothing to read back.
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         }
-        // Q758's four group requests take the same routing as the 386 above:
-        // the login-scene closure answers them from the groups bridge, which is
-        // where the pin's `GroupsModule` does it too, and the frame holds no
-        // group record of its own. Each arm answers with nothing if the call is
-        // reached directly, which is the pin's module-null shape — no packet, no
-        // error, and the viewer's request simply goes unanswered
-        // (`LLClientView.cs` 11808-11809, 11848-11849 and 11883-11884; the
-        // names handler is the module's own method at `GroupsModule.cs` 323, so
-        // its registration at 8534 is the test and there is no null to read).
+        // Q758's four group requests, and Q762's (366), take the same routing as
+        // the 386 above: the login-scene closure answers them from the groups
+        // bridge, which is where the pin's `GroupsModule` does it too, and the
+        // frame holds no group record of its own. Each arm answers with nothing
+        // if the call is reached directly, which is the pin's module-null shape —
+        // no packet, no error, and the viewer's request simply goes unanswered
+        // (`LLClientView.cs` 11808-11809, 11848-11849, 11883-11884 and
+        // 11943-11944; the names handler is the module's own method at
+        // `GroupsModule.cs` 323, so its registration at 8534 is the test and
+        // there is no null to read).
         SceneCall::ActivateGroup(_)
+        | SceneCall::GroupMembers(_)
         | SceneCall::GroupNames(_)
         | SceneCall::GroupProfile(_)
         | SceneCall::GroupTitles(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),

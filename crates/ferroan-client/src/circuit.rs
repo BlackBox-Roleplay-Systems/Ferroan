@@ -111,28 +111,29 @@ use ferroan_protocol::msgs::{
     DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
     EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
     GetScriptRunning, GroupAccountDetailsRequest, GroupAccountSummaryRequest,
-    GroupAccountTransactionsRequest, GroupActiveProposalsRequest, GroupProfileReply,
-    GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest, GroupVoteHistoryRequest,
-    ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
-    MapNameRequest, ModifyLand, MoneyBalanceRequest, MoveInventoryItem, MultipleObjectUpdate,
-    ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink,
-    ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
-    ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink,
-    ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
-    ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate, OfflineNotification,
-    OnlineNotification, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
-    ParcelBuyPass, ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
-    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
-    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
-    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
-    RemoveInventoryFolder, RemoveInventoryItem, RemoveInventoryObjects, RequestGodlikePowers,
-    RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
-    RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
-    RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
-    SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
-    UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
-    force_object_select, group_profile_reply, group_titles_reply, logout_reply,
+    GroupAccountTransactionsRequest, GroupActiveProposalsRequest, GroupMembersReply,
+    GroupMembersRequest, GroupProfileReply, GroupProfileRequest, GroupTitlesReply,
+    GroupTitlesRequest, GroupVoteHistoryRequest, ImprovedInstantMessage, KickUser, LayerData,
+    LogoutReply, LogoutRequest, MapBlockRequest, MapNameRequest, ModifyLand, MoneyBalanceRequest,
+    MoveInventoryItem, MultipleObjectUpdate, ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction,
+    ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop,
+    ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate,
+    ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions,
+    ObjectSaleInfo, ObjectSelect, ObjectShape, ObjectSpinStart, ObjectSpinStop, ObjectSpinUpdate,
+    OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
+    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
+    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
+    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
+    ParcelSetOtherCleanTime, RegionHandshakeReply, RemoveInventoryFolder, RemoveInventoryItem,
+    RemoveInventoryObjects, RequestGodlikePowers, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestTaskInventory,
+    RequestXfer, RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv,
+    ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun,
+    SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal,
+    TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply, UUIDGroupNameRequest,
+    UUIDNameRequest, UseCircuitCode, agent_group_data_update, force_object_select,
+    group_members_reply, group_profile_reply, group_titles_reply, logout_reply,
     offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
@@ -353,6 +354,16 @@ const GROUP_PROFILE_QUIET: Duration = Duration::from_millis(10_000);
 /// goes back seven seconds, so what is left of the window runs three seconds
 /// from the reply rather than ten from the request.
 const GROUP_PROFILE_REWIND: Duration = Duration::from_millis(7_000);
+/// The members one `GroupMembersReply` (367) carries, `LLClientView.cs`
+/// 11954-11956: `blockCount = memberCount - indx`, cut to 25 when it is longer.
+/// This is the pin's own number and not a bound of Ferroan's, so it carries no
+/// limit id — nothing is refused at it, the list is simply cut there and the
+/// cut walks to the end. The list's own bound is the store's, `groups.store-rows`
+/// at 100,000 rows per read, which is what makes the block count finite: at most
+/// 4,000 blocks one (366) can produce, and `docs/limits/groups.store-rows.md`
+/// already carries the readout for the read that would pass it. Q824's row
+/// records why no count of the service's sits on the member lists.
+const GROUP_MEMBERS_BLOCK: usize = 25;
 /// Home reads one circuit may have in flight (Q482c). The seat queue bounds
 /// queued commands, but a drained command leaves the queue while its read
 /// runs, so the concurrent-read count needs its own bound — the
@@ -1164,6 +1175,14 @@ pub enum SceneCall {
     /// `SendGroupNameReply` (3595-3610), so one post answers the whole list
     /// and the circuit queues one 238 per entry.
     GroupNames(Vec<Uuid>),
+    /// `GroupMembersRequest` (366): the group the packet asks about (Q762).
+    /// `HandleGroupMembersRequest` (11941-11985) reads nothing from the packet
+    /// beyond `GroupData.GroupID` and passes it straight to
+    /// `IGroupsModule.GroupMembersRequest` (11948), so the reply echoes the
+    /// packet's `GroupID` and `RequestID`, which the circuit keeps. One post, one
+    /// answer carrying the whole member list; the blocks of 25 are the circuit's
+    /// (`LLClientView.cs` 11954-11956).
+    GroupMembers(Uuid),
     /// `GroupProfileRequest` (351): the group the packet asks about. The
     /// circuit reads the ten-second suppression before it posts, as the pin's
     /// handler does (11888-11889).
@@ -1749,6 +1768,47 @@ pub struct SceneGroupMembership {
     pub list_in_profile: bool,
 }
 
+/// One row of `GroupsModule.GroupMembersRequest`'s answer (828-845), the six
+/// fields `LLClientView.HandleGroupMembersRequest` (11975-11980) copies into one
+/// `GroupMembersReplyPacket.MemberData` block (Q762). `ListInProfile` and
+/// `AcceptNotices` are on `GroupMembersData` (`GroupData.cs` 107-108) and the
+/// block has no room for either, so they do not ride here.
+///
+/// `title` and `online_status` are `String` and not `Option<String>`: the pin
+/// writes `m.Title == null ? [] : Util.StringToBytes256(m.Title)` (11979) and
+/// `Util.StringToBytes256(m.OnlineStatus)` (11977), and the two spellings the
+/// service produces for a missing value — a null `Title` and the empty string —
+/// reach the same bytes, the empty array, which
+/// `fixtures/alert-bytes/str2bytes.txt` records for `Utils.StringToBytes` and
+/// which the oracle's `null-title-and-status` and `empty-title-and-status` cases
+/// record again for this packet. `online_status` really is null on the pin's own
+/// path: `GroupsService.GetGroupMembers` (302-380) writes `"Online"`, `"unknown"`
+/// or a date only inside `if (gridUsers.TryGetValue(...))` (359-371), so a member
+/// with no grid-user row keeps the struct's null (103). Ferroan's service folds
+/// that null to the empty text at its own boundary and the bytes agree.
+///
+/// `agent_id` is the uuid, not the service's text. The pin's row is a `UUID`
+/// (`GroupData.cs` 101) because both connectors narrow the stored principal
+/// through `ForeignImporter.ConvertGroupMembersData` (40-57), which calls
+/// `Util.ParseUniversalUserIdentifier` (`Util.cs` 3928-4009) and keeps only its
+/// uuid, before the region sees it. That narrowing never drops a row: a text it
+/// refuses answers `UUID.Zero` — 3965-3972 writes the nil and not the id the
+/// text's head carries — and the member still appears. The region does the same
+/// narrowing with `ferroan_region::groups::member_agent_id` and answers the nil
+/// for a row it refuses, so a member is never lost between the service and the
+/// packet and `GroupData.MemberCount` (11967) never over-counts the rows the
+/// blocks carry. `docs/found/Q762.md` records the text shape the two uuid rules
+/// of the store read differently.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SceneGroupMember {
+    pub agent_id: Uuid,
+    pub contribution: i32,
+    pub online_status: String,
+    pub agent_powers: u64,
+    pub title: String,
+    pub is_owner: bool,
+}
+
 /// One row of `GroupsModule.GroupTitlesRequest`'s answer (804-826): the title
 /// of one role the requesting avatar holds in the group, and whether that role
 /// is the group's selected one. A non-member holds no role and so answers an
@@ -1861,6 +1921,14 @@ pub enum SceneReply {
     /// per id the request asked for, in the packet's own order, a group with no
     /// row answering `Unknown` as the pin's does.
     GroupNames(Vec<(Uuid, String)>),
+    /// `GroupsModule.GroupMembersRequest` (828-845) answered (Q762): the whole
+    /// member list of the group, in the service's own order, for the circuit to
+    /// cut into blocks of 25. An empty list answers an empty list and not
+    /// [`SceneReply::Missing`], because the pin's `while (indx < memberCount)`
+    /// (11952) sends no packet for it while a non-empty list always sends at
+    /// least one: the two are told apart by the list's length and not by the
+    /// answer's variant.
+    GroupMembers(Vec<SceneGroupMember>),
     /// `GroupsModule.GroupTitlesRequest` (804-826) answered: the titles the
     /// requesting avatar holds in the group, in the service's own order.
     GroupTitles(Vec<SceneGroupTitle>),
@@ -1979,9 +2047,9 @@ struct GroupUpdates {
     inflight: Arc<AtomicUsize>,
 }
 
-/// One circuit's group request bridges (Q758): the 368, 237, 375 and 351, on
-/// the same slot-and-task shape as [`GroupUpdates`] and counting against
-/// [`MAX_GROUP_REQUESTS`] rather than [`MAX_GROUP_UPDATES`].
+/// One circuit's group request bridges (Q758, and the 366 Q762 added): the 368,
+/// 237, 366, 375 and 351, on the same slot-and-task shape as [`GroupUpdates`]
+/// and counting against [`MAX_GROUP_REQUESTS`] rather than [`MAX_GROUP_UPDATES`].
 #[derive(Clone)]
 struct GroupRequests {
     tx: mpsc::Sender<GroupRequest>,
@@ -1997,6 +2065,18 @@ enum GroupRequest {
     Activate(SceneGroupUpdate),
     /// `UUIDGroupNameRequest` (237): one name per requested id, in order.
     Names(Vec<(Uuid, String)>),
+    /// `GroupMembersRequest` (366) (Q762): the ids the 367s echo and the whole
+    /// member list, which [`State::send_group_members`] cuts into blocks of 25.
+    /// The list rides the answer whole rather than already cut, because the pin
+    /// cuts it inside the handler that holds the total — `memberCount` (11950)
+    /// is read once, before the loop, and written into every block's
+    /// `GroupData.MemberCount` (11967) — and a cut that lost the total would
+    /// have to carry it beside every block anyway.
+    Members {
+        group: Uuid,
+        request_id: Uuid,
+        members: Vec<SceneGroupMember>,
+    },
     /// `GroupTitlesRequest` (375): the ids the 376 echoes and the title list.
     Titles {
         group: Uuid,
@@ -6131,6 +6211,18 @@ impl State {
             if let Ok(request) = packet.decode::<ActivateGroup>() {
                 self.request_group_activate(expect, &request)?;
             }
+        } else if packet.id == GroupMembersRequest::ID {
+            // `HandleGroupMembersRequest` (LLClientView.cs 11941-11985): the
+            // module-null return is the region's, the packet's `GroupData.GroupID`
+            // is the only id the handler reads, and it tests **no permission of
+            // any kind** — no membership, no power, no god gate — so every viewer
+            // with a circuit may ask for any group's whole member list. That is
+            // the pin's behaviour and not an omission here; `docs/found/Q762.md`
+            // records it. Registered async at 8683, so the bridge runs off this
+            // loop and the reply's blocks of 25 are cut where the answer lands.
+            if let Ok(request) = packet.decode::<GroupMembersRequest>() {
+                self.request_group_members(expect, &request)?;
+            }
         } else if packet.id == GroupProfileRequest::ID {
             // `HandleGroupProfileRequest` (11881-11939): the ten-second rule is
             // this circuit's state and is read and written before the bridge is
@@ -10257,6 +10349,13 @@ async fn serve_socket_reporting(
                         state.send_group_memberships(&expect, memberships)?;
                     }
                     Some(GroupRequest::Names(names)) => state.send_group_names(names)?,
+                    Some(GroupRequest::Members {
+                        group,
+                        request_id,
+                        members,
+                    }) => {
+                        state.send_group_members(&expect, group, request_id, members)?;
+                    }
                     Some(GroupRequest::Titles {
                         group,
                         request_id,
@@ -11205,6 +11304,7 @@ mod tests {
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::ActivateGroup(_)
                 | SceneCall::GroupNames(_)
+                | SceneCall::GroupMembers(_)
                 | SceneCall::GroupProfile(_)
                 | SceneCall::GroupTitles(_) => Ok(SceneReply::Missing),
                 // Q866's five group finance and vote requests answer Missing

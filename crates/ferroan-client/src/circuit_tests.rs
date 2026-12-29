@@ -1278,6 +1278,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // bridge answers with the groups module off: no record, no reply.
             SceneCall::ActivateGroup(_)
             | SceneCall::GroupNames(_)
+            | SceneCall::GroupMembers(_)
             | SceneCall::GroupTitles(_)
             | SceneCall::GroupProfile(_) => Ok(SceneReply::Missing),
             // Q866's five group finance and vote requests answer Missing too:

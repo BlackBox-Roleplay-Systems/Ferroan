@@ -18,7 +18,9 @@
 //! it. The measurement behind the split and the rest of the map are
 //! in [docs/found/Q795.md](../../../docs/found/Q795.md).
 
-use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
+use super::group_bridge::{
+    group_activate, group_members, group_names, group_profile, group_titles,
+};
 use super::presence_bridge::presence_notifications;
 use super::profile_bridge::generic_message;
 use super::scene_call::{scene_call, scene_call_with_address};
@@ -312,9 +314,16 @@ pub(super) async fn dispatch_circuits(
             // the same module test, each answering from the connector and not
             // from the frame. The profile also reads the staff gate for the
             // god's open-enrolment override (`LLClientView.cs` 11923-11933),
-            // which is the one group call that is not the module's alone.
+            // which is the one group call that is not the module's alone. Q762
+            // adds the (366) to the same four, and it reads no gate either:
+            // `HandleGroupMembersRequest` (11941-11985) tests no permission at
+            // all, so the region's answer is the connector's list and nothing
+            // else.
             if let SceneCall::ActivateGroup(group) = call {
                 return group_activate(groups.clone(), Arc::clone(&grid_names), agent, group);
+            }
+            if let SceneCall::GroupMembers(group) = call {
+                return group_members(groups.clone(), agent, group);
             }
             if let SceneCall::GroupNames(ids) = call {
                 return group_names(groups.clone(), agent, ids);

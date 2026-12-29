@@ -1,11 +1,11 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The groups bridge: the four group requests the circuit posts — the (368)
-//! activate, the (237) names, the (351) profile and the (375) titles — each one
-//! answered from the group connector and not from the frame, as
-//! `GroupsModule` answers them (`Addons/OpenSim.Addons.Groups/GroupsModule.cs`
-//! 323, 788-799, 803-826 and 891-924 at Pin10
+//! The groups bridge: the five group requests the circuit posts — the (368)
+//! activate, the (237) names, the (366) members, the (375) titles and the (351)
+//! profile — each one answered from the group connector and not from the frame,
+//! as `GroupsModule` answers them (`Addons/OpenSim.Addons.Groups/GroupsModule.cs`
+//! 323, 788-799, 803-826, 828-845 and 891-924 at Pin10
 //! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`).
 //!
 //! Q758 (row P5.24a) moved these out of the region binary's `main.rs` and edited
@@ -22,11 +22,14 @@
 //!
 //! Every item is `pub(super)`, which is the visibility a private item of the
 //! crate root had before the move: the whole binary, and no one outside it. The
-//! call sites are the four `if let` arms in `dispatch_circuits`'s login-scene
-//! closure and the four match arms in `scene_call_with_address`.
+//! call sites are the five `if let` arms in `dispatch_circuits`'s login-scene
+//! closure and the five match arms in `scene_call_with_address`.
 
 use super::*;
-use ferroan_client::{SceneGroupMembership, SceneGroupProfile, SceneGroupTitle, SceneGroupUpdate};
+use ferroan_client::{
+    SceneGroupMember, SceneGroupMembership, SceneGroupProfile, SceneGroupTitle, SceneGroupUpdate,
+};
+use ferroan_region::groups::member_agent_id;
 
 /// `GroupsModule.ActivateGroup` (788-799) for one (368): the choice stored
 /// through `SetAgentActiveGroup`, then `SendAgentGroupDataUpdate(remoteClient,
@@ -151,6 +154,50 @@ pub(super) fn group_names(groups: GroupsClient, agent: Uuid, ids: Vec<Uuid>) -> 
             ));
         }
         Ok(SceneReply::GroupNames(names))
+    })
+}
+
+/// `GroupsModule.GroupMembersRequest` (828-845) for one (366): the whole member
+/// list of the group the request names, each row's principal narrowed as
+/// [`member_agent_id`] narrows it. The module passes
+/// `GetRequestingAgentIDStr(remoteClient)` (834, 1697-1700) — the agent's own id
+/// as text — and the request's group id, and tests **no permission of any
+/// kind**: no membership, no power, no god gate, and not even that the group
+/// exists. `LLClientView.HandleGroupMembersRequest` (11941-11985) tests none
+/// either, so any viewer with a circuit may ask for any group's member list; the
+/// only filter is the service's own visibility rule (326-330), which answers
+/// inside [`GroupsClient::group_members`]. `docs/found/Q762.md` records it.
+///
+/// The list leaves whole, not in blocks: the pin reads `members.Count` once at
+/// 11950 before its loop and writes that total into every (367)'s
+/// `GroupData.MemberCount` (11967), so a block count the bridge does not know yet
+/// cannot change what the first block says. The blocks of 25 are the circuit's
+/// (11954-11956) and [`SceneReply::GroupMembers`] is empty for a group with no
+/// members, which sends no packet at all (11952).
+pub(super) fn group_members(groups: GroupsClient, agent: Uuid, group: Uuid) -> SceneAnswer {
+    if !groups.registered() {
+        return SceneAnswer::Ready(Ok(SceneReply::Missing));
+    }
+    SceneAnswer::wait(async move {
+        let rows = match groups.group_members(agent, group).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::error!("ferroan-region: group member list lookup failed: {error}");
+                return Err(SceneRefused);
+            }
+        };
+        Ok(SceneReply::GroupMembers(
+            rows.into_iter()
+                .map(|row| SceneGroupMember {
+                    agent_id: member_agent_id(&row.agent_id),
+                    contribution: row.contribution,
+                    online_status: row.online_status,
+                    agent_powers: row.agent_powers,
+                    title: row.title,
+                    is_owner: row.is_owner,
+                })
+                .collect(),
+        ))
     })
 }
 
