@@ -279,17 +279,16 @@ pub(super) fn update_user_info(
 }
 
 /// 851-859's flush: the sender's cached classified list cleared so the next
-/// request reads the service. A viewer with no entry gets nothing, as
-/// `TryGetValue` that misses leaves `uce` null and the `if` skips.
+/// request reads the service, and the entry's deadline left where the last
+/// `AddOrUpdate` put it — see
+/// [`ferroan_region::profiles::ProfileCache::clear_classifieds`]. A viewer with no
+/// entry gets nothing, as `TryGetValue` that misses leaves `uce` null and the `if`
+/// skips.
 fn flush_classifieds(profiles: &ProfilesClient, agent: Uuid) {
     let cache = profiles.cache();
     let now = Instant::now();
     locked(&cache, |cache| {
-        let Some(mut entry) = cache.get(agent, now) else {
-            return;
-        };
-        entry.classifieds_lists = None;
-        cache.insert(agent, entry, now);
+        cache.clear_classifieds(agent, now);
     });
 }
 
@@ -626,6 +625,69 @@ mod tests {
                 .and_then(|entry| entry.classifieds_lists)),
             None,
             "851-859 cleared the list"
+        );
+    }
+
+    /// 851-859's flush nulls two fields of the entry the cache holds and refreshes
+    /// nothing, so the picks a `picks_request` cached four minutes ago still go at
+    /// the deadline that insert gave them and not five minutes past the delete. The
+    /// pin's `UserProfileCacheEntry` is a class and its two-argument `TryGetValue`
+    /// (`ExpiringCacheOS.cs` 286-294) hands back a reference into the cache with no
+    /// purge and no expiry test, which is why the mutation there cannot move the
+    /// deadline; a re-insert of the whole entry does move it, and the picks the
+    /// classified delete has nothing to do with then outlive their own expiry.
+    #[tokio::test]
+    async fn a_classified_delete_leaves_the_cached_picks_on_their_own_deadline() {
+        let (addr, _calls, _server) = stub(SUCCESS).await;
+        let profiles = registered(addr);
+        let agent = Uuid::from_u128(7);
+        let keep = Uuid::from_u128(8);
+        let gone = Uuid::from_u128(9);
+        let cache = profiles.cache();
+        // Seeded four minutes before the delete, so the deadline under test is one
+        // minute away and not the five a re-insert would give it.
+        let seeded_at = Instant::now() - std::time::Duration::from_secs(240);
+        locked(&cache, |cache| {
+            cache.insert(
+                agent,
+                ProfileCacheEntry {
+                    picks_list: Some(vec![(gone, "Gone".to_owned()), (keep, "Stays".to_owned())]),
+                    picks: None,
+                    classifieds_lists: Some(vec![(gone, "East Ad".to_owned())]),
+                },
+                seeded_at,
+            )
+        });
+
+        assert!(
+            matches!(
+                classified_delete(profiles, agent, gone).reply().await,
+                Ok(SceneReply::Missing)
+            ),
+            "860: a delete that landed sends no packet"
+        );
+
+        // Thirty seconds before the deadline the list is clear and the picks are
+        // untouched: the flush took the classifieds and left the rest.
+        let before = Instant::now() + std::time::Duration::from_secs(30);
+        let held = locked(&cache, |cache| cache.get(agent, before));
+        assert_eq!(
+            held.as_ref().and_then(|entry| entry.classifieds_lists.as_ref()),
+            None,
+            "851-859 cleared the list"
+        );
+        assert_eq!(
+            held.as_ref().and_then(|entry| entry.picks_list.as_ref()).map(Vec::len),
+            Some(2),
+            "the flush left the picks it has nothing to do with"
+        );
+
+        // Two minutes past the delete the entry is past the deadline the insert
+        // gave it, and the lazy sweep drops it with the picks in it.
+        let past = Instant::now() + std::time::Duration::from_secs(120);
+        assert!(
+            locked(&cache, |cache| cache.get(agent, past)).is_none(),
+            "the deadline 851-859 left alone had passed"
         );
     }
 

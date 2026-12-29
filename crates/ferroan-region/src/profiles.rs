@@ -420,6 +420,40 @@ impl ProfileCache {
         self.insert(id, entry, now);
     }
 
+    /// 851-859's flush: the entry's classified list cleared **where it lies**. The
+    /// pin's `UserProfileCacheEntry` is a class, so its two-argument `TryGetValue`
+    /// (`ExpiringCacheOS.cs` 286-294, no purge and no expiry test) hands back a
+    /// reference into the cache and nulling two fields there moves nothing but the
+    /// fields. A re-insert of the edited copy would do the pin's work and more:
+    /// [`ProfileCache::insert`] sets the expiry to now plus
+    /// [`PROFILE_CACHE_EXPIRE`], so a classified delete would keep whatever picks
+    /// the entry holds alive for five minutes past its own deadline.
+    ///
+    /// The charge is committed here rather than left to the next insert. The text
+    /// the list held is gone, and a bound that counts bytes it no longer holds
+    /// would refuse a later insert the cap could have taken; [`entry_charge`]
+    /// measures both sides so the commit and the measure cannot disagree.
+    /// [`PROFILE_CACHE_TEXT_CAP`] is the bound this lowers and it can only go down,
+    /// so no refusal changes and nothing new is reported.
+    ///
+    /// The sweep runs as it does at the head of [`ProfileCache::get`], standing in
+    /// for the pin's sixty-second timer, which would have purged an expired entry
+    /// before this one could clear it. `false` when the key holds nothing, which
+    /// 854's failed `TryGetValue` answers the same way and its `if` skips.
+    pub fn clear_classifieds(&mut self, id: Uuid, now: Instant) -> bool {
+        self.sweep(now);
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return false;
+        };
+        let before = entry_charge(&entry.value);
+        entry.value.classifieds_lists = None;
+        let after = entry_charge(&entry.value);
+        if before != after {
+            self.text_bytes = self.text_bytes.saturating_sub(before).saturating_add(after);
+        }
+        true
+    }
+
     /// The bound an insert would hit, as `(limit, observed)`, or `None` when the
     /// insert lands: the entry cap first — a new key at the cap — then the text
     /// bound's total.
