@@ -127,7 +127,7 @@ fn cast_terrain() -> Heightmap {
 /// recording's engine answered is the pose a stepped frame holds, with the
 /// dynamics at zero gravity modifier.
 fn cast_config() -> ferroan_config::Config {
-    ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n")
+    ferroan_config::Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
         .expect("the cast-ray config parses")
 }
 

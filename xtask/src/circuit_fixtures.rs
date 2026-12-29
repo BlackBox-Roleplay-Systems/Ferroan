@@ -296,7 +296,8 @@ mod tests {
             packet.resent(),
             &packet.acks,
             &mut ucc.bytes,
-        );
+        )
+        .unwrap();
         assert!(
             select(&without_logout)
                 .err()

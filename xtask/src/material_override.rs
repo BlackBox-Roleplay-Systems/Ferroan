@@ -356,7 +356,7 @@ mod tests {
             },
         };
         let mut datagram = Vec::new();
-        ferroan_protocol::build_packet(&message, 4, true, false, &[], &mut datagram);
+        ferroan_protocol::build_packet(&message, 4, true, false, &[], &mut datagram).unwrap();
         let packet = parse_packet(&datagram).unwrap();
         assert_eq!(encoded(&packet, &message), datagram);
         let locals = HashMap::from([(702, 1)]);

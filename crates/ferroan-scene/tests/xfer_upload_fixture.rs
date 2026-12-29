@@ -499,7 +499,7 @@ fn an_inbound_xfer_packet_datagram_decodes_to_the_values_the_handler_reads() {
     // Re-encoding gives the same bytes back, so the field positions this test
     // reads are the ones the pin's writer used.
     let mut framed = Vec::new();
-    build_packet(&decoded, 0, true, false, &[], &mut framed);
+    build_packet(&decoded, 0, true, false, &[], &mut framed).unwrap();
     assert_eq!(
         framed, raw,
         "the recorded datagram re-encodes byte for byte"

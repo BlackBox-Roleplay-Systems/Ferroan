@@ -804,6 +804,14 @@ pub(super) fn scene_call_with_address(
             // the gate and the manager list are not in hand.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::EstateExperienceDelta(..) => {
+            // The login-scene closure routes this call to the estate experience
+            // delta handler before it reaches the frame (Q720); the arm keeps
+            // the match exhaustive and refuses if it is reached directly, where
+            // the outer gate, the worker's recheck and the fan-out facts are
+            // not in hand.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
         SceneCall::SimulatorBlueBox(_) | SceneCall::EstateBlueBox(_) => {
             // The login-scene closure routes the two (260) blue-box cases to
             // `ferroan_region::estate_messages` before they reach the frame
@@ -1372,6 +1380,7 @@ mod tests {
             let expect = CircuitExpect {
                 agent_id: agent,
                 session_id: Uuid::from_u128(0x863_0002),
+                generation: Uuid::nil(),
                 circuit_code: 71,
                 region_id: Uuid::from_u128(9),
             };
@@ -1461,7 +1470,13 @@ mod tests {
 
         async fn send<M: Msg>(&self, message: &M, sequence: u32) {
             let mut bytes = Vec::new();
-            build_packet(message, sequence, true, false, &[], &mut bytes);
+            // A test caller, and the sibling test callers in `main.rs`,
+            // `source_hop.rs` and `simulation.rs` unwrap the same refusal:
+            // `build_packet` answers `SplitError::ListTooLong` for a variable
+            // list past the count byte (`udp.count-byte`), no message this
+            // viewer sends carries one, and dropping the answer here would
+            // send an empty datagram instead of showing the refusal.
+            build_packet(message, sequence, true, false, &[], &mut bytes).unwrap();
             self.socket.send(&bytes).await.unwrap();
         }
 

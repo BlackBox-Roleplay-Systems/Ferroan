@@ -37,6 +37,29 @@
 //! frame admitted the rows in, and this task keeps one from running inside
 //! another.
 //!
+//! # The raiser
+//!
+//! A job can ask this task to raise the estate's info change once its row is
+//! stored (Q720). The pin's experience-delta flush does: it stores every changed
+//! row (1338–1339) and then calls `TriggerEstateInfoChange` (1341), which posts
+//! `update_estate` to the estate's other regions (`EstateModule.cs` 206–214 →
+//! `EstateConnector.cs` 109–128), and a region that does not hear of the change
+//! keeps the experience lists it loaded at startup and writes them back over
+//! everyone else's on its next estate edit.
+//!
+//! The raiser is the job's and not the task's because the pin's is the flush's:
+//! the flag writes raise from their own handlers (`EstateManagementModule.cs`
+//! 2275 and 2304, already wired in `estate_change_info.rs`) and the access delta
+//! flush raises at 873, which no Ferroan path does yet. A task that raised for
+//! every row would post `update_estate` twice for a flag write, so
+//! [`EstateWriteJob::notify`](ferroan_scene::estate_write::EstateWriteJob) says
+//! per row which raiser this is.
+//!
+//! The order is the pin's: a store that fails raises nothing, its exception
+//! leaving the flush before 1341. What that leaves is a live model carrying the
+//! change and a store without it, which is the split the writer already inherits
+//! and the reason a refusal here is logged rather than retried.
+//!
 //! # The drain
 //!
 //! A region stop waits for the queue with a limit, which is the one thing the
@@ -80,6 +103,7 @@ use ferroan_scene::estate_write::{EstateWriteInbox, EstateWriteJob};
 use ferroan_scene::{EstateError, write_estate};
 
 use crate::config::RegionConfig;
+use crate::estate_connector::EstateConnector;
 
 /// The bound one wait in a region stop's estate drain takes
 /// ([`EstateWriter::drain`]).
@@ -114,16 +138,30 @@ pub struct EstateWriter {
 }
 
 impl EstateWriter {
-    /// Start the writer over `inbox`, storing each admitted row through `pool`.
+    /// Start the writer over `inbox`, storing each admitted row through `pool`
+    /// and raising the estate's info change for the rows that ask for it.
+    ///
+    /// `connector` is the estate connector (Q725) a job's `notify` flag posts
+    /// through (Q720). It is an `Option` because the writer runs for a region
+    /// with an estate store and not necessarily for one with an estate
+    /// connection, and the flag is advisory on this path: with no connector
+    /// there is nobody to post to, and the pin's own raiser reaches a
+    /// `null` event.
     ///
     /// The task ends when [`Self::drain`] signals it — after it has served the
     /// rows still in the queue — or when every sender for `inbox` is gone on its
-    /// own. A row the store refused is logged and dropped: the pin's
-    /// synchronous invoke has no retry either, and a `StoreEstateSettings` that
-    /// throws on the pin leaves the live object changed and the row not, which is
-    /// the split this writer inherits.
+    /// own. A row the store refused is logged and dropped, and its raiser does
+    /// not run: the pin's flush has the same shape, `StoreEstateSettings`
+    /// throwing out of the store loop at `EstateManagementModule.cs` 1338–1339
+    /// and leaving the raiser at 1341 unsaid, and the synchronous invoke has no
+    /// retry either. What that leaves is the live object changed and the row
+    /// not, which is the split this writer inherits.
     #[must_use]
-    pub fn spawn(pool: Arc<Pool>, mut inbox: EstateWriteInbox) -> Self {
+    pub fn spawn(
+        pool: Arc<Pool>,
+        mut inbox: EstateWriteInbox,
+        connector: Option<Arc<EstateConnector>>,
+    ) -> Self {
         let (close, mut signaled) = oneshot::channel();
         let task = tokio::spawn(async move {
             let mut closing = false;
@@ -139,7 +177,7 @@ impl EstateWriter {
                     // park every region stop's drain on its full bound.
                     loop {
                         match inbox.try_recv() {
-                            Ok(job) => store(&pool, &job).await,
+                            Ok(job) => store(&pool, &job, connector.as_deref()).await,
                             Err(
                                 tokio::sync::mpsc::error::TryRecvError::Empty
                                 | tokio::sync::mpsc::error::TryRecvError::Disconnected,
@@ -149,7 +187,7 @@ impl EstateWriter {
                 }
                 tokio::select! {
                     job = inbox.recv() => match job {
-                        Some(job) => store(&pool, &job).await,
+                        Some(job) => store(&pool, &job, connector.as_deref()).await,
                         None => return,
                     },
                     _ = &mut signaled => closing = true,
@@ -223,8 +261,20 @@ impl EstateWriter {
     }
 }
 
-/// Store one admitted row, logging a refusal once.
-async fn store(pool: &Pool, job: &EstateWriteJob) {
+/// Store one admitted row, logging a refusal once, then raise the estate's info
+/// change for the row that asked for it (Q720).
+///
+/// The raiser is `TriggerEstateInfoChange` at `EstateManagementModule.cs` 1341,
+/// which the pin's idle flush runs once after its store loop (1338–1339) and
+/// only when the batch changed a row: a `StoreEstateSettings` that throws leaves
+/// 1341 unsaid, and this order is why. The raise posts `update_estate` to the
+/// estate's other regions (`EstateModule.cs` 206–214 → `EstateConnector.cs`
+/// 125), and without it a second region serving this estate keeps the lists it
+/// loaded at startup and writes them back over the change on its next estate
+/// edit. A refusal there is logged and carried on from, as
+/// `estate_change_info.rs`'s two raisers carry theirs on: the row is stored and
+/// the only thing lost is the news of it.
+async fn store(pool: &Pool, job: &EstateWriteJob, connector: Option<&EstateConnector>) {
     if let Err(error) = write_estate(pool, &job.row).await {
         // A bound refusal already reported itself under its own id at the check
         // that refused it (`estate.text-bytes`), so this line names the bound and
@@ -247,6 +297,22 @@ async fn store(pool: &Pool, job: &EstateWriteJob) {
                 );
             }
         }
+        return;
+    }
+    if !job.notify {
+        return;
+    }
+    let Some(connector) = connector else {
+        // This region stores rows and has no estate connection to post to, so
+        // the news has nowhere to go. Not a refusal and not a bound: the pin's
+        // raiser invokes a `null` event and returns.
+        return;
+    };
+    if let Err(error) = connector.on_estate_info_change().await {
+        tracing::warn!(
+            error = %error,
+            "ferroan-region: the estate write landed but the estate's other regions were not told"
+        );
     }
 }
 
@@ -302,9 +368,15 @@ mod tests {
     //! MySQL and PostgreSQL.
 
     use super::*;
-    use ferroan_scene::default_stored;
+    use crate::estate_connector::{SendJob, connector_with};
     use ferroan_scene::estate_write::ESTATE_WRITE_JOBS;
+    use ferroan_scene::{TerrainFrame, create_new_estate, default_stored, load_estate_by_id};
     use ferroan_testkit::TempDir;
+    use uuid::Uuid;
+
+    /// This region's own id, which the connector keys its known-covenant map on
+    /// and which an estate-info post carries no field for.
+    const REGION: Uuid = Uuid::from_u128(0x0720_ffff_ffff_ffff_ffff_ffff_ffff_ffff);
 
     /// How many times `estate.stop-bound` has reported a drop in this process.
     /// The counter is process-global and [`EstateWriter::drain`] is the one call
@@ -358,10 +430,11 @@ mod tests {
     }
 
     /// A writer over a queue whose sender the caller holds, which is what the
-    /// frame's own does until its thread ends.
+    /// frame's own does until its thread ends, and with no connector: the rows
+    /// below are about the queue and the drain, and a raiser row builds its own.
     fn writer(pool: Arc<Pool>) -> (EstateWriter, tokio::sync::mpsc::Sender<EstateWriteJob>) {
         let (sender, inbox) = tokio::sync::mpsc::channel(ESTATE_WRITE_JOBS);
-        (EstateWriter::spawn(pool, inbox), sender)
+        (EstateWriter::spawn(pool, inbox, None), sender)
     }
 
     /// The drain over a queue whose sender is gone — the frame thread's scene
@@ -428,6 +501,7 @@ mod tests {
         sender
             .try_send(EstateWriteJob {
                 row: default_stored(120),
+                notify: false,
             })
             .expect("the queue has room");
         let before = stop_bound_drops();
@@ -488,10 +562,176 @@ mod tests {
             sender
                 .try_send(EstateWriteJob {
                     row: default_stored(120 + index as u32),
+                    notify: false,
                 })
                 .expect("the queue has room");
         }
         assert!(writer.drain(ESTATE_DRAIN_BOUND).await);
+        drop(sender);
+    }
+
+    /// The store the raiser rows write to: the migrated fixture's copy, and a
+    /// row in it the writer can update.
+    ///
+    /// The rows above use [`scratch`], whose file has no estate tables and so
+    /// refuses every write — which is all their claims need, and none of them
+    /// can witness a raiser, because the pin runs `TriggerEstateInfoChange`
+    /// (1341) only after its store loop (1338–1339) has returned. SQLite's
+    /// `write_estate` updates and never inserts, so the row has to exist first;
+    /// `create_new_estate` is the store's own creation path and carries all
+    /// twenty NOT NULL columns, the way `estate_fanout.rs`'s walk row takes it.
+    async fn migrated() -> (Arc<Pool>, TempDir, u32) {
+        let dir = TempDir::new("ferroan-estate-writer-notify");
+        let path = dir.path().join("EstateStore.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/db/sqlite/EstateStore.db"),
+            &path,
+        )
+        .expect("the fixture store");
+        let pool = Pool::open(
+            ferroan_db::Backend::Sqlite,
+            &format!("Data Source={};Version=3;", path.display()),
+            &["EstateStore"],
+        )
+        .await
+        .expect("the estate store");
+        let estate_id = create_new_estate(&pool)
+            .await
+            .expect("a created estate")
+            .estate_id;
+        (Arc::new(pool), dir, estate_id)
+    }
+
+    /// A frame whose live estate carries `estate_id`, which is the id a post
+    /// names: the pin's raiser reads `Scene.RegionInfo.EstateSettings.EstateID`
+    /// (`EstateModule.cs` 213) and not the row it just stored.
+    async fn frame_naming(estate_id: u32) -> Arc<TerrainFrame> {
+        let frame = Arc::new(
+            TerrainFrame::start_without_map()
+                .expect("a region with no heightmap still starts a frame"),
+        );
+        let mut model = frame
+            .region_info_state()
+            .expect("the live model reads")
+            .wait()
+            .await
+            .expect("the live model reads")
+            .0;
+        model.estate.estate_id = estate_id;
+        frame
+            .set_region_info_model(model)
+            .expect("the model is installed")
+            .wait()
+            .await
+            .expect("the model is installed");
+        frame
+    }
+
+    /// The raiser rides the stored row (Q720): the pin's flush stores the changed
+    /// settings and then calls `TriggerEstateInfoChange`
+    /// (`EstateManagementModule.cs` 1338–1341), and the estate's other regions
+    /// reload their row from the post that raise makes. Without it a second
+    /// region serving this estate keeps the experience lists it loaded at
+    /// startup and writes them back over everyone else's on its next estate
+    /// edit.
+    ///
+    /// The witness is the post and the row it announces, read together: a peer
+    /// that receives `update_estate` reloads the estate by id, and the reload
+    /// here carries the entry the delta committed. The drain is what makes the
+    /// order deterministic — the task leaves only on the queue's emptiness after
+    /// every admitted row has been served, so a `true` says the store ran and
+    /// the raiser ran with it.
+    #[tokio::test]
+    async fn a_notified_write_stores_the_row_and_posts_the_estates_reload() {
+        let (pool, _dir, estate_id) = migrated().await;
+        let frame = frame_naming(estate_id).await;
+        let (connector, mut posts) = connector_with(Arc::clone(&frame), REGION);
+        let (sender, inbox) = tokio::sync::mpsc::channel(ESTATE_WRITE_JOBS);
+        let mut writer = EstateWriter::spawn(Arc::clone(&pool), inbox, Some(connector));
+        let added = Uuid::from_u128(0xdead_beef);
+        let mut row = default_stored(estate_id);
+        row.key_experiences = vec![added];
+        sender
+            .try_send(EstateWriteJob { row, notify: true })
+            .expect("the queue has room");
+        assert!(writer.drain(ESTATE_DRAIN_BOUND).await);
+        assert_eq!(
+            posts
+                .try_recv()
+                .expect("the stored row raised the estate change"),
+            SendJob::UpdateEstate { estate_id },
+            "the post names the estate the live model carries"
+        );
+        assert!(posts.try_recv().is_err(), "one write, one post");
+        let reloaded = load_estate_by_id(&pool, estate_id)
+            .await
+            .expect("the load")
+            .expect("the estate has a row");
+        assert!(
+            reloaded.key_experiences.contains(&added),
+            "the peer's reload reads the committed entry"
+        );
+        drop(sender);
+    }
+
+    /// The three admits that are not this raiser post nothing, and still store
+    /// their row: a task that raised for every job would post `update_estate`
+    /// twice for a flag write, once from here and once from the raiser already
+    /// wired at `estate_change_info.rs` 265 and 388.
+    #[tokio::test]
+    async fn a_silent_write_stores_its_row_and_posts_nothing() {
+        let (pool, _dir, estate_id) = migrated().await;
+        let frame = frame_naming(estate_id).await;
+        let (connector, mut posts) = connector_with(Arc::clone(&frame), REGION);
+        let (sender, inbox) = tokio::sync::mpsc::channel(ESTATE_WRITE_JOBS);
+        let mut writer = EstateWriter::spawn(Arc::clone(&pool), inbox, Some(connector));
+        let added = Uuid::from_u128(0xfeed_dead);
+        let mut row = default_stored(estate_id);
+        row.key_experiences = vec![added];
+        sender
+            .try_send(EstateWriteJob { row, notify: false })
+            .expect("the queue has room");
+        assert!(writer.drain(ESTATE_DRAIN_BOUND).await);
+        assert!(
+            posts.try_recv().is_err(),
+            "a job with no raiser posts nothing, even with a connector to post to"
+        );
+        let reloaded = load_estate_by_id(&pool, estate_id)
+            .await
+            .expect("the load")
+            .expect("the estate has a row");
+        assert!(
+            reloaded.key_experiences.contains(&added),
+            "the row was stored either way"
+        );
+        drop(sender);
+    }
+
+    /// A store that failed raises nothing, which is the pin's own order seen
+    /// from the other side: `StoreEstateSettings` throwing out of the loop at
+    /// 1338–1339 leaves 1341 unsaid, and the live model keeps the change the row
+    /// does not. [`scratch`]'s file has no estate tables, so every write here is
+    /// refused — the shape a refused write takes in production, a bound the row
+    /// itself trips or a connection that will not answer.
+    #[tokio::test]
+    async fn a_write_the_store_refused_raises_nothing() {
+        let (pool, _dir) = scratch().await;
+        let frame = frame_naming(120).await;
+        let (connector, mut posts) = connector_with(Arc::clone(&frame), REGION);
+        let (sender, inbox) = tokio::sync::mpsc::channel(ESTATE_WRITE_JOBS);
+        let mut writer = EstateWriter::spawn(pool, inbox, Some(connector));
+        sender
+            .try_send(EstateWriteJob {
+                row: default_stored(120),
+                notify: true,
+            })
+            .expect("the queue has room");
+        assert!(writer.drain(ESTATE_DRAIN_BOUND).await);
+        assert!(
+            posts.try_recv().is_err(),
+            "the raiser waits on the store, and the store refused"
+        );
         drop(sender);
     }
 }
