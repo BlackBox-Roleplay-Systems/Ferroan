@@ -107,8 +107,8 @@ use ferroan_diag::{
 };
 use ferroan_protocol::msgs::{
     AbortXfer, ActivateGroup, AgentAnimation, AgentCachedTexture, AgentDataUpdate,
-    AgentDataUpdateRequest, AgentGroupDataUpdate, AgentPause, AgentRequestSit, AgentResume,
-    AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
+    AgentDataUpdateRequest, AgentGroupDataUpdate, AgentIsNowWearing, AgentPause, AgentRequestSit,
+    AgentResume, AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
     ChatFromViewer, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, DeRezObject,
     DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
     EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
@@ -177,6 +177,13 @@ mod circuit_presence;
 // not in this file, by the same rule the comment above gives for Q758's.
 #[path = "circuit_profiles.rs"]
 mod circuit_profiles;
+
+// Q917's outfit door: the `AgentIsNowWearing` (383) packet a viewer posts to say
+// what it is wearing, and the post its rows become. The same rule the comment
+// above Q758's gives: the declaration, the packet arm in the decode chain and
+// the flush that takes the held post are the whole of this file's edit.
+#[path = "circuit_now_wearing.rs"]
+mod circuit_now_wearing;
 
 // The order Q860's (178) gives the stored picks before the cut at 4389 takes its
 // twenty: the culture order the pin's runtime answered, recorded, and the
@@ -677,6 +684,12 @@ pub enum SceneCall {
     /// waits on the circuit (the latest only) and is posted again, because a
     /// viewer sends its bake once and does not resend.
     SetAppearance(ferroan_scene::set_appearance::SetAppearanceInput),
+    /// `AgentIsNowWearing`: the outfit the viewer says it is wearing, one row per
+    /// `WearableData` entry in packet order (`Client_OnAvatarNowWearing`, Q917).
+    /// One inbound slot, no answer. A refused post waits on the circuit (the
+    /// latest only) and is posted again, because a viewer sends the list once per
+    /// outfit change and does not resend.
+    NowWearing(Vec<ferroan_scene::now_wearing::Wearing>),
     /// `RegionHandshakeReply`, which starts `SendInitialData`'s wait. One
     /// inbound slot, no answer. A refused post waits on the circuit.
     /// The `u32` is `RegionInfo.Flags`.
@@ -2822,6 +2835,12 @@ struct State {
     /// lose the look until the next outfit change; only the newest is worth
     /// keeping, as with [`Self::always_run`] and [`Self::pending_update`].
     pending_set_appearance: Option<(Uuid, ferroan_scene::set_appearance::SetAppearanceInput)>,
+    /// The latest `AgentIsNowWearing` the frame has not taken yet (Q917). A
+    /// viewer sends the list once per outfit change and does not resend, so a
+    /// refused post would lose the change until the next one; only the newest is
+    /// worth keeping, as with [`Self::pending_set_appearance`]. The rows are
+    /// bounded by the datagram the packet arrived in.
+    pending_now_wearing: Option<(Uuid, Vec<ferroan_scene::now_wearing::Wearing>)>,
     /// Refused `AgentAnimation` posts, oldest first. A start and the stop
     /// after it both stay: only the latest motion post is worth keeping.
     pending_animations: VecDeque<(Uuid, Vec<(Uuid, bool)>)>,
@@ -2978,6 +2997,7 @@ impl State {
             pending_update: None,
             pending_transit: None,
             pending_set_appearance: None,
+            pending_now_wearing: None,
             pending_animations: VecDeque::new(),
             return_wait: false,
             return_started: false,
@@ -6545,6 +6565,16 @@ impl State {
             if let Ok(appearance) = packet.decode::<AgentSetAppearance>() {
                 self.forward_set_appearance(expect, &appearance);
             }
+        } else if packet.id == AgentIsNowWearing::ID {
+            // `HandlerAgentIsNowWearing` (`LLClientView.cs` 9364-9380, Q917):
+            // the rows become one post, and the frame folds them into the
+            // stored outfit. The template marks this message NotTrusted, and
+            // `NeedValidateIDs` is true because its `AgentData` block carries
+            // both ids, so `valid_packet_ids` above has already checked them
+            // against this circuit.
+            if let Ok(wearing) = packet.decode::<AgentIsNowWearing>() {
+                self.forward_now_wearing(expect, &wearing);
+            }
         } else if packet.id == EconomyDataRequest::ID {
             // `HandleEconomyDataRequest` (LLClientView.cs 11432–11435) reads
             // no field: the event carries the client alone. An unregistered
@@ -7412,14 +7442,15 @@ impl State {
 
     /// Post waiting `AgentAnimation` posts oldest first, then the waiting
     /// `RegionHandshakeReply`, the waiting `AgentSetAppearance`, the waiting
-    /// `SetAlwaysRun`, the waiting `AgentUpdate`, and last the waiting crossing
-    /// state. The update stays while the always-run is still refused, so it
-    /// never applies with the old speed. An animation post does not wait behind
-    /// that always-run: a stop has to land. Neither does the appearance, which
-    /// goes before it, nor the crossing state, which goes after the update. The
-    /// region's word is not a viewer's and must not wait on a packet, and an
-    /// update carrying a stale word must not land after the transition that
-    /// supersedes it, so the two ends of the order are the two that matter (Q511c).
+    /// `AgentIsNowWearing`, the waiting `SetAlwaysRun`, the waiting
+    /// `AgentUpdate`, and last the waiting crossing state. The update stays
+    /// while the always-run is still refused, so it never applies with the old
+    /// speed. An animation post does not wait behind that always-run: a stop
+    /// has to land. Neither does the appearance, which goes before it, nor the
+    /// crossing state, which goes after the update. The region's word is not a
+    /// viewer's and must not wait on a packet, and an update carrying a stale
+    /// word must not land after the transition that supersedes it, so the two
+    /// ends of the order are the two that matter (Q511c).
     fn flush_motion(&mut self) {
         self.flush_animations();
         let Some(scene) = self.login_scene.clone() else {
@@ -7438,6 +7469,17 @@ impl State {
             && !scene(agent, SceneCall::SetAppearance(input)).refused()
         {
             self.pending_set_appearance = None;
+        }
+        // Q917: the outfit post goes behind the bake post and ahead of the
+        // always-run, on the same reasoning — a viewer sends the two packets
+        // together, the frame holds the look and the outfit in separate places,
+        // and the deferred save reads both when it fires, so neither order can
+        // lose a change. The rows are not `Copy`, so this clones for the same
+        // reason the post above does.
+        if let Some((agent, rows)) = self.pending_now_wearing.clone()
+            && !scene(agent, SceneCall::NowWearing(rows)).refused()
+        {
+            self.pending_now_wearing = None;
         }
         let mut always_run_held = false;
         if let Some((agent, always_run)) = self.always_run {
@@ -11745,6 +11787,7 @@ mod tests {
                 | SceneCall::InTransit(_)
                 | SceneCall::AgentAnimation(_)
                 | SceneCall::SetAppearance(_)
+                | SceneCall::NowWearing(_)
                 | SceneCall::HandshakeReply(_)
                 | SceneCall::InitialLand
                 | SceneCall::ParcelRequest(_)

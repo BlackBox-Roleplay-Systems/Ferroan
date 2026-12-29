@@ -3,12 +3,15 @@
 
 using System.Collections;
 using System.Collections.Specialized;
+using System.Globalization;
 using System.Net;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
+using System.Xml;
 using Nini.Config;
 using OpenMetaverse;
 using OpenMetaverse.Packets;
@@ -109,6 +112,7 @@ static class Program
             ["wearables"] = wearables,
             ["cached"] = cached,
             ["set_appearance"] = SetAppearance(),
+            ["is_now_wearing"] = IsNowWearing(),
             ["texture_bakes"] = TextureBakes(),
             ["upload"] = Upload(),
             ["validate"] = ValidateCases(),
@@ -835,6 +839,472 @@ static class Program
         return Convert.ToHexString(data, 0, length).ToLowerInvariant();
     }
 
+    // -----------------------------------------------------------------------
+    // Q917: a change of clothes is kept and seen
+    // -----------------------------------------------------------------------
+
+    /// <summary>
+    /// The ids the Q917 cases name, so the recording is the same on every run
+    /// and no two cases share an item. They are past every id the other sections
+    /// use. <see cref="AvatarWearable.DEFAULT_SHIRT_ITEM"/> is named rather than
+    /// invented because the guard at `AvatarFactoryModule.cs` 962-967 compares
+    /// against it, and an invented id would witness nothing.
+    /// </summary>
+    static readonly UUID Q917Known = Id(0x911);
+    static readonly UUID Q917KnownAsset = Id(0x918);
+    static readonly UUID Q917DefaultAsset = Id(0x919);
+    static readonly UUID Q917Unknown = Id(0x915);
+    static readonly UUID Q917Sentinel = Id(0x916);
+    static readonly UUID Q917Folder = Id(0x900);
+
+    /// <summary>
+    /// The six items the unguarded-slot cases store, each under its own asset.
+    /// </summary>
+    static readonly (UUID Item, UUID Asset)[] Q917Stored =
+    {
+        (Id(0x920), Id(0x930)), (Id(0x921), Id(0x931)), (Id(0x922), Id(0x932)),
+        (Id(0x923), Id(0x933)), (Id(0x924), Id(0x934)), (Id(0x925), Id(0x935))
+    };
+
+    /// <summary>
+    /// `AgentIsNowWearing`, the four things the pinned code does with it and
+    /// Ferroan has to do the same:
+    ///
+    /// * `handler` — the rows `LLClientView.HandlerAgentIsNowWearing`
+    ///   (9364-9380) lifts off the packet, in packet order, and the early return
+    ///   its first three lines make when nobody subscribed.
+    /// * `merge` — what `AvatarFactoryModule.MergeNowWearing` (1370-1410) makes
+    ///   of those rows against an outfit the presence already holds, and the
+    ///   `changed` its `SameItemIds` (1412-1428) answers.
+    /// * `stored` — the row form `AvatarData(AvatarAppearance)`
+    ///   (`IAvatarService.cs` 214-274) writes and `ToAvatarAppearance` (274-440)
+    ///   reads back, each key with the escape `ServerUtils.BuildXmlResponse`
+    ///   (441) puts on the wire.
+    /// * `resolution` — the legs of `SetAppearanceAssets` (936-1002) against a
+    ///   rig's own inventory.
+    ///
+    /// The packet a viewer sends is recorded as `packet_hex` beside the rows it
+    /// carries, so a port is held to the bytes and not only to the count. Every
+    /// id below is fixed; the one thing a rig makes at random, the folder a real
+    /// item of this agent goes in, is used and never recorded.
+    /// </summary>
+    static JsonObject IsNowWearing()
+    {
+        // The packet a viewer sends: a shirt it has changed, a pants slot it has
+        // cleared, and a second item into the shirt's slot, which is what
+        // `AvatarWearable` layers.
+        (UUID item, byte slot)[] three =
+        {
+            (Q917Known, (byte)AvatarWearable.SHIRT),
+            (UUID.Zero, (byte)AvatarWearable.PANTS),
+            (Id(0x913), (byte)AvatarWearable.SHIRT)
+        };
+        var handler = new JsonArray();
+        using (Wire wire = Wire.Open())
+        {
+            handler.Add(NowWearingCase(wire, "three-rows", three, true));
+            handler.Add(NowWearingCase(wire, "no-subscriber", three, false));
+            handler.Add(NowWearingCase(wire, "no-rows", Array.Empty<(UUID, byte)>(), true));
+        }
+
+        var merge = new JsonArray
+        {
+            MergeCase("a-changed-shirt", AvatarWearable.DefaultWearables,
+                new[] { (Q917Known, (byte)AvatarWearable.SHIRT) }),
+            // The pin's own reason for the merge: a partial list must not delete
+            // the slots it does not name.
+            MergeCase("a-partial-list-deletes-nothing", AvatarWearable.DefaultWearables,
+                new[] { (Id(0x913), (byte)AvatarWearable.JACKET) }),
+            MergeCase("a-zero-item-clears-its-slot", AvatarWearable.DefaultWearables,
+                new[] { (UUID.Zero, (byte)AvatarWearable.SHIRT) }),
+            // `SameItemIds` compares item ids and never assets, so a list that
+            // says what is already worn is not a change and nothing is saved.
+            MergeCase("an-unchanged-list-is-not-a-change", AvatarWearable.DefaultWearables,
+                new[] { (AvatarWearable.DEFAULT_SHIRT_ITEM, (byte)AvatarWearable.SHIRT) }),
+            MergeCase("a-zero-alongside-an-item-is-not-a-clear", AvatarWearable.DefaultWearables,
+                new[] { (Q917Known, (byte)AvatarWearable.SHIRT), (UUID.Zero, (byte)AvatarWearable.SHIRT) }),
+            MergeCase("a-listed-slot-is-replaced-not-appended", TwoLayerShirt(),
+                new[] { (Q917Known, (byte)AvatarWearable.SHIRT) }),
+            MergeCase("an-asset-carries-over-and-is-not-a-change", CarriedShirt(),
+                new[] { (Q917Known, (byte)AvatarWearable.SHIRT) }),
+            MergeCase("a-universal-slot-grows-the-set", AvatarWearable.DefaultWearables,
+                new[] { (Q917Known, (byte)AvatarWearable.UNIVERSAL) }),
+            MergeCase("a-slot-past-a-short-set", OneSlot(),
+                new[] { (Id(0x913), (byte)AvatarWearable.JACKET) }),
+            MergeCase("a-null-set", null,
+                new[] { (Q917Known, (byte)AvatarWearable.SHIRT) }),
+            MergeCase("six-items-in-one-slot-keep-five", AvatarWearable.DefaultWearables,
+                new[]
+                {
+                    (Q917Stored[0].Item, (byte)AvatarWearable.SHIRT),
+                    (Q917Stored[1].Item, (byte)AvatarWearable.SHIRT),
+                    (Q917Stored[2].Item, (byte)AvatarWearable.SHIRT),
+                    (Q917Stored[3].Item, (byte)AvatarWearable.SHIRT),
+                    (Q917Stored[4].Item, (byte)AvatarWearable.SHIRT),
+                    (Q917Stored[5].Item, (byte)AvatarWearable.SHIRT)
+                })
+        };
+
+        var stored = new JsonArray
+        {
+            StoredCase("defaults", AvatarWearable.DefaultWearables),
+            StoredCase("a-changed-shirt", ChangedShirt()),
+            StoredCase("a-two-item-shirt", TwoLayerShirt()),
+            StoredCase("a-slot-past-fifteen", SeventeenSlots()),
+            StoredCase("empty", EmptyWearables())
+        };
+
+        return new JsonObject
+        {
+            ["handler"] = handler,
+            ["merge"] = merge,
+            ["stored"] = stored,
+            ["resolution"] = Resolution()
+        };
+    }
+
+    /// <summary>
+    /// One `AgentIsNowWearing` case: the packet a viewer would send, the rows
+    /// the handler lifts off it, what the subscriber heard, and what the handler
+    /// sent back. `sent` is zero in every case: the handler only lifts the rows
+    /// and invokes the event, and the region behind it says at 1345-1346 that it
+    /// does not send the appearance either, arming only the save. With
+    /// `subscribe` false nothing is subscribed, which is the handler's own first
+    /// three lines (9365-9367) — it returns before it casts the packet when
+    /// `OnAvatarNowWearing` is null, so the rows the viewer sent are heard as
+    /// nothing at all.
+    /// </summary>
+    static JsonObject NowWearingCase(
+        Wire wire, string name, (UUID item, byte slot)[] rows, bool subscribe)
+    {
+        var packet = new AgentIsNowWearingPacket();
+        packet.AgentData.AgentID = Agent;
+        packet.AgentData.SessionID = Session;
+        packet.WearableData = new AgentIsNowWearingPacket.WearableDataBlock[rows.Length];
+        for (int i = 0; i < rows.Length; i++)
+        {
+            packet.WearableData[i] = new AgentIsNowWearingPacket.WearableDataBlock
+            {
+                ItemID = rows[i].item,
+                WearableType = rows[i].slot
+            };
+        }
+        packet.Header.Reliable = true;
+        packet.Header.Sequence = 1;
+        packet.Header.Zerocoded = true;
+
+        var listed = new JsonArray();
+        foreach ((UUID item, byte slot) in rows)
+            listed.Add(new JsonObject { ["item"] = item.ToString(), ["type"] = slot });
+
+        (JsonArray heard, int sent) = wire.NowWearing(packet, subscribe);
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["agent"] = Agent.ToString(),
+            ["session"] = Session.ToString(),
+            ["rows"] = listed,
+            ["packet_hex"] = OnWire(packet),
+            ["subscribe"] = subscribe,
+            ["heard"] = heard,
+            ["sent"] = sent
+        };
+    }
+
+    /// <summary>
+    /// One `MergeNowWearing` (1370-1410) case. `stored` is what the presence
+    /// already holds and `listed` what the viewer says, and both are recorded as
+    /// rows so a port that reorders, drops or duplicates one is caught by the
+    /// bytes and not by a count. `stored_len` and `merged_len` are the array
+    /// widths, which is where a slot past the end shows.
+    /// </summary>
+    static JsonObject MergeCase(
+        string name, AvatarWearable[] existing, (UUID item, byte slot)[] list)
+    {
+        var now = new List<AvatarWearingArgs.Wearable>();
+        var listed = new JsonArray();
+        foreach ((UUID item, byte slot) in list)
+        {
+            now.Add(new AvatarWearingArgs.Wearable(item, slot));
+            listed.Add(new JsonObject { ["item"] = item.ToString(), ["type"] = slot });
+        }
+        AvatarWearable[] merged = AvatarFactoryModule.MergeNowWearing(existing, now, out bool changed);
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["stored_len"] = existing?.Length ?? 0,
+            ["stored"] = LayersJson(existing),
+            ["listed"] = listed,
+            ["changed"] = changed,
+            ["merged_len"] = merged.Length,
+            ["merged"] = LayersJson(merged)
+        };
+    }
+
+    /// <summary>
+    /// One case of the stored row form. `AvatarData`'s constructor (214) writes
+    /// the outfit into `Data` and `ToAvatarAppearance` (274) reads it back into a
+    /// fresh appearance, so `worn` and `read` are the same outfit seen from
+    /// either side of the store and `fields` is what crosses the wire between
+    /// them. Each key is recorded with `XmlConvert.EncodeLocalName`'s form
+    /// beside its own, because the reader matches on the decoded one —
+    /// `Wearable 4:0` starts with `"Wearable "` and its escaped form does not —
+    /// and because `ServerUtils.ScanXmlResponse` (473-481) decodes with
+    /// `XmlConvert.DecodeName` on the way back.
+    /// </summary>
+    static JsonObject StoredCase(string name, AvatarWearable[] wearables)
+    {
+        // The builder's own array, not one rebuilt through `Add`. `ClearWearables`
+        // makes a legacy fifteen-slot set (`AvatarAppearance.cs` 320-325), so a
+        // rebuild would silently drop the two slots past it that
+        // `a-slot-past-fifteen` exists to carry, and the writer is driven off the
+        // array's own length (`IAvatarService.cs` 231) rather than off a bound.
+        // `Add`'s five-per-slot cap and its zero-ignore are witnessed by the
+        // builders and by the merge cases, not here.
+        AvatarAppearance appearance = new();
+        appearance.Wearables = wearables;
+        AvatarData data = new(appearance);
+        var fields = new JsonArray();
+        foreach (KeyValuePair<string, string> pair in data.Data.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            fields.Add(new JsonObject
+            {
+                ["name"] = pair.Key,
+                ["encoded"] = XmlConvert.EncodeLocalName(pair.Key),
+                ["value"] = pair.Value
+            });
+        }
+        AvatarAppearance back = data.ToAvatarAppearance();
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["worn_len"] = appearance.Wearables.Length,
+            ["worn"] = LayersJson(appearance.Wearables),
+            ["fields"] = fields,
+            ["read_len"] = back.Wearables.Length,
+            ["read"] = LayersJson(back.Wearables),
+            ["serial"] = back.Serial,
+            ["height"] = back.AvatarHeight.ToString("R", CultureInfo.InvariantCulture)
+        };
+    }
+
+    /// <summary>
+    /// What `SetAppearanceAssets` (936-1002) does to an outfit whose every slot
+    /// holds <see cref="Q917Sentinel"/>, so what comes out says which leg touched
+    /// it: the inventory's asset for an item the inventory names, the sentinel
+    /// for one it does not, and the sentinel for one the "ignore ruth's assets"
+    /// guard (962-967) skips even though the inventory does name it. `rooted` is
+    /// the measurement the outer `if` (944) makes, taken here rather than
+    /// asserted, and a stranger's id is the leg that answers false.
+    ///
+    /// The zero-item leg (949-957) is not recorded, because it cannot be reached:
+    /// the only way into an `AvatarWearable` is `Add` (151), which returns on a
+    /// zero id at 153-154, so no layer the writer can build holds a zero row for
+    /// the loop to skip. The merge cases record what `Add` does with a zero id
+    /// instead, and Ferroan keeps the branch only to match the pin's order.
+    /// </summary>
+    static JsonObject Resolution()
+    {
+        SaveRig rig = SaveRig.Open(false, false, 0x9170000);
+        Scene scene = rig.Scene;
+        UUID folder = UserInventoryHelpers.CreateInventoryItem(
+            scene, "the folder", Q917Folder, UUID.Zero, Agent, InventoryType.Notecard).Folder;
+
+        Store(scene, folder, Q917Known, Q917KnownAsset);
+        Store(scene, folder, AvatarWearable.DEFAULT_SHIRT_ITEM, Q917DefaultAsset);
+        foreach ((UUID item, UUID asset) in Q917Stored)
+            Store(scene, folder, item, asset);
+
+        var module = new AvatarFactoryModule();
+        module.AddRegion(scene);
+        MethodInfo resolve = typeof(AvatarFactoryModule).GetMethod(
+            "SetAppearanceAssets", BindingFlags.NonPublic | BindingFlags.Instance)
+            ?? throw new InvalidOperationException("the pin has no private SetAppearanceAssets");
+
+        var inventory = new JsonArray();
+        foreach ((UUID item, UUID asset) in Q917Stored)
+            inventory.Add(new JsonObject { ["item"] = item.ToString(), ["asset"] = asset.ToString() });
+        inventory.Add(new JsonObject
+        {
+            ["item"] = AvatarWearable.DEFAULT_SHIRT_ITEM.ToString(),
+            ["asset"] = Q917DefaultAsset.ToString()
+        });
+        inventory.Add(new JsonObject
+        {
+            ["item"] = Q917Known.ToString(),
+            ["asset"] = Q917KnownAsset.ToString()
+        });
+
+        var cases = new JsonArray
+        {
+            ResolutionCase(scene, resolve, module, Agent,
+                "a-known-item-takes-the-inventories-asset",
+                new[] { (AvatarWearable.BODY, Q917Known) }, AvatarWearable.LEGACY_VERSION_MAX_WEARABLES),
+            ResolutionCase(scene, resolve, module, Agent,
+                "an-unknown-item-keeps-its-slot",
+                new[] { (AvatarWearable.SKIN, Q917Unknown) }, AvatarWearable.LEGACY_VERSION_MAX_WEARABLES),
+            // The item is in the inventory, so only the guard keeps the sentinel.
+            ResolutionCase(scene, resolve, module, Agent,
+                "a-default-item-is-skipped-whole",
+                new[] { (AvatarWearable.SHIRT, AvatarWearable.DEFAULT_SHIRT_ITEM) },
+                AvatarWearable.LEGACY_VERSION_MAX_WEARABLES),
+            // Slot 6 is past the six slots `DefaultWearables` fills, so
+            // `DefaultWearables[6][0]` is the indexer's zero and the guard does
+            // not fire: an item the inventory names is resolved here.
+            ResolutionCase(scene, resolve, module, Agent,
+                "an-empty-default-slot-is-not-guarded",
+                new[] { (AvatarWearable.SHOES, Q917Stored[0].Item) },
+                AvatarWearable.LEGACY_VERSION_MAX_WEARABLES),
+            // Slots 15 and 16 are past the guard's own bound, `i <
+            // DefaultWearables.Length`, and the appearance has to be widened for
+            // the loop to reach them at all.
+            ResolutionCase(scene, resolve, module, Agent,
+                "a-slot-past-the-legacy-bound-is-not-guarded",
+                new[] { (AvatarWearable.UNIVERSAL, Q917Stored[1].Item) },
+                AvatarWearable.MAX_WEARABLES),
+            ResolutionCase(scene, resolve, module, Agent,
+                "two-known-items-in-one-slot",
+                new[] { (AvatarWearable.PANTS, Q917Known), (AvatarWearable.PANTS, Q917Stored[2].Item) },
+                AvatarWearable.LEGACY_VERSION_MAX_WEARABLES),
+            ResolutionCase(scene, resolve, module, Stranger,
+                "a-stranger-has-no-inventory",
+                new[] { (AvatarWearable.BODY, Q917Known) }, AvatarWearable.LEGACY_VERSION_MAX_WEARABLES)
+        };
+        return new JsonObject { ["inventory"] = inventory, ["cases"] = cases };
+    }
+
+    /// <summary>
+    /// One run of the private `SetAppearanceAssets` over a set the caller builds
+    /// with the sentinel in every slot. `width` is the appearance's own array
+    /// length, which the pin's constructor makes
+    /// <see cref="AvatarWearable.LEGACY_VERSION_MAX_WEARABLES"/> and
+    /// `ToAvatarAppearance` grows to whatever the stored rows name.
+    /// </summary>
+    static JsonObject ResolutionCase(
+        Scene scene, MethodInfo resolve, AvatarFactoryModule module, UUID agent, string name,
+        (int slot, UUID item)[] worn, int width)
+    {
+        AvatarAppearance appearance = new();
+        appearance.ClearWearables();
+        if (width != appearance.Wearables.Length)
+        {
+            var widened = new AvatarWearable[width];
+            for (int i = 0; i < width; i++)
+                widened[i] = new AvatarWearable();
+            appearance.Wearables = widened;
+        }
+        foreach ((int slot, UUID item) in worn)
+            appearance.Wearables[slot].Add(item, Q917Sentinel);
+
+        JsonArray before = LayersJson(appearance.Wearables);
+        int length = appearance.Wearables.Length;
+        bool rooted = scene.InventoryService.GetRootFolder(agent) is not null;
+        resolve.Invoke(module, new object[] { agent, appearance });
+
+        return new JsonObject
+        {
+            ["name"] = name,
+            ["agent"] = agent.ToString(),
+            ["rooted"] = rooted,
+            ["worn_len"] = length,
+            ["before"] = before,
+            ["after"] = LayersJson(appearance.Wearables),
+            ["after_len"] = appearance.Wearables.Length
+        };
+    }
+
+    /// <summary>
+    /// Stores one item under a fixed id and a fixed asset, the way
+    /// <see cref="SaveRig.Seed"/> stores the item a save case offers, with the
+    /// trigger off so a seeding store is not heard as an upload.
+    /// </summary>
+    static void Store(Scene scene, UUID folder, UUID item, UUID asset)
+    {
+        scene.AddInventoryItem(new InventoryItemBase
+        {
+            ID = item,
+            Name = "the wearable",
+            Description = "what it is",
+            AssetID = asset,
+            Owner = Agent,
+            AssetType = (int)AssetType.Clothing,
+            InvType = (int)InventoryType.Wearable,
+            CurrentPermissions = uint.MaxValue,
+            BasePermissions = (uint)OpenMetaverse.PermissionMask.All,
+            Folder = folder
+        }, false);
+    }
+
+    /// <summary>
+    /// One layer set as rows: every slot, every item in it, in the order the set
+    /// holds them. A slot past the array's end is not a row —
+    /// `AvatarWearable`'s indexer answers `WearableItem(Zero, Zero)` there (208)
+    /// and the row would say nothing.
+    /// </summary>
+    static JsonArray LayersJson(AvatarWearable[] wearables)
+    {
+        var layers = new JsonArray();
+        if (wearables is null)
+            return layers;
+        for (int i = 0; i < wearables.Length; i++)
+        {
+            if (wearables[i] is null)
+                continue;
+            for (int j = 0; j < wearables[i].Count; j++)
+            {
+                WearableItem item = wearables[i][j];
+                layers.Add(new JsonObject
+                {
+                    ["type"] = i,
+                    ["index"] = j,
+                    ["item"] = item.ItemID.ToString(),
+                    ["asset"] = item.AssetID.ToString()
+                });
+            }
+        }
+        return layers;
+    }
+
+    /// <summary>
+    /// A set whose only item is one the inventory will not be asked about, with
+    /// an asset already in the slot, so a listed row carries that asset over
+    /// (`MergeNowWearing` 1401-1404) and `changed` stays false.
+    /// </summary>
+    static AvatarWearable[] CarriedShirt()
+    {
+        AvatarWearable[] wearables = EmptyWearables();
+        wearables[AvatarWearable.SHIRT].Add(Q917Known, Q917Sentinel);
+        return wearables;
+    }
+
+    /// <summary>A set one slot wide, so a listed slot past its end grows it.</summary>
+    static AvatarWearable[] OneSlot() => new[] { new AvatarWearable() };
+
+    /// <summary>The default outfit with the shirt changed rather than added to.</summary>
+    static AvatarWearable[] ChangedShirt()
+    {
+        AvatarWearable[] wearables = AvatarWearable.DefaultWearables;
+        wearables[AvatarWearable.SHIRT].Wear(Q917Known, Q917KnownAsset);
+        return wearables;
+    }
+
+    /// <summary>
+    /// A set as wide as the wire's own table, every slot filled: the two the
+    /// legacy bound stops at, Physics (15) and Universal (16), included, which
+    /// is what `AvatarData`'s writer is driven off the array's own length for
+    /// (`IAvatarService.cs` 222-243).
+    /// </summary>
+    static AvatarWearable[] SeventeenSlots()
+    {
+        AvatarWearable[] wearables = new AvatarWearable[AvatarWearable.MAX_WEARABLES];
+        for (int i = 0; i < wearables.Length; i++)
+        {
+            wearables[i] = new AvatarWearable();
+            wearables[i].Add(Id(0x940 + i), Id(0x950 + i));
+        }
+        return wearables;
+    }
+
     /// <summary>
     /// The two-stage upload as the region runs it: `UploadBakedTextureModule.RegisterCaps`
     /// with `Cap_UploadBakedTexture = localhost`, the cap's own handler, then the
@@ -1464,6 +1934,61 @@ static class Program
             if (sent.Length != 1)
                 throw new InvalidOperationException(name + " produced " + sent.Length + " cached-texture replies");
             return sent[0];
+        }
+
+        /// <summary>
+        /// Hand a packet to the client the way the UDP reader does —
+        /// `ProcessInPacket` (12990), which drops a packet its own drop set names
+        /// and otherwise calls `ProcessPacketMethod` (777) — and return the rows
+        /// the subscriber heard, in the order `HandlerAgentIsNowWearing` (9364)
+        /// lifted them, beside the count of packets the handler put on the wire.
+        ///
+        /// The handler is registered async (8556), so `ProcessPacketMethod` hands
+        /// it to `m_asyncPacketProcess` and returns at once, and `QueueJob` (184)
+        /// drops the job outright while the engine is stopped — which a rig that
+        /// never called `Start` (816) leaves it. So the engine is started here and
+        /// a marker job is queued behind the packet: one worker drains one FIFO
+        /// queue, so waiting for the marker waits for the handler, and the wait
+        /// ends whether or not anything was subscribed.
+        ///
+        /// With `subscribe` false nothing is subscribed, which is the handler's
+        /// first three lines: it returns before it casts the packet when
+        /// `OnAvatarNowWearing` is null. The subscriber is taken off again so a
+        /// case that runs after this one hears nothing it did not earn.
+        /// </summary>
+        public (JsonArray Heard, int Sent) NowWearing(AgentIsNowWearingPacket packet, bool subscribe)
+        {
+            var heard = new JsonArray();
+            var drained = new ManualResetEventSlim();
+            AvatarNowWearing subscriber = (_, args) =>
+            {
+                foreach (AvatarWearingArgs.Wearable wear in args.NowWearing)
+                {
+                    heard.Add(new JsonObject
+                    {
+                        ["item"] = wear.ItemID.ToString(),
+                        ["type"] = wear.Type
+                    });
+                }
+            };
+            if (subscribe)
+                client.OnAvatarNowWearing += subscriber;
+            try
+            {
+                client.m_asyncPacketProcess.Start();
+                udp.PacketsSent.Clear();
+                client.ProcessInPacket(packet);
+                if (!client.m_asyncPacketProcess.QueueJob("q917 drain", () => drained.Set()))
+                    throw new InvalidOperationException("the packet engine refused the drain marker");
+                if (!drained.Wait(TimeSpan.FromSeconds(30)))
+                    throw new InvalidOperationException("the packet engine never drained");
+            }
+            finally
+            {
+                if (subscribe)
+                    client.OnAvatarNowWearing -= subscriber;
+            }
+            return (heard, udp.PacketsSent.Count);
         }
 
         public void Dispose()

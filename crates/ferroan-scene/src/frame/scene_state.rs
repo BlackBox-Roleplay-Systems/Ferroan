@@ -99,6 +99,18 @@ pub(super) struct Scene {
     /// not arrived and nothing else — the same shape [`Self::viewers`] and
     /// [`Self::presences`] hold, and no bound of its own.
     pub(super) pending_attachments: HashMap<Uuid, Vec<crate::attachments::StoredAttachment>>,
+    /// The outfit each attached viewer is wearing, as
+    /// `ScenePresence.Appearance.Wearables` holds it (Q917): the stored rows
+    /// the region posts between its attach and its arrival, folded with every
+    /// later `AgentIsNowWearing` the viewer sends. The pin keeps it on the
+    /// presence's appearance beside the look; Ferroan's look is a shared
+    /// `Arc<AvatarLook>` that `set_appearance` replaces whole and that carries
+    /// no wearable rows, so the outfit has its own entry per agent, taken with
+    /// the viewer and the presence on a departure exactly as
+    /// [`Self::pending_attachments`] is. One entry per attached agent, so no
+    /// bound of its own; a slot is a `u8` and a layer holds five items, so one
+    /// entry is bounded by the template's 256 slots rather than by the packet.
+    pub(super) now_wearing: HashMap<Uuid, Vec<ferroan_services::avatar::WearableLayers>>,
     pub(super) board: AvatarBoard,
     pub(super) local_ids: Arc<LocalIds>,
     pub(super) watch: Arc<ChildWatch>,

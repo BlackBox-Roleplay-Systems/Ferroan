@@ -120,6 +120,14 @@ pub(super) enum Inbound {
         agent: Uuid,
         input: SetAppearanceInput,
     },
+    /// `AgentIsNowWearing`: the outfit the viewer says it is wearing, one row
+    /// per `WearableData` entry in packet order. Folded into the stored rows the
+    /// region seeded, then the deferred row write is queued when the fold moved
+    /// anything (Q917).
+    NowWearing {
+        agent: Uuid,
+        rows: Vec<crate::now_wearing::Wearing>,
+    },
     /// `RegionHandshakeReply`. `flags` is `RegionInfo.Flags`.
     HandshakeReply {
         agent: Uuid,
@@ -1401,6 +1409,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             }
         }
         Inbound::Appearance { agent, input } => scene.set_appearance(agent, input, Instant::now()),
+        Inbound::NowWearing { agent, rows } => scene.now_wearing(agent, rows, Instant::now()),
         Inbound::PropertiesFamily {
             agent,
             object_id,

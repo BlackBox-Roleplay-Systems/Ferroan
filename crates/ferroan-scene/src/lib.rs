@@ -159,6 +159,7 @@ pub mod money;
 mod motion;
 pub mod name_requests;
 pub mod notecard;
+pub mod now_wearing;
 pub mod npc;
 pub mod oar;
 pub mod oar_owners;

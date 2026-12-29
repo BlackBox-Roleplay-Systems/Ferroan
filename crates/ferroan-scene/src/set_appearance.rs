@@ -243,11 +243,19 @@ pub fn apply_size(size: [f32; 3]) -> ([f32; 3], f32) {
 /// as C# resolves the presence when the timer fires — and writes it back
 /// through `setavatar`. The frame keeps no stored record, so a departure needs
 /// no cleanup job: the row outlives the presence and the worker reads it then.
+///
+/// `wearables` is the outfit the presence holds when the job was queued
+/// (Q917): the stored rows the region seeded, folded with every
+/// `AgentIsNowWearing` the viewer sent since. The worker resolves each item id
+/// that carries no asset against the inventory (`SetAppearanceAssets`, 940)
+/// before writing the rows, so an item the viewer has just put on is stored
+/// with the asset the inventory names for it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppearanceSave {
     pub agent: Uuid,
     pub visual_params: Vec<u8>,
     pub height: f32,
+    pub wearables: Vec<ferroan_services::avatar::WearableLayers>,
 }
 
 #[cfg(test)]

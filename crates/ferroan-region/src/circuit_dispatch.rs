@@ -886,13 +886,14 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     // viewer's `UseCircuitCode` has opened the circuit.
     let circuit_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if !already_stopped {
-        let (mut avatar, stored_attachments) = ferroan_region::avatar::load(
+        let (mut avatar, stored) = ferroan_region::avatar::load(
             &config.avatar_server_uri,
             agent.expect.agent_id,
             &agent.first_name,
             &agent.last_name,
         )
         .await;
+        let (stored_attachments, stored_wearables) = (stored.attachments, stored.wearables);
         let expect = agent.expect;
         let half_height = avatar.height / 2.0;
         let mut arrival = config.arrival(arrival_centre);
@@ -983,6 +984,17 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                     tracing::warn!(
                         "ferroan-region: the stored attachments were not posted: {error}"
                     );
+                }
+                // Q917: the stored outfit beside them, which the pin reads onto
+                // the presence's appearance as it is built and which every
+                // `AgentIsNowWearing` the viewer sends then folds into rather
+                // than replacing. It is posted after the attachments and before
+                // the arrival, in the same window and for the same reason. A
+                // refusal leaves the viewer's first list folding into an empty
+                // set, the shape a failed `getavatar` leaves the attachment half
+                // in, and the next login posts it again.
+                if let Err(error) = frame.stored_wearables(expect.agent_id, stored_wearables) {
+                    tracing::warn!("ferroan-region: the stored outfit was not posted: {error}");
                 }
                 let events = {
                     let hop = hop.clone();

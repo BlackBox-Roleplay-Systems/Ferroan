@@ -40,6 +40,7 @@
 use ferroan_client::{AvatarWire, StoredAppearance};
 use ferroan_http::{Field, FieldMap};
 use ferroan_scene::attachments::StoredAttachment;
+use ferroan_services::avatar::{AvatarData, WearableLayers};
 use uuid::Uuid;
 
 use crate::grid::{GridError, service_fields, service_form};
@@ -58,31 +59,33 @@ pub enum AvatarError {
 /// The caller assigns the region local ID after attaching to the frame and before sending.
 ///
 /// The answer carries the wire beside the stored `_ap_` rows
-/// (`IAvatarService.ToAvatarAppearance` 397–413), which the wire does not: the
-/// look the viewer packets carry has no attachment half, as at the pin where
-/// the appearance and the presence keep separate lists (`ScenePresence.cs`
-/// 300). Q571e posts the rows to the frame between the viewer's attach and its
-/// arrival, so the caller hands them on. A failed fetch keeps the constructor
-/// appearance and no rows, as C# keeps the appearance a null row leaves.
+/// (`IAvatarService.ToAvatarAppearance` 397–413) and the stored wearable rows
+/// (274–440), neither of which the wire holds: the look the viewer packets carry
+/// has no attachment half and no outfit, as at the pin where the appearance and
+/// the presence keep separate lists (`ScenePresence.cs` 300). Q571e posts the
+/// attachment rows to the frame between the viewer's attach and its arrival and
+/// Q917 posts the outfit beside them, so the caller hands both on. A failed fetch
+/// keeps the constructor appearance and no rows, as C# keeps the appearance a null
+/// row leaves.
 pub async fn load(
     uri: &str,
     agent_id: Uuid,
     first_name: &str,
     last_name: &str,
-) -> (AvatarWire, Vec<StoredAttachment>) {
+) -> (AvatarWire, StoredAppearance) {
     let mut wire = AvatarWire::standing(agent_id, 0, first_name, last_name);
-    let mut attachments = Vec::new();
+    let mut stored = StoredAppearance::default();
     if uri.is_empty() {
-        return (wire, attachments);
+        return (wire, stored);
     }
     match fetch(uri, agent_id).await {
-        Ok(stored) => {
-            wire.apply_stored(&stored);
-            attachments = stored.attachments;
+        Ok(found) => {
+            wire.apply_stored(&found);
+            stored = found;
         }
         Err(error) => tracing::error!("ferroan-region: avatar getavatar: {error}"),
     }
-    (wire, attachments)
+    (wire, stored)
 }
 
 async fn fetch(uri: &str, agent_id: Uuid) -> Result<StoredAppearance, AvatarError> {
@@ -130,7 +133,50 @@ fn stored_from_map(data: &FieldMap) -> Result<StoredAppearance, AvatarError> {
         visual_params,
         height,
         attachments: parse_attachments(data),
+        wearables: parse_wearables(data),
     })
+}
+
+/// `ToAvatarAppearance`'s wearable read (274–440), the half of the stored
+/// appearance beside the two fields and the `_ap_` rows above: every
+/// `Wearable <type>:<index>` key contributes one row, the rows are ordered by
+/// type and then index, and each is added to the layer its type names, growing
+/// the set when a type past its length appears.
+///
+/// This is the avatar service's own reader (`ferroan_services::avatar::
+/// AvatarData::to_appearance`), which is the port of that method whole — the
+/// legacy `{Body,Skin,…}Item` keys, the empty-slot defaults and the ordering
+/// included — because the ordering is .NET's unstable `Array.Sort` over
+/// `(type, index)` and a tie is reachable: `Wearable 4` and `Wearable 4:0` both
+/// land on index 0, and only the pinned comparator's own permutation says which
+/// the row keeps. Reading it a second way here would answer that differently.
+///
+/// A row the reader refuses, past `avatar.rows` or malformed, contributes no
+/// outfit and is logged: the same row makes the save worker refuse its write, so
+/// a region that cannot read the outfit cannot corrupt it either, and the
+/// viewer's first `AgentIsNowWearing` still folds into an empty set rather than
+/// into a half-read one.
+fn parse_wearables(data: &FieldMap) -> Vec<WearableLayers> {
+    let mut fields = Vec::with_capacity(data.len());
+    for (name, field) in data {
+        let Ok(text) = field_text(field) else {
+            continue;
+        };
+        fields.push((name.clone(), text));
+    }
+    let stored = AvatarData {
+        avatar_type: 1,
+        fields,
+    };
+    match stored.to_appearance() {
+        Ok(Some(appearance)) => appearance.wearables,
+        Ok(None) | Err(_) => {
+            tracing::warn!(
+                "ferroan-region: the stored avatar row's wearable rows could not be read; the login seeds no outfit"
+            );
+            Vec::new()
+        }
+    }
 }
 
 /// `ToAvatarAppearance`'s attachment read (397–413), the half of the stored
@@ -481,5 +527,150 @@ mod tests {
         let xml = "<ServerResponse><result type=\"List\"><VisualParams>nope</VisualParams></result></ServerResponse>";
         let reply = ferroan_http::parse_xml_response(xml).unwrap();
         assert!(parse_appearance(&reply).is_err());
+    }
+
+    /// `fixtures/viewer-bakes/cases.json`, the recording `tools/viewer-bakes-oracle`
+    /// writes against the pinned reference, and the assertion that it was taken
+    /// against the pin this crate's headers name.
+    fn viewer_bakes_fixture() -> serde_json::Value {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/viewer-bakes/cases.json"
+        ))
+        .unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            fixture["revision"].as_str().unwrap(),
+            ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
+            "the recording was taken against another revision of the reference"
+        );
+        fixture
+    }
+
+    /// Every non-empty row of a stored set as `(type, index, item, asset)`, the
+    /// shape the oracle records. A layer holds no index of its own, so the index
+    /// is an item's position in its slot — which is how
+    /// `AvatarData::from_appearance` re-derives it when it writes a row back.
+    fn stored_rows(layers: &[WearableLayers]) -> Vec<(usize, usize, Uuid, Uuid)> {
+        layers
+            .iter()
+            .enumerate()
+            .flat_map(|(ty, layer)| {
+                layer
+                    .items()
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, item)| (ty, index, item.item, item.asset))
+            })
+            .collect()
+    }
+
+    fn recorded_rows(rows: &serde_json::Value) -> Vec<(usize, usize, Uuid, Uuid)> {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["type"].as_u64().unwrap() as usize,
+                    row["index"].as_u64().unwrap() as usize,
+                    Uuid::parse_str(row["item"].as_str().unwrap()).unwrap(),
+                    Uuid::parse_str(row["asset"].as_str().unwrap()).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// The stored row form, held to the recording. The oracle's `StoredCase`
+    /// writes each outfit through `AvatarData`'s constructor
+    /// (`IAvatarService.cs` 214-272) and reads it back through
+    /// `ToAvatarAppearance` (274-440), recording every key with the
+    /// `XmlConvert.EncodeLocalName` form `ServerUtils.BuildXmlResponse` (441)
+    /// puts on the document beside the key's own name, because that is the form
+    /// `ScanXmlResponse` (473-481) decodes on the way back. This feeds the
+    /// recorded document through this crate's reader and holds it to the rows,
+    /// the width and the height the pin read back.
+    ///
+    /// The escape is what the cases are for. A reader matching the raw name finds
+    /// `Wearable 4:0` where the wire carries `Wearable_x0020_4_x003A_0` and reads
+    /// no outfit at all, so every key the recording holds with a space or a colon
+    /// in its name is checked to have reached the document escaped, and the set is
+    /// checked to carry at least one such key. `empty` is the case with none — an
+    /// outfit with nothing in it writes no wearable key, and its four rows are the
+    /// reader's defaults. `a-slot-past-fifteen` is the width: the writer is driven
+    /// off the array's own length (231), so Physics (15) and Universal (16) are
+    /// written and read back, and a port bounded at the legacy fifteen answers 15
+    /// where the pin answers 17. `a-two-item-shirt` is the second item in a slot,
+    /// which is the index the rows carry.
+    #[test]
+    fn a_stored_outfit_reads_back_as_the_pinned_service_wrote_it() {
+        let fixture = viewer_bakes_fixture();
+        let cases = fixture["is_now_wearing"]["stored"].as_array().unwrap();
+        assert!(!cases.is_empty(), "the recording carries stored cases");
+        let mut escaped = 0usize;
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let fields = case["fields"].as_array().unwrap();
+            for field in fields {
+                let raw = field["name"].as_str().unwrap();
+                let encoded = field["encoded"].as_str().unwrap();
+                // `empty` is the case with no wearable key at all: the writer emits
+                // nothing for an outfit with nothing in it, so the reader's four
+                // default rows come from `DEFAULT_ITEMS` and not from the document.
+                // The escape is witnessed by the cases that do carry a key, and
+                // asserted below over the set rather than per case.
+                if raw.contains([' ', ':']) {
+                    assert_ne!(raw, encoded, "{name}: {raw} reached the document unescaped");
+                    escaped += usize::from(raw != encoded);
+                }
+            }
+
+            let mut document = String::from(
+                "<?xml version=\"1.0\"?><ServerResponse><result type=\"List\"><AvatarType>1</AvatarType>",
+            );
+            for field in fields {
+                let key = field["encoded"].as_str().unwrap();
+                let value = field["value"].as_str().unwrap();
+                assert!(
+                    !value.contains(['<', '>', '&']),
+                    "{name}: {key} carries a character a text node cannot hold raw"
+                );
+                document.push_str(&format!("<{key}>{value}</{key}>"));
+            }
+            document.push_str("</result></ServerResponse>");
+
+            let reply = ferroan_http::parse_xml_response(&document).unwrap_or_else(|error| {
+                panic!("{name}: the recorded document will not parse: {error}")
+            });
+            let stored = parse_appearance(&reply).unwrap_or_else(|error| {
+                panic!("{name}: the recorded document is refused: {error}")
+            });
+            assert_eq!(
+                stored.wearables.len(),
+                case["read_len"].as_u64().unwrap() as usize,
+                "{name}: the width the pin read back"
+            );
+            assert_eq!(
+                stored_rows(&stored.wearables),
+                recorded_rows(&case["read"]),
+                "{name}: the rows the pin read back"
+            );
+            assert_eq!(
+                stored.height,
+                Some(
+                    case["height"]
+                        .as_str()
+                        .unwrap()
+                        .parse::<f32>()
+                        .unwrap_or_else(|error| panic!(
+                            "{name}: the recorded height will not read: {error}"
+                        ))
+                ),
+                "{name}: the height the pin read back"
+            );
+        }
+        assert!(
+            escaped > 0,
+            "no case in the recording carries a key the service escapes, so nothing here witnesses the round trip"
+        );
     }
 }

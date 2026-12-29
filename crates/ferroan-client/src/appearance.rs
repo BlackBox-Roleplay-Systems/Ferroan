@@ -148,6 +148,17 @@ pub struct StoredAppearance {
     /// carries none, as at the pin where the two lists are separate
     /// (`ScenePresence.cs` 300).
     pub attachments: Vec<ferroan_scene::attachments::StoredAttachment>,
+    /// The `Wearable <type>:<index>` rows the same method reads into the
+    /// appearance's wearable half (`IAvatarService.cs` 274–440): one row per
+    /// key, ordered by type and then index, added to the layer its type names
+    /// and growing the set for a type past its length. Read through the avatar
+    /// service's own reader (`ferroan_region::avatar::parse_wearables`) because
+    /// the ordering is .NET's unstable sort and a tie is reachable.
+    ///
+    /// Q917 posts these to the frame between the viewer's attach and its
+    /// arrival, as the outfit every later `AgentIsNowWearing` folds into; the
+    /// look above still carries none, and `AvatarWire`'s comment above holds.
+    pub wearables: Vec<ferroan_services::avatar::WearableLayers>,
 }
 
 impl AvatarWire {

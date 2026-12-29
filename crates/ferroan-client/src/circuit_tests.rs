@@ -1169,6 +1169,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::InTransit(_)
             | SceneCall::AgentAnimation(_)
             | SceneCall::SetAppearance(_)
+            | SceneCall::NowWearing(_)
             | SceneCall::HandshakeReply(_)
             | SceneCall::InitialLand
             | SceneCall::ParcelRequest(_)
@@ -20808,6 +20809,110 @@ async fn a_second_refused_set_appearance_replaces_the_first() {
     let expected = vec![entry, Vec::new(), Vec::new()];
     let got = posted.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(&*got, &expected, "only the latest post is ever retried");
+}
+
+/// A viewer's outfit list reaches the frame as the rows the packet carries.
+/// `HandlerAgentIsNowWearing` (`LLClientView.cs` 9364-9380 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) sits in the client's handler
+/// table (8556) and lifts one `AvatarWearingArgs.Wearable` per `WearableData`
+/// row — the item id and the wearable type, and nothing else — in packet order,
+/// then raises `OnAvatarNowWearing`, which `AvatarFactoryModule` subscribes to
+/// (183). Each case feeds the recorded datagram through `State` and holds the
+/// post against the rows the pin's own subscriber heard.
+///
+/// Three things are separated. `three-rows` is order and content: a zero item id
+/// is a row like any other and reaches the frame, and two rows naming one slot
+/// both reach it, because what a zero row and a second row mean belongs to the
+/// fold (`ferroan_scene::now_wearing`), not to the circuit. `no-rows` is an empty
+/// `WearableData` array, which is still a packet and still posts. `no-subscriber`
+/// is the handler's first three lines — it returns before it casts the packet
+/// when nothing subscribed — and since this circuit's one subscriber is the
+/// frame, the case is held as the circuit with no scene posting nothing and
+/// holding nothing.
+///
+/// Nothing goes back to the viewer: the handler lifts and raises, and the region
+/// behind it says at `AvatarFactoryModule.cs` 1345-1346 that it does not send the
+/// appearance either, arming only the save. So the post is the only thing that
+/// leaves this circuit, and `sent` is zero in every recorded case.
+#[tokio::test(start_paused = true)]
+async fn an_agent_is_now_wearing_packet_is_forwarded_to_the_frame() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/viewer-bakes/cases.json"
+    ))
+    .unwrap();
+    let fixture: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        fixture["revision"].as_str().unwrap(),
+        ferroan_diag::TRANQUILLITY_PIN,
+        "the recording was taken against another revision of the reference"
+    );
+    let cases = fixture["is_now_wearing"]["handler"].as_array().unwrap();
+    assert!(!cases.is_empty(), "the recording carries handler cases");
+    assert!(
+        cases.iter().all(|case| case["sent"].as_u64().unwrap() == 0),
+        "the recording shows the pin answering this packet"
+    );
+
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let packet = hex_bytes(case["packet_hex"].as_str().unwrap());
+        let posted: Arc<Mutex<Vec<Vec<ferroan_scene::now_wearing::Wearing>>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let recorder = {
+            let posted = Arc::clone(&posted);
+            Arc::new(move |_agent: Uuid, call: SceneCall| {
+                if let SceneCall::NowWearing(rows) = call {
+                    posted
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .push(rows);
+                }
+                SceneAnswer::Ready(Ok(SceneReply::Applied))
+            }) as LoginScene
+        };
+        let subscribed = case["subscribe"].as_bool().unwrap();
+        let mut state = State::new(captured_config(), ArrivalConfig::default());
+        state.peer = Some(peer());
+        if subscribed {
+            state.login_scene = Some(recorder);
+        }
+        let io = FakeIo::default();
+        let expect = identity(Uuid::from_u128(1));
+        handle_packet(&mut state, &io, &expect, &packet).await;
+
+        let got = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+        if subscribed {
+            assert_eq!(got.len(), 1, "{name}: one post per packet");
+            assert_eq!(
+                got[0],
+                heard_rows(&case["heard"]),
+                "{name}: the rows the pin's subscriber heard"
+            );
+        } else {
+            assert!(
+                got.is_empty(),
+                "{name}: a circuit with no scene posts nothing"
+            );
+            assert!(
+                state.pending_now_wearing.is_none(),
+                "{name}: and holds nothing for a scene that never came"
+            );
+        }
+    }
+}
+
+/// The rows the pin's subscriber heard, as the post this circuit makes: one row
+/// per `WearableData` entry, the item id and the wearable type.
+fn heard_rows(rows: &serde_json::Value) -> Vec<ferroan_scene::now_wearing::Wearing> {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .map(|row| ferroan_scene::now_wearing::Wearing {
+            item: Uuid::parse_str(row["item"].as_str().unwrap()).unwrap(),
+            slot: row["type"].as_u64().unwrap() as u8,
+        })
+        .collect()
 }
 
 /// Every `SoundTriggerPacket` the sound oracle recorded, each with all seven

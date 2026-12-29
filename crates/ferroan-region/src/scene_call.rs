@@ -319,6 +319,7 @@ pub(super) fn scene_call_with_address(
         SceneCall::InTransit(transit) => queued(frame.set_in_transit(agent, transit)),
         SceneCall::AgentAnimation(changes) => queued(frame.agent_animation(agent, changes)),
         SceneCall::SetAppearance(input) => queued(frame.set_appearance(agent, input)),
+        SceneCall::NowWearing(rows) => queued(frame.now_wearing(agent, rows)),
         SceneCall::HandshakeReply(flags) => queued(frame.handshake_reply(agent, flags)),
         SceneCall::ParcelRequest(query) => answered(
             frame.parcel_request(
