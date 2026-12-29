@@ -870,6 +870,17 @@ mod scene_forces;
 // and its dispatch arm are the whole of its edit here, as Q483's and Q490's rows
 // did.
 mod scene_url_source;
+// Q520's sun row (P4.G15.4), not a Q795 move: the seven bodies of the legacy
+// region sun settings, the estate sun settings stub, the current sun hour and
+// the sun parameters under both names, and the four private reads they share,
+// live in their own `impl Scene` from the start. New methods of this row land
+// there and not in this file, which is busy; the declaration, the seven
+// dispatch arms below and the `mod tests` line beside them are the whole of its
+// edit here, as Q464's, Q466's and Q542's rows did. No new import follows: the
+// `scene_ids` names the arms match on arrive by the glob above, and the two
+// types the row's writer names — `SettingsSave` and `EnvironmentModule` — are
+// imported in the child, as Q803's door module imports its own.
+mod scene_sun_settings;
 // Q851's (P2.8h) own module, not a Q795 move: the row adds no banner group to
 // this file, so the one insert a planned rez group of several parts needs —
 // the clamp, the local ids in link order, the arrival schedule, the commit, the
@@ -14022,8 +14033,9 @@ fn answer(
             // write worker and the answer goes back with it, so the frame never
             // waits on the row (Q803). The column is the one the script named;
             // an OAR load's telehub save is admitted from the frame's own tick,
-            // not from a request (Q219b).
-            scene.admit_settings_save(
+            // not from a request (Q219b). The admit's own verdict is dropped
+            // here because `done` already carries it.
+            let _ = scene.admit_settings_save(
                 crate::environment_door::SettingsSave::Sun(use_estate_sun),
                 done,
             );
@@ -25352,6 +25364,32 @@ impl Scene {
             SCENE_GET_LINK_SIT_ACTIVE_RANGE => self.scene_os_get_link_sit_active_range(call),
             SCENE_GET_STAND_TARGET => self.scene_os_get_stand_target(call),
             SCENE_GET_LINK_STAND_TARGET => self.scene_os_get_link_stand_target(call),
+            // Q520's seven sun calls (P4.G15.4): the legacy region sun
+            // settings, the estate sun settings stub, the current sun hour and
+            // the sun parameters under both names. The bodies are
+            // `LSLSystemAPI.cs` 13539-13551, 13554-13557, 13560-13565, 13584,
+            // 13587, 13590-13594 and 13597-13601 at Pin10, over the shared
+            // `OsslSunParam` at 13568-13581 and `RegionSettings.cs` 362-367,
+            // 376-380, 396-400 and 402-406; the handlers are this row's own
+            // module, `frame/scene_sun_settings.rs`, and no body of one lives
+            // here. The row's edit to this file is this comment, the seven
+            // arms, the `mod` line above and the `mod tests` line beside it,
+            // and — since the write answers a refused admission rather than
+            // dropping it — the `let _ =` on the `SaveRegionSettings` arm's
+            // admit, whose verdict that arm's `done` channel already carries.
+            // The five whose body opens with the full check carry
+            // `gate=handler` on their markers and run it in the handler; the
+            // two bare `OsslCheck()` names carry no `gate=` key and the
+            // generator's master-switch test (Q530's shape) is the one that
+            // runs; `osSunSetParam`'s and `osSunGetParam`'s `TlNone` passes the
+            // shipped ceiling where the three estate-form `Allow_` lines refuse.
+            SCENE_GET_CURRENT_SUN_HOUR => self.scene_get_current_sun_hour(),
+            SCENE_GET_SUN_PARAM => self.scene_get_sun_param(call),
+            SCENE_SET_ESTATE_SUN_SETTINGS => self.scene_set_estate_sun_settings(call),
+            SCENE_SET_REGION_SUN_SETTINGS => self.scene_set_region_sun_settings(call),
+            SCENE_SET_SUN_PARAM => self.scene_set_sun_param(call),
+            SCENE_SUN_GET_PARAM => self.scene_sun_get_param(call),
+            SCENE_SUN_SET_PARAM => self.scene_sun_set_param(call),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
     }
@@ -41168,6 +41206,7 @@ mod tests {
     mod status_replay;
     mod stored_arrival;
     mod sun_moon_day_replay;
+    mod sun_settings_replay;
     mod targets_replay;
     mod telehub_replay;
     mod teleports;
