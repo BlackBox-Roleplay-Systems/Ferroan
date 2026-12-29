@@ -824,8 +824,15 @@ fn pps_link_omega_text(section: &PPSSection) -> &str {
 /// the read of link 2, which a group of one does not hold and the line answers as
 /// its count alone, `0`. `PrimOmega` (`LSLSystemAPI.cs` 11244-11259) answers the
 /// entry `PrimTargetOmega` left for that part while the part's angular velocity
-/// still equals it, so a read names the figures of the write that produced the
-/// part's recorded `-omega`.
+/// still equals it (11247), and answers it in SL's form and not as written: the
+/// axis normalized and the spin rate multiplied by that axis's length
+/// (11249-11252). This set's written axis is `<0,1,0>`, whose length is exactly
+/// 1.0, so both answers are the write's own numbers here and the two products
+/// below are exact. The parse reads the form the capture carries rather than one
+/// assumed; a set written with a non-unit axis would carry a normalized axis and
+/// a rescaled rate, still that write's figures but no longer bit-for-bit the ones
+/// `PrimTargetOmega` multiplied, and the two products below would then sit within
+/// a rounding of the recorded line instead of equal to it.
 ///
 /// One section's two reads are that one call's figures and must agree; the check
 /// is the witness that the `-1` selector reached every prim the section records.
