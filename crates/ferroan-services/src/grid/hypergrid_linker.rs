@@ -24,7 +24,7 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to Rust for Ferroan from
-//   Source/OpenSim.Services.GridService/HypergridLinker.cs (63, 65-161, 162-241, 243-287, 289-416, 493-500, 507-510)
+//   Source/OpenSim.Services.GridService/HypergridLinker.cs (63, 65-161, 162-241, 243-287, 289-416, 418-445, 493-500, 502-505, 507-510)
 //   Source/OpenSim.Services.GridService/GridService.cs (505-525, 745-758; read, not copied)
 //   Source/OpenSim.Framework/Util.cs (528-641; read, not copied)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10)
@@ -50,7 +50,7 @@
 //!
 //! [`HypergridLinker::link_region`] is the `RegionURI` form (145–160) and
 //! [`HypergridLinker::link_region_coords`] the map and console form (138–143,
-//! 253–274). Both land in one of the two `TryCreateLinkImpl` bodies (163–241
+//! 253–274). Both land in one of the two `TryCreateLinkImpl` bodies (163–240
 //! and 289–416), which differ in how they fill the row before the call and are
 //! the same afterwards: [`HypergridLinker::finish_link`]. The row is stored by
 //! [`HypergridLinker::add_hyperlink_region`] (493–500) with the flags
@@ -75,8 +75,10 @@
 //! * The five-minute `dnscache` behind `RegionURI.ResolveDNS` (`Util.cs` 1779)
 //!   is not ported; [`super::region_uri`] bounds each lookup instead.
 //!
-//! `TryUnlinkRegion` (418–445), `RemoveHyperlinkRegion` (502–505) and the
-//! console commands (516–794) are Q37a2b's.
+//! `TryUnlinkRegion` (418–445) and `RemoveHyperlinkRegion` (502–505) are
+//! Q37a2b's and live here, because the member sits on the public
+//! `IHypergridLinker`; the console commands that reach them (516–794), the XML
+//! link file and the auto-mapping statics live in [`super::hypergrid_console`].
 
 use std::sync::Arc;
 
@@ -92,8 +94,8 @@ use crate::grid::gatekeeper_connector::{
 use crate::grid::open::parse_bool;
 use crate::grid::region_uri::{RegionUri, build_hg_region_uri};
 use crate::grid::wire::{
-    GridRegion, region_fields, region_to_world_loc, server_uri_setter, uints_to_long,
-    world_to_region_loc,
+    GridRegion, escape_for_like, region_fields, region_to_world_loc, server_uri_setter,
+    uints_to_long, world_to_region_loc,
 };
 use crate::regions::{RegionData, RegionFlag, RegionStore, RegionStoreError};
 
@@ -124,6 +126,20 @@ pub enum LinkError {
     Row(#[from] crate::grid::wire::GridRegionError),
     #[error("the gatekeeper reply could not be read: {0}")]
     Remote(#[from] ConnectorError),
+    /// `Convert.ToInt32(regions[0].Data["flags"])` (426), the one read
+    /// `TryUnlinkRegion` makes of a stored cell: a row with no `flags` cell is
+    /// the pin's `KeyNotFoundException` and a cell that holds no number its
+    /// `FormatException`. Both leave the method and reach the console
+    /// dispatcher with no catch around the handler.
+    ///
+    /// Boxed, because [`crate::grid::service::GridServiceError`] carries this
+    /// enum in its own `Link` variant for the request path, so a variant
+    /// holding it whole would make the two recursive without indirection.
+    /// `service::row_flags` answers only `Flags` and `MissingCell`, and neither
+    /// is built anywhere else, so the box never carries anything the two shapes
+    /// do not.
+    #[error(transparent)]
+    Cell(#[from] Box<crate::grid::service::GridServiceError>),
 }
 
 /// The constructor's four `[GridService]` keys (71–95), read by
@@ -385,7 +401,9 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
                 scope,
                 xloc,
                 yloc,
-                &region_name,
+                // 267 hands the descriptor's name part on as a string, empty
+                // among them, and never as a null.
+                Some(region_name.as_str()),
                 0,
                 None,
                 Some(&server_uri),
@@ -403,13 +421,20 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
     /// `TryCreateLink(...)` (281–287): the `lock (this)` around the string form
     /// of `TryCreateLinkImpl`. The lock is what stops two links from passing the
     /// free-coordinate check at 335–343 for the same coordinate.
+    ///
+    /// `pub(super)` for Q37a2b: the console commands in
+    /// [`super::hypergrid_console`] are the three callers the pin's comment at
+    /// 242 names — `RunLinkRegionCommand` (562–578), the deprecated
+    /// `link-region` branch (636–674) and `ReadLinkFromConfig` (765–768) — and
+    /// all three sit outside this module. `server_uri` is `None` for the two
+    /// calls that go through the nine-argument overload at 276–279.
     #[allow(clippy::too_many_arguments)]
-    async fn try_create_link(
+    pub(super) async fn try_create_link(
         &self,
         scope: Uuid,
         xloc: i32,
         yloc: i32,
-        remote_region_name: &str,
+        remote_region_name: Option<&str>,
         external_port: u32,
         external_host_name: Option<&str>,
         server_uri: Option<&str>,
@@ -493,7 +518,7 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         scope: Uuid,
         xloc: i32,
         yloc: i32,
-        remote_region_name: &str,
+        remote_region_name: Option<&str>,
         external_port: u32,
         external_host_name: Option<&str>,
         server_uri: Option<&str>,
@@ -511,7 +536,9 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
                     external_port
                 ),
             },
-            remote_region_name,
+            // 296: the name as the pin's format writes it, and a null formats
+            // as the empty string.
+            remote_region_name.unwrap_or(""),
             world_to_region_loc(xloc),
             world_to_region_loc(yloc)
         );
@@ -539,9 +566,21 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
                 }
             }
         }
-        if !remote_region_name.is_empty() {
-            // 319–320.
-            region.region_name = Some(remote_region_name.to_owned());
+        // 319–320: `remoteRegionName != string.Empty`, which a **null** passes
+        // and an empty string does not. The blank row above carries
+        // `string.Empty` for the name — the pin's field initialiser, and the
+        // reason the empty string leaves it alone — so the three cases are the
+        // three below, and the null is not the empty string: the connector sends
+        // `info.RegionName` whatever it holds (84), and
+        // `fixtures/grid/linker.json` records the two spellings the writer gives
+        // them, `<value />` for this null (steps 13 and 19) and `<string />` for
+        // the empty one (the sixteen deprecated-form and link-file bodies).
+        match remote_region_name {
+            // 319's comparison is false, so the blank's empty string stands.
+            Some("") => {}
+            Some(name) => region.region_name = Some(name.to_owned()),
+            // 319's comparison is true for a null, and it assigns null.
+            None => region.region_name = None,
         }
         region.region_loc_x = xloc;
         region.region_loc_y = yloc;
@@ -550,7 +589,22 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
 
         // 327–332: the same-grid refusal, before the coordinate is taken. This
         // check is the string form's own; the `RegionURI` form made it at 150.
-        let server = region.server_uri.clone().unwrap_or_default();
+        //
+        // 327 reads the `ServerURI` **property**, not `RawServerURI`
+        // (`IGridService.cs` 150–161), and the two commands that reach here
+        // through the eight-argument overload at 276–278, which passes a null
+        // `serverURI` at 278, leave `m_serverURI` empty: the deprecated
+        // four-word form (662–663) and every section of a link file
+        // (`ReadLinkFromConfig` 768–769). The property then generates
+        // `http://<ExternalHostName>:<HttpPort>/` from what the command was
+        // given, so the check compares that host and port against this grid's
+        // gatekeeper. Reading the raw field instead would compare the empty
+        // string, which `OSHHTPHost` carries as `OSHTTPURIFlags.Empty`
+        // (`GridInfo.cs` 189–198) and `IsLocalGrid` answers `1` for
+        // (603–613) — every link-file section and the deprecated form would be
+        // refused as same-grid, which `fixtures/grid/linker.json` steps 24 and
+        // 39 record the pin doing no such thing to.
+        let server = region.server_uri_text();
         if self.is_local_grid(&server) {
             tracing::info!("[HYPERGRID LINKER]: Cannot hyperlink to regions on the same grid");
             *reason = "Cannot hyperlink to regions on the same grid".to_owned();
@@ -603,12 +657,22 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         reason: &mut String,
         zero_id: Option<&'static str>,
     ) -> Result<Option<GridRegion>, LinkError> {
-        let server_uri = region.server_uri.clone().unwrap_or_default();
-        let remote_name = region.region_name.clone().unwrap_or_default();
+        // The property again, because the connector sends to it: 94 logs
+        // `info.ServerURI` and 99 sends to it
+        // (`GatekeeperServiceConnector.cs`), and for the two forms whose
+        // `m_serverURI` is empty that is the generated
+        // `http://<host>:<port>/`, not the empty string.
+        let server_uri = region.server_uri_text();
+        // 84 assigns `info.RegionName` whatever it holds, null included, and the
+        // writer gives the two cases different spellings. The `unwrap_or_default`
+        // this replaced carried the null across as the empty string, so the
+        // preferred `link-region` form's request differed from the capture's in
+        // that one member (Q37a2b's finding 4).
+        let remote_name = region.region_name.clone();
         let report: LinkReport = crate::grid::gatekeeper_connector::link_region(
             &*self.sender,
             &server_uri,
-            &remote_name,
+            remote_name.as_deref(),
         )
         .await?;
         // The seven outs as they stand when the call answered, whose two size
@@ -648,12 +712,14 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
         region.region_size_x = link.size_x;
         region.region_size_y = link.size_y;
         // 223–226 and 399–402: the external name when the reply carried one,
-        // and the address itself when it did not.
-        region.region_name = if link.external_name.is_empty() {
-            Some(region.server_uri.clone().unwrap_or_default())
+        // and the address itself when it did not. 400 assigns the property, so
+        // the generated form is what a row with no `m_serverURI` is named.
+        let named = if link.external_name.is_empty() {
+            region.server_uri_text()
         } else {
-            Some(link.external_name.clone())
+            link.external_name.clone()
         };
+        region.region_name = Some(named);
         tracing::debug!(
             "[HYPERGRID LINKER]: naming linked region {}, handle {}",
             region.region_name.as_deref().unwrap_or(""),
@@ -719,6 +785,60 @@ impl<D: RegionStore + ?Sized> HypergridLinker<D> {
             // the answer and so does this; the row is simply not there.
             tracing::debug!("[HYPERGRID LINKER]: the hyperlink row was not stored");
         }
+        Ok(())
+    }
+
+    /// `TryUnlinkRegion(string mapName)` (418–445): the one member of part two
+    /// that sits on the public `IHypergridLinker` (`IGridService.cs` 128–132).
+    ///
+    /// The name search is `Util.EscapeForLike` output with no wildcard around
+    /// it (423), so it matches one name exactly and case-insensitively under
+    /// both providers. Only the *first* row the search answers is read, and
+    /// only when its own `flags` cell carries the `Hyperlink` bit: a row that
+    /// matches the name and is not a hyperlink leaves `regInfo` null and the
+    /// command answers "region not found", even where a hyperlink of that name
+    /// stands further down the list (TB466). The store's order is the pin's —
+    /// MySQL's `order by regionName`, the Null provider's dictionary order —
+    /// and both sides read the same first row.
+    ///
+    /// The `flags` cell is read with `Convert.ToInt32` (426), which throws out
+    /// of this method for a row that carries no `flags` cell at all and for one
+    /// that holds no number; both reach the console dispatcher with no catch
+    /// around the handler, so [`LinkError`] carries them and the caller logs
+    /// instead of answering a line.
+    pub async fn try_unlink_region(&self, map_name: &str) -> Result<bool, LinkError> {
+        tracing::debug!("[HYPERGRID LINKER]: Request to unlink {map_name}");
+        let pattern = escape_for_like(map_name);
+        let rows = self
+            .store
+            .get_by_name(&pattern, self.settings.scope_id)
+            .await?;
+        let mut region_id = None;
+        if let Some(rows) = rows.as_ref().filter(|rows| !rows.is_empty()) {
+            let first = &rows[0];
+            let flags = super::service::row_flags(first, "flags").map_err(Box::new)?;
+            if flags & RegionFlag::Hyperlink.as_bits() != 0 {
+                region_id = Some(first.region_id());
+            }
+        }
+        match region_id {
+            Some(region_id) => {
+                self.remove_hyperlink_region(region_id).await?;
+                Ok(true)
+            }
+            None => {
+                // 442: the log line is the only answer the pin gives, and the
+                // console's own text is the caller's.
+                tracing::info!("[HYPERGRID LINKER]: Region {map_name} not found");
+                Ok(false)
+            }
+        }
+    }
+
+    /// `RemoveHyperlinkRegion(UUID regionID)` (502–505): the row goes. The
+    /// store's answer is not read, as at the pin.
+    async fn remove_hyperlink_region(&self, region_id: Uuid) -> Result<(), LinkError> {
+        self.store.delete(region_id).await?;
         Ok(())
     }
 }

@@ -198,6 +198,45 @@ fn looks_like_integer(text: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// `Convert.ToUInt32(string)`: [`unsigned_parts`]'s shape and [`parse_u32`]'s
+/// sign rule over the `UInt32` range, with the two refusals told apart so a
+/// caller that writes .NET's message can say which it caught.
+///
+/// The runtime's string conversions share one strip — [`convert_i32`]'s and
+/// [`parse_u32`]'s edges are the same edges — and differ in the sign rule and in
+/// the range: `UInt32` takes a minus sign on zero however many leading zeros it
+/// carries (`"-0"`, `"-00"`, `"-00000000000000000000000000000"` all answer 0,
+/// the probes at [`parse_u32`]), and a minus on anything else is not a number
+/// `UInt32` will take. Past the shape, a magnitude that does not fit the range
+/// is [`ConvertError::Overflow`], as it is for [`convert_i32`].
+///
+/// A minus on a non-zero magnitude is [`ConvertError::Overflow`], not
+/// [`ConvertError::Format`], and that is the pin's answer and not a guess about
+/// it. `UInt32.Parse("-1")` and `Convert.ToUInt32("-1")` are not necessarily the
+/// same call, and the runtime answers `TryParse` false where it throws
+/// `OverflowException`; the deprecated `link-region` form's `catch`
+/// (`HypergridLinker.cs` 651–656) splices `e.Message` into a console line, so
+/// the two give the operator two different sentences and
+/// `fixtures/grid/linker.json` steps 28 and 29 record which one the pin writes —
+/// "Value was either too large or too small for a UInt32." for `link-region -1
+/// 2048 127.0.0.1 8002` and for the same command's `-1` in the port's place.
+/// A shape `unsigned_parts` refuses is the one case that stays
+/// [`ConvertError::Format`], which step 26 records beside them.
+pub fn convert_u32(raw: &str) -> Result<u32, ConvertError> {
+    let text = strip_dotnet_integer_edges(raw);
+    let Some((negative, digits)) = unsigned_parts(text) else {
+        return Err(ConvertError::Format);
+    };
+    if negative {
+        return digits
+            .bytes()
+            .all(|byte| byte == b'0')
+            .then_some(0)
+            .ok_or(ConvertError::Overflow);
+    }
+    digits.parse::<u32>().map_err(|_| ConvertError::Overflow)
+}
+
 /// `Int32.TryParse`. The same edges as [`convert_i32`], the same sign and
 /// digit rules, and no separators: `"+5"`, `"-0"` and `"0005"` parse, and
 /// anything carrying a whitespace character .NET refuses, a NUL that is not
@@ -983,6 +1022,44 @@ mod tests {
         assert_eq!(convert_u8("-1"), Err(ConvertError::Overflow));
         assert_eq!(convert_u8("3000000000"), Err(ConvertError::Overflow));
     }
+
+    /// `Convert.ToUInt32`'s two refusals told apart, each against a line the
+    /// pin's own console wrote. The deprecated `link-region` form reads three of
+    /// its words inside a `try` whose `catch` splices `e.Message` into
+    /// "[HGrid] Wrong format for link-region command: …"
+    /// (`HypergridLinker.cs` 642–656), and `fixtures/grid/linker.json` steps 25
+    /// to 29 record which sentence the pin writes for each, so the two refusals
+    /// are not interchangeable here: an operator reads the difference.
+    #[test]
+    fn convert_u32_tells_the_overflow_from_the_format() {
+        // Step 26: "The input string 'notanumber' was not in a correct format."
+        assert_eq!(convert_u32("notanumber"), Err(ConvertError::Format));
+        assert_eq!(convert_u32(""), Err(ConvertError::Format));
+        assert_eq!(convert_u32("5\0 "), Err(ConvertError::Format));
+        // Step 27: "Value was either too large or too small for a UInt32."
+        assert_eq!(convert_u32("99999999999"), Err(ConvertError::Overflow));
+        assert_eq!(convert_u32("4294967296"), Err(ConvertError::Overflow));
+        // Steps 28 and 29, the coordinate and then the port: the same overflow
+        // sentence for a minus on a non-zero magnitude, which is what
+        // [`parse_u32`] answers false for and why the two are separate functions
+        // rather than one over the other.
+        assert_eq!(convert_u32("-1"), Err(ConvertError::Overflow));
+        assert_eq!(convert_u32("-01"), Err(ConvertError::Overflow));
+        assert_eq!(
+            convert_u32("-000000000000000000001"),
+            Err(ConvertError::Overflow)
+        );
+        // The minus on zero is not a refusal, however many zeros carry it, and
+        // the edges are [`convert_u8`]'s and [`convert_i32`]'s.
+        assert_eq!(convert_u32("-0"), Ok(0));
+        assert_eq!(convert_u32("-00000000000000000000000000000"), Ok(0));
+        assert_eq!(convert_u32("4294967295"), Ok(4294967295));
+        assert_eq!(convert_u32(" 5 "), Ok(5));
+        assert_eq!(convert_u32("+5"), Ok(5));
+        assert_eq!(convert_u32("0005"), Ok(5));
+        assert_eq!(convert_u32("5\0"), Ok(5));
+    }
+
     #[test]
     fn like_pattern_escapes_the_three_metacharacters() {
         assert_eq!(like_prefix_pattern("ab"), "ab%");

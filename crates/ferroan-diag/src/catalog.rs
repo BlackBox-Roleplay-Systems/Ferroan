@@ -3016,6 +3016,57 @@ pub const HYPERGRID_REPLY_BYTES: &str = "hypergrid.reply-bytes";
 /// work the pin leaves unbounded, so it carries an id here.
 pub const HYPERGRID_DNS_SECONDS: &str = "hypergrid.dns-seconds";
 
+/// Bytes one hypergrid link file may hold, read from a path or fetched from a
+/// URI (`HypergridLinker.cs` 692–737 at Pin10). The console's `link-region`
+/// takes the argument the operator typed and hands it to
+/// `XmlReader.Create(cmdparams[0])` with no bound at all, so a document of any
+/// size is parsed and every section of it is linked; Ferroan stops the read at
+/// 64 KiB and reports the refusal under this id. A refusal answers what the pin
+/// answers when its own reader throws — the exception lands in
+/// `LoadXmlLinkFile`'s `catch` at 733, which logs `e.ToString()` and writes
+/// nothing to the console — so the bound changes no line an operator sees. The
+/// figure is the gatekeeper reply's own (`hypergrid.reply-bytes`), a link file
+/// holding one `<Section>` per remote region rather than one reply per link.
+/// [D249](../../../docs/DECISIONS.md).
+pub const HYPERGRID_LINKFILE_BYTES: &str = "hypergrid.linkfile-bytes";
+
+/// Seconds one hypergrid link file load may take, fetch and parse together
+/// (`HypergridLinker.cs` 692–737 at Pin10). The pin's reader has no deadline and
+/// its HTTP fetch is `XmlReader.Create`'s own, so a server that accepts the
+/// connection and never answers holds the console's worker for as long as the
+/// operating system's socket takes; Ferroan bounds the whole load at ten seconds
+/// and reports the refusal under this id. Ten seconds is the pin's own figure for
+/// the other half of the same path — `WebUtil.GetNewGlobalHttpClient(10000)` at
+/// `GatekeeperServiceConnector.cs` 98 — so a hung link file cannot outlast the
+/// links it would go on to start. A refusal writes no console line, as a reader
+/// that throws does not.
+pub const HYPERGRID_LINKFILE_SECONDS: &str = "hypergrid.linkfile-seconds";
+
+/// Sections one hypergrid link file may name (`HypergridLinker.cs` 713–731 at
+/// Pin10). The pin links every section it reads, however many a file holds;
+/// Ferroan refuses the file whole above 64 and reports the refusal under this
+/// id, rather than linking a prefix of it, because a half-applied link file
+/// leaves the grid linked to some of an operator's regions with no line on the
+/// console to say which — and the pin's own answer for a file it cannot read is
+/// nothing linked. The figure is `library.files`, the count of library files one
+/// load may read, which bounds the same shape of list from the same kind of
+/// configuration. A refusal writes no console line.
+pub const HYPERGRID_LINKFILE_ENTRIES: &str = "hypergrid.linkfile-entries";
+
+/// Link-file reads one console may have outstanding at once.
+///
+/// The pin has one console worker and so no such slot: a read that stalls holds
+/// that worker and nothing else. Ferroan's console is async, and a read through
+/// `tokio::fs` runs on the runtime's blocking pool, whose `Drop` joins every
+/// worker — so one operator's path on a stalled mount would hold server shutdown
+/// open past `hypergrid.linkfile-seconds`, the bound that is supposed to end the
+/// wait. The read therefore runs on one long-lived worker thread outside the
+/// runtime, and a second read that arrives while that thread is still inside an
+/// open or a read is refused here rather than queued. The server builds one
+/// console, so this is one slot per process in production. A refusal writes no
+/// console line, as a reader that throws does not.
+pub const HYPERGRID_LINKFILE_IO: &str = "hypergrid.linkfile-io";
+
 /// Characters a money-store id may hold, one `varchar(36)` cell
 /// (`money.uuid-chars`, Q38a). Every `balances.user`, every `transactions.UUID`,
 /// `sender`, `receiver`, `objectUUID`, `regionHandle`, `regionUUID` and `secure`,
