@@ -152,12 +152,14 @@ fn admitted(owner: Uuid, group: Uuid, parts: u32, masks: [u32; 4]) -> Arc<Stored
 
 /// The same linkset with the child under another group. A part's `group_id` is
 /// per-part data in both stores the scene reads — the schema's own
-/// `SceneGroupID` column, read per part row at `objects.rs` 2622, and an archive
-/// item's own group at `iar/items.rs` 415–418 — so a linkset restored from
-/// storage can hold a child under another group even though every in-scene
-/// writer sets the parts alike today (`link.rs` 1313–1320,
-/// `inventory_rez.rs` 965–972), and the pin reads the addressed part's where it
-/// reads the part's rather than the group's (`PermissionsModule.cs` 832).
+/// `SceneGroupID` column, read per part row at
+/// `crates/ferroan-scene/src/objects.rs` 2642, and an archive item's own group
+/// at `iar/items.rs` 415–418 — so a linkset restored from storage can hold a
+/// child under another group even though every in-scene writer sets the parts
+/// alike today (`link.rs` 1307 and 1325 through `copy_part`'s write at 1398,
+/// `inventory_rez.rs` `set_group` 991–996), and the pin reads the addressed
+/// part's where it reads the part's rather than the group's
+/// (`PermissionsModule.cs` 832).
 fn admitted_with_child_group(
     owner: Uuid,
     root_group: Uuid,

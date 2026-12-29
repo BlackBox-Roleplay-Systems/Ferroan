@@ -2788,7 +2788,7 @@ pub struct ViewerLink {
     /// attach, and `friend_roots` stays unset in production, as in Pin8: the
     /// friend path is dead through TB96. The viewer's god mark is not one of
     /// them — it is the rule the region installs on the parcel map
-    /// (`ferroan-region`'s `main.rs` 313–320), read by [`Scene::is_god_mode`],
+    /// (`ferroan-region`'s `main.rs` 316–323), read by [`Scene::is_god_mode`],
     /// and Q876's third review finding removed the pushed field that stood here.
     pub rights: DeleteRights,
     /// The viewer's `GodController` (Q858): `ScenePresence.IsViewerUIGod`,
@@ -2857,7 +2857,7 @@ impl LiveGodFlags {
 /// it at its default — while every gate it fed read the pin's `sp.IsGod`
 /// (`GodController.cs` 128), so each of those arms answered false in a shipped
 /// region. The mark now comes from the rule the region installs on the parcel
-/// map (`ferroan-region`'s `main.rs` 313–320), which [`Scene::is_god_mode`]
+/// map (`ferroan-region`'s `main.rs` 316–323), which [`Scene::is_god_mode`]
 /// reads; a second source for the same predicate is what made the dead one
 /// invisible.
 #[derive(Clone, Debug, Default)]
@@ -34708,7 +34708,8 @@ impl Scene {
     /// (`crates/ferroan-physics/src/native.rs` 4175-4183). "The worker holds
     /// this local" is therefore the `PhysActor != null` test, and only the
     /// worker knows it: `set_prim_vehicle_type` refuses a local the scene does
-    /// not hold (native.rs 14324-14330) and the four parameter setters go
+    /// not hold (`crates/ferroan-physics/src/native.rs` 16793-16798, "not a
+    /// placed prim") and the four parameter setters go
     /// through `with_vehicle`, which answers false for a local with no
     /// controller. A second rule here would be a flag test the pin does not
     /// have, and it is the one that kept a script's controller from existing
@@ -40533,7 +40534,7 @@ impl Scene {
             return false;
         }
         // `sp.IsGod` (`GodController.cs` 128), read here off the rule the region
-        // installs on the parcel map (`ferroan-region`'s `main.rs` 313–320) and
+        // installs on the parcel map (`ferroan-region`'s `main.rs` 316–323) and
         // not off the viewer's live controller, which is what the delete
         // admission above reads since Q876's FIX 3 moved the door. One handler
         // therefore answers the pin's one field from two sources; the doc on
@@ -40565,8 +40566,9 @@ impl Scene {
                 // The trash decision (2962): the setting, or a god deleting
                 // another owner's object, sends the group down the copy path;
                 // a plain delete of one's own object removes without a copy.
-                // Its `sp.IsGod` is the mark above, read the way the door reads
-                // it.
+                // Its `sp.IsGod` is the rule this function reads once at the
+                // top, and not the mark the door reads since FIX 3 moved it;
+                // the doc on `is_god_mode` names where the two part company.
                 let trashes = self.use_trash_on_delete || (god && facts.owner_id != agent);
                 if action == crate::take::DerezAction::Delete && !trashes {
                     plain.push(root);
@@ -40782,7 +40784,7 @@ impl Scene {
             // `sp.IsGod || IsEstateManager(sp.UUID)` beside the estate staff
             // below, so both come off the one installed map. The region puts
             // `StaffGate::is_god_mode` there (`ferroan-region`'s `main.rs`
-            // 313–320); a pushed `DeleteRights.is_god` answered false in every
+            // 316–323); a pushed `DeleteRights.is_god` answered false in every
             // shipped region, which is Q876's third review finding.
             is_god: parcels.is_god_mode(agent),
             estate_staff,
@@ -81627,7 +81629,7 @@ mod tests {
         ];
         // The frame carries a parcel map because the trash decision reads the
         // rule the region installs on one (`ferroan-region`'s `main.rs`
-        // 313–320), and the god attaches a controller for the delete check's god
+        // 316–323), and the god attaches a controller for the delete check's god
         // arm (1272): Q876's FIX 3 moved the door onto the live flag, so the two
         // readers of the pin's `sp.IsGod` — 1272 and 2962 — take their godness
         // from two places, and a pushed `DeleteRights.is_god` reaches neither.
@@ -82023,7 +82025,7 @@ mod tests {
             parts: vec![part],
         }];
         // The rule installed on a parcel map, the way the region installs it
-        // (`ferroan-region`'s `main.rs` 313–320), is what 2962's trash decision
+        // (`ferroan-region`'s `main.rs` 316–323), is what 2962's trash decision
         // reads; the delete check's god arm at 1272 reads the live flag Q876's
         // FIX 3 moved the door onto, so the god attaches a controller too.
         let parcels = crate::parcels::ParcelMap::test_cover(owner, 0);
@@ -83234,7 +83236,7 @@ mod tests {
         let actor = Uuid::from_u128(R_ACTOR);
         // 1692 reads `sp.IsGod || IsEstateManager(sp.UUID)`, and the return
         // context takes both off the one installed map (`ferroan-region`'s
-        // `main.rs` 313–320), so the rule goes on in the scene's own setup
+        // `main.rs` 316–323), so the rule goes on in the scene's own setup
         // rather than through a pushed right (Q876's third review finding).
         let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |map| {
             map.set_god_mode(Arc::new(move |agent| agent == actor));
@@ -85014,7 +85016,7 @@ mod tests {
     /// `CanTakeObject`'s god arm reads `sp.IsGod` (`GodController.cs` 128) at
     /// 999, which Q876's FIX 3 moved onto the viewer's live flag, so the god
     /// attaches a controller with it (`attach_god`); the rule the region installs
-    /// on the parcel map (`ferroan-region`'s `main.rs` 313–320) goes on beside it
+    /// on the parcel map (`ferroan-region`'s `main.rs` 316–323) goes on beside it
     /// because a shipped region installs that too and `derez_objects` still reads
     /// it for the trash decision, though no assertion here turns on it. A pushed
     /// `DeleteRights.is_god` reaches no gate.
@@ -100398,7 +100400,8 @@ mod tests {
         part.group_position = at;
         part.shape.pcode = 9;
         part.shape.scale = [1.0, 1.0, 1.0];
-        // Every loader leaves `SoundRadius` at 0 (`objects.rs` 978, 1867, 2610).
+        // Every loader leaves `SoundRadius` at 0 (`crates/ferroan-scene/src/`
+        // `objects.rs` 1089, 2013, 2777).
         assert_eq!(part.sound_radius, 0.0);
         let groups = vec![crate::ObjectGroup {
             from_item_id: Uuid::nil(),

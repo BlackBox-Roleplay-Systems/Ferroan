@@ -671,8 +671,8 @@ impl PermissionFacts<'_> {
         // Q876 FIX 3: 999's `sp.IsGod`, off the live controller on the viewer's
         // link and not off the settings rule the region installs, which would
         // answer the arrival flag and miss a toggle (`apply_god_mark` reads it
-        // the same way at 22041–22044). No viewer is the pin's null presence at
-        // 990–991, which returns before it reads the flag.
+        // the same way at `frame.rs` 22724–22727). No viewer is the pin's null
+        // presence at 990–991, which returns before it reads the flag.
         let is_god = rights.is_some_and(|viewer| viewer.link.god.is_god());
         // The service slot: [`Self::group_powers`] over the copy, so the two
         // readers of the pin's 552 answer the same thing here and at
@@ -721,7 +721,7 @@ impl PermissionFacts<'_> {
             bypass_value: self.bypass_value(),
             // The region's `allowed_script_editors` value, read off the scene it
             // installed rather than hardcoded: no gate this door serves reads it
-            // today, and `scene_script_control.rs` 512 and 561 pass the same
+            // today, and `scene_script_control.rs` 521 and 574 pass the same
             // one, so a second hardcoded `false` here would be a second answer
             // for one key (Q846, carried through the merge onto main).
             script_editors_admins_only: self.scene.objects.script_editors_admins_only(),
