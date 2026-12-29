@@ -632,16 +632,19 @@ mod tests {
     /// Pin10), so a set's echo carries the bit on and a clear's carries it
     /// off — the two words a recorded run holds, 805439804 after the set and
     /// 268568892 after the clear with `FLAG_TEMPORARY` = 0x20000000 between
-    /// them. Those two are the witness and not this test's inputs: differing
-    /// by the bit alone, the only one that differs from the word an edit
-    /// started from is the other, and it carries the bit and is its echo, so
-    /// the guard's case is a third word and both slots are driven from
-    /// `PROBE_WORD` below. The race is a witnessed one: both servers' runs,
-    /// with the second box marked first, consumed the settled word
-    /// (268568892, bit off) as the set's echo and failed on it. Against the
-    /// matcher this replaced — the first differing word cleared the edit —
-    /// the test fails at its second assertion, the wrong-bit word having
-    /// consumed the edit before the echo arrived.
+    /// them. Those two are the witness and not this test's inputs. Out of the
+    /// pair the guard's case needs a set started from its bit-on member or a
+    /// clear from its bit-off one — a box already carrying the state the edit
+    /// asks for, which is not the state either edit here starts from — while
+    /// from the starts the row's boxes have, the member that differs is the
+    /// other and it carries the asked bit: it is the echo. Both slots are
+    /// therefore driven from `PROBE_WORD` below, and the guard's word in each
+    /// carries `0x100`, a bit that is not this one. The race is witnessed:
+    /// both servers' runs, with the second box marked first, consumed the
+    /// settled word (268568892, bit off) as the set's echo and failed on it.
+    /// Against the matcher this replaced — the first differing word cleared
+    /// the edit — the test fails at its second assertion, the wrong-bit word
+    /// having consumed the edit before the echo arrived.
     #[test]
     fn a_word_without_the_asked_bit_does_not_consume_the_outstanding_edit() {
         let mut rez = probe_rez();
