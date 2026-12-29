@@ -1029,4 +1029,139 @@ mod tests {
             "the (172) is the bot's, and it followed the (171)"
         );
     }
+
+    /// The four-bridge cap (`client.avatar-properties`) refuses a fifth
+    /// concurrent (169) on one circuit and reports the refusal under its own id
+    /// with the cap as the bound.
+    ///
+    /// The scene never answers, so every bridge the cap admits holds its post to
+    /// the frame and the four slots stay full for the whole of the test: the
+    /// count is measured and not raced. The fifth call is the one this test is
+    /// about, and it is refused before it spawns, so it costs the frame nothing —
+    /// which is the whole of what the cap is for, the pin running these one at a
+    /// time on an engine of 5000 jobs (`JobEngine.cs` 66, 182-215) at a
+    /// concurrency of one (71, 75-81) where Ferroan spawns each bridge off the
+    /// circuit loop.
+    ///
+    /// Both figures are literals and not [`MAX_AVATAR_PROPERTIES`]: a test that
+    /// counts in terms of the constant it witnesses passes for any value of it,
+    /// and four is the recorded bound
+    /// ([docs/limits/client.avatar-properties.md](../../../../docs/limits/client.avatar-properties.md))
+    /// this test exists to hold. With the constant driven to five every call is
+    /// admitted and nothing is ever refused; with it driven to three the fourth
+    /// call is refused and the frame hears three. Both redden here, on the posts
+    /// that reached the frame, on the count in flight and on the readout.
+    ///
+    /// The counter is read as a delta and not as an absolute: `ferroan-diag` is
+    /// process-global and every test in this binary shares one. The datagram
+    /// path to this method is witnessed by
+    /// `a_169_for_a_bot_answers_both_packets_to_the_viewer_that_asked` in
+    /// `crates/ferroan-region/src/main.rs`; what is witnessed here is the cap
+    /// itself, which no socket-level test reaches because no socket-level test
+    /// holds five answers open at once.
+    #[tokio::test]
+    async fn a_fifth_concurrent_profile_request_on_one_circuit_is_refused_under_its_own_id() {
+        let recording = recording();
+        let viewer = Uuid::parse_str(&recording.viewer).expect("the recorded viewer id");
+        let bot = Uuid::parse_str(&recording.bot).expect("the recorded bot id");
+        let expect = CircuitExpect {
+            agent_id: viewer,
+            session_id: Uuid::from_u128(0x51),
+            generation: Uuid::nil(),
+            circuit_code: 1,
+            region_id: Uuid::nil(),
+        };
+        let mut state = state(viewer);
+        // A scene that never answers, so an admitted bridge stays in flight.
+        let posted = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&posted);
+        state.login_scene = Some(Arc::new(move |_agent, _call| {
+            counted.fetch_add(1, Ordering::AcqRel);
+            SceneAnswer::wait(std::future::pending())
+        }));
+        // The two figures this test is about, as literals and for the reason its
+        // doc comment gives: four is the recorded cap and five is one past it.
+        // Neither is read from `MAX_AVATAR_PROPERTIES`, and the channel width
+        // mirrors the serve loop's own without being part of what is witnessed.
+        const ADMITTED: usize = 4;
+        const ASKED: usize = 5;
+
+        let (tx, _answers) = mpsc::channel(ADMITTED);
+        let inflight = Arc::new(AtomicUsize::new(0));
+        state.avatar_properties = Some(AvatarPropertiesBridges {
+            tx,
+            inflight: Arc::clone(&inflight),
+        });
+        let mut request = AvatarPropertiesRequest::default();
+        request.agent_data.avatar_id = bot;
+
+        let hits = || {
+            ferroan_diag::metrics()
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix(
+                        "ferroan_limit_hits_total\
+                         {limit=\"client.avatar-properties\",action=\"drop\"} ",
+                    )
+                    .and_then(|count| count.parse::<u64>().ok())
+                })
+                .unwrap_or(0)
+        };
+
+        // The first four are admitted. The cap counts bridges in flight and takes
+        // that count before it spawns anything, so it already stands at four here;
+        // the yields below then let those four bridges run far enough to post, and
+        // each parks on a scene that never answers, so neither count moves again
+        // for the rest of the test.
+        let before = hits();
+        for _ in 0..ADMITTED {
+            state
+                .request_avatar_properties(&expect, &request)
+                .expect("an admitted request is not an error");
+        }
+        assert_eq!(
+            inflight.load(Ordering::Acquire),
+            ADMITTED,
+            "the cap did not hold the recorded four in flight"
+        );
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            posted.load(Ordering::Acquire),
+            ADMITTED,
+            "the cap did not admit the recorded four to the frame"
+        );
+
+        // Every call past the four is refused before it spawns, so the frame
+        // hears nothing from it and the readout names the cap and the count the
+        // request saw.
+        for _ in ADMITTED..ASKED {
+            state
+                .request_avatar_properties(&expect, &request)
+                .expect("a refused request is a drop and not an error");
+        }
+        assert_eq!(
+            inflight.load(Ordering::Acquire),
+            ADMITTED,
+            "the request past the cap took a bridge it had no room for"
+        );
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            posted.load(Ordering::Acquire),
+            ADMITTED,
+            "the request past the cap reached the frame"
+        );
+        assert!(hits() > before, "the refusal at the cap reported no bound");
+        let report = ferroan_diag::render();
+        assert!(
+            report.contains(
+                "limit client.avatar-properties hard drop \
+                 configured=4 observed=5 route=avatar-properties"
+            ),
+            "the refusal did not report the cap against the count it saw: {report}"
+        );
+    }
 }
