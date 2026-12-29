@@ -1164,16 +1164,16 @@ impl SharedRuntime {
     ///
     /// **An unmarked end is owed nothing, and the same decision reads it**
     /// (Q841's review FIX 1). [`Self::let_go`] answered `false` for it — no
-    /// session, no posting, or the record at its own bound — so no count stands
-    /// behind it and the sweep has nothing to take off. Raising `owed` for it
-    /// anyway would put a figure on the record that no end raised, and the
-    /// sweep reads that figure and lowers the count: an unmarked end of an item
-    /// an earlier marked end of the same item is still owed for would take off
-    /// that earlier end, which is the over-take the owed number exists to
-    /// prevent, arrived at from the other side. This is the refusal half of the
-    /// same rule the batch obeys — the pin's request carries `LetGo` and its
-    /// `finally` reads it (`PhloxScriptLoader.cs` 437-441 at Pin10
-    /// `7dbaf74dd6`) — so both carriers answer only what the departure raised.
+    /// session, no posting — so no count stands behind it and the sweep has
+    /// nothing to take off. Raising `owed` for it anyway would put a figure on
+    /// the record that no end raised, and the sweep reads that figure and
+    /// lowers the count: an unmarked end of an item an earlier marked end of
+    /// the same item is still owed for would take off that earlier end, which
+    /// is the over-take the owed number exists to prevent, arrived at from the
+    /// other side. This is the refusal half of the same rule the batch obeys —
+    /// the pin's request carries `LetGo` and its `finally` reads it
+    /// (`PhloxScriptLoader.cs` 437-441 at Pin10 `7dbaf74dd6`) — so both
+    /// carriers answer only what the departure raised.
     ///
     /// An item with no entry still gets nothing even when it is marked. That is
     /// an `EndScripts` naming the item having run in the window between the two
