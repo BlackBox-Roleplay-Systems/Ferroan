@@ -36,7 +36,7 @@
 // is why no OpenSimulator notice rides here beside the Halcyon one.
 //
 // Ported to Rust for Ferroan from
-//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs 2837-2853, 2863-2886,
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs 2837-2853, 2863-2887,
 //     2922-2939, 2941-2960, 19519-19527, 258-261, 269-273 and 658-663
 //   Source/Phlox.ScriptEngine/PhloxEngine.cs 999-1008, 2185-2192,
 //     2383-2393 and 2401-2405
@@ -51,7 +51,7 @@
 //! the engine's item id, which is how a script stops, starts and restarts
 //! another one. Every body here is `Source/Phlox.ScriptEngine/LSLSystemAPI.cs`
 //! at Pin10 `7dbaf74dd6` — `llResetOtherScript` 2837-2853,
-//! `ResetScriptOfAnyEngine` 2863-2886, `llGetScriptState` 2922-2939 and
+//! `ResetScriptOfAnyEngine` 2863-2887, `llGetScriptState` 2922-2939 and
 //! `llSetScriptState` 2941-2960 — over `FindInventoryItem` 19519-19527, the
 //! shout pair `ScriptShoutError` 269-273 and `ShoutError` 658-663 with its
 //! `ChatSleep` 258-261, and the engine's own `PhloxEngine.cs` 999-1008
@@ -71,7 +71,7 @@
 //! ahead of the owner's flag — and `llResetOtherScript` gates on that same
 //! answer, because the SL wiki's caveat "If the script is not running, this
 //! call has no effect, even after the script is set running again" is a gate on
-//! `llGetScriptState` and not on anything else (`LSLSystemAPI.cs` 2847-2852,
+//! `llGetScriptState` and not on anything else (`LSLSystemAPI.cs` 2846-2851,
 //! held by `StoppedScriptResetTests.cs` 181-206). The thread is blocked inside
 //! the call and cannot be asked, so the thread publishes the four figures into
 //! `SharedRuntime` (D181, the route Q510's run-time marks and Q494's detect
@@ -197,7 +197,7 @@ impl Scene {
     /// `llResetOtherScript` (`LSLSystemAPI.cs` 2837-2853 at Pin10), the row's
     /// reset: name a script in the caller's own prim and restart it, whatever
     /// state it is in — with one exception the SL wiki's caveat draws and the
-    /// pin's body carries at 2852.
+    /// pin's body carries at 2851.
     ///
     /// The gate is `llGetScriptState(name) == 0 && !IsScriptTerminated(item)`:
     /// a script its owner stopped is left alone, and a script the engine ended
@@ -266,7 +266,7 @@ impl Scene {
             .script_runtime
             .as_ref()
             .and_then(|runtime| runtime.lifecycle(SessionId::Item(item_id)));
-        // The gate (2852): a stopped script is not restarted, and a crashed one
+        // The gate (2851): a stopped script is not restarted, and a crashed one
         // is. A script running needs neither figure.
         let running = published
             .as_ref()

@@ -20,7 +20,7 @@ default
         llSetScriptState(CALLEE, FALSE);
         llSay(0, "ss_pending_stop " + (string)llGetScriptState(CALLEE));
 
-        // The reset of a script just stopped. The gate at 2852 reads
+        // The reset of a script just stopped. The gate at 2851 reads
         // the same figure and returns, so nothing is queued and the
         // script is not restarted: the SL wiki's caveat the pin carries
         // in its own comment above the body.
@@ -46,7 +46,7 @@ default
         llSay(0, "ss_miss_done");
 
         // The reset that is not gated. The target is running here, so
-        // 2852 lets it through and the engine restarts it: the caller's
+        // 2851 lets it through and the engine restarts it: the caller's
         // own figure is 1 after the sleep, and the target's entry has
         // run a second time on channel 1 with its global back at 1.
         // The gate above declined the same call on the same script once

@@ -40,7 +40,7 @@
 //! that asked for it, the pin's `m_PendingEnable` window
 //! (`PhloxExecutionScheduler.cs` 134-138, read ahead of the owner's flag by
 //! `GetScriptRunning` 924-939); that a reset of the script just stopped is gated
-//! and the figure stays 0 (`LSLSystemAPI.cs` 2852, the SL wiki's caveat the pin
+//! and the figure stays 0 (`LSLSystemAPI.cs` 2846-2851, the SL wiki's caveat the pin
 //! carries in its own comment above the body); that the figure after the engine
 //! took the request up is still 0; that the start answers 1 inside its own drive
 //! and 1 after the sleep; then the three misses, each shouting on DEBUG_CHANNEL
@@ -110,7 +110,7 @@
 //! and the rig's crash case fails it — that gate needs a script killed by
 //! `llModPow(1, 1, 0)`, the call the pin's own capture ends one with.
 //!
-//! The reset's stopped gate (`LSLSystemAPI.cs` 2852) is the third, and it was
+//! The reset's stopped gate (`LSLSystemAPI.cs` 2851) is the third, and it was
 //! the one mutation the earlier recording could not see: cut it then and every
 //! test passed — the eight the review counted, the rig's seven cases and this
 //! replay, before its second and third findings gave the rig two more — because

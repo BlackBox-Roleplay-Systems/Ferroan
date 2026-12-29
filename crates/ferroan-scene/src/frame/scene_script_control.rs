@@ -393,7 +393,7 @@ impl Scene {
                 // `m_PendingEnable[itemId] = (enable, seq)`), so a
                 // `llGetScriptState` made by the caller that asked answers the
                 // state it asked for — and `llResetOtherScript`'s gate, which
-                // reads that same call (`LSLSystemAPI.cs` 2852), ignores a
+                // reads that same call (`LSLSystemAPI.cs` 2851), ignores a
                 // script the caller just stopped. The thread holds the request
                 // in its own channel until `ProcessEnableDisable` takes it up,
                 // which is after this call answers, so the published copy is

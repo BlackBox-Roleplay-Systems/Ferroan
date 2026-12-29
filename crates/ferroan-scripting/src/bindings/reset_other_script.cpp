@@ -13,7 +13,7 @@
 // running, this call has no effect, even after the script is set running
 // again", which the pin's own `StoppedScriptResetTests.cs` 181-206 holds —
 // and only then does it run `ResetScriptOfAnyEngine(item.ItemID, api: true)`
-// (2863-2886), the engine's `ApiResetScript` (PhloxEngine.cs 2401-2405) over
+// (2863-2887), the engine's `ApiResetScript` (PhloxEngine.cs 2401-2405) over
 // the scheduler's `ResetNow` (PhloxExecutionScheduler.cs 841-903). The
 // engine declares `void llResetOtherScript( string script )` at
 // `builtins.txt` 375 of secondlife/slua

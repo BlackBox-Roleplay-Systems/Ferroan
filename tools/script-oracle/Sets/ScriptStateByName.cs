@@ -30,7 +30,7 @@
 // callee now counts a global it says on channel 1, and the caller's last stage
 // resets it while it is running. A reset clears the global, so the entry counts
 // from 1 again and the second line reads `up 1`; cut the dispatch and that line
-// is gone, and break the gate at 2852 so the mid-entry reset of the stopped
+// is gone, and break the gate at 2851 so the mid-entry reset of the stopped
 // target went through too and a third appears. The target's preservation across
 // the stopped reset and the start it follows is the absence of that third line:
 // a start resumes a stopped script and does not re-enter it, which the pin's
@@ -153,7 +153,7 @@ internal static partial class Program
     // Two and not one: the second is the running reset at the end of the
     // caller's entry restarting the target, and its figure is back at 1 because
     // a reset clears the global the entry counts. Three would mean the gate at
-    // 2852 had let the mid-entry reset of the stopped target through as well.
+    // 2851 had let the mid-entry reset of the stopped target through as well.
     private static readonly string[] ScriptStateByNameTargetLines =
     {
         "up 1",
@@ -173,7 +173,7 @@ internal static partial class Program
     // time and says `up 1` again — the figure back at 1 is the cleared global,
     // and a re-entry that left `n` alone would say `up 2`. And the reset in the
     // middle of the caller's entry is of a script its own handler had just
-    // stopped: the gate at 2852 declines it, the following start resumes the
+    // stopped: the gate at 2851 declines it, the following start resumes the
     // script where it was, and no third `up` line appears between the two. Cut
     // the successful reset dispatch and the second line is gone; break the gate
     // and a third appears in its place.
@@ -225,7 +225,7 @@ internal static partial class Program
                 llSetScriptState(CALLEE, FALSE);
                 llSay(0, "ss_pending_stop " + (string)llGetScriptState(CALLEE));
 
-                // The reset of a script just stopped. The gate at 2852 reads
+                // The reset of a script just stopped. The gate at 2851 reads
                 // the same figure and returns, so nothing is queued and the
                 // script is not restarted: the SL wiki's caveat the pin carries
                 // in its own comment above the body.
@@ -251,7 +251,7 @@ internal static partial class Program
                 llSay(0, "ss_miss_done");
 
                 // The reset that is not gated. The target is running here, so
-                // 2852 lets it through and the engine restarts it: the caller's
+                // 2851 lets it through and the engine restarts it: the caller's
                 // own figure is 1 after the sleep, and the target's entry has
                 // run a second time on channel 1 with its global back at 1.
                 // The gate above declined the same call on the same script once

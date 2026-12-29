@@ -14,7 +14,7 @@
 //!
 //! The reference is `Source/Phlox.ScriptEngine/LSLSystemAPI.cs` at Pin10
 //! `7dbaf74dd6` — `llResetOtherScript` 2837-2853 over
-//! `ResetScriptOfAnyEngine` 2863-2886, `llGetScriptState` 2922-2939,
+//! `ResetScriptOfAnyEngine` 2863-2887, `llGetScriptState` 2922-2939,
 //! `llSetScriptState` 2941-2960, the shout pair `ScriptShoutError` 269-273 and
 //! `ShoutError` 658-663 with its `ChatSleep` 258-261 — over the engine's
 //! `PhloxEngine.cs` 999-1008 (`SetItemRunningFlag`), 2185-2192 (`HasScript`)
@@ -690,7 +690,7 @@ fn a_name_that_is_not_a_script_misses_on_its_type_and_not_on_its_name() {
 /// (`LSLSystemAPI.cs` 2934-2938, `PhloxEngine.cs` 2185-2192).
 ///
 /// The gate behind it is the same figure read a second way: `llResetOtherScript`
-/// leaves a stopped script alone (`LSLSystemAPI.cs` 2852). What this case
+/// leaves a stopped script alone (`LSLSystemAPI.cs` 2851). What this case
 /// witnesses is the read and the publication, and not that gate on its own — a
 /// build with the gate cut still passes here, five runs out of five, because the
 /// stop and the reset ride one FIFO command channel (`ScriptThread::submit`,
@@ -757,9 +757,9 @@ fn the_published_figure_answers_ahead_of_the_stored_flag() {
 /// (`LSLSystemAPI.cs` 2951-2953, carrying the SL wiki's "Cannot be used to
 /// restart a script that has encountered a run-time error"), and
 /// `llResetOtherScript`'s gate is `llGetScriptState(name) == 0 &&
-/// !IsScriptTerminated(item)` (2852), so the reason standing is what lets the
+/// !IsScriptTerminated(item)` (2851), so the reason standing is what lets the
 /// reset through where the read answers zero — the crash monitor's route, which
-/// the pin's own comment at 2847-2851 names. Both figures come out of the
+/// the pin's own comment at 2846-2850 names. Both figures come out of the
 /// published lifecycle, and this is the one case that reads `terminated`
 /// (`PhloxExecutionScheduler.cs` 942-946).
 ///
@@ -944,7 +944,7 @@ fn a_source_part_the_store_does_not_hold_answers_the_pins_null_host() {
 /// republishes the same two, as the stop's publication does.
 ///
 /// The gate is what makes this case the one that reads: a stopped script that
-/// the engine did not end is left alone (2852) and never reaches the reset, so
+/// the engine did not end is left alone (2851) and never reaches the reset, so
 /// the only scripts that get here are running and crashed, and both arms of
 /// `ResetNow` leave `running` true.
 #[test]

@@ -4838,7 +4838,7 @@ fn close_faulted(
         // Q509a: the fault left the session held with its reason standing and
         // its flag off, which is the pair `llResetOtherScript`'s gate reads —
         // the SL wiki's crash-monitor restart, which `llSetScriptState` cannot
-        // perform (`LSLSystemAPI.cs` 2847-2852, `StoppedScriptResetTests.cs`
+        // perform (`LSLSystemAPI.cs` 2846-2851, `StoppedScriptResetTests.cs`
         // 234-253). The mark is kept above for the same reason, and so is this.
         publish_lifecycle(started, runtime, item);
         // The lane keeps the session's service bodies with it (Q799), because
