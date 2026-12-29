@@ -317,6 +317,18 @@ pub struct RegionConfig {
     /// the rule names one, so the field is the rule's own truth and not a copy
     /// of the enum.
     pub script_editors_admins_only: bool,
+    /// `PermissionsModule.m_allowedScriptCreators` (96), which the
+    /// `allowed_script_creators` key moves (175-176) and
+    /// `CanCreateObjectInventory` tests against `UserSet.Administrators`
+    /// (2463-2467). True is that value: an LSL item may not be put into an
+    /// object's inventory at all, and the gate refuses an administrator along
+    /// with every ordinary owner, which is the defect
+    /// [can-create-object-inventory-refuses-administrators](../../../docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md)
+    /// records and this row reproduces rather than repairs. As with
+    /// `script_editors_admins_only` the pin's enum holds two values
+    /// (70-74) and the rule names one, so the field is the rule's own truth and
+    /// not a copy of the enum.
+    pub script_creators_admins_only: bool,
     /// `allow_grid_gods` after `force_grid_gods_only`. Code default is false.
     /// `RegionServerDefaults.ini` sets it true, and a region process loads that
     /// file as inimaster.
@@ -1218,6 +1230,7 @@ impl RegionConfig {
             staff_permissions,
             propagate_permissions,
             script_editors_admins_only: script_editors_admins_only(server),
+            script_creators_admins_only: script_creators_admins_only(server),
             allow_grid_gods,
             region_owner_is_god,
             region_manager_is_god,
@@ -3658,6 +3671,39 @@ fn script_editors_admins_only(config: &Config) -> bool {
     let raw = config
         .get("Permissions", "allowed_script_editors")
         .or_else(|| config.get("Startup", "allowed_script_editors"));
+    raw.is_some_and(user_set_is_administrators)
+}
+
+/// `PermissionsModule.m_allowedScriptCreators`'s one question the region asks
+/// of it: `CanCreateObjectInventory` (2463-2467) compares the field against
+/// `UserSet.Administrators` and nowhere else, so a text the parse throws on
+/// (596-604, which keeps the default at 96) and a text that parses to `All` both
+/// leave an LSL item admitted.
+///
+/// The key is `allowed_script_creators` (175-176), read by the same
+/// `ParseUserSetConfigSetting` (583-610) over the same two sections as
+/// `allowed_script_editors`, so the walk is the one above documents and the
+/// answer to the same question is [`user_set_is_administrators`]'s. The four
+/// forms that reach the value 1 are measured there and recorded in
+/// `fixtures/permissions/script-editors.json`, and that recording covers this
+/// key with it: the pin reads both through one function and one enum, and
+/// `the_script_editors_key_reads_the_pins_alias_and_its_two_sections` reads the
+/// table back through that conversion while
+/// `the_script_creators_key_reads_the_pins_alias_and_its_two_sections` reads the
+/// walk back through this one. What the pin's *gate* answers for the two keys is
+/// a different question and is recorded separately, by the permissions oracle
+/// into the same fixture, because 1426 and 2465 do not answer it the same way.
+///
+/// What differs between the two keys is the gate, not the parse. 1426 exempts an
+/// administrator from `m_allowedScriptEditors` and 2465 does not exempt one from
+/// `m_allowedScriptCreators`, so a region that sets both keys to `gods` admits
+/// an operator to the script checkbox and refuses them a new script. That is
+/// [can-create-object-inventory-refuses-administrators](../../../docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md),
+/// and the scene ports it as the pin has it rather than as its sibling has it.
+fn script_creators_admins_only(config: &Config) -> bool {
+    let raw = config
+        .get("Permissions", "allowed_script_creators")
+        .or_else(|| config.get("Startup", "allowed_script_creators"));
     raw.is_some_and(user_set_is_administrators)
 }
 
@@ -8477,6 +8523,129 @@ mod tests {
         );
     }
 
+    /// `allowed_script_creators` read the way its sibling is read: the two
+    /// sections (175-176 over 587-588), the `gods` alias (590-593), the numeric
+    /// form of the value and the comma-separated name list, and the default an
+    /// absent or unreadable key leaves (96, 596-604).
+    ///
+    /// The grammar is the sibling's and is measured once, in
+    /// `the_script_editors_key_reads_the_pins_alias_and_its_two_sections`. What
+    /// is new here is the **key**, and the one way this test could pass without
+    /// reading anything is a config that ignores it; the `automatic_gods` block
+    /// near the end is the answer to that, as it is in the sibling's.
+    #[test]
+    fn the_script_creators_key_reads_the_pins_alias_and_its_two_sections() {
+        let config = RegionConfig::from_configs(&server(), &regions()).unwrap();
+        assert!(
+            !config.script_creators_admins_only,
+            "the pin's initializer is UserSet.All (96)"
+        );
+
+        for value in [
+            "gods",
+            "GODS",
+            "administrators",
+            "Administrators",
+            " administrators ",
+            "1",
+            "01",
+            "+1",
+            "All, Administrators",
+            "all, administrators",
+        ] {
+            let mut permissions = server();
+            permissions.set("Permissions", "allowed_script_creators", value);
+            assert!(
+                RegionConfig::from_configs(&permissions, &regions())
+                    .unwrap()
+                    .script_creators_admins_only,
+                "{value:?} is UserSet.Administrators to the parse at 598"
+            );
+
+            let mut startup = server();
+            startup.set("Startup", "allowed_script_creators", value);
+            assert!(
+                RegionConfig::from_configs(&startup, &regions())
+                    .unwrap()
+                    .script_creators_admins_only,
+                "[Startup] carries the key too (587-588)"
+            );
+        }
+
+        for value in [
+            "all",
+            "All",
+            "everyone",
+            "maybe",
+            " gods ",
+            "",
+            "0",
+            "2",
+            "-1",
+            "1.0",
+            "0x1",
+            "All, All",
+            "All, Maybe",
+            "1, 1",
+            "All,",
+        ] {
+            let mut server = server();
+            server.set("Permissions", "allowed_script_creators", value);
+            assert!(
+                !RegionConfig::from_configs(&server, &regions())
+                    .unwrap()
+                    .script_creators_admins_only,
+                "{value:?} is not UserSet.Administrators"
+            );
+        }
+
+        // The later section overwrites, in both directions.
+        let mut both = server();
+        both.set("Startup", "allowed_script_creators", "gods");
+        both.set("Permissions", "allowed_script_creators", "all");
+        assert!(
+            !RegionConfig::from_configs(&both, &regions())
+                .unwrap()
+                .script_creators_admins_only
+        );
+        both.set("Permissions", "allowed_script_creators", "gods");
+        both.set("Startup", "allowed_script_creators", "all");
+        assert!(
+            RegionConfig::from_configs(&both, &regions())
+                .unwrap()
+                .script_creators_admins_only
+        );
+
+        // An unreadable value keeps the default and startup goes on (596-604),
+        // and the sibling boolean key refuses the same word, so the `false`
+        // above is a parse and not a region that never read the section.
+        let mut refused = server();
+        refused.set("Permissions", "allowed_script_creators", "maybe");
+        refused.set("Permissions", "automatic_gods", "maybe");
+        assert!(
+            RegionConfig::from_configs(&refused, &regions()).is_err(),
+            "the sibling boolean key still refuses, so the answer below is not vacuous"
+        );
+        refused.set("Permissions", "automatic_gods", "false");
+        assert!(
+            !RegionConfig::from_configs(&refused, &regions())
+                .unwrap()
+                .script_creators_admins_only
+        );
+
+        // One function, two keys: an admins-only text on the creators key leaves
+        // the editors key at its default. That split is what makes the scene's
+        // refusal at 2465 a question about this key and not about 1426's.
+        let mut split = server();
+        split.set("Permissions", "allowed_script_creators", "gods");
+        let split = RegionConfig::from_configs(&split, &regions()).unwrap();
+        assert!(split.script_creators_admins_only);
+        assert!(
+            !split.script_editors_admins_only,
+            "2465 reads the creators key and 1426 the editors key"
+        );
+    }
+
     /// The recorded parse read back through this file's conversion: every text
     /// of `fixtures/permissions/script-editors.json` the pin's own
     /// `CanEditScript` (1421-1433) was asked about.
@@ -8628,6 +8797,236 @@ mod tests {
              against: exactly the two admins-only texts refuse the ordinary owner \
              while 1426's second clause spares the estate owner, and `All` refuses \
              nobody: rows {estate_rows:?}, refused {estate_refused:?}"
+        );
+    }
+
+    /// The recorded creators key read back through this file's conversion: every
+    /// row of `fixtures/permissions/script-creators.json`, each of which puts one
+    /// text of `[Permissions] allowed_script_creators` to the pin's own
+    /// `CanCreateObjectInventory` (`PermissionsModule.cs` 2445–2470 at Pin10) over
+    /// an owner of a modifiable, unlocked prim. `tools/permissions-oracle`
+    /// compiles the pinned module in and reaches the door through the facade at
+    /// `Scene.Permissions.cs` 1086–1098, so the answers are the module's.
+    ///
+    /// The comparison is against `lsl_owner`, and it is an equivalence and not a
+    /// restatement: that prim is its owner's, unlocked and carrying Modify, so
+    /// 2459–2461 admits on every row — through the owner's word for an ordinary
+    /// owner and through the administrator arm at 943–950 for the four estate
+    /// rows — which leaves 2463–2467 as the only arm that can refuse. The object
+    /// door's answer therefore inverts with the key on all fifteen enforcing rows,
+    /// and a conversion that read the wrong section, missed the `gods` alias at
+    /// 592–593, or narrowed the parse to the two words Q846's first row matched
+    /// is red on at least one.
+    ///
+    /// The sixteenth row is the bypass. `serverside_object_permissions` false makes
+    /// `m_bypassPermissions` true (158) and 2448 returns before 2450 and before
+    /// 2463, so the recording says nothing about the key there; what it does say is
+    /// that all six questions answer alike, and that this file's reading of the
+    /// row's text is the reading of the same text on the enforcing row that carries
+    /// it — the two keys are independent in the region as they are in the pin.
+    ///
+    /// The last assertion is the one Q897's FIX turns on, and it measures the
+    /// disagreement the bug file records rather than restating it:
+    /// `CanCreateUserInventory` (2478–2488) adds `&& !IsAdministrator(userID)` at
+    /// 2484 where 2465 has no such term, so the three admins-only estate rows
+    /// record an object door that refuses beside a user door that admits, while
+    /// the eleven rows whose asker is nobody 619–633 makes nothing answer alike at
+    /// both doors. `all-estate-owner-admin` is the fourth estate row and carries
+    /// `All`, which leaves both doors open for everybody.
+    #[test]
+    fn the_script_creators_key_matches_the_recorded_module() {
+        #[derive(serde::Deserialize)]
+        struct Recording {
+            revision: String,
+            cases: Vec<Case>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Case {
+            input: Input,
+            settings: Settings,
+            expected: Expected,
+        }
+        #[derive(serde::Deserialize)]
+        struct Input {
+            name: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Settings {
+            /// A null writes no key at all, which is the `defaultValue.ToString()`
+            /// path at 587–588 and the module's own initializer at 96.
+            allowed_script_creators: Option<String>,
+            serverside_object_permissions: bool,
+            region_owner_is_god: bool,
+        }
+        #[derive(serde::Deserialize)]
+        struct Expected {
+            /// 2680's question, asked of the prim's owner.
+            lsl_owner: bool,
+            lsl_stranger: bool,
+            lsl_unknown_object: bool,
+            lsl_no_modify_owner: bool,
+            notecard_owner: bool,
+            /// The sibling door at 2478–2488, asked of the same owner.
+            user_inventory_owner: bool,
+        }
+
+        let recording: Recording = serde_json::from_str(include_str!(
+            "../../../fixtures/permissions/script-creators.json"
+        ))
+        .expect("the permissions recording is committed");
+        assert_eq!(
+            recording.revision, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording stands at the pin REFERENCES.md names"
+        );
+        assert!(
+            recording.cases.len() >= 2,
+            "a table of one case witnesses nothing"
+        );
+
+        let read = |case: &Case| {
+            let mut server = server();
+            if let Some(value) = &case.settings.allowed_script_creators {
+                server.set("Permissions", "allowed_script_creators", value);
+            }
+            RegionConfig::from_configs(&server, &regions())
+                .unwrap()
+                .script_creators_admins_only
+        };
+
+        let mut refused = Vec::new();
+        let mut admitted = Vec::new();
+        let mut disagree = Vec::new();
+        let mut bypassed = Vec::new();
+        for case in &recording.cases {
+            let name = case.input.name.as_str();
+            let parsed = read(case);
+            if !case.settings.serverside_object_permissions {
+                // 2448's arm answers every question with the bypass value, so the
+                // row witnesses the order and not the key.
+                assert!(
+                    case.expected.lsl_owner
+                        && case.expected.lsl_stranger
+                        && case.expected.lsl_unknown_object
+                        && case.expected.lsl_no_modify_owner
+                        && case.expected.notecard_owner
+                        && case.expected.user_inventory_owner,
+                    "{name}: 2448 returns the bypass value before 2450 and before \
+                     2463, so no question below it may differ"
+                );
+                let twin = recording
+                    .cases
+                    .iter()
+                    .find(|other| {
+                        other.settings.serverside_object_permissions
+                            && other.settings.allowed_script_creators
+                                == case.settings.allowed_script_creators
+                    })
+                    .unwrap_or_else(|| panic!("no enforcing row carries the bypass row's text"));
+                assert_eq!(
+                    parsed,
+                    read(twin),
+                    "{}: `serverside_object_permissions` sets the region's mode and \
+                     not this key, so the text reads the same on the enforcing row \
+                     ({}) that carries it",
+                    name,
+                    twin.input.name
+                );
+                bypassed.push(name);
+                continue;
+            }
+            assert_eq!(
+                parsed,
+                !case.expected.lsl_owner,
+                "{:?} ({}): the pin's object door answered {} for the owner of a \
+                 modifiable prim and this reads the key as {}",
+                case.settings.allowed_script_creators,
+                name,
+                if case.expected.lsl_owner {
+                    "admitted"
+                } else {
+                    "refused"
+                },
+                if parsed { "Administrators" } else { "All" }
+            );
+            if case.settings.region_owner_is_god {
+                // 622–623 makes the estate owner an administrator. 2484 exempts an
+                // administrator at the user's door and 2465 exempts nobody at the
+                // object's, so the user's door admits on every estate row and the
+                // two part company on exactly the admins-only ones.
+                assert!(
+                    case.expected.user_inventory_owner,
+                    "{name}: 2484's `!IsAdministrator` spares the estate owner at the \
+                     user's door whatever the key reads as"
+                );
+                if !case.expected.lsl_owner {
+                    disagree.push(name);
+                }
+            } else {
+                assert_eq!(
+                    case.expected.user_inventory_owner, case.expected.lsl_owner,
+                    "{name}: the asker is nobody 619–633 makes an administrator, so \
+                     2484's exemption does not reach them and the two doors open on \
+                     the same key over the same item type and answer alike"
+                );
+            }
+            if parsed {
+                refused.push(name);
+            } else {
+                admitted.push(name);
+            }
+        }
+        assert!(
+            refused.contains(&"gods")
+                && refused.contains(&"administrators")
+                && refused.contains(&"numeric-one")
+                && refused.contains(&"comma-all-administrators"),
+            "the recording refuses neither the alias, the name, the numeric form the \
+             review names nor the comma-separated list, so it witnesses nothing of \
+             any of them: refused {refused:?}"
+        );
+        assert!(
+            admitted.contains(&"all") && admitted.contains(&"key-absent"),
+            "the pin's initializer (96) and `UserSet.All` both have to admit, or a \
+             gate that refused every text would pass the comparison above: admitted \
+             {admitted:?}"
+        );
+        assert!(
+            refused.len() + admitted.len() + bypassed.len() == recording.cases.len(),
+            "every row has to land in one of the three groups: refused {refused:?}, \
+             admitted {admitted:?}, bypassed {bypassed:?}"
+        );
+        for name in [
+            "gods-estate-owner-admin",
+            "administrators-estate-owner-admin",
+            "numeric-one-estate-owner-admin",
+        ] {
+            assert!(
+                refused.contains(&name),
+                "{name}: an admins-only text refuses the object's door at 2465 for an \
+                 administrator exactly as it does an ordinary owner, which is the \
+                 defect the bug file records"
+            );
+        }
+        disagree.sort_unstable();
+        assert!(
+            disagree
+                == [
+                    "administrators-estate-owner-admin",
+                    "gods-estate-owner-admin",
+                    "numeric-one-estate-owner-admin",
+                ],
+            "the two doors part company on exactly the three admins-only estate rows \
+             and nowhere else: {disagree:?}"
+        );
+        assert!(
+            admitted.contains(&"all-estate-owner-admin"),
+            "`all-estate-owner-admin` carries `All`, which leaves 2465 and 2484 alike \
+             open for everybody, so the row witnesses the spare clause alone"
+        );
+        assert!(
+            bypassed == ["bypass-gods"],
+            "one row sets `serverside_object_permissions` false, so the bypass arm at \
+             2448 is witnessed once and not assumed: {bypassed:?}"
         );
     }
 

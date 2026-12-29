@@ -312,8 +312,11 @@ impl Scene {
         };
         // `Permissions.CanCreateObjectInventory(itemBase.InvType, part.UUID,
         // agentID)` (2680), over the module's 2445-2470 and the null refusal
-        // at 2685.
-        if !self.can_create_object_inventory(agent, local_id) {
+        // at 2685. The item type is the packet's own -- `HandleRezScript`
+        // (`LLClientView.cs` 10676) copies `InventoryBlock.InvType` into the
+        // item the gate is handed -- so a request naming no LSL passes 2463 and
+        // reaches the write on the mask alone.
+        if !self.can_create_object_inventory(agent, local_id, job.inv_type) {
             return RezScriptAnswer::stopped();
         }
         // `GetDefaultScriptAsset(ref flags)` (2692), the only arm reachable on
@@ -475,13 +478,22 @@ impl Scene {
     /// `local_of_uuid` — the pin's own order, `GetSceneObjectPart` at 2670
     /// ahead of the gate at 2680 — so a part the world does not have is
     /// refused before this runs and never reaches the mask.
-    fn can_create_object_inventory(&self, agent: Uuid, local_id: u32) -> bool {
+    ///
+    /// The item type and the script-creator setting ride in beside the target as
+    /// arguments, for the reason
+    /// [`ActionPermissions::can_create_object_inventory`] gives: the pin's gate
+    /// takes the type from the request (`Scene.Inventory.cs` 2680 into
+    /// `PermissionsModule.cs` 2445) and reads the setting from the module's own
+    /// field (175-176, tested at 2465), and the region resolves that key once at
+    /// startup into the stored scene as it does the editors' (Q846).
+    fn can_create_object_inventory(&self, agent: Uuid, local_id: u32, inv_type: i32) -> bool {
         let groups = self.login_groups(agent);
         let presence = self.presence_state(agent);
         let administrator = self.is_administrator(agent);
         let bypass = self.objects.bypass_permissions();
         let attachment = self.objects.is_attachment(local_id);
         let script_editors_admins_only = self.objects.script_editors_admins_only();
+        let script_creators_admins_only = self.objects.script_creators_admins_only();
         self.with_target_attachment(local_id, attachment, |target| {
             let actor = ActionPermissions {
                 agent,
@@ -499,7 +511,7 @@ impl Scene {
                 service_group_powers: &|group| groups.get(&group).copied(),
                 friend_grant: &no_friend_grant,
             };
-            actor.can_create_object_inventory(target)
+            actor.can_create_object_inventory(target, inv_type, script_creators_admins_only)
         })
         .unwrap_or(false)
     }

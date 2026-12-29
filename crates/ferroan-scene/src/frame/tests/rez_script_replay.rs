@@ -348,15 +348,18 @@ fn props_of(feed: &ViewerFeed) -> (usize, usize) {
 /// it. What comes back is the answer's seed, the part the store holds and the two
 /// feeds.
 fn door(case: &Case, held: bool) -> (Scene, u32, crate::rez_script::RezScriptAnswer, Feeds) {
-    door_with(case, held, false)
+    door_with(case, held, false, false)
 }
 
 /// [`door`] with the agent's presence left out, for the case at the foot of the
-/// file that reads the pin's 2450-2453 refusal.
+/// file that reads the pin's 2450-2453 refusal, and with the region's
+/// `allowed_script_creators` key read as `Administrators`, for the case beside it
+/// that reads 2463-2467 through the act.
 fn door_with(
     case: &Case,
     held: bool,
     no_presence: bool,
+    creators_admins_only: bool,
 ) -> (Scene, u32, crate::rez_script::RezScriptAnswer, Feeds) {
     let step = &case.steps[0];
     let agent = uuid(&step.owner);
@@ -367,6 +370,9 @@ fn door_with(
     );
     let mut scene = object_scene(vec![recorded_group(case, held)], interest());
     scene.objects.set_bypass_permissions(false);
+    scene
+        .objects
+        .set_script_creators_admins_only(creators_admins_only);
     let local_id = scene
         .objects
         .root_of_uuid(uuid(&case.prim_before.uuid))
@@ -1058,7 +1064,7 @@ fn an_agent_with_no_presence_is_refused_whatever_it_names() {
     let fixture = fixture();
     let case = rez_script_case(&fixture, "rez_script_new_lsl");
 
-    let (scene, local_id, answer, _feeds) = door_with(case, false, true);
+    let (scene, local_id, answer, _feeds) = door_with(case, false, true, false);
 
     assert!(
         answer.seed.is_none(),
@@ -1069,6 +1075,97 @@ fn an_agent_with_no_presence_is_refused_whatever_it_names() {
         items.is_empty(),
         "the agent owns the prim and every mask would have allowed it, so the \
          refusal is the presence's and not the mask's"
+    );
+    assert_eq!(serial, case.prim_before.inventory_serial);
+    assert!(!scripted);
+}
+
+/// The Q897 clause witnessed through the act and not only through the gate: the
+/// recording's admitted case, driven once with the region's `allowed_script_creators`
+/// key left at the pin's default and once with it read as the text the permissions
+/// recording refuses on.
+///
+/// The two expectations come from two recordings and neither from this file. The
+/// first half is `fixtures/xfer/observations.json`: `rez_script_new_lsl` lands its
+/// row on this prim, which witnesses that 2459-2461 admits the agent on it and that
+/// the prim's own masks are not what decides the second half. The second is
+/// `fixtures/permissions/script-creators.json`, whose `gods` row answers
+/// `lsl_owner: false` for the owner of a modifiable prim. Since the first half has
+/// just shown this prim to be that prim as far as the mask arm is concerned, the
+/// refusal the second half records can only be 2463-2467's, and the row it puts in
+/// the region is the row the pin's module would have refused.
+///
+/// What this test witnesses is the wiring and not the clause. `config.rs`'s
+/// `script_creators_admins_only` reads the key, `main.rs` hands the reading to the
+/// frame, `StoredScene` holds it and `apply_rez_new_script` passes it to the gate
+/// with the packet's own item type. A mutation that dropped the flag anywhere along
+/// that path leaves the act landing its row here, and the two tests that read the
+/// recording directly -- `the_new_script_gate_answers_the_recorded_module_case_by_case`
+/// and `the_script_creators_key_matches_the_recorded_module` -- cannot see it,
+/// because each drives the gate or the conversion and not the scene.
+#[test]
+fn the_region_creators_setting_refuses_the_new_script_the_recording_admits() {
+    #[derive(serde::Deserialize)]
+    struct Recording {
+        cases: Vec<Case>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Case {
+        input: Input,
+        expected: Expected,
+    }
+    #[derive(serde::Deserialize)]
+    struct Input {
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
+    struct Expected {
+        lsl_owner: bool,
+    }
+    let recording: Recording = serde_json::from_str(include_str!(
+        "../../../../../fixtures/permissions/script-creators.json"
+    ))
+    .expect("the permissions recording is committed");
+    let refused = recording
+        .cases
+        .iter()
+        .find(|case| case.input.name == "gods")
+        .expect("the recording carries the text the alias names");
+    assert!(
+        !refused.expected.lsl_owner,
+        "the recording has to refuse `gods` at the object's door, or the second half \
+         below witnesses nothing of the clause"
+    );
+
+    let fixture = fixture();
+    let case = rez_script_case(&fixture, "rez_script_new_lsl");
+
+    // The pin's default is `UserSet.All` (96), the xfer recording's verdict is the
+    // act landing, and the item the packet names is an LSL one.
+    let (scene, local_id, answer, _feeds) = door_with(case, false, false, false);
+    assert!(
+        answer.seed.is_some(),
+        "the recorded act lands: 2459-2461 admits the agent on this prim"
+    );
+    let (items, serial, scripted) = after(&scene, local_id);
+    assert_eq!(items.len(), 1, "one row into the object's inventory");
+    assert_ne!(
+        serial, case.prim_before.inventory_serial,
+        "and the inventory moved, which is what 2731's add does"
+    );
+    assert!(scripted, "the part is scripted once the script lands");
+
+    // The same act on the same prim with the key read as `Administrators`.
+    let (scene, local_id, answer, _feeds) = door_with(case, false, false, true);
+    assert!(
+        answer.seed.is_none(),
+        "2463-2467 refuses, and 2685's null answer is the refusal"
+    );
+    let (items, serial, scripted) = after(&scene, local_id);
+    assert!(
+        items.is_empty(),
+        "the agent owns the prim and every mask would have allowed it, so the refusal \
+         is the creators key's and not the mask's"
     );
     assert_eq!(serial, case.prim_before.inventory_serial);
     assert!(!scripted);

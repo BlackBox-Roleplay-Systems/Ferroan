@@ -2392,6 +2392,17 @@ pub(crate) struct StoredScene {
     /// and calls [`Self::set_script_editors_admins_only`] once at startup
     /// (Q846), as it does for the two above.
     script_editors_admins_only: AtomicBool,
+    /// `PermissionsModule.m_allowedScriptCreators == UserSet.Administrators`
+    /// (`PermissionsModule.cs` 96, 175-176), the one value
+    /// `CanCreateObjectInventory` tests (2463-2467): an LSL item may not be
+    /// put into an object's inventory at all, administrators included, which is
+    /// the defect
+    /// [docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md](../../../docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md)
+    /// records and not a reading of it. The region resolves the
+    /// `allowed_script_creators` key and calls
+    /// [`Self::set_script_creators_admins_only`] once at startup (Q897), as it
+    /// does for the three above.
+    script_creators_admins_only: AtomicBool,
     /// Parts whose actor a flag edit left apart from their flags
     /// ([`Self::track_actor_edits`]).
     actor_overrides: Mutex<ActorOverrides>,
@@ -3300,6 +3311,7 @@ impl StoredScene {
             propagate_permissions: AtomicBool::new(true),
             bypass_permissions: AtomicBool::new(true),
             script_editors_admins_only: AtomicBool::new(false),
+            script_creators_admins_only: AtomicBool::new(false),
             actor_overrides: Mutex::new(ActorOverrides::default()),
             clock: viewer_cache::Clock::default(),
             #[cfg(test)]
@@ -3413,6 +3425,22 @@ impl StoredScene {
     /// The resolved value the script edit gate reads.
     pub(crate) fn script_editors_admins_only(&self) -> bool {
         self.script_editors_admins_only.load(Ordering::Relaxed)
+    }
+
+    /// `PermissionsModule.m_allowedScriptCreators == UserSet.Administrators`
+    /// (`PermissionsModule.cs` 175-176), which `CanCreateObjectInventory` tests
+    /// at 2463-2467 and which refuses an LSL item into an object's inventory
+    /// without regard to who asks. The region resolves the
+    /// `allowed_script_creators` key and calls this once at startup, before
+    /// logins (Q897), as it does for the two above.
+    pub(crate) fn set_script_creators_admins_only(&self, admins_only: bool) {
+        self.script_creators_admins_only
+            .store(admins_only, Ordering::Relaxed);
+    }
+
+    /// The resolved value the new-script gate reads.
+    pub(crate) fn script_creators_admins_only(&self) -> bool {
+        self.script_creators_admins_only.load(Ordering::Relaxed)
     }
 
     fn actor_overrides(&self) -> MutexGuard<'_, ActorOverrides> {

@@ -7073,6 +7073,19 @@ impl TerrainFrame {
         self.objects.set_script_editors_admins_only(admins_only);
     }
 
+    /// `PermissionsModule.m_allowedScriptCreators == UserSet.Administrators`
+    /// (`PermissionsModule.cs` 96, 175-176), which `CanCreateObjectInventory`
+    /// tests (2463-2467) and which refuses an LSL item into an object's
+    /// inventory on a region that narrows script creation to administrators --
+    /// administrators included, the defect
+    /// [docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md](../../../docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md)
+    /// records. The region resolves the `allowed_script_creators` key and calls
+    /// this once at startup, before logins (Q897), as it does for
+    /// [`set_script_editors_admins_only`](Self::set_script_editors_admins_only).
+    pub fn set_script_creators_admins_only(&self, admins_only: bool) {
+        self.objects.set_script_creators_admins_only(admins_only);
+    }
+
     /// `[InterestManagement]` and the viewer-object cache, already parsed.
     /// The region calls this once at startup, before logins. Culling stays
     /// off while `SupportViewerObjectsCache` is on.

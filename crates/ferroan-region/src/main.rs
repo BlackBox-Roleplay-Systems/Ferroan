@@ -956,6 +956,19 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     // script checkbox under it, and the scene's edit gate reads it from the
     // stored scene (Q846).
     frame.set_script_editors_admins_only(config.script_editors_admins_only);
+    // `m_allowedScriptCreators == UserSet.Administrators`
+    // (`PermissionsModule.cs` 96, 175-176), read from
+    // `allowed_script_creators` through the same `ParseUserSetConfigSetting`
+    // (583-610) the editors key goes through, so the same `gods` alias and the
+    // same decimal `1` (`config.rs` `script_creators_admins_only`).
+    // `CanCreateObjectInventory` (2463-2467) refuses an LSL item into an
+    // object's inventory under it, and it refuses an administrator along with
+    // everybody else because 2465 carries no `!IsAdministrator` the way 2484
+    // does -- the defect
+    // `docs/tranquillity-bugs/can-create-object-inventory-refuses-administrators.md`
+    // records, reproduced here rather than repaired. The scene's new-script gate
+    // reads it from the stored scene (Q897).
+    frame.set_script_creators_admins_only(config.script_creators_admins_only);
     // `TerrainModule.AddRegion`'s `m_baked` (`TerrainModule.cs` 243-250,
     // Q624): the pin's `Scene.Bakedmap` row is the estate-limit baseline and
     // the `Revert` brush's revert map. The store's row goes in before any
