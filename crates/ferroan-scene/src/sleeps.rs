@@ -155,11 +155,11 @@
 /// the literal search for the three prefixes those wrappers raise is a **lower
 /// bound** on the family and not the family: it returns eleven shout texts in
 /// the crate's non-test files, and one of the five this entry moves —
-/// `frame.rs` 28987, whose shout is `No item named '{name}'` — carries none
+/// `frame.rs` 29709, whose shout is `No item named '{name}'` — carries none
 /// of the three, so no search over texts returns it. All eleven answer with
 /// a pause; the eight this entry does not move answer with one the tree already
 /// wrote — `line_miss_sleep` of `notecard.rs` 1222-1224 for the four vehicle
-/// refusals, the switch read inline at `frame.rs` 29509 and
+/// refusals, the switch read inline at `frame.rs` 30231 and
 /// `scene_bot_identity.rs` 336, and the media row's own
 /// `PARCEL_MEDIA_SLEEP_MS` of 2 s at `scene_parcel_media_music.rs` 734 and
 /// 812. The census behind that reading counts all 47 diagnostic sites, the

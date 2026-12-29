@@ -301,7 +301,7 @@ impl Scene {
             // `crate::sleeps::chat_sleep` of this region's switch. Q367's
             // dialog family booked the pause to P4.23's throttle in
             // `lsl_runtime_shout`'s doc and Q558's `search_inventory_refusal`
-            // (`frame.rs` 29397) carried prefix and pause; this row pays the
+            // (`frame.rs` 30119) carried prefix and pause; this row pays the
             // booking, so the two readings `docs/found/Q456.md` records are
             // one, and the bare `ShoutError` refusals beside these stay zero.
             sleep_ms: crate::sleeps::chat_sleep(self.chat_throttle),
