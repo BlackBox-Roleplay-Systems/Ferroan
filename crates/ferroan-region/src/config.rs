@@ -295,6 +295,14 @@ pub struct RegionConfig {
     /// enforcement, false under bypass, and true without the permissions
     /// module (`Scene.Permissions.cs` 236–248 has no handler then).
     pub propagate_permissions: bool,
+    /// `PermissionsModule.m_allowedScriptEditors` (102), which the
+    /// `allowed_script_editors` key moves (177-178) and `CanEditScript`
+    /// (1426-1427) tests against `UserSet.Administrators`. True is that value:
+    /// an ordinary owner may not toggle a script in an object they own, and
+    /// only an administrator may. The pin's enum holds two values (70-74) and
+    /// the rule names one, so the field is the rule's own truth and not a copy
+    /// of the enum.
+    pub script_editors_admins_only: bool,
     /// `allow_grid_gods` after `force_grid_gods_only`. Code default is false.
     /// `RegionServerDefaults.ini` sets it true, and a region process loads that
     /// file as inimaster.
@@ -1175,6 +1183,7 @@ impl RegionConfig {
             prim_limits_module,
             staff_permissions,
             propagate_permissions,
+            script_editors_admins_only: script_editors_admins_only(server),
             allow_grid_gods,
             region_owner_is_god,
             region_manager_is_god,
@@ -3586,6 +3595,163 @@ fn permission_flag(
             _ => Err(value(section, key, "expected true or false")),
         },
     }
+}
+
+/// `PermissionsModule.ParseUserSetConfigSetting` (583-608 at Pin10) for the
+/// `allowed_script_editors` key, which moves `m_allowedScriptEditors` from its
+/// `UserSet.All` initializer (102, 177-178) and whose only test in the module is
+/// `CanEditScript`'s `== UserSet.Administrators` (1426-1427).
+///
+/// The key is read through `Util.GetConfigVarFromSections` over
+/// `{"Startup", "Permissions"}` (178), and that walk lets a later section
+/// overwrite an earlier one (`Util.cs` 2154-2174), so `[Permissions]` wins when
+/// it holds the key and `[Startup]` otherwise — the order [`permission_flag`]
+/// gives for the booleans. A value the two-value enum (70-74) does not hold logs
+/// an error and keeps the default (596-604), so an unreadable key leaves the
+/// region admitting every owner and does **not** stop startup, unlike
+/// [`permission_flag`]'s false answer. For the same reason the value is read raw
+/// rather than through [`nonempty`]: reading an empty value as absent would let
+/// `[Startup]` answer where 2163 has `[Permissions]` overwrite it.
+///
+/// What the parse answers is recorded rather than restated.
+/// `fixtures/permissions/script-editors.json` is written by
+/// `cargo xtask permissions generate` from the pin's own `Initialise` and
+/// `CanEditScript`, and `script_editors_setting_matches_the_recorded_parse` in
+/// this file's tests reads that recording back through this function, so the
+/// conversion is compared against the pin and not against a reading of it.
+fn script_editors_admins_only(config: &Config) -> bool {
+    let raw = config
+        .get("Permissions", "allowed_script_editors")
+        .or_else(|| config.get("Startup", "allowed_script_editors"));
+    raw.is_some_and(user_set_is_administrators)
+}
+
+/// `ParseUserSetConfigSetting`'s answer to the one question the module asks of
+/// it: 1426-1427 compares `m_allowedScriptEditors` against
+/// `UserSet.Administrators` and nowhere else, so a text the parse throws on
+/// (596-604, which keeps the default) and a text that parses to `All` need no
+/// separate answer here — both leave the owner admitted.
+///
+/// The four forms that reach the value 1, measured on the pin's own runtime and
+/// recorded in `fixtures/permissions/script-editors.json`:
+///
+/// * the alias at 590-593 compares `"gods"` after `ToLower` on the text **as
+///   read**, so ` gods ` is not the alias and falls through to the parse, where
+///   `gods` is neither a name of the enum nor a number. The comparison below is
+///   ASCII and not `ToLower`'s, which for this target and no other agrees with
+///   it;
+/// * the comma-separated name list, which `Enum.Parse` (598) also accepts: a
+///   text holding a `,` is read as a list of the enum's member names and their
+///   values combined, so `All, Administrators` is 1 and 1426-1427 refuses the
+///   ordinary owner exactly as the bare name does. Each part is matched as a
+///   name only — never as a number — after trimming whitespace on both sides,
+///   and a part that is empty or no member of the two-value enum (70-74) throws
+///   at 598, so `1, 1`, `All, Maybe` and `All,` keep the default and leave the
+///   gate open. [`user_set_comma_list_is_administrators`] holds that arm;
+/// * the numeric arm of `Enum.Parse` (598) skips leading whitespace —
+///   `Char.IsWhiteSpace`, the set Rust's [`char::is_whitespace`] gives — then
+///   takes an optional sign, ASCII digits and leading zeros, and the result must
+///   fit `Int32`, so `1`, ` 1 `, `01`, `+1` and `0000001` are 1 while
+///   `2147483648` throws. Trailing whitespace beyond the ASCII set is not taken,
+///   so `1\u{A0}` throws. A text holding a `,` never reaches this arm: the list
+///   arm above has already answered it, and a number is not a name the list
+///   accepts either way;
+/// * otherwise the name arm matches case-insensitively after trimming whitespace
+///   on both sides, so `Administrators` and ` ADMINISTRATORS ` are 1 and `All`
+///   is not.
+fn user_set_is_administrators(raw: &str) -> bool {
+    if raw.eq_ignore_ascii_case("gods") {
+        return true;
+    }
+    if raw.contains(',') {
+        return user_set_comma_list_is_administrators(raw);
+    }
+    let head = raw.trim_start_matches(char::is_whitespace);
+    match int32_text(head) {
+        Some((value, rest)) if is_ascii_whitespace(rest) => value == 1,
+        _ => head
+            .trim_matches(char::is_whitespace)
+            .eq_ignore_ascii_case("administrators"),
+    }
+}
+
+/// The comma-separated name list's arm of `Enum.Parse` (598), for the texts that
+/// reach it: `raw` holds at least one `,`, and the question is still the one
+/// 1426-1427 asks, whether the parsed value is `UserSet.Administrators`.
+///
+/// The parse reads such a text as a list of member names and combines their
+/// values, so `All, Administrators` and `Administrators, All` are both 1 and
+/// `All, All` is 0. Every part is matched as a **name** and never as a number,
+/// case-insensitively after trimming whitespace on both sides — the same
+/// `Char.IsWhiteSpace` set [`char::is_whitespace`] gives and the same trimming
+/// the name arm below does. A part that is empty, or neither name of the
+/// two-value enum at 70-74, throws at 598; 596-604 logs it and keeps the
+/// default, which 1426 reads the same way it reads any value that is not
+/// `Administrators`, so this answers false for the whole text.
+///
+/// The accumulation is the parse's own and not a search for one name: `All`
+/// contributes 0 and `Administrators` contributes 1, and the answer is whether
+/// what the two combine to is 1. With the enum holding only those two values
+/// that is the same question as "does any part name `Administrators`", and the
+/// loop is written as the combination so a pin move that widens the enum reads
+/// here as a changed arm rather than as a coincidence.
+///
+/// Nothing here allocates and nothing recurses: the text is walked once, one
+/// part at a time, and the only state is the combined value. The size that comes
+/// from outside is the key's own length, which the read at
+/// [`script_editors_admins_only`] has already taken and which the walk neither
+/// copies nor extends, so this arm adds no bound of its own to report.
+fn user_set_comma_list_is_administrators(raw: &str) -> bool {
+    /// `UserSet.Administrators` (70-74): the second of the enum's two values.
+    const ADMINISTRATORS: i128 = 1;
+    let mut combined = 0i128;
+    for part in raw.split(',') {
+        let name = part.trim_matches(char::is_whitespace);
+        if name.eq_ignore_ascii_case("administrators") {
+            combined |= ADMINISTRATORS;
+        } else if !name.eq_ignore_ascii_case("all") {
+            // Empty, or a name the two-value enum does not hold: 598 throws and
+            // 596-604 keeps the default, which is not `Administrators`.
+            return false;
+        }
+    }
+    combined == ADMINISTRATORS
+}
+
+/// The numeric arm's own parse, kept to what the gate can read: an optional
+/// sign, then ASCII digits, returning the value and the text after them.
+///
+/// Overflow is not answered. A text too wide for `Int32` throws at 598 and
+/// 596-604 keeps the default, which 1426 reads the same way it reads any value
+/// that is not `Administrators`; and leading zeros do not widen a number, so the
+/// only text wide enough to overflow here that still reads as 1 is one of zeros
+/// followed by a 1, which `i128` holds.
+fn int32_text(text: &str) -> Option<(i128, &str)> {
+    let (negative, body) = if let Some(rest) = text.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = text.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, text)
+    };
+    let end = body
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(body.len());
+    let (digits, rest) = body.split_at(end);
+    if digits.is_empty() {
+        return None;
+    }
+    let value = digits.trim_start_matches('0').parse::<i128>().ok()?;
+    Some((if negative { -value } else { value }, rest))
+}
+
+/// `Int32.Parse`'s trailing whitespace, which is the ASCII set and no more: the
+/// Unicode whitespace [`char::is_whitespace`] takes at the head of a text does
+/// not close the numeric arm, and a text it does not close reaches the name arm
+/// and is not a name.
+fn is_ascii_whitespace(text: &str) -> bool {
+    text.chars()
+        .all(|c| matches!(c, '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' '))
 }
 
 fn nonempty<'a>(config: &'a Config, section: &str, key: &str) -> Option<&'a str> {
@@ -8132,6 +8298,302 @@ mod tests {
 
         server.set("Permissions", "automatic_gods", "maybe");
         assert!(RegionConfig::from_configs(&server, &regions()).is_err());
+    }
+
+    /// `allowed_script_editors` moves `m_allowedScriptEditors` off its
+    /// `UserSet.All` initializer (`PermissionsModule.cs` 102, 177-178) through
+    /// `ParseUserSetConfigSetting` (583-608), and the region's one answer is
+    /// whether the value is `Administrators`. The parse is case-insensitive
+    /// (598), `gods` is an alias compared after `ToLower` (590-593), and the
+    /// key is read over `{"Startup", "Permissions"}` (155, 587-588) where a
+    /// later section overwrites an earlier one (`Util.cs` 2140-2143).
+    ///
+    /// A value the enum does not hold keeps the default and logs (596-604), so
+    /// unlike [`permission_flag`]'s answer this key never refuses startup: the
+    /// region admits every owner and says so in the log.
+    #[test]
+    fn the_script_editors_key_reads_the_pins_alias_and_its_two_sections() {
+        let config = RegionConfig::from_configs(&server(), &regions()).unwrap();
+        assert!(
+            !config.script_editors_admins_only,
+            "the pin's initializer is UserSet.All (102)"
+        );
+
+        // The `gods` alias, case-insensitively, in either section; the names 598
+        // matches after trimming both sides; the numeric form of the value,
+        // which is the form the review names and the one the comparison this
+        // replaced let through; and the comma-separated name list the fourth
+        // review names, whose every part is a name and whose combination reaches
+        // 1 — in either order, in either case, and padded, because 598 trims
+        // each part on both sides.
+        for value in [
+            "gods",
+            "GODS",
+            "Gods",
+            "administrators",
+            "Administrators",
+            " administrators ",
+            " ADMINISTRATORS ",
+            "1",
+            " 1 ",
+            "01",
+            "+1",
+            "0000001",
+            "\u{A0}1",
+            "All, Administrators",
+            "Administrators, All",
+            "all, administrators",
+            " All , Administrators ",
+            "Administrators, Administrators",
+        ] {
+            let mut permissions = server();
+            permissions.set("Permissions", "allowed_script_editors", value);
+            assert!(
+                RegionConfig::from_configs(&permissions, &regions())
+                    .unwrap()
+                    .script_editors_admins_only,
+                "{value:?} is UserSet.Administrators to the parse at 598"
+            );
+
+            let mut startup = server();
+            startup.set("Startup", "allowed_script_editors", value);
+            assert!(
+                RegionConfig::from_configs(&startup, &regions())
+                    .unwrap()
+                    .script_editors_admins_only,
+                "[Startup] carries the key too (587-588)"
+            );
+        }
+
+        // `All` is the enum's other value (70-74) and the one the module starts
+        // from. The rest reach no value at all: a parse that throws keeps the
+        // default (596-604), ` gods ` and ` gods<TAB> ` are not the alias
+        // because 590-593 compares the text as read, `1<NBSP>` fails the
+        // numeric arm's ASCII-only trailing whitespace and is not a name either,
+        // and the four comma-separated forms below throw because the list arm
+        // matches every part as a **name**: `All, All` combines to 0, `All,
+        // Maybe` names something the two-value enum does not hold, `1, 1` puts a
+        // number where a name belongs, and `All,` leaves an empty part.
+        for value in [
+            "all",
+            "All",
+            "ALL",
+            "everyone",
+            "maybe",
+            " gods ",
+            "\tgods\t",
+            "",
+            "0",
+            "2",
+            "-1",
+            "1.0",
+            "1e0",
+            "0x1",
+            "1_0",
+            "2147483648",
+            "1\u{A0}",
+            "All, All",
+            "All, Maybe",
+            "1, 1",
+            "All,",
+        ] {
+            let mut server = server();
+            server.set("Permissions", "allowed_script_editors", value);
+            assert!(
+                !RegionConfig::from_configs(&server, &regions())
+                    .unwrap()
+                    .script_editors_admins_only,
+                "{value:?} is not UserSet.Administrators"
+            );
+        }
+
+        // The later section overwrites, in both directions.
+        let mut both = server();
+        both.set("Startup", "allowed_script_editors", "gods");
+        both.set("Permissions", "allowed_script_editors", "all");
+        assert!(
+            !RegionConfig::from_configs(&both, &regions())
+                .unwrap()
+                .script_editors_admins_only
+        );
+        both.set("Permissions", "allowed_script_editors", "gods");
+        both.set("Startup", "allowed_script_editors", "all");
+        assert!(
+            RegionConfig::from_configs(&both, &regions())
+                .unwrap()
+                .script_editors_admins_only
+        );
+
+        // An unreadable value keeps the default and startup goes on (596-604),
+        // which is where this key parts company with `permission_flag`: the
+        // sibling boolean `automatic_gods` refuses the same word.
+        let mut refused = server();
+        refused.set("Permissions", "allowed_script_editors", "maybe");
+        refused.set("Permissions", "automatic_gods", "maybe");
+        assert!(
+            RegionConfig::from_configs(&refused, &regions()).is_err(),
+            "the sibling boolean key still refuses, so the answer below is not vacuous"
+        );
+        refused.set("Permissions", "automatic_gods", "false");
+        assert!(
+            !RegionConfig::from_configs(&refused, &regions())
+                .unwrap()
+                .script_editors_admins_only
+        );
+    }
+
+    /// The recorded parse read back through this file's conversion: every text
+    /// of `fixtures/permissions/script-editors.json` the pin's own
+    /// `CanEditScript` (1421-1433) was asked about.
+    ///
+    /// The tables above are this file's reading of 583-608; the recording is the
+    /// pin's answer, taken from the module this project compiles in over a real
+    /// scene and a real config source. Comparing the two is what turns the
+    /// conversion from a transcription into a port, and it is the only check here
+    /// that reddens on a text neither table names — a `1` behind a non-breaking
+    /// space, say, or a padded `Administrators`, which the comparison this
+    /// replaced refused and which 598's name arm admits.
+    ///
+    /// Three things keep the table from passing vacuously: the key absent must
+    /// admit the owner, the recording must refuse both the numeric form the
+    /// review names and the alias, and the estate-owner rows must record the
+    /// split this conversion is read against -- an ordinary owner the key
+    /// refuses beside an estate owner 1426's second clause spares.
+    ///
+    /// Two of those three rows are the ones that put an admins-only text to
+    /// `CanEditScript` and answer false for the ordinary owner, which is the
+    /// review's point: `administrators-estate-owner-admin` and
+    /// `numeric-one-estate-owner-admin`, the second of them carrying `1` itself.
+    /// The third, `all-estate-owner-admin`, carries `All`, which leaves 1426-1427
+    /// open for everybody, so its owner stays admitted and that row witnesses the
+    /// spare clause alone. The loop below asserts that split by name, so the
+    /// sentence is witnessed and not only read.
+    #[test]
+    fn script_editors_setting_matches_the_recorded_parse() {
+        #[derive(serde::Deserialize)]
+        struct Recording {
+            revision: String,
+            cases: Vec<Case>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Case {
+            input: Input,
+            settings: Settings,
+            expected: Expected,
+        }
+        #[derive(serde::Deserialize)]
+        struct Input {
+            name: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Settings {
+            allowed_script_editors: Option<String>,
+            region_owner_is_god: bool,
+        }
+        #[derive(serde::Deserialize)]
+        struct Expected {
+            /// What the pin's `CanEditScript` answered for the object's ordinary
+            /// owner, who is never the estate owner and so is never the asker
+            /// 1426 spares.
+            owner: bool,
+            /// The same for a user the object names nowhere, whom the masks at
+            /// 2137-2139 refuse whatever the key says.
+            stranger: bool,
+            /// 1426's second clause asked of a second UUID the three estate-owner
+            /// rows make the estate owner, and recorded only there. The owner is
+            /// asked the same question and answered the same call, so a recording
+            /// that put both fields to one asker would say nothing about this
+            /// clause: both would carry the administrator's answer.
+            administrator: Option<bool>,
+        }
+
+        let recording: Recording = serde_json::from_str(include_str!(
+            "../../../fixtures/permissions/script-editors.json"
+        ))
+        .expect("the permissions recording is committed");
+        assert_eq!(
+            recording.revision, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording stands at the pin REFERENCES.md names"
+        );
+        assert!(
+            recording.cases.len() >= 2,
+            "a table of one case witnesses nothing"
+        );
+
+        let mut refused = Vec::new();
+        let mut estate_rows = Vec::new();
+        let mut estate_refused = Vec::new();
+        for case in &recording.cases {
+            let mut server = server();
+            if let Some(value) = &case.settings.allowed_script_editors {
+                server.set("Permissions", "allowed_script_editors", value);
+            }
+            let parsed = RegionConfig::from_configs(&server, &regions())
+                .unwrap()
+                .script_editors_admins_only;
+            assert!(
+                !case.expected.stranger,
+                "{}: the stranger is admitted, so no refusal in this table witnesses the key",
+                case.input.name
+            );
+            if case.settings.region_owner_is_god {
+                // 1426's second clause, and the reason the asker is a second
+                // UUID rather than the owner asked twice: the estate owner is an
+                // administrator at 622-623, so the clause spares them on a row
+                // whose key may or may not refuse the ordinary owner.
+                estate_rows.push(case.input.name.as_str());
+                assert_eq!(
+                    case.expected.administrator,
+                    Some(true),
+                    "{}: 1426's second clause admits the estate owner whatever the \
+                     key reads as for the ordinary owner, whose answer this row \
+                     records separately",
+                    case.input.name
+                );
+                if !case.expected.owner {
+                    estate_refused.push(case.input.name.as_str());
+                }
+            }
+            assert_eq!(
+                parsed,
+                !case.expected.owner,
+                "{:?} ({}): the pin answered {} for the owner and this reads the key as {}",
+                case.settings.allowed_script_editors,
+                case.input.name,
+                if case.expected.owner {
+                    "admitted"
+                } else {
+                    "refused"
+                },
+                if parsed { "Administrators" } else { "All" }
+            );
+            if parsed {
+                refused.push(case.input.name.as_str());
+            }
+        }
+        assert!(
+            refused.contains(&"numeric-one")
+                && refused.contains(&"gods")
+                && refused.contains(&"comma-all-administrators"),
+            "the recording refuses neither the numeric form the review names, the \
+             alias, nor the comma-separated list the fourth review names, so it \
+             witnesses nothing of any of them: refused {refused:?}"
+        );
+        // The split the comment above reads, by name rather than by count: the
+        // two admins-only texts refuse the ordinary owner, the estate owner is
+        // spared on all three, and the third row's `All` refuses nobody. A
+        // recording that refused the owner on `all-estate-owner-admin` too would
+        // pass the loop's own comparison and leave the `All` arm unwitnessed.
+        assert!(
+            estate_rows.len() == 3
+                && estate_refused.len() == 2
+                && estate_refused.contains(&"administrators-estate-owner-admin")
+                && estate_refused.contains(&"numeric-one-estate-owner-admin"),
+            "the estate-owner rows do not record the split this conversion is read \
+             against: exactly the two admins-only texts refuse the ordinary owner \
+             while 1426's second clause spares the estate owner, and `All` refuses \
+             nobody: rows {estate_rows:?}, refused {estate_refused:?}"
+        );
     }
 
     #[test]

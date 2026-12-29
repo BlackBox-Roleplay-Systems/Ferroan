@@ -365,6 +365,14 @@ mod scene_state;
 // carries the `mod` line and the re-export beneath it.
 mod scene_ban_enforcement;
 pub use scene_ban_enforcement::BanLines;
+// Q511c (P4.G14.1c): the script door's own file, per the same busy-file rule.
+// `osLocalTeleportAgent` reaches `ScenePresence.LocalTeleport`
+// (`ScenePresence.cs` 1909-2000 at Pin10) and not the entity-transfer module
+// the six Q511 bodies ride, so the move, the land rule inside it and the spec
+// that carries its one packet all live here, and this file carries the `mod`
+// line, the `SCENE_LOCAL_TELEPORT_AGENT` import and the one dispatch arm below.
+// The rule itself is `scene_ban_enforcement.rs`'s and is not copied.
+mod scene_local_teleport;
 // Q458's own file, not a moved area: the ground textures and terrain edits
 // the P4.G7.6 row names, beside `scene_state` as the row's brief sets.
 mod scene_ground_textures_modify_land;
@@ -532,6 +540,13 @@ mod scene_attachments;
 // one-post `script_answer` door beside the other inbound doors, and the
 // `ScriptQuestion` arm of the `packet_kinds` test helper.
 mod scene_permissions;
+// Q846's (P4.11a) own module: the viewer's three script-control packets, the
+// two permission gates they run, the start and stop trigger the packet raises
+// and the reset it does not, and the note the trigger fires. This file carries
+// the declaration, the three `Inbound` posts' apply arms, the three one-post
+// doors beside the other inbound doors and the `ScriptStarted`/`ScriptStopped`
+// posts' item id.
+mod scene_script_control;
 // Q571d's (P2.13d) own module, not a Q795 move and the row's own ask: the
 // appearance attachment model and the two ground-detach forms live here, and
 // this file carries the declaration, the `Inbound::ObjectDrop` post's apply
@@ -1661,6 +1676,21 @@ pub type ParcelSender = Arc<dyn Fn(Uuid, &[u8]) + Send + Sync>;
 /// limit readout shows; Q625's give path passes `inventory-give`.
 pub type GiveSender = Arc<dyn Fn(Uuid, &[u8]) + Send + Sync>;
 
+/// Queues one `ScriptRunningReply` element for an agent, the shape
+/// [`GiveSender`] has. The region points it at the recipient's own queue with
+/// the caller name a limit readout shows; Q846's script-control read passes
+/// `script-running-reply`.
+pub type ScriptSender = Arc<dyn Fn(Uuid, &[u8]) + Send + Sync>;
+
+/// Whether one viewer asked to be told a script's engines (Q846). The shape is
+/// [`ScriptSender`]'s without the element: a live question the region answers
+/// from its own caps registry, and the pin's own shape —
+/// `LLClientView.WantsScriptEngines` (3719-3724 at Pin10) reads
+/// `m_scene.CapsModule?.GetCapsForUser(CircuitCode).Flags` at the moment it
+/// builds the reply, and not at login. `None` on the scene is that `CapsModule`
+/// null: no viewer is told, and the reply takes the pin's five-argument form.
+pub type ScriptEnginesWanted = Arc<dyn Fn(Uuid) -> bool + Send + Sync>;
+
 /// A same-region teleport the circuit already accepted. The frame applies the
 /// landing (`TeleportAgentWithinRegion`) and stores the pose. The circuit
 /// sends the packets.
@@ -1679,12 +1709,16 @@ pub type GiveSender = Arc<dyn Fn(Uuid, &[u8]) + Send + Sync>;
 /// at 1993-1997 belong to `ScenePresence.LocalTeleport`, whose one caller in the
 /// pin is `Scene.RequestLocalTeleport` (`Scene.cs` 5365-5369), reached only from
 /// the two engines' `osLocalTeleportAgent` (`OSSL_Api.cs` 949,
-/// `LSLSystemAPI.cs` 13129) and not yet bound here. So every caller that exists
-/// today passes zero - which the clamp leaves zero and the gate writes as zero -
-/// and lands as before. A non-zero velocity arrives with the `osLocalTeleportAgent`
-/// binding, which is the parent row P4.G14.1's own line and follows all three of
-/// its parts; whether that binding shares this arm or takes one of its own is its
-/// decision. `docs/found/Q511b.md` records the pair.
+/// `LSLSystemAPI.cs` 13129). Q511c (P4.G14.1c) bound that name and took an arm
+/// of its own rather than this one, `src/frame/scene_local_teleport.rs`, because
+/// the two doors are not one door and the eight differences between them are
+/// recorded in that module's doc; the viewer's is the door that zeroes the
+/// velocity, so every caller of *this* arm still passes zero - which the clamp
+/// leaves zero and the gate writes as zero - and lands as before, while the
+/// non-zero velocity the pin's gate exists for arrives on the script's arm. The
+/// two doors share `finite_teleport_velocity`, so both report a non-finite
+/// component under one limit id and the route tells the two refusals apart.
+/// `docs/found/Q511b.md` records the pair and `docs/found/Q511c.md` the eight.
 #[derive(Clone, Copy, Debug)]
 pub struct LocalTeleport {
     pub position: [f32; 3],
@@ -4764,6 +4798,20 @@ pub(crate) enum Request {
         records: Vec<DetectRecord>,
         reply: oneshot::Sender<Vec<CollisionNotify>>,
     },
+    /// Install the question the pin's `WantsScriptEngines` answers from the
+    /// region's caps module, beside [`Request::ScriptOut`] (Q846). The region
+    /// installs it before logins, as it installs the sink.
+    ScriptEnginesWanted {
+        probe: ScriptEnginesWanted,
+        reply: oneshot::Sender<()>,
+    },
+    /// Install the sink a `ScriptRunningReply` element is queued through, beside
+    /// [`Request::GiveOut`] (Q846). The region installs it before logins, as it
+    /// installs the other two event sinks.
+    ScriptOut {
+        send: ScriptSender,
+        reply: oneshot::Sender<()>,
+    },
     /// One `llRezObject` or `llRezAtRoot` (Q450d). The frame thread runs
     /// `RezChecked`'s asset-free checks and answers a refusal at once; a call
     /// that reaches the asset is queued to the region's script-rez worker with
@@ -4775,11 +4823,15 @@ pub(crate) enum Request {
     },
     /// The asset a [`Request::ScriptRez`] job asked for, back from the region's
     /// worker. The frame thread runs the plan and answers the reply the job
-    /// carried, which the worker holds alongside it in its queue.
+    /// carried, which the worker holds alongside it in its queue. The worker
+    /// also holds a [`Request::ScriptRezAsset`]'s second reply: the hand-off the
+    /// frame sends after the answer, carrying the placed group's script items
+    /// and the start parameter for Q450e's walk (Q450e).
     ScriptRezAsset {
         job: Box<crate::script_rez::RezJob>,
         reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
         asset: crate::inventory_rez::RezAsset,
+        scripts: oneshot::Sender<crate::script_rez::RezScriptStart>,
     },
     /// A scene call a script makes inline (Q432c): the frame reads or writes
     /// the part the script belongs to and answers on the script thread's own
@@ -6701,6 +6753,16 @@ impl TerrainFrame {
     /// this once at startup, before logins (Q711).
     pub fn set_bypass_permissions(&self, bypass: bool) {
         self.objects.set_bypass_permissions(bypass);
+    }
+
+    /// `PermissionsModule.m_allowedScriptEditors == UserSet.Administrators`
+    /// (`PermissionsModule.cs` 102, 177-178), which `CanEditScript` tests
+    /// (1426-1427) and which refuses an ordinary owner at the viewer's script
+    /// checkbox. The region resolves the `allowed_script_editors` key and calls
+    /// this once at startup, before logins (Q846), as it does for
+    /// [`set_bypass_permissions`](Self::set_bypass_permissions).
+    pub fn set_script_editors_admins_only(&self, admins_only: bool) {
+        self.objects.set_script_editors_admins_only(admins_only);
     }
 
     /// `[InterestManagement]` and the viewer-object cache, already parsed.
@@ -8647,6 +8709,34 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Install the sink a `ScriptRunningReply` element is queued through (Q846).
+    /// The region points it at one agent's event queue before logins are
+    /// enabled, beside [`Self::set_give_sender`]. A missing sink is not an error
+    /// here: it is the pin's `IEventQueue` null, and the read answers with the
+    /// UDP packet instead.
+    pub fn set_script_sender(&self, send: ScriptSender) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScriptOut { send, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the question that decides whether a `ScriptRunningReply` element
+    /// carries the script's two engine fields (Q846). The pin asks its caps
+    /// module per viewer at the moment it builds the reply —
+    /// `LLClientView.WantsScriptEngines` (3719-3724 at Pin10) — and the region
+    /// points this at one agent's seed flags through `CapsRegistry::seed_flags`,
+    /// before logins are enabled, beside [`Self::set_script_sender`]. A frame
+    /// that installs none answers the pin's `CapsModule` null: every viewer gets
+    /// the five-argument element, and nothing logs.
+    pub fn set_script_engines_wanted(
+        &self,
+        probe: ScriptEnginesWanted,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScriptEnginesWanted { probe, reply })?;
+        Ok(answer)
+    }
+
     /// `RegionInfo.RegionSettings.RegionUUID`, the second region value an
     /// outgoing instant message carries. The region calls this once at startup,
     /// before logins, beside [`Self::set_parcel_region`].
@@ -8710,16 +8800,25 @@ impl TerrainFrame {
     /// The object asset a [`Self::script_rez`] job asked for, back from the
     /// region's script-rez worker. The frame thread runs the plan and answers
     /// the reply the job carried.
+    ///
+    /// `scripts` is the hand-off Q450e added: the frame sends the placed group's
+    /// script items and the call's start parameter on it **after** the answer,
+    /// so the worker starts them only once the calling script has its key and
+    /// `object_rez` is posted. A dropped receiver is not an error — the frame
+    /// has somewhere to put the list and nobody to walk it, which is the state
+    /// a region with no script-rez worker is in.
     pub fn script_rez_asset(
         &self,
         job: crate::script_rez::RezJob,
         reply: oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
         asset: inventory_rez::RezAsset,
+        scripts: oneshot::Sender<crate::script_rez::RezScriptStart>,
     ) -> Result<(), TerrainError> {
         self.request(Request::ScriptRezAsset {
             job: Box::new(job),
             reply,
             asset,
+            scripts,
         })
     }
 
@@ -10548,6 +10647,66 @@ impl TerrainFrame {
         })
     }
 
+    /// One `GetScriptRunning` (Q846): the viewer's Running checkbox asking
+    /// what a script's state is. The body is [`Scene::get_script_running`] in
+    /// `scene_script_control`; one inbound slot, no answer back down the
+    /// channel, and the reply itself leaves from inside the frame — the LLSD
+    /// element `IEventQueue.ScriptRunningEvent` where the region installed a
+    /// sink and the `ScriptRunningReply` packet where it installed none
+    /// (`scene_script_control.rs` 203 and 222–236). A viewer with no session
+    /// here gets nothing, and a script the engine does not hold gets nothing
+    /// too, which is the pin's own no-answer case (`PhloxEngine.cs`
+    /// 1022–1034).
+    pub fn get_script_running(
+        &self,
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::GetScriptRunning {
+            agent,
+            object_id,
+            item_id,
+        })
+    }
+
+    /// One `SetScriptRunning` (Q846): the viewer's Running checkbox written.
+    /// The body is [`Scene::set_script_running`] in `scene_script_control`,
+    /// which runs `CanEditScript`, the engine's general enable and the
+    /// attachments module's note. One inbound slot, no answer: a refusal is
+    /// silent at the pin too (`Scene.Inventory.cs` 3563–3564).
+    pub fn set_script_running(
+        &self,
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
+        running: bool,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::SetScriptRunning {
+            agent,
+            object_id,
+            item_id,
+            running,
+        })
+    }
+
+    /// One `ScriptReset` (Q846): the script editor's reset. The body is
+    /// [`Scene::reset_script`] in `scene_script_control`, which resolves the
+    /// part, runs `CanResetScript` and calls the engine's reset. One inbound
+    /// slot, no answer.
+    pub fn reset_script(
+        &self,
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ScriptReset {
+            agent,
+            object_id,
+            item_id,
+        })
+    }
+
     /// One forwarded `AgentAnimation`: each block's id and `StartAnim`. A
     /// missing avatar, or a child, is left alone (`avnChangeAnim`). One
     /// inbound slot, no answer.
@@ -10563,6 +10722,19 @@ impl TerrainFrame {
     /// inbound slot, no answer.
     pub fn set_always_run(&self, agent: Uuid, always_run: bool) -> Result<(), TerrainError> {
         self.push(Inbound::AlwaysRun { agent, always_run })
+    }
+
+    /// The region's own crossing state for one avatar, raised when the hop
+    /// starts and cleared when it settles, and carried by neither event's
+    /// packet (Q511c). A missing avatar is left alone, as the always-run is.
+    /// One inbound slot, no answer.
+    ///
+    /// A movement update carries the same word. The circuit posts this behind
+    /// any update it is still holding, so the region's transition is the later
+    /// of the two and a viewer that stops moving leaves the flag neither stale
+    /// nor wrongly cleared.
+    pub fn set_in_transit(&self, agent: Uuid, transit: bool) -> Result<(), TerrainError> {
+        self.push(Inbound::InTransit { agent, transit })
     }
 
     /// One forwarded `AgentSetAppearance` (`Client_OnSetAppearance`). A missing
@@ -14097,12 +14269,42 @@ fn answer(
             let notifies = collision_notifies(scene, target, &records);
             let _ = reply.send(notifies);
         }
+        Request::ScriptEnginesWanted { probe, reply } => {
+            scene.script_engines_wanted = Some(probe);
+            let _ = reply.send(());
+        }
+        Request::ScriptOut { send, reply } => {
+            scene.script_out = Some(send);
+            let _ = reply.send(());
+        }
         Request::ScriptRez { request, reply } => {
             scene.script_rez_call(*request, reply);
         }
-        Request::ScriptRezAsset { job, reply, asset } => {
+        Request::ScriptRezAsset {
+            job,
+            reply,
+            asset,
+            scripts,
+        } => {
             let answer = scene.script_rez_place(*job, asset);
+            // The answer goes out **before** the hand-off (Q450e). `object_rez`
+            // was posted inside `script_rez_place` already, so the post is ahead
+            // of anything the hand-off can start; answering first is what stops
+            // this worker from beginning a load before the caller has been
+            // answered. It is not what fixes the two deliveries' order: the pin
+            // delivers the rezzed object's own events first, its post hopping to
+            // a pool work item while its load goes straight to the scheduler, and
+            // nothing here pins Ferroan's against it. D39 is why Ferroan cannot
+            // take the pin's shape either — starting a script is I/O. The clone is
+            // bounded by the object asset's own byte ceiling, which the plan
+            // enforced before it read the group; `REGION_REZ_SCRIPT_SEEDS` caps
+            // what the worker's walk starts, not what crosses this channel.
+            let hand_off = script_rez::RezScriptStart {
+                scripts: answer.scripts.clone(),
+                start_parameter: answer.start_parameter,
+            };
             let _ = reply.send(answer);
+            let _ = scripts.send(hand_off);
         }
         Request::ScriptScene { call, reply } => {
             // The frame's own scene-call handler (Q432c): the read or the
@@ -14696,7 +14898,9 @@ fn answer(
             // either - the recording's `max-finite` row carries `3.4028235E+38`
             // back through the clamp unchanged - so bounding one here would
             // diverge from the reference rather than match it.
-            // `docs/found/Q511b.md` records the gap as open. The clamp keeps a
+            // `docs/found/Q511c.md` records the readout this now leaves: Q511b
+            // refused the value with no id, and Q511c gave the guard one name and
+            // both doors share it, the route telling them apart. The clamp keeps a
             // `NaN`, so the guard runs on the clamped value and not the request's.
             let clamped = clamp_teleport_velocity(
                 request.velocity,
@@ -14704,11 +14908,8 @@ fn answer(
                 request.size_x,
                 request.size_y,
             );
-            let velocity = if clamped.iter().all(|component| component.is_finite()) {
-                clamped
-            } else {
-                [0.0, 0.0, 0.0]
-            };
+            let velocity =
+                scene_local_teleport::finite_teleport_velocity(clamped, "teleport-local");
             let look_at = flatten_look(request.look_at);
             let mut flags = request.flags;
             if let Some(avatar) = scene.presences.get(&agent)
@@ -24152,21 +24353,22 @@ impl Scene {
         for root in &roots {
             self.offer_object_rez(local_id, *root);
         }
-        // The two seams this row leaves are logged here and named in
-        // docs/found/Q450d.md; the third it named, the `object_rez` post, is
-        // Q450c's and is made above.
-        if !placed.scripts.is_empty() {
-            log::debug!(
-                "ferroan-scene: {} script item(s) of a rezzed object are not started (Q450b); start parameter {}",
-                placed.scripts.len(),
-                job.parameter
-            );
-        }
+        // Of the three seams this path named, the one this row closes is the
+        // scripts: the rezzed group's items ride out in the answer below and the
+        // region worker starts them. The third, the `object_rez` post, was
+        // Q450c's and is made above. The velocity is the seam still open: the
+        // log below names it, `script_rez.rs`'s module doc names it, and
+        // docs/found/Q450e.md records why it stays open.
         if job.velocity != [0.0; 3] {
             // `SceneGraph.cs` 415–420 applies it as an impulse to a physical
-            // root actor, and this path has no actor.
+            // root actor. The actor is not the obstacle it was described as:
+            // `sync_prim_bodies` places a post-startup root's body on the next
+            // beat, and the pin's own actor exists by 415 because
+            // `AddNewSceneObject` attaches and applies physics synchronously.
+            // What is missing is the carry — `ferroan_physics::ScenePrim` holds
+            // no velocity and no impulse — so Q450f owns applying it.
             log::debug!(
-                "ferroan-scene: a rezzed object's velocity is not applied; the scene holds no actor for a post-startup rez"
+                "ferroan-scene: a rezzed object's velocity is not applied; the physics prim carries none (Q450f)"
             );
         }
         script_rez::ScriptRezAnswer {
@@ -24256,6 +24458,7 @@ impl Scene {
     fn can_rez_at(&self, agent: Uuid, position: [f32; 3]) -> bool {
         let groups = self.login_groups(agent);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent,
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -24360,6 +24563,7 @@ impl Scene {
                 .get(&target.root.group_id)
                 .map(|powers| (target.root.group_id, *powers));
             let actor = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: false,
                 mode: PermissionMode::Enforce,
@@ -24384,6 +24588,7 @@ impl Scene {
                 .get(&target.root.group_id)
                 .map(|powers| (target.root.group_id, *powers));
             let actor = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: false,
                 mode: PermissionMode::Enforce,
@@ -24416,6 +24621,7 @@ impl Scene {
                 .get(&target.root.group_id)
                 .map(|powers| (target.root.group_id, *powers));
             let actor = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: false,
                 mode: PermissionMode::Enforce,
@@ -24920,6 +25126,12 @@ impl Scene {
             }
             SCENE_TELEPORT_OWNER_GRID => self.scene_os_teleport(call, OsTeleportForm::OwnerGrid),
             SCENE_TELEPORT_OWNER_POS => self.scene_os_teleport(call, OsTeleportForm::OwnerPos),
+            // Q511c's own handler, in its own module `scene_local_teleport`:
+            // the seventh name of the row, and the one whose destination is a
+            // presence move. It takes the map and the physics because
+            // `LocalTeleport`'s Z raise reads the ground and its momentum leg
+            // writes the Jolt character's carry.
+            SCENE_LOCAL_TELEPORT_AGENT => self.scene_local_teleport_agent(call, map, physics),
             SCENE_SET_PRIM_FLOAT_ON_WATER => self.scene_set_prim_float_on_water(call, physics),
             // The two `osMakeNotecard` forms share the pin's one gate name
             // and threat level — `OsslCheck(TlHigh, "osMakeNotecard")` at
@@ -27311,6 +27523,7 @@ impl Scene {
     fn lsl_can_edit(&self, agent: Uuid, local_id: u32) -> bool {
         let groups = self.login_groups(agent);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent,
             is_god: false,
             mode: self.permission_mode,
@@ -36727,10 +36940,13 @@ impl Scene {
     /// The seventh name of the row, `osLocalTeleportAgent`, is not here. It
     /// ends at `World.RequestLocalTeleport` — `Scene.cs` 5365-5369, one line,
     /// `sp.LocalTeleport(position, vel, lookat, flags)` — which is a presence
-    /// move with no entity-transfer module behind it, and the three gaps in
-    /// front of it are the scene block's two vector slots against the
-    /// signature's three, the local request's missing velocity field and the
-    /// land-restriction refusal Ferroan has no counterpart of.
+    /// move with no entity-transfer module behind it. The three gaps Q511
+    /// recorded in front of it have all since closed and none of them here: the
+    /// scene block's two vector slots against the signature's three (#1069,
+    /// Q511a), the local request's missing velocity field (#1079, Q511b) and
+    /// the land-restriction refusal, which Q511c ports as
+    /// `Scene::test_land_restrictions` in `scene_ban_enforcement.rs` and
+    /// reaches from its own arm in `src/frame/scene_local_teleport.rs`.
     /// docs/found/Q511.md records the split.
     fn scene_os_teleport(&self, call: &SceneCall, form: OsTeleportForm) -> SceneAnswer {
         // The pin's answer for a null host, a null target and a refused gate:
@@ -37413,6 +37629,7 @@ impl Scene {
         let groups = self.login_groups(agent);
         let presence = self.presence_state(agent);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent,
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -37822,6 +38039,7 @@ impl Scene {
     fn allows_by_id(&self, agent: Uuid, local_id: u32, action: ObjectAction<'_>) -> bool {
         let groups = self.login_groups(agent);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent,
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -37846,6 +38064,7 @@ impl Scene {
     ) -> bool {
         let groups = self.login_groups(agent);
         let actor = ActionPermissions {
+            script_editors_admins_only: false,
             agent,
             is_god: false,
             mode: PermissionMode::Enforce,
@@ -39734,6 +39953,7 @@ impl Scene {
                 .get(&target.root.group_id)
                 .map(|powers| (target.root.group_id, *powers));
             let actor = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: false,
                 mode: PermissionMode::Enforce,
@@ -39995,14 +40215,38 @@ impl Scene {
         local_id: u32,
         body: impl FnOnce(&ActionTarget<'_>) -> T,
     ) -> Option<T> {
+        // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`, and the
+        // false is the derez path's on purpose: a de-rez never reaches the
+        // check, TB184 and `DeRezObjects` 2915-2921's tautology. The two gates
+        // that do reach a worn group take [`Self::with_target_attachment`].
+        self.with_target_attachment(local_id, false, body)
+    }
+
+    /// [`Self::with_target`] with the worn flag the target carries taken from
+    /// `attachment` rather than the false above (Q846's review FIX). The pin
+    /// denies a worn group before it weighs group and everyone rights
+    /// (`PermissionsModule.cs` 961-962, after the owner arm at 958-959), so a
+    /// gate whose caller can name a worn object has to read the registry: a
+    /// viewer wearing a shared object may still have to be refused a write on
+    /// it. [`StoredScene::is_attachment`] resolves a linkset member to its root
+    /// and tests that, which is `part.ParentGroup.IsAttachment` over
+    /// `GetSceneObjectPart(objectLocalID)`, and it answers for an admitted
+    /// attachment a presence query cannot see (Q571a). The attach path reads
+    /// it the same way rather than through this target
+    /// (`scene_attachments.rs` 571), for the same reason.
+    fn with_target_attachment<T>(
+        &self,
+        local_id: u32,
+        attachment: bool,
+        body: impl FnOnce(&ActionTarget<'_>) -> T,
+    ) -> Option<T> {
         let (part, root, children) = self.objects.link_children(local_id)?;
         let masks = LinksetPermissions::from_parts(&root, &children);
         let target = ActionTarget {
             root: &root,
             part: &part,
             masks,
-            // Permissions read `IsAttachment`, not `IsAttachmentCheckFull`.
-            attachment: false,
+            attachment,
             deleted: false,
         };
         Some(body(&target))
@@ -40478,6 +40722,7 @@ impl Scene {
             let root_id = target.root.uuid;
             let owner = target.root.owner_id;
             let permissions = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: rights.is_god,
                 mode: PermissionMode::Enforce,
@@ -40776,6 +41021,7 @@ impl Scene {
             let root_id = target.root.uuid;
             let owner = target.root.owner_id;
             let permissions = ActionPermissions {
+                script_editors_admins_only: false,
                 agent,
                 is_god: rights.is_god,
                 mode: PermissionMode::Enforce,
@@ -41178,6 +41424,7 @@ mod tests {
     mod iw_notecard_remote_script_replay;
     mod iw_search_replay;
     mod keyframed_replay;
+    mod land_restriction_replay;
     mod link_inventory_getters_replay;
     mod link_inventory_replay;
     mod link_object_message_replay;
@@ -41249,6 +41496,7 @@ mod tests {
     mod scene_admin;
     mod scene_grab_replay;
     mod script_accounting_replay;
+    mod script_control;
     mod script_profiler_replay;
     mod script_rez_queue;
     mod set_home;
@@ -41391,6 +41639,8 @@ mod tests {
             parcel_region: crate::parcels::ParcelRegion::default(),
             ban_lines: scene_ban_enforcement::BanLines::default(),
             give_out: None,
+            script_out: None,
+            script_engines_wanted: None,
             server_teleport_out: None,
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
@@ -64543,6 +64793,12 @@ mod tests {
                 // the permissions tests read straight off the feed.
                 | AvatarPacket::ScriptControlChange(_)
                 | AvatarPacket::ScriptQuestion(_)
+                // `SendScriptRunningReply` (Q846, `LLClientView.cs`
+                // 3697-3717) falls on the viewer's own (243) request, never
+                // on an arrival, and names no agent id either: the packet's
+                // three fields are the object, the item and the flag, which
+                // the script-control tests read straight off the feed.
+                | AvatarPacket::ScriptRunningReply(_)
                 | AvatarPacket::GenericMessage(_)
                 | AvatarPacket::RemoveInventoryItem(_)
                 | AvatarPacket::ClearFollowCamProperties(_)
@@ -66516,6 +66772,8 @@ mod tests {
             parcel_region: crate::parcels::ParcelRegion::default(),
             ban_lines: scene_ban_enforcement::BanLines::default(),
             give_out: None,
+            script_out: None,
+            script_engines_wanted: None,
             server_teleport_out: None,
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
