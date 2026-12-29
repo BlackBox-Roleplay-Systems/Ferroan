@@ -268,6 +268,7 @@ static class CollisionOracle
         text.Append(TopColliderText());
         text.Append(SoundText());
         text.Append(CollisionSoundText());
+        text.Append(AvatarCollisionSoundText());
         return text.ToString();
     }
 
@@ -1525,6 +1526,610 @@ static class CollisionOracle
         }, new[] { (2u, 1f, objectPos), (3u, 2f, objectPos) });
 
         return text.ToString();
+    }
+
+    // ---- Q842b3 (P4.20d2c): the avatar door's collision sound ----
+    //
+    // The case above runs the prim door, `PhysicsCollision`. This one runs the
+    // avatar's: a bare `ScenePresence` driven through the pinned
+    // `PhysicsCollisionUpdate` (ScenePresence.cs 5695-5787 at Pin9
+    // `41f18f983b`, the tree this oracle compiles; 5705-5797 at Pin10
+    // `7dbaf74dd6`), which calls `RaiseCollisionScriptEvents(coldata)` at 5735
+    // (5745 at Pin10). That method (7210-7358 at Pin9, 7220-7368 at Pin10)
+    // builds the sound list at 7253-7300 (7263-7310 at Pin10) and calls
+    // `CollisionSounds.AvatarCollisionSound` at 7300 — the only caller in the
+    // tree — which reads the *other* part's fields and calls its
+    // `SendCollisionSound` (SceneObjectPart.cs 3132-3157). That is what the
+    // recording module hears, so a recorded send witnesses the whole chain and
+    // not only the selection.
+    //
+    // The `source` rows below carry both line sets: the unmarked ones are
+    // Pin10's, which is what the Rust side cites, and the `pin9` ones are the
+    // tree that actually ran. The two differ by a constant ten lines through
+    // this region of ScenePresence.cs and by nothing else here —
+    // `CollisionSounds.cs`, `SceneObjectPart.cs` and `SoundModule.cs` are
+    // byte-identical at the two pins, and docs/found/Q842b3.md records the
+    // diffs. Every number in the comments under it is Pin9's.
+    //
+    // Two of the pin's members are unreachable on a bare presence, and the
+    // recording says so instead of pretending otherwise:
+    //
+    // * `ParcelAllowThisAvatarSounds` (250-273, the same at both pins) locks
+    //   `parcelLock`, a readonly field whose initializer
+    //   `GetUninitializedObject` did not run, so the lock throws inside the
+    //   property's own `try` and its `catch` answers true. The gate is
+    //   therefore always open here — which is what lets the sound list run at
+    //   all — and the two disallowing paths, the early return at 7213-7214 and
+    //   the bookkeeping-only `else` at 7302-7318, are not recorded. Ferroan
+    //   proves those itself.
+    // * `GetAttachments()` (5872) returns the empty list `NewPresence`
+    //   installed, so the script events the method raises are inert and
+    //   `m_scene.EventManager` is never touched.
+    //
+    // The non-vacuity witness is the pair the pin commits at 7354-7355, inside
+    // its `try`: every `strike` row is followed by a `state` row reading
+    // `m_lastColliders` and `m_lastLandCollide` back off the presence. A fault
+    // swallowed by the empty `catch` at 7357 would leave both at their
+    // pre-strike values and the `state` row would record that rather than the
+    // rebuild. The `last` row records what the pair held before the first
+    // strike, so `empty-update-clears` — which installs a non-empty pair and
+    // then an empty update — is a probe the empty catch cannot quietly pass.
+    //
+    // Each probe is one `csound` header (name, total plays, strikes, partners),
+    // one `last` row, one `part other` row per registered part, then per strike
+    // a `strike` row, the `send` rows that strike produced and the `state` row
+    // read back after it. The `send` rows sit between their strike and state
+    // because that is the pin's own order: the sound plays at 7300 and the pair
+    // commits at 7354-7355.
+    //
+    // The 200 ms per-part window (`SendCollisionSound` 3137-3139) is the only
+    // time window this door runs. The avatar path calls no
+    // `CollisionSoundThrottled` (SceneObjectGroup.cs 6883-6906 at Pin9,
+    // 6948-6971 at Pin10), so a partner whose group stamp is *not* the pin's
+    // default carries `fresh 1` on its row and still plays; `no-group-throttle`
+    // records that absence rather than assuming it.
+
+    static string AvatarCollisionSoundText()
+    {
+        var text = new StringBuilder();
+        text.Append("\ncase avatar-collision-sound\n");
+        text.Append("source AvatarCollisionSound CollisionSounds.cs 254-338\n");
+        text.Append("source soundinfolist ScenePresence.cs 7261-7311\n");
+        text.Append("source RaiseCollisionScriptEvents ScenePresence.cs 7220-7368\n");
+        text.Append("source SendCollisionSound SceneObjectPart.cs 3132-3157\n");
+        text.Append("source TriggerCollisionSound SoundModule.cs 211-258\n");
+        text.Append("source pin9 soundinfolist ScenePresence.cs 7251-7301\n");
+        text.Append("source pin9 RaiseCollisionScriptEvents ScenePresence.cs 7210-7358\n");
+
+        // The pair table again, read off the compiled CollisionSounds. The
+        // avatar door indexes the same 49 entries at a fixed row, so a port
+        // that read the struck part's material instead of the avatar's fixed
+        // Flesh would land on another row of this one array.
+        UUID[] partPart = (UUID[])typeof(CollisionSounds)
+            .GetField("m_PartPart", BindingFlags.Static | BindingFlags.Public)!.GetValue(null)!;
+        if (partPart.Length != 49)
+            throw new InvalidOperationException("the collision sound tables changed shape");
+        text.Append("table part_part");
+        foreach (UUID uuid in partPart)
+            text.Append(' ').Append(uuid.ToString());
+        text.Append('\n');
+        // The flesh row the avatar reads, entries 28..34, spelled out so a
+        // replay can tell row 4 from row 3 without recomputing the index.
+        text.Append("table flesh");
+        for (int column = 0; column < 7; column++)
+            text.Append(' ').Append(partPart[4 * 7 + column].ToString());
+        text.Append('\n');
+
+        (float, float, float) objectPos = (4f, 5f, 6f);
+        (float, float, float) terrainPos = (1f, 2f, 3f);
+
+        static (uint id, float speed, (float, float, float) pos)[] Hits(
+            params (uint, float, (float, float, float))[] one) => one;
+
+        void Run(string name, Action<CAvatarSoundCase> configure, params CAvatarStrike[] strikes)
+        {
+            var c = new CAvatarSoundCase();
+            configure(c);
+            foreach (CAvatarStrike strike in strikes)
+                c.Strike(strike);
+            c.Record(text, name);
+        }
+
+        // ---- the fixed row: every avatar sound reads Flesh against the part ----
+        // Type 0 forces `volmod` to 1.0 and 4 m/s scales to exactly the 0.2 cap,
+        // so every row probe's gain is 0.2 and its sound id is the table's entry.
+        void RowProbe(string name, int material) => Run(
+            name,
+            c =>
+            {
+                c.Partner(2u, SoundPartner);
+                c.Material(material);
+            },
+            CAvatarStrike.Aged(Hits((2u, 4f, objectPos))));
+        RowProbe("flesh-row-stone", 0);
+        RowProbe("flesh-row-metal", 1);
+        RowProbe("flesh-row-wood", 3);
+        RowProbe("flesh-row-rubber", 6);
+        // The out-of-range material falls back to wood (3), exactly as the prim
+        // door's does: Light (7) through the property the setter still accepts,
+        // and 200 through the field.
+        RowProbe("flesh-row-light", 7);
+        RowProbe("flesh-row-oversize", 200);
+
+        // ---- the ground is the one collider the avatar's list can name ----
+        // The dispatcher builds a sound info for it and `AvatarCollisionSound`
+        // drops it (278-285), so a ground hit at ten metres per second plays
+        // nothing while the land flag still commits. At 0.1 the dispatcher's own
+        // gate refuses it and the flag commits anyway, which is what separates
+        // the two gates: `thisHitLand = true` runs at 7261 ahead of the compare
+        // at 7267.
+        Run("terrain-skipped", c => c.Partner(2u, SoundPartner),
+            CAvatarStrike.Aged(Hits((0u, 10f, terrainPos))));
+        Run("terrain-under-gate", c => c.Partner(2u, SoundPartner),
+            CAvatarStrike.Aged(Hits((0u, 0.1f, terrainPos))));
+        Run("terrain-and-part", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Material(3);
+        }, CAvatarStrike.Aged(Hits((0u, 10f, terrainPos), (2u, 4f, objectPos))));
+
+        // ---- a collider the scene cannot resolve, and one with sounds off ----
+        Run("unknown-part-skipped", c => c.Partner(2u, SoundPartner),
+            CAvatarStrike.Aged(Hits((9u, 10f, objectPos))));
+        Run("type-minus-one-skipped", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Material(3);
+            c.Type(-1);
+        }, CAvatarStrike.Aged(Hits((2u, 10f, objectPos))));
+
+        // ---- the sound type ----
+        // Type 0 ignores the stored volume: the field's 0.5 loses to `volmod`
+        // 1.0 and the gain is the capped 0.2.
+        Run("type-zero-ignores-volume", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Material(3);
+            c.Volume(0.5f);
+        }, CAvatarStrike.Aged(Hits((2u, 4f, objectPos))));
+        // Type 1 at a positive volume sends the selected sound verbatim: no
+        // speed gate inside the door, no scaling, no material row.
+        Run("type-one-selected", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Selected(SoundSelected);
+            c.Volume(0.7f);
+        }, CAvatarStrike.Aged(Hits((2u, 4f, objectPos))));
+        // The same part at 0.5 m/s still sends 0.7: the type-1 arm at 292-293
+        // reads the volume and sends, with no speed gate of its own, exactly as
+        // the prim door's 210-216 does. Below 0.2 the dispatcher refuses both.
+        Run("type-one-selected-slow", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Selected(SoundSelected);
+            c.Volume(0.7f);
+        }, CAvatarStrike.Aged(Hits((2u, 0.5f, objectPos))));
+        // Type 1 at volume 0 does not reach the `volmod` arm's guard — 292's
+        // `> 0f` already failed — so it runs the material path at 1.0. The prim
+        // door answers the same part with silence (214-215's `volume == 0.0f`
+        // continue), so the two doors disagree; this records the avatar's answer
+        // and docs/tranquillity-bugs/ records the asymmetry as a Tranquillity bug.
+        Run("type-one-volume-zero-falls-through", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Material(3);
+            c.Selected(SoundSelected);
+            c.Volume(0f);
+        }, CAvatarStrike.Aged(Hits((2u, 10f, objectPos))));
+        // Type 2 multiplies the material sound by the script's volume.
+        Run("type-two-half", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Material(3);
+            c.Type(2);
+            c.Volume(0.5f);
+        }, CAvatarStrike.Aged(Hits((2u, 4f, objectPos))));
+        Run("type-two-volume-zero", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Material(3);
+            c.Type(2);
+            c.Volume(0f);
+        }, CAvatarStrike.Aged(Hits((2u, 4f, objectPos))));
+        // Any other type reads the default arm: `volmod` stays 1.0 and the
+        // stored volume is not consulted.
+        Run("type-five-default-arm", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Material(3);
+            c.Type(5);
+            c.Volume(0.4f);
+        }, CAvatarStrike.Aged(Hits((2u, 4f, objectPos))));
+
+        // ---- the dispatcher's 0.2 gate, told apart from the door's 3.2 ----
+        // Type 1 bypasses the door's own gate, so a type-1 partner at 0.1 m/s
+        // is refused by the dispatcher alone: the pair `dispatcher-gate-below`
+        // and `dispatcher-gate-boundary` is what puts the 0.2 compare of 7267
+        // and 7286 on the record. 0.2f widened to a double is above 0.2, so the
+        // boundary plays.
+        Run("dispatcher-gate-below", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Selected(SoundSelected);
+            c.Volume(0.7f);
+        }, CAvatarStrike.Aged(Hits((2u, 0.1f, objectPos))));
+        Run("dispatcher-gate-boundary", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Selected(SoundSelected);
+            c.Volume(0.7f);
+        }, CAvatarStrike.Aged(Hits((2u, 0.2f, objectPos))));
+
+        // ---- the door's own gate and curve, every side of 3.2 ----
+        // `volume = Math.Abs(colInfo.relativeVel)` at 303 and the gate at
+        // 306-307 sit inside the `else` arm, so a type-1 partner never reaches
+        // them; every probe here is type 0 and reads the gate. `speed-above-32`
+        // is the next float above 3.2 (`0x404CCCCE` against `0x404CCCCD`), not
+        // a decimal rounding: the gate is a float compare and a port that
+        // compared against 3.2000005 or clamped to `>= 3.2` would not.
+        //
+        void SpeedProbe(string name, float speed) => Run(
+            name,
+            c =>
+            {
+                c.Partner(2u, SoundPartner);
+                c.Material(0);
+            },
+            CAvatarStrike.Aged(Hits((2u, speed, objectPos))));
+        SpeedProbe("speed-below-32", 3.19f);
+        SpeedProbe("speed-boundary-32", 3.2f);
+        SpeedProbe("speed-above-32", BitConverter.Int32BitsToSingle(0x404CCCCE));
+        // `speed-order-ulp` is the multiplication-order witness and nothing
+        // below it is. The pin writes `volume *= volume * .0125f`, which
+        // evaluates as `volume * (volume * 0.0125f)`; a port that squares first
+        // stores `(volume * volume) * 0.0125f`. Those two agree at 0x404CCCCD
+        // and 0x404CCCCE, the gate's own boundary and the float above it, and
+        // first part company one ulp further on at 0x404CCCCF: the pin's order
+        // stores 0x3E031271 and the reordered one 0x3E031272. They agree again
+        // at 0x404CCCD0 and part at 0x404CCCD3, and the disagreements are
+        // scattered, one ulp each, as far as 3.2000449 — so no round speed can
+        // stand in for this one. A port that reordered the product is caught
+        // here and nowhere else in this case.
+        SpeedProbe(
+            "speed-order-ulp",
+            BitConverter.Int32BitsToSingle(0x404CCCCF));
+        // 4 m/s is the pin's own comment made exact: 0.0125f, 0.05f and 0.2f
+        // share one mantissa and both multiplications are exponent shifts, so
+        // the product is 0x3E4CCCCD, which is 0.2f and is *not* above the cap
+        // at 313-314. The curve reaches the cap value here without the cap
+        // firing, so this probe alone cannot tell the curve from the cap;
+        // `speed-eight-caps` is the one that can, because 0.8 is above it.
+        SpeedProbe("speed-four-exactly-two-tenths", 4f);
+        SpeedProbe("speed-eight-caps", 8f);
+        // The negative reads through `Math.Abs` at 303 and lands on the same
+        // bits as its positive twin, which is what makes the pair a witness:
+        // a port that gated on the signed speed would play nothing here.
+        SpeedProbe("speed-negative-eight", -8f);
+        // Two mid-band points, both under the cap, so the bits recorded are the
+        // product's and neither sits on a boundary another probe already owns.
+        SpeedProbe("speed-odd-33", 3.3f);
+        SpeedProbe("speed-odd-39", 3.9f);
+
+        // ---- the cap runs before `volmod`, and the send clamps after ----
+        // 8 m/s reaches 0.8 and the cap at 313-314 takes it back to 0.2, past
+        // which the comment at 310-311 says stair climbing should not be noisy;
+        // a type-2 volume of 2.0 then carries it to 0.4. A volume of 6.0 reaches
+        // 1.2 and `SendCollisionSound`'s clamp (3145-3148) is what stops it.
+        // The two orderings are told apart because swapping them changes both
+        // gains: `volmod` first would cap the product to 0.2 at the send and
+        // record 0.2 and 0.2 instead of 0.4 and 1.0.
+        Run("cap-before-volmod", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Material(3);
+            c.Type(2);
+            c.Volume(2f);
+        }, CAvatarStrike.Aged(Hits((2u, 8f, objectPos))));
+        Run("volmod-clamps-at-send", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Material(3);
+            c.Type(2);
+            c.Volume(6f);
+        }, CAvatarStrike.Aged(Hits((2u, 8f, objectPos))));
+
+        // ---- two colliders in one list keep the dispatcher's order ----
+        Run("two-colliders-order", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Material(0);
+            c.Partner(3u, SoundPartnerThree);
+            c.Material(6, 1);
+        }, CAvatarStrike.Aged(Hits((2u, 4f, objectPos), (3u, 4f, objectPos))));
+
+        // ---- the started edge, and the 200 ms part window behind it ----
+        // A collider already in `m_lastColliders` did not start, so the second
+        // strike names nothing and the stamps it leaves are the first strike's.
+        Run("edge-trigger-repeat", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Material(3);
+        }, CAvatarStrike.Aged(Hits((2u, 10f, objectPos))),
+            CAvatarStrike.Kept(Hits((2u, 10f, objectPos))));
+        // The edge alone, with the window aged open behind it. The probe above
+        // cannot tell the two refusals apart: its second strike is `keep`, so the
+        // part's tick still holds the first strike's and the 200 ms window of
+        // `SendCollisionSound` 3138 would drop the send whether or not the
+        // collider started. Aging the tick before the second strike opens that
+        // window, and the only thing left to refuse the send is
+        // `!m_lastColliders.Contains(id)` at 7282. The play count stays 1 while
+        // the `state` row still names the collider, so the pair is the witness:
+        // the compare read a collider that had already started, and nothing
+        // downstream of it dropped the sound.
+        Run("edge-trigger-repeat-window-aged", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Material(3);
+        }, CAvatarStrike.Aged(Hits((2u, 10f, objectPos))),
+            CAvatarStrike.Aged(Hits((2u, 10f, objectPos))));
+        // The same pair with a second part: the second strike names both, and
+        // only the one that started plays.
+        Run("edge-trigger-new-part", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Material(3);
+            c.Partner(3u, SoundPartnerThree);
+            c.Material(0, 1);
+        }, CAvatarStrike.Aged(Hits((2u, 10f, objectPos))),
+            CAvatarStrike.Kept(Hits((2u, 10f, objectPos), (3u, 10f, objectPos))));
+        // The window on its own, told apart from the edge. The second strike is
+        // an empty update, which clears the pair without playing anything, so
+        // the third strike's collider starts again and reaches
+        // `SendCollisionSound` — which drops it, the part's tick still holding
+        // the first strike's. The `state` row of strike three names the collider
+        // while its `send` rows are empty, and that combination is the whole
+        // witness: nothing upstream refused it.
+        Run("part-window-after-clear", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Material(3);
+        }, CAvatarStrike.Aged(Hits((2u, 10f, objectPos))),
+            CAvatarStrike.Kept(Hits()),
+            CAvatarStrike.Kept(Hits((2u, 10f, objectPos))));
+
+        // ---- the group throttle this door does not run ----
+        // A partner whose group stamp is fresh would be throttled for 300 ms at
+        // type 0 (`SceneObjectGroup.CollisionSoundThrottled` 6892-6895) on the
+        // prim door. On this one the stamp is never read, and the sound plays.
+        Run("no-group-throttle", c =>
+        {
+            c.Partner(2u, SoundPartner, fresh: true);
+            c.Material(3);
+        }, CAvatarStrike.Aged(Hits((2u, 4f, objectPos))));
+
+        // ---- the empty update, over a pair the probe installed ----
+        // `RaiseCollisionScriptEvents`'s 7221-7242 path: the pair is non-empty
+        // so the method runs, no attachment has events, and both fields come
+        // back to what a fresh presence holds. A probe that installed an empty
+        // pair instead would return at 7223-7224 without writing, which the same
+        // row cannot tell apart — so this one installs a non-empty pair and the
+        // recorded clear is the witness.
+        Run("empty-update-clears", c =>
+        {
+            c.Partner(2u, SoundPartner);
+            c.Last(true, 2u);
+        }, CAvatarStrike.Kept(Hits()));
+
+        return text.ToString();
+    }
+
+    /// One `PhysicsCollisionUpdate` call a probe drives, and the part tick age
+    /// applied to every partner before it.
+    readonly struct CAvatarStrike
+    {
+        internal readonly (uint id, float speed, (float, float, float) pos)[] Colliders;
+        internal readonly int TickAge;
+
+        internal CAvatarStrike((uint id, float speed, (float, float, float) pos)[] colliders, int tickAge)
+        {
+            Colliders = colliders;
+            TickAge = tickAge;
+        }
+
+        /// Age every partner's tick ten seconds back, so the pin's 200 ms
+        /// window is open: the age the prim case's strikes apply by default.
+        internal static CAvatarStrike Aged((uint id, float speed, (float, float, float) pos)[] colliders)
+            => new CAvatarStrike(colliders, 10000);
+
+        /// Leave every partner's tick where the previous strike put it, which is
+        /// what the pin's own second call finds. A probe whose *first* strike is
+        /// `Kept` instead reads the tick the part constructor stamped
+        /// (`SceneObjectPart.cs` 465), which is now and so inside the 200 ms
+        /// window. The `strike` row's age column says which of the two it was.
+        internal static CAvatarStrike Kept((uint id, float speed, (float, float, float) pos)[] colliders)
+            => new CAvatarStrike(colliders, StrikeRec.Keep);
+    }
+
+    /// One recorded `PhysicsCollisionUpdate` call: the colliders it named, the
+    /// sends it produced between the sound list and the state commit, and the
+    /// pair the presence held after it.
+    sealed class CAvatarStrikeRec
+    {
+        internal int TickAge;
+        internal (uint id, float speed, (float, float, float) pos)[] Colliders =
+            Array.Empty<(uint id, float speed, (float, float, float) pos)>();
+        internal readonly List<SoundCall> Sends = new();
+        internal bool Land;
+        internal readonly List<uint> CollidersAfter = new();
+    }
+
+    /// One recorded avatar-door probe. The rig is the prim door's with the
+    /// struck part replaced by a presence: partners are registered in the scene
+    /// exactly as `CSoundCase.AddPartner` registers them, so
+    /// `av.Scene.GetSceneObjectPart(id)` (287) resolves them and
+    /// `SendCollisionSound`'s `ParentGroup.Scene` (3141) finds the recording
+    /// module.
+    sealed class CAvatarSoundCase
+    {
+        internal Scene scene;
+        internal ScenePresence presence;
+        internal RecordingSound heard;
+        internal readonly List<(SceneObjectPart part, SceneObjectGroup group, bool fresh)> partners = new();
+        internal readonly List<CAvatarStrikeRec> Strikes = new();
+        internal bool LastLand;
+        internal readonly List<uint> LastIds = new();
+
+        internal CAvatarSoundCase()
+        {
+            // The region handle the pin records on every send:
+            // RegionInfo.RegionHandle is Util.UIntsToLong(WorldLocX, WorldLocY)
+            // (RegionInfo.cs 427-430).
+            var region = new OpenSim.Framework.RegionInfo { WorldLocX = 1024, WorldLocY = 2048 };
+            scene = new Scene(region);
+            heard = new RecordingSound();
+            scene.RegisterModuleInterface<ISoundModule>(heard);
+            // The presence this case drives: uninitialized, so every field
+            // initializer is skipped and `NewPresence` sets the ones
+            // `PhysicsCollisionUpdate` reads. Invulnerable is `Actor`'s default,
+            // which answers the protected-avatar branch at 5738-5739 and keeps
+            // the damage walk (5741-5786) off a scene this case has not built.
+            presence = NewPresence(scene, Actor.Make(0, false, false, false));
+        }
+
+        /// Install the pair before the first strike. `ScenePresence.cs` 345-346,
+        /// whose initializers the uninitialized presence did not run and
+        /// `NewPresence` left at their empty defaults.
+        internal void Last(bool land, params uint[] colliders)
+        {
+            LastLand = land;
+            LastIds.AddRange(colliders);
+            Set(presence, "m_lastColliders", new List<uint>(colliders));
+            Set(presence, "m_lastLandCollide", land);
+        }
+
+        /// Register a part the scene resolves and its group can send from.
+        /// `fresh` installs a group collision-sound stamp of now instead of the
+        /// 0.0 the prim case installs; nothing on the avatar path reads it, which
+        /// is the point of `no-group-throttle`.
+        internal void Partner(uint localId, UUID uuid, bool fresh = false)
+        {
+            var added = CSoundCase.NewPart(localId, uuid);
+            var addedGroup = new SceneObjectGroup(added);
+            Set(addedGroup, "m_scene", scene);
+            Set(addedGroup, "m_lastCollisionSoundMS", fresh ? Util.GetTimeStampMS() : 0d);
+            Parts(scene)[localId] = added;
+            partners.Add((added, addedGroup, fresh));
+        }
+
+        internal void Material(int material, int which = 0) => CSoundCase.SetMaterial(partners[which].part, material);
+
+        /// `CollisionSoundType`'s setter rewrites the sound: -1 to the invalid
+        /// uuid, 0 to zero, anything else leaves it. Set the type before the
+        /// selected sound, never after.
+        internal void Type(int soundType, int which = 0) => partners[which].part.CollisionSoundType = (sbyte)soundType;
+
+        /// `CollisionSound`'s setter derives the type: any uuid but zero and
+        /// the invalid one makes it 1.
+        internal void Selected(UUID sound, int which = 0) => partners[which].part.CollisionSound = sound;
+
+        internal void Volume(float volume, int which = 0) => partners[which].part.CollisionSoundVolume = volume;
+
+        internal void Strike(CAvatarStrike strike)
+        {
+            if (strike.TickAge != StrikeRec.Keep)
+            {
+                int tick = Util.EnvironmentTickCount();
+                foreach (var entry in partners)
+                    Set(entry.part, "LastColSoundSentTime", tick - strike.TickAge);
+            }
+            int firstSend = heard.Calls.Count;
+            var update = new CollisionEventUpdate();
+            foreach (var collider in strike.Colliders)
+            {
+                update.AddCollider(collider.id, new ContactPoint(
+                    new OpenMetaverse.Vector3(collider.pos.Item1, collider.pos.Item2, collider.pos.Item3),
+                    new OpenMetaverse.Vector3(0f, 0f, 1f),
+                    0f)
+                { RelativeSpeed = collider.speed });
+            }
+            presence.PhysicsCollisionUpdate(update);
+            var rec = new CAvatarStrikeRec
+            {
+                TickAge = strike.TickAge,
+                Colliders = strike.Colliders,
+            };
+            // The sends this strike produced, between the list's play at 7300
+            // and the commit at 7354-7355.
+            for (int i = firstSend; i < heard.Calls.Count; i++)
+                rec.Sends.Add(heard.Calls[i]);
+            rec.Land = (bool)Get(presence, "m_lastLandCollide");
+            rec.CollidersAfter.AddRange((List<uint>)Get(presence, "m_lastColliders"));
+            Strikes.Add(rec);
+        }
+
+        internal void Record(StringBuilder text, string name)
+        {
+            text.Append("csound ").Append(name).Append(' ')
+                .Append(heard.Plays.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(Strikes.Count.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                .Append(partners.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+
+            text.Append("last ").Append(LastLand ? "1" : "0").Append(' ')
+                .Append(LastIds.Count.ToString(CultureInfo.InvariantCulture));
+            foreach (uint id in LastIds)
+                text.Append(' ').Append(id.ToString(CultureInfo.InvariantCulture));
+            text.Append('\n');
+
+            foreach (var registered in partners)
+            {
+                SceneObjectPart pp = registered.part;
+                text.Append("part other ")
+                    .Append(pp.LocalId.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(((int)pp.Material).ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(pp.CollisionSoundType.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(pp.CollisionSound.IsZero() ? "-" : pp.CollisionSound.ToString()).Append(' ')
+                    .Append(FloatBits(pp.CollisionSoundVolume)).Append(' ')
+                    .Append(registered.fresh ? "1" : "0").Append('\n');
+            }
+
+            foreach (CAvatarStrikeRec rec in Strikes)
+            {
+                text.Append("strike ")
+                    .Append(rec.TickAge == StrikeRec.Keep
+                        ? "keep"
+                        : rec.TickAge.ToString(CultureInfo.InvariantCulture))
+                    .Append(' ')
+                    .Append(rec.Colliders.Length.ToString(CultureInfo.InvariantCulture));
+                foreach (var collider in rec.Colliders)
+                {
+                    text.Append(' ').Append(collider.id.ToString(CultureInfo.InvariantCulture))
+                        .Append(' ').Append(FloatBits(collider.speed))
+                        .Append(' ').Append(FloatBits(collider.pos.Item1))
+                        .Append(' ').Append(FloatBits(collider.pos.Item2))
+                        .Append(' ').Append(FloatBits(collider.pos.Item3));
+                }
+                text.Append('\n');
+
+                foreach (SoundCall call in rec.Sends)
+                {
+                    text.Append("send ").Append(call.SoundId.ToString()).Append(' ')
+                        .Append(call.OwnerID.ToString()).Append(' ')
+                        .Append(call.ObjectID.ToString()).Append(' ')
+                        .Append(call.ParentID.ToString()).Append(' ')
+                        .Append(call.Handle.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                        .Append(DoubleBits(call.Gain)).Append(' ')
+                        .Append(FloatBits(call.Position.X))
+                        .Append(' ').Append(FloatBits(call.Position.Y))
+                        .Append(' ').Append(FloatBits(call.Position.Z)).Append('\n');
+                }
+
+                text.Append("state ").Append(rec.Land ? "1" : "0").Append(' ')
+                    .Append(rec.CollidersAfter.Count.ToString(CultureInfo.InvariantCulture));
+                foreach (uint id in rec.CollidersAfter)
+                    text.Append(' ').Append(id.ToString(CultureInfo.InvariantCulture));
+                text.Append('\n');
+            }
+        }
     }
 
     /// One recorded `PhysicsCollision` strike and the stamps it wrote.
