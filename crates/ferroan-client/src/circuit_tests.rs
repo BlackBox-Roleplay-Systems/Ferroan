@@ -8381,11 +8381,20 @@ async fn a_group_members_request_reaches_the_bridge_with_its_own_group_and_rows(
     let mut state = State::new(captured_config(), ArrivalConfig::default());
     state.peer = Some(peer());
     let rows = Arc::new(members.clone());
+    // The stub records what it was asked for and refuses anything else rather
+    // than panicking. `request_group` spawns the bridge (`circuit_groups.rs`
+    // 131), so a panic lands on that task and not here, and the task's `tx` is
+    // a clone of the one `state.group_requests` still holds: the channel stays
+    // open with nothing on it and a bare `recv` waits for ever. Recording leaves
+    // every assertion below this test's own thread, and the wait is bounded.
+    let posted_group = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&posted_group);
     state.login_scene = Some(Arc::new(move |_agent, call| {
-        let SceneCall::GroupMembers(posted) = call else {
-            panic!("expected a group members post, got {call:?}")
+        let SceneCall::GroupMembers(group) = call else {
+            let refused: crate::circuit::SceneResult = Err(crate::circuit::SceneRefused);
+            return refused.into();
         };
-        assert_eq!(posted, group, "the post is the packet's own group");
+        *seen.lock().unwrap() = Some(group);
         let result: crate::circuit::SceneResult = Ok(SceneReply::GroupMembers((*rows).clone()));
         result.into()
     }));
@@ -8398,8 +8407,18 @@ async fn a_group_members_request_reaches_the_bridge_with_its_own_group_and_rows(
     let io = FakeIo::default();
     handle_packet(&mut state, &io, &expect, &bytes).await;
     // The bridge runs on a spawned task; its answer arrives on the channel the
-    // serve loop reads, as it does for the 386.
-    let answer = rx.recv().await.expect("the bridge answered");
+    // serve loop reads, as it does for the 386. The wait is bounded for the
+    // reason above: the clock is paused, so this elapses without real time and
+    // a bridge that answers nothing reddens here instead of hanging the suite.
+    let answer = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+        .await
+        .expect("the bridge answered on the channel the serve loop reads")
+        .expect("the channel closed with no answer on it");
+    assert_eq!(
+        *posted_group.lock().unwrap(),
+        Some(group),
+        "the post is the packet's own group, not its request id"
+    );
     let GroupRequest::Members {
         group: answered_group,
         request_id: echoed,
