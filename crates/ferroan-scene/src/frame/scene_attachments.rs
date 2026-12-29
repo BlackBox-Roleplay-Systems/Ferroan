@@ -104,19 +104,29 @@ impl TerrainFrame {
     }
 
     /// `EventManager.OnStartScript` for one prim (Q571b): the frame runs
-    /// `AttachmentsModule.OnScriptStarted` (290–295) and marks the worn group.
-    /// The pin's handler takes the item id beside the local id and never reads
-    /// it; the trigger sites are later rows, and the local id is the whole of
-    /// the event.
-    pub fn script_started(&self, local_id: u32) -> Result<(), TerrainError> {
-        self.push(Inbound::ScriptStarted { local_id })
+    /// [`Scene::script_started`], the broadcast's two subscribers — the
+    /// engine's general enable and `AttachmentsModule.OnScriptStarted`
+    /// (290–295), which marks the worn group. The pin's attachments handler
+    /// takes the item id beside the local id and never reads it; Q846 supplies
+    /// the id from the trigger and the engine half reads it.
+    ///
+    /// This is the region's own route to the trigger, for the sites that are
+    /// not a viewer packet — Q509a's `llSetScriptState`
+    /// (`LSLSystemAPI.cs` 2954–2957) is one. The viewer's `SetScriptRunning`
+    /// (Q846) is not: its apply arm is already on the frame thread and runs
+    /// the same [`Scene::script_started`], because an arm has no queue of its
+    /// own to push a post back onto.
+    pub fn script_started(&self, local_id: u32, item_id: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::ScriptStarted { local_id, item_id })
     }
 
     /// `EventManager.OnStopScript` for one prim (Q571b): the frame runs
+    /// [`Scene::script_stopped`], whose attachments half is
     /// `AttachmentsModule.OnScriptStopped` (297–309) and marks behind the
-    /// wearer's active-client check.
-    pub fn script_stopped(&self, local_id: u32) -> Result<(), TerrainError> {
-        self.push(Inbound::ScriptStopped { local_id })
+    /// wearer's active-client check. As [`Self::script_started`], the item id
+    /// rides from the trigger and the engine half reads it.
+    pub fn script_stopped(&self, local_id: u32, item_id: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::ScriptStopped { local_id, item_id })
     }
 }
 
@@ -614,7 +624,13 @@ impl Scene {
     /// `RemoveItem` false, so the wearer can be offered it again. (Q571e)
     pub(super) fn lift_failed_attachment(&mut self, agent: Uuid, root: u32) {
         self.remove_attachment(agent, root);
+        // 1372's delete is the two-argument form, so its `removeScripts` is true
+        // (`Scene.cs` 2923-2926) and the group's `Control` records end with it,
+        // by the one rule every removal door here follows. A group that never ran
+        // a script answers an empty list and this drops nothing.
+        let leaving = self.leaving_group_items(root);
         self.objects.remove_group(root);
+        self.retire_control_records(&leaving);
     }
 
     /// The sending half of `CopyAttachments` (`AttachmentsModule.cs` 315–345
@@ -804,10 +820,10 @@ impl Scene {
             }
 
             // `AddSceneObject`'s scale clamp (SceneGraph.cs 470–487) and the
-            // attach clamp pair, as every runtime add path.
-            for part in parts.iter_mut() {
-                self.objects.clamp_new_part(part);
-            }
+            // attach clamp pair, as every runtime add path: the group's root
+            // flags and the group's own attachment state decide the bound of
+            // every member, not each part's.
+            self.objects.clamp_new_group(&mut parts, None);
 
             // Local ids: 3260–3262 forces them to 0 and `AttachToScene`
             // (SceneObjectGroup.cs 2377–2408) allocates — the root first,
@@ -841,7 +857,10 @@ impl Scene {
             // nothing, as the pin schedules no full update here.
             let schedules = link::plan_arrival(&parts, false);
             let meta = (group.from_item_id, group.rez_parameter.clone());
-            self.commit_new_group(&parts, &schedules, meta);
+            // No `CreateSelected`: `RezObject` sets it inside `if (!attachment)`
+            // (`InventoryAccessModule.cs` 1082–1088), so a worn group never
+            // carries it.
+            self.commit_new_group(&parts, &schedules, meta, false);
 
             // 3290–3304: the attach through the one door. The point is 0 —
             // "wear wherever the object says" — and the receiver's

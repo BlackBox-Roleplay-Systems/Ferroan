@@ -84,8 +84,9 @@
 //! they arrived and holds every one off the frame thread.
 //! [`MAX_PROFILE_REQUESTS`] is how many the circuit may have out at once — the
 //! worker's one and the queue's — where the pin's queue is 5000. The bound, its
-//! readout and the reason this count is never added to the groups' two — which in
-//! the pin share that one engine, the four group requests being registered `true`
+//! readout and the reason this count is never added to the groups' two or to
+//! `client.generic-requests`, Q862's half of the pin's one dictionary — which in the
+//! pin share that one engine, the four group requests being registered `true`
 //! beside it (8534 and 8680-8682)
 //! — are in [docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md).
 //!
@@ -99,8 +100,9 @@
 //!
 //! What the pin runs in the client stack and not in the module stays here, so the
 //! two halves keep the pin's split: the method name's `ToLower().Trim()` and the
-//! parameters' `Util.FieldToString` run in the decode arm of `circuit.rs`, where
-//! the packet is read, and the (178)'s sort, its twenty-pick cut and its
+//! parameters' `Util.FieldToString` run in [`State::request_profile_message`]
+//! below, which the decode arm of `circuit.rs` calls once the packet's ids have
+//! been checked, and the (178)'s sort, its twenty-pick cut and its
 //! per-pick name width run in [`State::send_picks_reply`] below, where
 //! `SendAvatarPicksReply` (4374-4409) runs them. Everything the module itself
 //! decides — the cache, the service call and the rows the call answers — is the
@@ -165,6 +167,23 @@ const PROFILE_TEXT_MAX: usize = 255;
 /// so the two bounds compose and at most one of them decides what goes out.
 const MAX_CLASSIFIEDS_ROWS: usize = 255;
 
+/// The four methods `UserProfileModule.OnNewClient` registers
+/// (`UserProfileModule.cs` 433, 439, 440 and 445 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), each in the lower-case and
+/// trimmed form `AddGenericPacketHandler` (`LLClientView.cs` 765-770) stores it
+/// under and `HandleGenericMessage` (8990) looks the packet's name up by. This
+/// is this bridge's part of the pin's one dictionary: Q862's
+/// `requestonlinenotification` is the other part (`circuit_presence.rs`) and no
+/// name is in both, so the (261) arm of `circuit.rs` asks each in turn and a
+/// message reaches at most one of them. `autopilot`, the fifth method the pin
+/// registers (8759), is in neither and is not ported.
+const PROFILE_METHODS: [&str; 4] = [
+    "avatarclassifiedsrequest",
+    "avatarnotesrequest",
+    "avatarpicksrequest",
+    "pickinforequest",
+];
+
 /// The per-pick name width `SendAvatarPicksReply` derives (4390-4392):
 /// `(MTU - 128) / npicks - 1`, capped at 128. `npicks` is never zero here — the
 /// pin's `if (picks.Count > 0)` guards the whole branch (4384) and `npicks` is
@@ -221,6 +240,47 @@ fn profile_text(text: &str) -> Vec<u8> {
 }
 
 impl State {
+    /// One (261) message this bridge answers (Q860): the decode arm of
+    /// `circuit.rs` hands every `GenericMessage` here and to
+    /// [`State::request_generic`] beside it, and this one takes the four
+    /// [`PROFILE_METHODS`] names and leaves every other alone, as the pin's
+    /// dictionary lookup that misses (8992) does — nothing is posted and nothing
+    /// is sent.
+    ///
+    /// The method name's `ToLower().Trim()` and the parameters'
+    /// `Util.FieldToString` run here and not on the region side, because the pin
+    /// runs both in the client stack before its lookup (`LLClientView.cs`
+    /// 8990, 8997-9001). `ToLower` is culture-sensitive; the four keys are ASCII
+    /// and none of them carries an `I`, so the one culture where the two differ —
+    /// a special-I locale, where .NET maps `I` to a dotless `ı` — cannot reach a
+    /// key this table holds. [docs/found/Q860.md](../../../docs/found/Q860.md)
+    /// records it.
+    ///
+    /// The packet's ids already matched this circuit: 261 carries both ids in its
+    /// `AgentData` block and `valid_packet_ids` is generated for it
+    /// (`GenericMessage::ID_CHECK`), so a packet whose ids do not match this
+    /// circuit never reaches here, as the pin's `NeedValidateIDs` check
+    /// (`LLUDPServer.cs` 1327-1331) never lets it reach `HandleGenericMessage`.
+    pub(super) fn request_profile_message(
+        &mut self,
+        message: &GenericMessage,
+    ) -> Result<(), CircuitError> {
+        let method = field_to_string(&message.method_data.method);
+        let method = method.to_lowercase();
+        let method = method.trim();
+        if !PROFILE_METHODS.contains(&method) {
+            return Ok(());
+        }
+        // The text and nothing more, each parameter one entry of the list the
+        // handler is handed (8997-9001); the region's bridge is what parses it.
+        let args = message
+            .param_list
+            .iter()
+            .map(|block| field_to_string(&block.parameter))
+            .collect();
+        self.request_profile(method.to_owned(), args)
+    }
+
     /// One profile request (Q860): the method and its arguments onto this
     /// circuit's queue, for [`spawn_profile_worker`]'s one worker to take to the
     /// region. Nothing here touches the circuit's loop, nothing here blocks it and
@@ -1460,7 +1520,7 @@ mod tests {
 
         // The method arrives with the case and the surrounding space; the
         // lower-cased, trimmed name is what reaches the scene, so the (178) below
-        // proves the decode arm's transformation and not only its routing.
+        // proves the circuit's transformation and not only its routing.
         let mut request = generic(
             agent,
             expect.session_id,
@@ -1541,9 +1601,9 @@ mod tests {
     /// field widths but not the positions Q860's handlers read. This reads those
     /// positions off the committed bytes instead of off Ferroan's own encoder, so
     /// a field the pin's writer puts somewhere else reddens here rather than on a
-    /// grid, and the (261) leg is the same two fields the decode arm in
-    /// `circuit.rs` (5255-5262) reads: `MethodData.Method` and each
-    /// `ParamList.Parameter`.
+    /// grid, and the (261) leg is the same two fields
+    /// [`State::request_profile_message`] reads off the decoded packet:
+    /// `MethodData.Method` and each `ParamList.Parameter`.
     ///
     /// Every text field holds `11 22 33` under a length of three and **no NUL**,
     /// because the template pass recorded the layout the pin's reader takes and

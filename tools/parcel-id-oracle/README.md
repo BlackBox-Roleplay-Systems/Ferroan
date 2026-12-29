@@ -15,6 +15,24 @@ What it records, and where each piece comes from:
   `OpenMetaverse.UUID`, for three region handles and the x/y a viewer can ask
   for, including the 256 m edge. The byte array is the pin's; only the rendering
   is delegated to the pinned assembly.
+- **The lure's two overloads (Q863).** `LureModule.OnStartLure` packs a lure
+  target's position with the **four**-argument `Util.BuildFakeParcelID(ulong,
+  uint, uint, uint)` (`Source/OpenSim.Framework/Util.cs` 2497-2507), z
+  little-endian at bytes 10-11 where the three-argument form above leaves them
+  zero, and `LureModule.OnTeleportLureRequest` 192-201 unpacks it again with the
+  **five**-argument, non-validating `ParseFakeParcelID` (2521-2528). The `fakez`
+  lines record the four-argument packing for the three fixture handles over
+  z = 0, 2, 8, 255, 256 and 300 — 256 and 300 are past a byte mask and 300 is
+  not a power of two, so a port that masks z to eight bytes or swaps the halves
+  of the word differs — and the `lure` lines record nine round trips over the
+  first handle with x, y and z kept apart in every row but the first. The
+  `refused` lines are the difference between the two overloads: each is an id
+  the validating read at 2509-2519 refuses and the lure's read accepts, so
+  `land_id.rs` can be held to the one its caller uses. x = 20000 is the witness
+  for that last, putting 78 in bytes[9] against the `< 64` test. The reads are
+  the pinned assembly's own `OpenMetaverse.Utils.BytesToUInt64` and
+  `BytesToUInt`; the byte arrays and the `& 0xffff` / `>> 16` arithmetic are the
+  pin's, copied verbatim and cited in `Program.cs`.
 - **The LLSD reply.** `LandManagementModule.RemoteParcelRequest` 2286-2290 runs
   the real `LLSDxmlEncode2`, so a resolved id encodes as
   `<llsd><map><key>parcel_id</key><uuid>…</uuid></map></llsd>` and the zero id

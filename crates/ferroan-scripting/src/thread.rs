@@ -120,13 +120,13 @@ use std::time::{Duration, Instant};
 
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHUNK_BYTES, SCRIPT_COMMAND_QUEUE, SCRIPT_DATASERVER_POST,
-    SCRIPT_HTTP_RESPONSE_POST, SCRIPT_LINK_MESSAGE_POST, SCRIPT_LINKSET_DATA_POST,
-    SCRIPT_LISTEN_TEXT_BYTES, SCRIPT_MIN_DELAY_EVENTS, SCRIPT_OBJECT_POST_DETECT,
-    SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES,
-    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED,
-    SCRIPT_RUN_QUEUE, SCRIPT_SAVE_BOUND, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SLEEP_HEAP,
-    SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES,
-    SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
+    SCRIPT_HTTP_REQUEST_POST, SCRIPT_HTTP_RESPONSE_POST, SCRIPT_LINK_MESSAGE_POST,
+    SCRIPT_LINKSET_DATA_POST, SCRIPT_LISTEN_TEXT_BYTES, SCRIPT_MIN_DELAY_EVENTS,
+    SCRIPT_OBJECT_POST_DETECT, SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD,
+    SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES,
+    SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SAVE_BOUND,
+    SCRIPT_SCENE_KEY_BYTES, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
+    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
 };
 use uuid::Uuid;
 
@@ -137,11 +137,12 @@ use crate::detect::DetectVars;
 use crate::detect::DetectRecord;
 use crate::events::{
     ControlPost, DamageEventKind, DamagePost, DataserverPost, EVENT_QUEUE_DEPTH, EventQueue,
-    HttpResponsePost, LinkMessagePost, LinksetDataPost, ListenPost, ObjectEvent, ObjectPost,
-    ObjectTouchRoute, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
-    POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_KEY_BYTES,
-    POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES, POST_LISTEN_NAME_BYTES, POST_MESSAGE_BYTES, PostRef,
-    Posted, PostedEvent, PostedQueue, RemoteDataPost, SessionPost, TargetEvent, TargetPost,
+    HttpRequestPost, HttpResponsePost, LinkMessagePost, LinksetDataPost, ListenPost, ObjectEvent,
+    ObjectPost, ObjectTouchRoute, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
+    POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES,
+    POST_HTTP_REQUEST_BODY_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES, POST_LINKSET_BYTES,
+    POST_LISTEN_NAME_BYTES, POST_MESSAGE_BYTES, PostRef, Posted, PostedEvent, PostedQueue,
+    RemoteDataPost, SessionPost, TargetEvent, TargetPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -455,11 +456,13 @@ pub enum RegionNote {
     Fault(String),
     /// The script was killed by an unhandled error, as the pin's
     /// `TerminateWithError` kills it (`PhloxExecutionScheduler.cs`
-    /// 3452-3476): the session closed with this note and the item is no
-    /// longer held, the pin's shout has already gone over as a
+    /// 3452-3478): the pin's shout has already gone over as a
     /// [`RegionNote::Says`] on [`DEBUG_CHANNEL`], and `message` is the
     /// engine's error message the pin carries in the shout, its
-    /// `e.Message` (Q336).
+    /// `e.Message` (Q336). The session stays held with the reason recorded,
+    /// as the pin's interpreter stays in `m_AllScripts`, so
+    /// [`ScriptThread::region_lifecycle`] answers `terminated` and
+    /// [`ScriptThread::region_reset`] starts the script again (Q799).
     Killed {
         /// The engine's error message, the pin's `e.Message`.
         message: String,
@@ -505,6 +508,79 @@ pub struct SavedScript {
     /// The engine's saved-thread payload, at most
     /// [`STATE_BYTES`](crate::STATE_BYTES) bytes.
     pub state: Vec<u8>,
+    /// The owner's flag and the engine's reason, the two figures the pin's
+    /// saved state carries and the engine's own payload does not (Q799).
+    pub lifecycle: SavedLifecycle,
+    /// The time the session's plain sleep had left when this row was written,
+    /// in whole milliseconds, clamped at zero once the wake had passed
+    /// (Q799's review FIX). It is read off the sleep heap for a session that
+    /// is asleep and off [`RegionHeld::stopped`]'s kept figure for one the
+    /// owner stopped, which is the pin's one `NextWakeup` surviving
+    /// `UnregisterFromNotifications`. `None` when neither holds a figure —
+    /// every row but a sleeping or a stopped-with-a-sleep-kept script's: the
+    /// engine's own sleep field then stands as the figure, as it always has.
+    ///
+    /// The engine's payload cannot carry this figure. Its sleep field is a
+    /// **duration** the drive writes and nothing decrements — `Script::mSleep`
+    /// is set at `Executor/src/Script.cpp` 224, 321 and 886, written into the
+    /// payload at 696 and read at 923, and the slowness punishment only ever
+    /// adds to it (1076, 1109) — so a payload saved 200 ms into a 300 ms sleep
+    /// still answers 300 ms and a restore that adds it to the new reading
+    /// repeats the 200 ms already spent. The pin does not have this problem
+    /// because it saves an absolute wake: `SerializedRuntimeState` writes
+    /// `NextWakeup` clamped to the capture time when the wake is in the past
+    /// (`Source/InWorldz.Phlox/Serialization/SerializedRuntimeState.cs`
+    /// 228-236) and rebases the remainder on restore (317-320). This is that
+    /// clamped remainder, read off the sleep heap at the save.
+    pub sleep_rest_ms: Option<u64>,
+}
+
+/// The two lifecycle figures a saved script carries beside the engine's
+/// payload (Q799).
+///
+/// The pin writes them into the saved row on purpose. `StateManager`
+/// serialises `RuntimeState.Enabled` and `RuntimeState.TerminatedReason`
+/// with the rest of the script's state (`SerializedRuntimeState.cs` 224 and
+/// 310 for the flag, tag 26 for the reason, `RuntimeState.cs` 342), and a
+/// stop calls `ScriptChanged` so the row lands (`PhloxExecutionScheduler.cs`
+/// 2072, "a stopped script never runs again to get itself saved"). A crash
+/// saves the same way, and the comment above it names the re-run this is for:
+/// the region database does not store the item's Running flag
+/// (`PhloxExecutionScheduler.cs` 3457-3468, 483-489), so without the saved
+/// state "the next start discards the row and runs `state_entry` again"
+/// (3464-3468).
+///
+/// Ferroan's [`SavedScript::state`] is the engine's own `serializeState`
+/// payload, which holds neither figure, so both ride beside it. They are the
+/// two things the pin's restore reads back: the flag decides whether the
+/// restored script runs at all (`PhloxExecutionScheduler.cs` 478-489 —
+/// "restored STOPPED … no run until reset or Running is ticked"), and a
+/// reason makes the script terminated, so a restore of it holds stopped until
+/// a reset clears it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedLifecycle {
+    /// The owner's Running flag the session was held with,
+    /// [`RegionHeld::general_enable`], `RuntimeState.GeneralEnable`.
+    pub general_enable: bool,
+    /// The engine's reason the session was held under,
+    /// [`RegionHeld::terminated`], `RuntimeState.TerminatedReason`. The
+    /// engine cuts the kill message at its own 512-byte buffer
+    /// (`script.regex-kill-bytes`), so this string is no longer than what
+    /// [`ScriptThread::region_lifecycle`] already answers.
+    pub terminated: Option<String>,
+}
+
+impl SavedLifecycle {
+    /// The figure a script that was never stopped or killed carries: born
+    /// enabled (`RuntimeState.cs` 392, the constructor's own assignment) and
+    /// not terminated. A restore with no saved row passes this, which is what
+    /// a restore before Q799 always built.
+    pub fn fresh() -> Self {
+        Self {
+            general_enable: true,
+            terminated: None,
+        }
+    }
 }
 
 /// The routing a region's restart hands [`ScriptThread::restore_script`]
@@ -767,6 +843,35 @@ impl Error for ThreadError {}
 pub type DamageLaneFactory =
     Arc<dyn Fn(&str, &ServiceHost) -> Option<LaneRegistration> + Send + Sync>;
 
+/// One restore's body, as the caller's queue hands it to the loop: the source
+/// the pin compiled, the payload the engine saved, the saved lifecycle the row
+/// was written with (Q799) and the wake's remainder that row saved beside it
+/// (Q799's review FIX). A name because `Command::Restore` carries a channel of
+/// the four and the loop reads them apart at one `recv`.
+type RestoreBody = (Vec<u8>, Vec<u8>, SavedLifecycle, Option<u64>);
+
+/// Where one lifecycle answer goes (Q846's review FIX).
+///
+/// [`LifecycleAnswer::Channel`] is the blocking door's: the asker submits and
+/// waits on the reply, which is what a test that owns both threads wants.
+/// [`LifecycleAnswer::Sink`] is the queued door's, and it exists for one
+/// reason. The
+/// region frame is the thread that owns scene state and answers every script
+/// scene call on its own loop (D39), and a reset runs the engine's listen
+/// release and permission end through that bridge, waiting for the frame to
+/// acknowledge each (`FrameBridge::deliver_release`). A frame that waited on
+/// this thread for a reset therefore waited behind a reset whose own frame
+/// calls waited behind it, and neither finished. The pin has no such cycle:
+/// `ResetScript` (`PhloxExecutionScheduler.cs` 785-790) enqueues the id, wakes
+/// the scheduler and returns void, and `GetScriptRunning` (924-939) reads
+/// under `m_AllScriptsLock` on the calling thread without a hop at all. A sink
+/// is what lets Ferroan keep the frame available while the command completes:
+/// this thread runs it when the answer is ready, and the asker never waits.
+enum LifecycleAnswer {
+    Channel(Sender<Option<ScriptLifecycle>>),
+    Sink(Box<dyn FnOnce(Option<ScriptLifecycle>) + Send>),
+}
+
 enum Command {
     Eval {
         chunk: Receiver<Vec<u8>>,
@@ -871,9 +976,40 @@ enum Command {
     /// The reply is the pin's `ResetNow` bool — whether the script was there
     /// to reset (`PhloxExecutionScheduler.cs` 844) — and an engine refusal
     /// is the error.
+    /// `None` is the queued door (Q846's review FIX): the pin's `ResetScript`
+    /// (`PhloxExecutionScheduler.cs` 785-790) enqueues the id and wakes the
+    /// scheduler and returns void, so a caller that must stay available to
+    /// answer callbacks does not wait, and a refusal is reported on this
+    /// thread instead of answered to one.
     RegionReset {
         item: Uuid,
-        reply: Sender<Result<bool, ScheduleError>>,
+        reply: Option<Sender<Result<bool, ScheduleError>>>,
+    },
+    /// What the pin's scheduler answers about the item `item`'s session
+    /// (Q799): `GetScriptRunning`, `IsTerminated`, `IsParcelPaused` and
+    /// `IsLoaded`, over the session's own state. `None` is the item the
+    /// scheduler does not run, which answers the four `false`s
+    /// (`PhloxExecutionScheduler.cs` 924-961).
+    ///
+    /// The answer's destination is [`LifecycleAnswer`]: a channel the asker
+    /// waits on, or a sink the asker hands over and never waits for (Q846's
+    /// review FIX).
+    RegionLifecycle {
+        item: Uuid,
+        answer: LifecycleAnswer,
+    },
+    /// Ask for the item `item`'s session to be started or stopped from
+    /// outside a drive (Q799): the pin's `ChangeEnabledStatus`
+    /// (`PhloxExecutionScheduler.cs` 774-783), which records the request
+    /// and wakes the scheduler rather than applying it, so a read taken
+    /// before the next `DoWork` answers the request it has not applied
+    /// yet (`GetScriptRunning` 924-939). The reply says whether the
+    /// session was there to ask about, and `None` is the queued door
+    /// (Q846's review FIX), which reports nothing at all.
+    RegionSetEnabled {
+        item: Uuid,
+        enable: bool,
+        reply: Option<Sender<bool>>,
     },
     /// Test-only injection seam (Q630a): write `seconds` as the held
     /// session's engine sleep without the host-glue mark, between drives.
@@ -909,12 +1045,14 @@ enum Command {
     /// Restore one saved script as a held session, driven by the scheduler
     /// from where its payload left it. `asset` is the script asset's UUID
     /// the pin's kill shout carries, as the region start's is (Q336). The
-    /// body carries the source and the payload; the caller copies them only
-    /// after the queue admits it.
+    /// body carries the source, the payload, the saved lifecycle the row was
+    /// written with (Q799) and the wake's remainder that row saved beside it
+    /// (Q799's review FIX); the caller copies them only after the queue admits
+    /// it.
     Restore {
         item: Uuid,
         asset: Uuid,
-        body: Receiver<(Vec<u8>, Vec<u8>)>,
+        body: Receiver<RestoreBody>,
         sink: RegionSink,
         /// The routing a region's restart carries for the session (Q802):
         /// the part, the gate facts and the local id the session seats its
@@ -973,6 +1111,21 @@ enum Command {
     PostHttpResponse {
         item: Uuid,
         post: HttpResponsePost,
+    },
+    /// Post one inbound `http_request` event to the held region-start session
+    /// `item` (Q844a): the region's URL listener posts one to the script that
+    /// asked for the URL when a client reaches it, through here, so the post
+    /// rides the session's posted queue, its depth and its drop count are the
+    /// posted queue's `script.event-queue`, and the next drive delivers it as
+    /// the `FERROAN_HEAD_HTTP_REQUEST` head kind. The engine's URL events carry
+    /// only the grant and the denial a call answers. Like `PostHttpResponse`
+    /// this carries no reply and is never blocked on, and an item the thread
+    /// does not hold is dropped, as the pin's `PostScriptEvent` answers false
+    /// for a gone item (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6` — the engine
+    /// looks the item up and posts nothing when it is not there).
+    PostHttpRequest {
+        item: Uuid,
+        post: HttpRequestPost,
     },
     /// Post one touch or collision object event to the held region-start
     /// session `item` (Q272's stimulus seam): the command runs the pin's
@@ -1762,6 +1915,21 @@ impl Host {
             .any(|entry| entry.id == id && entry.wake == Wake::None)
     }
 
+    /// The deadline of one of the session's own wakes, `None` when the heap
+    /// holds no entry of that kind for it: [`Wake::None`] is the pin's
+    /// `m_StdSleepHandles` and [`Wake::Timer`] its `m_TimerHandles`
+    /// (`PhloxExecutionScheduler.cs` 3253-3264, the two handles
+    /// `UnregisterFromNotifications` takes off the heap). A stop reads both
+    /// to keep the session's rest for its start (Q799), and the heap's own
+    /// snapshot cannot serve that reading: it is every session's wakes at
+    /// once, and the stop needs one session's two.
+    fn deadline(&self, id: u64, wake: Wake) -> Option<u64> {
+        self.sleeping
+            .iter()
+            .find(|entry| entry.id == id && entry.wake == wake)
+            .map(|entry| entry.ready_on)
+    }
+
     /// The earliest wake on the sleep heap.
     fn next_wake(&self) -> Option<u64> {
         self.sleeping.iter().map(|entry| entry.ready_on).min()
@@ -1885,6 +2053,40 @@ struct RegionHeld {
     session: RegionSession,
     held_id: u64,
     paused: bool,
+    /// The owner's Running flag: the pin's `RuntimeState.GeneralEnable`
+    /// (`RuntimeState.cs` 112). A fresh start is born enabled
+    /// (`RuntimeState.cs` 392, the constructor's own assignment); a stop, a
+    /// crash and a reset of a stopped script turn it off, and a reset of a
+    /// crashed script turns it on (`ResetNow` 857-867). [`Self::running`]
+    /// is the pin's `GetScriptRunning`, which reads it.
+    ///
+    /// The pin also loads an item whose stored flag is off stopped and
+    /// held fresh (`PhloxExecutionScheduler.cs` 395-405, `m_HeldFresh`),
+    /// and a load with the flag off answers `held_fresh` at
+    /// [`ApplyEnableDisable`]'s 2043-2060. Ferroan's frame refuses such an
+    /// item before the start instead, so no session a start builds is born
+    /// stopped and the fresh-hold set stays empty; the row that replaces that
+    /// refusal with the pin's loaded-and-held branch carries the flag in and
+    /// the set with it. A row that restores stopped is the other way in —
+    /// [`ScriptThread::restore_script`] holds it born stopped, and the pin's
+    /// restore arm does not add it to `m_HeldFresh` either (440-465) — so its
+    /// first enable takes [`StartAfterStop`]'s arm and not the held-fresh one.
+    general_enable: bool,
+    /// Why the engine ended the script, the pin's
+    /// `RuntimeState.TerminatedReason` (`RuntimeState.cs` 342). `Some` is
+    /// the pin's `IsTerminated` (`PhloxExecutionScheduler.cs` 942-946); a
+    /// reset clears it and starts the script again (`ResetNow` 861-867).
+    /// The session stays held while this holds, as the pin's interpreter
+    /// stays in `m_AllScripts` — the decision Q799's brief settled.
+    terminated: Option<String>,
+    /// The latest start or stop asked for this item and not yet applied,
+    /// with the sequence it was asked under: the pin's `m_PendingEnable`
+    /// and `m_EnableSeq` (`PhloxExecutionScheduler.cs` 138-139).
+    /// [`Self::running`] reads it before the flag, and
+    /// [`process_enable_disable`] applies it and drops the entry.
+    pending_enable: Option<(bool, u64)>,
+    /// The sequence counter the pending entry carries, `m_EnableSeq`.
+    enable_seq: u64,
     /// The script asset's UUID, the one the pin's kill shout carries
     /// (`ScriptAsset.AssetId`, `PhloxExecutionScheduler.cs` 3475).
     asset: Uuid,
@@ -1914,6 +2116,20 @@ struct RegionHeld {
     facts: Option<GateFacts>,
     posted: PostedQueue,
     timer: TimerState,
+    /// The rest the stop kept for this session's start (Q799): the plain
+    /// sleep's deadline and the timer's time left, [`StoppedRest`]. `None`
+    /// is no stop with a rest to keep — a session that was never stopped, or
+    /// one whose start already read the rest back — and a reset drops it, as
+    /// `UnregisterFromNotifications` 3251 and `RuntimeState.Reset`'s
+    /// `NextWakeup = 0` (`RuntimeState.cs` 425) do in the pin.
+    ///
+    /// A row that restores stopped fills it too, from the sleep its payload
+    /// carries rebased onto the restoring clock: the pin keeps the rebased
+    /// wake in the state for the same start
+    /// (`SerializedRuntimeState.cs` 317-320, `PhloxExecutionScheduler.cs`
+    /// 440-445 and 2121-2124), and the restore's own `Sleeping` arm tracks it
+    /// only for an enabled row (456-462).
+    stopped: Option<StoppedRest>,
     /// The reset throttle's per-script state (Q245, P4.11): the pin's
     /// `ThrottleScriptResets` counter on the engine clock's seconds, its
     /// sleep count and its warning's wall-clock gate. A reset never resets
@@ -1928,6 +2144,24 @@ struct RegionHeld {
     /// state: the payload carries no queue, and the next drive's report
     /// mirrors the engine's floor back.
     delay: DelayState,
+    /// Whether the next drive delivers a posted head the minimum-delay wake
+    /// released (Q844a): [`min_delay_wake`] sets it when it nudges an idle
+    /// session's posted queue runnable, and the drive that delivers the head
+    /// takes it and exempts that head's handler start from arming the floor,
+    /// as the pin's `DeliverNextQueuedEvent` does (`DoEvent`, not
+    /// `StartEvent`, `PhloxExecutionScheduler.cs` 2189-2216 at Pin10
+    /// `7dbaf74dd6`). The pin's one queue delivers the wake's event inside
+    /// [`Host::tick`]'s switch; the posted queue is Ferroan's own split from
+    /// it (P4.6) and its head is delivered by the next drive, so the
+    /// exemption has to cross that gap as a mark on the session rather than
+    /// as an argument. A drive that resumes a handler in flight takes nothing
+    /// and leaves the mark for the drive that delivers. A drive that starts no
+    /// handler spends nothing either — a head the state has no handler for is
+    /// a head the pin's delivery loop skips (2196-2204 at Pin10
+    /// `7dbaf74dd6`) — and puts the mark back for the drive that does; with
+    /// the queue empty behind it the mark goes with the queues, as
+    /// [`clear_session_queues`] retires it, so it never stands over no head.
+    wake_delivery: bool,
     /// The session's touch sequence state (Q272): whether a `touch_start`
     /// opened the repeat, the detect variables the repeats carry and whether
     /// the repeat's wake is armed.
@@ -1952,6 +2186,75 @@ struct RegionHeld {
     pending_damage: Option<(DamageEventKind, Arc<dyn Fn() + Send + Sync>)>,
 }
 
+impl RegionHeld {
+    /// The four reads the pin's scheduler answers about an item it runs
+    /// (Q799): `GetScriptRunning`, `IsTerminated`, `IsParcelPaused` and
+    /// `IsLoaded` (`PhloxExecutionScheduler.cs` 924-961). `IsLoaded` is
+    /// this session's own presence, so a caller that holds no
+    /// [`RegionHeld`] has the four `false`s the pin answers for an item
+    /// its scheduler does not run.
+    fn lifecycle(&self) -> ScriptLifecycle {
+        ScriptLifecycle {
+            loaded: true,
+            running: self.running(),
+            terminated: self.terminated.is_some(),
+            parcel_paused: self.paused,
+            general_enable: self.general_enable,
+        }
+    }
+
+    /// `GetScriptRunning` (`PhloxExecutionScheduler.cs` 924-939): a start
+    /// or stop asked for and not yet applied answers first, else the
+    /// owner's flag, and the answer is that value conjoined with the
+    /// parcel-masked hold. The pin's comment at 927-929 gives the order
+    /// its reason: this thread applies a request before it drops the
+    /// entry, so a read that finds no entry sees the applied flag.
+    ///
+    /// The conjunction is the pin's
+    /// `(LocalDisable & ~LocalDisableFlag.Parcel) == None`
+    /// (`RuntimeState.cs` 305-335): a pause by the parcel is not the
+    /// owner's and does not untick the box, so the parcel bit is masked
+    /// out, while any other hold — the pin's `StateLoadFailed` and
+    /// `CrossingWait` — does. The parcel is the only hold bit Ferroan has,
+    /// so the masked hold is empty for every session this thread holds and
+    /// the answer is the pending request or the flag; a hold bit that
+    /// arrives joins this mask rather than the flag, and
+    /// [`Self::lifecycle`]'s `parcel_paused` already answers the pin's
+    /// `IsParcelPaused` beside it.
+    fn running(&self) -> bool {
+        self.pending_enable
+            .map_or(self.general_enable, |(enable, _)| enable)
+    }
+}
+
+/// What the pin's scheduler answers about one item it runs (Q799): the
+/// four reads of [`ScriptThread::region_lifecycle`], over the session's
+/// own state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptLifecycle {
+    /// `IsLoaded` (`PhloxExecutionScheduler.cs` 957-960): the scheduler
+    /// holds an interpreter for the item.
+    pub loaded: bool,
+    /// `GetScriptRunning` (924-939): the owner's Running box, a pending
+    /// enable answering first. This is what `llGetScriptState` reads and
+    /// what the viewer's checkbox reflects.
+    pub running: bool,
+    /// `IsTerminated` (942-946): the engine ended the script with an
+    /// error. A terminated script stays stopped until a reset
+    /// (`TerminateWithError` 3452-3478, `ResetNow` 861-867).
+    pub terminated: bool,
+    /// `IsParcelPaused` (949-954): the parcel rule pauses the script. A
+    /// parcel pause does not untick the owner's box.
+    pub parcel_paused: bool,
+    /// The owner's flag itself, `RuntimeState.GeneralEnable`
+    /// (`RuntimeState.cs` 112), with no pending request over it. The
+    /// viewer's checkbox and `phlox status` read this; `running` is the
+    /// answer the two name-taking calls get. The pin's `GetStatus`
+    /// (1045-1080) reports it beside `Enabled`, which is the flag
+    /// conjoined with the parcel rule.
+    pub general_enable: bool,
+}
+
 /// One held session's timer state (P4.6), as the pin carries it: the
 /// applied interval in milliseconds (`RuntimeState.TimerInterval`,
 /// `RuntimeState.cs`), whether the timer handle is armed
@@ -1963,6 +2266,36 @@ struct TimerState {
     interval_ms: i64,
     armed: bool,
     armed_at: Option<u64>,
+}
+
+/// The rest of a sleep and the time a timer had left when the owner's stop
+/// took the session off the lists, kept for that session's start (Q799).
+///
+/// The pin keeps both halves. `ApplyEnableDisable` 2066-2068 writes the
+/// timer's `TimerTimeLeft` (2087-2094) into `m_StoppedTimerLeft` — but only
+/// when the script was enabled, which is `GeneralEnable && LocalDisable ==
+/// None` (`Source/InWorldz.Phlox/VM/RuntimeState.cs` 347-353) — and then
+/// `UnregisterFromNotifications` (3247-3271) takes the standard-sleep handle
+/// and the timer handle off the sleep heap. The sleep's own deadline is not
+/// in either map: it is the script state's `NextWakeup`, which the stop does
+/// not clear and `StartAfterStop` 2121-2124 re-tracks with `TrackSleep`.
+/// `ResetNow` runs the same `UnregisterFromNotifications` (849), and
+/// `RuntimeState.Reset` zeroes `NextWakeup` (`RuntimeState.cs` 425), so a
+/// reset drops both halves and a stopped script's rest goes with it.
+///
+/// Ferroan's host holds the deadlines and its `TimerState` holds the
+/// interval, and neither survives [`Host::forget`], so the stop copies the
+/// two figures here and [`start_after_stop`] reads them back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StoppedRest {
+    /// The plain sleep's absolute deadline, [`Wake::None`] on the host: the
+    /// figure `StartAfterStop` 2121-2124 re-tracks. `None` is no sleep to
+    /// wait out, so the start queues the session instead.
+    sleep_until: Option<u64>,
+    /// The timer's time left in milliseconds, the pin's `TimerTimeLeft`:
+    /// `None` when the script had no timer or was not enabled at the stop,
+    /// and `Some(0)` when its handle was already spent, as 2090-2092 says.
+    timer_left: Option<u64>,
 }
 
 /// One held session's touch state (Q272), as the pin carries it: whether a
@@ -2497,6 +2830,25 @@ fn validate_object_post(post: &ObjectPost) -> Result<(), ScheduleError> {
 /// for what each holds.
 fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
     let mut dropped = Vec::new();
+    // The minimum-delay wake's release mark leaves with the head it was set
+    // for (Q844a). The mark says the next drive's first handler start arms no
+    // floor, because the pin's `DeliverNextQueuedEvent` runs that event
+    // through `DoEvent` and not `StartEvent` (2189-2216 at Pin10
+    // `7dbaf74dd6`); a head that never reaches that drive has no release to
+    // honour, and a mark left standing would exempt the first start of a
+    // later, unrelated event instead. The pin holds no mark and cannot orphan
+    // one, its one queue delivering the wake's event inside the sleep-heap
+    // switch, so this is Ferroan's own carry of the rule across the posted
+    // queue's split from it (P4.6). Nothing reaches the orphan today: the
+    // mark's life ends with the head it was set for — the drive that delivers
+    // takes it, and the drive that skips a handlerless head puts it back only
+    // while the queue still holds a head, an empty queue retiring it
+    // (`drive_held`'s skip branch) — so a reset's clear finds it standing only
+    // over a queue this clear empties, and runs either before the mark is set,
+    // the queue then empty and the nudge finding nothing to mark, or after the
+    // delivery has taken it. The clear keeps the mark's life inside the
+    // session's queues rather than an invariant of the pass order.
+    held.wake_delivery = false;
     while let Some((kind, _)) = held.delay.held.pop() {
         // The window carries the two posted stimulus codes, `RAN_TOUCH_START`
         // (7) and `RAN_CHANGED` (3); a code outside them never waits there,
@@ -2672,6 +3024,17 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
                 TargetEvent::AtRotTarget => RanEvent::AtRotTarget,
                 TargetEvent::NotAtRotTarget => RanEvent::NotAtRotTarget,
             },
+            // The inbound-request kind is Q844a's, and arrived after this
+            // match was written. The pin's URL module appends an inbound
+            // `http_request` to the one `EventQueue` the script's events
+            // share (`UrlModule.cs` 807 into `RuntimeState.cs` 482 at Pin10
+            // `7dbaf74dd6`), and `Reset` signals each queued `PostedEvent`
+            // and clears it whatever its kind (`RuntimeState.cs` 410-423),
+            // so a request still queued at a reset or a state change leaves
+            // with the clear and reports `FERROAN_RAN_HTTP_REQUEST` (32) —
+            // the code the delivered request reports, which the same item
+            // gave this event for the first time.
+            SessionPost::HttpRequest(_) => RanEvent::HttpRequest,
         };
         dropped.push((event, false));
     }
@@ -2717,7 +3080,7 @@ fn reset_warning(asset: Uuid, facts: Option<&GateFacts>) -> HostSay {
 }
 
 /// The scheduler half of the pin's `ResetNow` (`PhloxExecutionScheduler.cs`
-/// 841-902), after the shim ran the engine half inside the drive (Q245): the
+/// 841-903), after the shim ran the engine half inside the drive (Q245): the
 /// sleep heap and run queue forget the session (`UnregisterFromNotifications`
 /// and `RuntimeState.Reset`'s `NextWakeup = 0` cancel what the script had
 /// parked), the timer state resets (`RuntimeState.Reset`'s `TimerInterval = 0`,
@@ -2727,7 +3090,8 @@ fn reset_warning(asset: Uuid, facts: Option<&GateFacts>) -> HostSay {
 /// engine-clock second sleeps 5 s and warns once an hour on the debug
 /// channel), the queues empty with their drops (`DropPendingEventsLocked`),
 /// and the script goes back to the sleep heap for the throttle's 5 s or to
-/// the run queue for its fresh `state_entry`.
+/// the run queue for its fresh `state_entry` — the join only while the script
+/// is enabled, the sleep even when it is not.
 ///
 /// The pin's order runs here too: the warning precedes the drops (the
 /// throttle sits inside `script.Reset()`, before `ResetNow`'s queue clear),
@@ -2762,6 +3126,12 @@ fn apply_reset(
 ) {
     host.forget(held.held_id);
     held.timer = TimerState::default();
+    // The reset drops the stop's kept rest with the rest of the scheduler
+    // state, as the pin does twice over: `ResetNow` runs
+    // `UnregisterFromNotifications` (`PhloxExecutionScheduler.cs` 849),
+    // which removes `m_StoppedTimerLeft` (3251), and `RuntimeState.Reset`
+    // zeroes `NextWakeup` (`RuntimeState.cs` 425), the sleep's own figure.
+    held.stopped = None;
     // Q802's restore publishes a fresh run-time mark, so a restored session
     // is restarted here as every started session is; the region start's
     // admission or the rez run published the others, and the `let _` drops
@@ -2775,7 +3145,7 @@ fn apply_reset(
     // stops the ones still in flight (`StopHttpRequestsInCore`, 829-836,
     // `HttpRequestModule.StopHttpRequest` 465-486), all of it before the
     // throttle counts and the queue clears (`ResetNow`,
-    // `PhloxExecutionScheduler.cs` 841-902). The frame's hook is the door's
+    // `PhloxExecutionScheduler.cs` 841-903). The frame's hook is the door's
     // `forget`, run here on the script thread where the pin runs it on its
     // scheduler thread — synchronously, because the release snapshots the
     // outstanding set at the reset: a queued note or a polled drain would
@@ -2814,12 +3184,42 @@ fn apply_reset(
     if !dropped.is_empty() {
         (held.sink)(RegionNote::Ran(dropped));
     }
+    // The pin gates the join on `script.ScriptState.Enabled`, the flag
+    // conjoined with the parcel rule (`RuntimeState.cs` 351), and gates the
+    // throttle's sleep on nothing at all.
+    let joined = held.general_enable && !held.paused;
+    // The throttle's sleep is the pin's `ScriptSleep`, and it is written
+    // inside `script.Reset()` — `OnScriptReset`'s last statement is
+    // `ThrottleScriptResets` (`LSLSystemAPI.cs` 691-697), whose sixth and
+    // later reset of one engine-clock second runs `ScriptSleep(5000)`
+    // (867-890), and `ScriptSleep` writes the wake with no condition on the
+    // script's state (241-250). So it runs *before* `ResetNow`'s gate and is
+    // not subject to it: a reset of a script the owner stopped or the parcel
+    // pauses still writes the wake, and `StartAfterStop`'s `Sleeping` arm
+    // (2121-2124) re-tracks that figure when the script is started again,
+    // which is what carries the throttle's five seconds past the stop. The
+    // join below is the only half the gate reaches.
     if throttled {
         let ready = now.saturating_add(RESET_THROTTLE_SLEEP_MS);
-        if host.sleep(held.held_id, ready, Wake::None).is_err() {
+        // A refused heap leaves the wake unrecorded, and the fallback that
+        // joins the session is the pin's join and no more: it runs where
+        // 892-900 would join, so a refused wake leaves a session that is not
+        // enabled off the lists rather than on the run queue.
+        if host.sleep(held.held_id, ready, Wake::None).is_err() && joined {
             let _ = host.enqueue(held.held_id);
         }
-    } else {
+    }
+    // The reset's last statement of `ResetNow` (892-900): the script goes
+    // back on the run queue only while it is enabled. A reset of a script the
+    // owner stopped therefore leaves the fresh `state_entry` queued and the
+    // session off the lists, and a reset of a parcel-paused one does the
+    // same; both wait for the flag or the parcel to answer before they
+    // run. Every route that reaches here from a drive resets a script
+    // that is running and allowed, so the queue takes it as before.
+    if !joined {
+        return;
+    }
+    if !throttled {
         let _ = host.enqueue(held.held_id);
     }
 }
@@ -2876,6 +3276,18 @@ fn reset_held(
     // Read before the engine half: the reset's own report carries no park,
     // and `held.state` is replaced below.
     let parked = held.state.lane_parked;
+    // What the script was when the reset found it decides the reset's two
+    // halves (`ResetNow` 851-867, Q799). A script the engine
+    // ended with an error is the pin's `wasCrashed`: the reason clears,
+    // the flag goes on and the item's running flag is written back, so
+    // the reset is how a crashed script runs again — the SL wiki's crash
+    // monitor restarts one this way. A script whose owner stopped it is
+    // `wasStopped`: the reset runs, the flag is put back off and the
+    // fresh `state_entry` waits for the checkbox, which is
+    // `StoppedScriptResetTests.cs`'s whole subject. Anything else was
+    // running, and the reset restarts it as every reset has.
+    let was_crashed = held.terminated.is_some();
+    let was_stopped = !was_crashed && !held.general_enable;
     // The hold's pause goes the same way and for the same reason. `paused` is
     // host state the engine has no reading of — every [`RegionStart`] the shim
     // builds reads it false, `region_open`'s `run` flag being spent by the time
@@ -2883,9 +3295,9 @@ fn reset_held(
     // not-run not-run through a reset: `RuntimeState.Reset` (410-447) touches
     // neither `LocalDisable` nor the parcel's flag, and `ResetNow` puts the
     // owner's `GeneralEnable` back off for a stopped script (861-862) before
-    // its re-queue asks for `Enabled` (892). So the report the reset writes
-    // carries the pause over, and [`ScriptThread::region_state`] keeps reading
-    // the session the region holds.
+    // its re-queue asks for `Enabled` (892) — the arm below. So the report the
+    // reset writes carries the pause over, and [`ScriptThread::region_state`]
+    // keeps reading the session the region holds.
     let paused = held.state.paused;
     // The engine half runs under the session's own scene-call context, the
     // way [`drive_held`] installs it for a drive. The two frame calls the
@@ -2905,6 +3317,14 @@ fn reset_held(
         executor::region_reset(&held.session).map_err(from_exec)?
     };
     state.paused = paused;
+    // `RuntimeState.Reset` ends the engine half with `GeneralEnable = true`
+    // (`RuntimeState.cs` 414), which the two arms above it then correct:
+    // the stopped arm puts the flag back off (860) and the crashed arm
+    // clears the reason and leaves the flag on (861-867). The reason is
+    // cleared here whatever the arm, as the pin's `ResetNow` does before
+    // it branches on `wasCrashed` for the shout and the running flag.
+    held.terminated = None;
+    held.general_enable = !was_stopped;
     if parked {
         lane.unpark(item);
     }
@@ -2916,6 +3336,301 @@ fn reset_held(
     apply_reset(held, host, runtime, item, now);
     held.state = state;
     Ok(true)
+}
+
+/// The pin's `ProcessEnableDisable` (`PhloxExecutionScheduler.cs`
+/// 2010-2036) on the script thread, between two drives (Q799): every
+/// session with a start or stop asked for and not yet applied has its
+/// request applied, before the pass's timeslices are taken. The pin's
+/// `DoWork` calls it at 1363, after its sleep and event processing and
+/// before `DoTimeslices`, so a stop takes the session off the lists before
+/// any drive of this pass runs it and a start's fresh queue entry is there
+/// when the timeslices are taken.
+///
+/// The pin drains its whole queue and then drops each pending entry only
+/// while its `Seq` still matches, so a request a later
+/// `ChangeEnabledStatus` replaced is applied and the stale entry is not
+/// dropped over the new one. Ferroan's session carries the latest request
+/// in one slot and applies that, which reaches the same state: the queue
+/// is drained inside one `ProcessEnableDisable` call and no drive runs
+/// between its entries, so a stop the latest start replaced has no
+/// observable act of its own — it takes the session off the lists and the
+/// start puts it back — and the flag the two leave is the flag the last
+/// one asked for. The sequence the slot carries is kept for that reason
+/// and for [`RegionHeld::running`]'s read, which is the pin's
+/// `m_PendingEnable` lookup (932-936).
+fn process_enable_disable(
+    lane: &mut Lane,
+    started: &mut HashMap<Uuid, RegionHeld>,
+    host: &mut Host,
+    bridge: Option<&Arc<dyn SceneBridge>>,
+    runtime: &SharedRuntime,
+) {
+    let now = runtime.now_ms();
+    // The items are collected first: the apply takes a session's own entry
+    // out and may put it back on the run queue, and the terminated arm
+    // hands the session to [`reset_held`], which borrows the map again.
+    let asked: Vec<Uuid> = started
+        .iter()
+        .filter(|(_, held)| held.pending_enable.is_some())
+        .map(|(item, _)| *item)
+        .collect();
+    for item in asked {
+        let enable = match started.get_mut(&item) {
+            Some(held) => held.pending_enable.take().map(|(enable, _)| enable),
+            None => continue,
+        };
+        // Some guards the read of the map above, so the entry is only taken
+        // for a session that is still here.
+        let Some(enable) = enable else {
+            continue;
+        };
+        // `ApplyEnableDisable` 2043-2046: an enable on a script the engine
+        // ended runs the reset instead, and the reset is the whole of it —
+        // [`reset_held`] clears the reason, turns the flag on and re-queues
+        // the fresh `state_entry`. A refusal there changes nothing and the
+        // request is spent, as every held-session command's refusal is.
+        if enable
+            && started
+                .get(&item)
+                .is_some_and(|held| held.terminated.is_some())
+        {
+            // The bridge rides along for the reset's two frame calls (Q850).
+            let _ = reset_held(lane, started, host, bridge, runtime, item, now);
+            continue;
+        }
+        let Some(held) = started.get_mut(&item) else {
+            continue;
+        };
+        apply_enable_disable(held, host, now, enable, bridge, item);
+    }
+}
+
+/// One session's half of the pin's `ApplyEnableDisable`
+/// (`PhloxExecutionScheduler.cs` 2038-2075), with its request already
+/// taken off the session (Q799).
+///
+/// Two of the pin's side effects have no door on the script thread and are
+/// not here. `api.OnScriptStopped` (2071) is `LSLSystemAPI.OnScriptStopped`
+/// (`LSLSystemAPI.cs` 720-725), not the attachment event's inbound of the
+/// same name: it pauses the sensor repeat, clears the item's pending
+/// dataserver completions and runs `ReleaseControlsOnUnload` (761-773). The
+/// release is the third of those and Q799's review FIX 3 gives it a door —
+/// [`SceneBridge::release_controls`] below — while the sensor repeat waits on
+/// Q242's parcel and the pending dataserver completions have no Ferroan
+/// counterpart, a session owing no query id. `StateManager.ScriptChanged`
+/// (2072) asks for the stop's save, which is Q802's (#1099) and the row that
+/// carries the saved enable across a restart. `script.SetScriptEventFlags`
+/// (2075) re-derives the part's event mask from the script's state, which
+/// is the scene's to re-derive.
+///
+/// `bridge` and `item` ride along for that release and for the start's
+/// retake, which is the same hook's other half in [`start_after_stop`]. The
+/// bridge is optional for the reason [`reset_held`] takes it optionally: a
+/// thread with no bridge installed has no frame to release from, exactly as the
+/// pin's `m_Apis.TryGetValue` failing at 2071 does. The release asks for no
+/// owner while the retake asks for one — the grant it gates on is keyed by the
+/// part — so a session with no owner, a restore outside a region before Q802's
+/// routing wires one in, still lets go of what it took and takes nothing back.
+fn apply_enable_disable(
+    held: &mut RegionHeld,
+    host: &mut Host,
+    now: u64,
+    enable: bool,
+    bridge: Option<&Arc<dyn SceneBridge>>,
+    item: Uuid,
+) {
+    let was_on = held.general_enable;
+    held.general_enable = enable;
+    if enable {
+        // `ApplyEnableDisable` 2043-2060: the held-fresh arm is for a script
+        // the load set born stopped (`m_HeldFresh`, 401), and Ferroan holds no
+        // session a start builds that way — the frame refuses a stored item
+        // whose flag is off before the fetch, which is Q799's FIX 1 and is
+        // Q878's now — so the only arm here is the one the pin's
+        // `StartAfterStop` takes. A row that restores stopped reaches it too:
+        // the pin's restore arm does not add to `m_HeldFresh` either
+        // (440-465), and the wake it leaves in the state is the rebased figure
+        // `SerializedRuntimeState.cs` 317-320 wrote.
+        if !was_on {
+            start_after_stop(held, host, now, bridge, item);
+        }
+        return;
+    }
+    // The pin gates its stop on the flag already being on (2061): a second
+    // stop changes nothing, and so does a stop of a script that is already
+    // off. The flag is written either way, as the pin's `GeneralEnable =
+    // false` at 2064 sits inside the guard but can only turn a true to a
+    // false.
+    if !was_on {
+        return;
+    }
+    // 2065-2068: the script leaves the run queue, the timer's time left is
+    // kept for the start, and `UnregisterFromNotifications` takes the
+    // standard-sleep, timer and touch handles off the heap. Both figures the
+    // start needs are read here, before the forget takes them.
+    //
+    // The timer's figure is the pin's `wasEnabled ? TimerTimeLeft(script) :
+    // null` (2066), and `wasEnabled` is `st.Enabled` read before the flag
+    // turned — the flag conjoined with the parcel rule
+    // (`Source/InWorldz.Phlox/VM/RuntimeState.cs` 347-353) — so a stop of a
+    // script the parcel pauses keeps nothing. `TimerTimeLeft` itself
+    // (2087-2094) answers null for no interval, 0 for a spent handle, and
+    // the deadline's remainder otherwise, clamped at zero.
+    //
+    // The sleep's figure is the heap's own absolute deadline. The pin does
+    // not keep it in a map: `UnregisterFromNotifications` takes the handle
+    // off the heap and leaves `st.NextWakeup` alone, and `StartAfterStop`
+    // 2121-2124 re-tracks that value.
+    let mut timer_left: Option<u64> = None;
+    if was_on && !held.paused && held.timer.interval_ms > 0 {
+        timer_left = Some(
+            host.deadline(held.held_id, Wake::Timer)
+                .map_or(0, |ready_on| ready_on.saturating_sub(now)),
+        );
+    }
+    held.stopped = Some(StoppedRest {
+        sleep_until: host.deadline(held.held_id, Wake::None),
+        timer_left,
+    });
+    host.forget(held.held_id);
+    held.timer.armed = false;
+    held.timer.armed_at = None;
+    // 2069-2071, the third of `OnScriptStopped`'s three legs and the one Q799's
+    // review FIX 3 gives a door: the taken controls go, the record beside them
+    // stays, and the start takes them up again. The pin's comment says as much —
+    // "the async handlers stop and taken controls are let go. Their records stay,
+    // so a start takes them up again (StartAfterStop)" — and the harm without it
+    // is the one the review names: with passing disabled the registration puts
+    // the script's bits into the holder avatar's ignored word, the word the
+    // movement filter subtracts, and a stop that left it standing suppressed the
+    // avatar's movement for as long as the script stayed stopped.
+    //
+    // The gate is the pin's `wasEnabled` at 2063 and 2071, the flag conjoined
+    // with the parcel rule — the same reading `timer_left` above takes — so a
+    // stop of a script the parcel pauses releases nothing, as it keeps no timer
+    // figure either. It runs last, after `UnregisterFromNotifications` (2067) and
+    // the kept figures (2066-2068), in the pin's order; nothing here reads the
+    // registration, so the order is the pin's rather than Ferroan's need.
+    if was_on
+        && !held.paused
+        && let Some(bridge) = bridge
+    {
+        bridge.release_controls(Some(item));
+    }
+}
+
+/// The pin's `StartAfterStop` (`PhloxExecutionScheduler.cs` 2104-2135): a
+/// script whose owner started it again goes back on the run queue, or onto
+/// the sleep heap where it was asleep, or to its next queued event where it
+/// was waiting for one, and its timer comes back with the time it had left
+/// (Q799).
+///
+/// Ferroan's four run-state arms are two. The pin's `Running` arm queues and
+/// its `Waiting` arm delivers whatever is queued, and a session put back on
+/// the run queue reaches both through the drive's own switch, because the
+/// engine's state — a handler in flight, an event waiting in its queue — is
+/// what the next drive reads. Its `Sleeping` arm is the one that has to be
+/// here rather than left to the drive: a queued session is driven at once,
+/// and [`executor::region_continue`] zeroes the engine's sleep before the
+/// window on the premise that the host served it, so an `llSleep` whose rest
+/// the stop dropped would finish immediately. Re-arming the kept absolute
+/// deadline is not an invented wake — the engine still holds `getSleep()`
+/// and `host_sleep` until that `region_continue` runs, and the host is what
+/// decides when it runs.
+///
+/// The pin's `Syscall` arm does nothing and the call's return queues the
+/// script; Ferroan's lane owns that return, so the enqueue below is the same
+/// answer.
+///
+/// The last thing it does is the pin's 2133, `script.OnScriptInjected(false)`
+/// (`LSLSystemAPI.cs` 910-936): the `Control` arm of that walk is
+/// `TakeControlsInternal(controls, accept, pass_on, UUID.Zero)` (1323-1340), the
+/// controls taken back from the record the stop's release kept — Q799's review
+/// FIX 3, through [`SceneBridge::retake_controls`]. It sits after the run-state
+/// arms and after the enabled-and-not-paused guard at 2108, in the pin's order,
+/// so a start of a script the parcel still pauses takes nothing back. The pin's
+/// other two legs of that walk have no Ferroan counterpart: the sensor repeat
+/// waits on Q242's parcel, and the owed dataserver query id is not one a session
+/// keeps.
+fn start_after_stop(
+    held: &mut RegionHeld,
+    host: &mut Host,
+    now: u64,
+    bridge: Option<&Arc<dyn SceneBridge>>,
+    item: Uuid,
+) {
+    // 2106-2108: the kept figure comes out of the map before the enabled
+    // check, so a start of a script the parcel still pauses spends it
+    // without restoring it, and `ResumeForParcel` — the door that starts
+    // that script — finds nothing to put back.
+    let rest = held.stopped.take();
+    // `st.Enabled` at 2108, the flag conjoined with the parcel rule.
+    if !held.general_enable || held.paused {
+        return;
+    }
+    // 2110-2114: the timer comes back with the time it had left, or with a
+    // whole interval when the stop kept no figure.
+    if held.timer.interval_ms > 0 && !held.timer.armed {
+        match rest.and_then(|kept| kept.timer_left) {
+            Some(left) => resume_timer(
+                &mut held.timer,
+                host,
+                held.held_id,
+                &mut held.posted,
+                left,
+                now,
+            ),
+            None => arm_timer(&mut held.timer, host, held.held_id, &mut held.posted, now),
+        }
+    }
+    // 2121-2124: a sleeping script is not queued, it waits out the rest of
+    // its sleep. The pin's `!m_StdSleepHandles.ContainsKey` guard is always
+    // true here — the stop's `UnregisterFromNotifications` took the handle —
+    // and so is [`Host::sleep`]'s own replacement of an entry of the same
+    // wake.
+    if let Some(until) = rest.and_then(|kept| kept.sleep_until) {
+        let _ = host.sleep(held.held_id, until, Wake::None);
+    } else {
+        let _ = host.enqueue(held.held_id);
+    }
+    // 2133: the controls come back from the record the stop's release kept, and
+    // they come back after the run-state arms — a sleeping script is re-armed
+    // above and still takes them, as the pin's `Sleeping` case breaks out of the
+    // switch to this line. The pin wraps the call in a `try`/`catch` that logs and
+    // carries on (2134), which is what [`SceneBridge::retake_controls`] answering
+    // nothing on a closed channel already is: a frame that stopped has no
+    // registration to take and the started script runs either way.
+    if let (Some(bridge), Some(owner)) = (bridge, held.owner) {
+        bridge.retake_controls(owner, Some(item));
+    }
+}
+
+/// Arm the session's timer wake at the time the stop kept, as
+/// `ResumeTimerWithTimeLeft` does (`PhloxExecutionScheduler.cs`
+/// 3009-3017): the kept figure clamped to the interval, and
+/// `TimerLastScheduledOn` moved back as if the timer had been scheduled that
+/// long ago, so a save or a second pause measures from the same schedule
+/// rather than counting the first pause again. The pin reaches
+/// [`arm_timer`]'s shape through `TrackTimer` with `fromRestore`, which is
+/// what leaves `TimerLastScheduledOn` to this caller (3447-3449).
+fn resume_timer(
+    timer: &mut TimerState,
+    host: &mut Host,
+    held_id: u64,
+    posted: &mut PostedQueue,
+    left: u64,
+    now: u64,
+) {
+    let interval = u64::try_from(timer.interval_ms).unwrap_or(u64::MAX);
+    let left = left.min(interval);
+    let ready_on = now.saturating_add(left);
+    if host.sleep(held_id, ready_on, Wake::Timer).is_err() {
+        return;
+    }
+    timer.armed = true;
+    timer.armed_at = Some(now.saturating_sub(interval.saturating_sub(left)));
+    posted.remove_timer();
 }
 
 /// The clock ticks one engine sleep of seconds makes, in whole
@@ -2971,6 +3686,13 @@ fn hand_says(sink: &mut RegionSink, state: &RegionStart) {
 /// session then waits on the run queue. A drive that left work without
 /// sleeping stopped at [`REGION_START_SLICES`]; that delay is reported once
 /// per drive as `script.region-start-slices`.
+///
+/// `saved_rest_ms` is the wake a saved row carries for this session
+/// ([`SavedScript::sleep_rest_ms`], Q799's review FIX). Only a restore has
+/// one: a live drive leaves its sleep in the engine's own field and the
+/// payload's duration is the figure. When a row carries one, it replaces that
+/// duration, because the duration is what the sleep *started* at and not what
+/// is left of it.
 fn schedule_held(
     host: &mut Host,
     held_id: u64,
@@ -2978,6 +3700,7 @@ fn schedule_held(
     state: &RegionStart,
     now: u64,
     posted_pending: bool,
+    saved_rest_ms: Option<u64>,
 ) {
     if paused {
         host.forget(held_id);
@@ -2991,8 +3714,14 @@ fn schedule_held(
         // until the answer resumes the drive, and the fired wake does not
         // make a lane-held session runnable.
         host.settle(held_id);
-    } else if state.sleep > 0.0 {
-        let ready = now.saturating_add(sleep_ms(state.sleep));
+    } else if let Some(rest) = saved_rest_ms.or((state.sleep > 0.0).then(|| sleep_ms(state.sleep)))
+    {
+        // A restored row's own remainder wins over the payload's duration: the
+        // duration is what the sleep started at, and a restore that adds it to
+        // the new reading repeats every millisecond the process already spent
+        // before the save. The pin has one figure and it is the remainder
+        // (`SerializedRuntimeState.cs` 228-236, 317-320).
+        let ready = now.saturating_add(rest);
         if host.sleep(held_id, ready, Wake::None).is_err() {
             let _ = host.enqueue(held_id);
         }
@@ -3074,7 +3803,14 @@ fn drive_held(
     let Some(held) = started.get_mut(&item) else {
         return;
     };
-    if held.paused {
+    // A script the owner stopped or the engine ended runs nothing
+    // (Q799). The stop and the kill have already taken the session off the
+    // lists, so this is the second line: a stale run-queue entry drives
+    // nothing while the flag is off or the termination reason stands, as
+    // the pin's `DoTimeslices` takes a `Killed` run state nowhere and its
+    // `Enabled` is the flag conjoined with the parcel rule
+    // (`RuntimeState.cs` 351).
+    if held.paused || !held.general_enable || held.terminated.is_some() {
         host.forget(held_id);
         return;
     }
@@ -3082,6 +3818,42 @@ fn drive_held(
         sim_fps: account.region_fps(),
         time_dilation: account.region_time_dilation(),
     };
+    // The floor holds a queued head as much as a fresh post (Q844a). The
+    // pin reads the deadline when it takes the queued event, restores the
+    // event at the front and goes idle with the wake armed when the floor
+    // still holds it (`TransitionToWait`,
+    // `PhloxExecutionScheduler.cs` 1535-1545 at Pin10 `7dbaf74dd6`), and
+    // this drive's delivery point is where it takes one: handing the head to
+    // the executor without reading the deadline ran a second request posted
+    // during a sleep at the first request's timestamp, where the pin holds it
+    // for the window the first one's start armed.
+    //
+    // A handler in flight is not a queued head and is not held here: this
+    // drive resumes it, and the pin's sleeping script neither queues nor
+    // starts (1866-1868) — the resume is the sleep's own wake, which the
+    // floor says nothing about. The review's repro posted its two requests
+    // inside a sleep precisely so that neither met the admission's floor
+    // check (`Command::PostHttpRequest`) and both waited here.
+    if held.posted.front().is_some() && !session_handler_active(&held.session) {
+        let hold_at = runtime.now_ms();
+        if held.delay.holds(hold_at) {
+            // The event goes back at the front and the session goes idle with
+            // the wake armed: a wake already on the heap is left alone, as
+            // `TrackMinDelayWake`'s once-guard reads (3169-3176), and the
+            // heap's own entry carries the session off the run queue.
+            if !host.min_delay_armed(held.held_id)
+                && host
+                    .sleep(held.held_id, held.delay.next_allowed_on, Wake::MinDelay)
+                    .is_err()
+            {
+                // The heap refused the wake: the session goes back on the run
+                // queue and retries on its next drive, as a refused sleep
+                // does in [`drain_held`].
+                let _ = host.enqueue(held.held_id);
+            }
+            return;
+        }
+    }
     // The posted head: the front of the session's queue, which the drive
     // delivers at its delivery point and reports the outcome of.
     let head_timer = matches!(held.posted.front(), Some(PostRef::Timer));
@@ -3159,11 +3931,17 @@ fn drive_held(
     // The clone is bounded by the cap `post_object` checked before it
     // admitted the post (`POST_DETECT_RECORDS`), and the entry retires with
     // the session where `runtime.forget` runs.
+    let mut wake_delivery = false;
     if let Some(head) = held.posted.front()
         // The engine's own flag the drive's delivery point tests: a handler
         // in flight means this drive resumes it and delivers no head.
         && !session_handler_active(&held.session)
     {
+        // This drive delivers a head, so a minimum-delay wake's release of it
+        // is this drive's to fold (Q844a): the mark is taken here and not at
+        // the fold below, so a drive that resumes a handler in flight leaves
+        // it for the drive that delivers.
+        wake_delivery = std::mem::take(&mut held.wake_delivery);
         match head {
             PostRef::Object(object) => {
                 runtime.publish_detect(SessionId::Item(item), object.detect.clone());
@@ -3238,6 +4016,15 @@ fn drive_held(
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
         executor::region_continue(&mut held.session, clock, held.facts, held.posted.front())
     };
+    // The floor fold's exemption for this drive (Q844a): a head the
+    // minimum-delay wake released arms nothing for its handler start, as the
+    // pin's `DeliverNextQueuedEvent` leaves the deadline at the wake's own
+    // reading, and every other drive's starts arm as `StartEvent` does.
+    let exempt = if wake_delivery {
+        Exempt::First
+    } else {
+        Exempt::None
+    };
     // The drive is the scheduler's timeslice, so its elapsed folds into the
     // session's decaying execution time as the pin's slice-end write does
     // (Q772, PhloxExecutionScheduler.cs 1467-1471); a faulted drive is the
@@ -3263,6 +4050,32 @@ fn drive_held(
                     held.posted.remove_timer();
                 }
                 HeadOutcome::Stays => {}
+            }
+            // The wake's release survives a head this drive skipped (Q844a).
+            // The mark was taken before the drive ran, when the queue's front
+            // was all the drive could see, and a head the state has no handler
+            // for is not the wake's delivery: the pin's
+            // `DeliverNextQueuedEvent` loops past a head `FindEventHandler`
+            // finds no handler for and arms nothing until it starts one, so the
+            // exemption belongs to the first handler that wake's delivery
+            // starts and not to the head the drive was handed
+            // (`PhloxExecutionScheduler.cs` 2196-2204 at Pin10
+            // `7dbaf74dd6`; the admission's own discard of a handlerless event
+            // is 1811-1813, and the pin never queues one). A drive that started
+            // no handler spent nothing, so the mark goes back for the drive
+            // that does — without it the request behind the drop armed the
+            // floor with its own start and a request posted at the wake's
+            // reading waited out a window the pin's `MinDelayHolds` does not
+            // hold, which reads `Clock.Now < NextEventAllowedOn` and so is false
+            // at the deadline (3157-3159).
+            //
+            // With the queue empty there is no head left for the mark and it
+            // goes with the queues, as [`clear_session_queues`] retires it: the
+            // pin's delivery loop returns on an empty queue and arms nothing
+            // (2196-2198), so the next event's own start arms as `StartEvent`
+            // does (3138-3147), and an orphan would exempt that start instead.
+            if wake_delivery && drive.starts.is_empty() {
+                held.wake_delivery = !held.posted.is_empty();
             }
             // The says went out while the handlers ran and the ran list
             // fills as events complete, so the says hand over first.
@@ -3429,7 +4242,7 @@ fn drive_held(
                 // queue clear's drops, the sleep heap or the run queue — in
                 // the pin's order, and the session goes where it left it.
                 hand_ran(&mut held.sink, &state);
-                sync_delay(&mut held.delay, &state, &drive, now);
+                sync_delay_from(&mut held.delay, &state, &drive, now, exempt);
                 // The reset destroys a sliced damage handler too, and the
                 // pin's `Reset` nulls `RunningEvent` without signalling it
                 // (`RuntimeState.cs` 429) — the queue's own events are
@@ -3444,7 +4257,7 @@ fn drive_held(
             // The drive's minimum event delay observations fold in (P4.10):
             // the floor the script left and the deadline its handler starts
             // armed. A state change's cleared queue handed over above.
-            sync_delay(&mut held.delay, &state, &drive, now);
+            sync_delay_from(&mut held.delay, &state, &drive, now, exempt);
             let idle = state.finished;
             let sleep = state.sleep;
             let mut lane_fault: Option<String> = None;
@@ -3532,7 +4345,15 @@ fn drive_held(
                 held.state = state;
                 return;
             }
-            schedule_held(host, held_id, false, &state, now, !held.posted.is_empty());
+            schedule_held(
+                host,
+                held_id,
+                false,
+                &state,
+                now,
+                !held.posted.is_empty(),
+                None,
+            );
             held.state = state;
             // The pin's drain runs right behind a drive that left the
             // script idle with nothing to sleep on (Q244): the window's
@@ -3563,9 +4384,14 @@ fn find_item_by_held_id(started: &HashMap<Uuid, RegionHeld>, held_id: u64) -> Op
 /// Close a session a drive faulted or the engine refused (P4.10): the id
 /// leaves the lists, the says the drive made before the fault hand over, a
 /// kill reports itself as the pin's shout then [`RegionNote::Killed`]
-/// (Q336), the run-time mark is retired with it (Q510), and the lane
-/// forgets the item. A faulted start leaves nothing held, and every
-/// delivery path faults the same way.
+/// (Q336), and the lane drops what the session no longer owns. A fault that
+/// is not a kill takes the session with it and retires its run-time mark
+/// (Q510); a kill keeps the session, as the pin's `TerminateWithError` keeps
+/// the interpreter in `m_AllScripts` (`PhloxExecutionScheduler.cs`
+/// 3452-3478) — see the decision recorded at [`RegionHeld::terminated`], and
+/// with it the service bodies the kept session still answers from (Q799). A
+/// faulted start leaves nothing held either way, and every delivery path
+/// faults the same way.
 fn close_faulted(
     lane: &mut Lane,
     started: &mut HashMap<Uuid, RegionHeld>,
@@ -3584,10 +4410,6 @@ fn close_faulted(
     // cannot finish.
     signal_damage_waiters(&mut gone);
     host.forget(gone.held_id);
-    // The killed or faulted session is gone, so its run-time mark
-    // is retired with it (Q510), as the pin's stopped script keeps
-    // no run time to answer.
-    runtime.forget(SessionId::Item(item));
     if !fault.says.is_empty() {
         (gone.sink)(RegionNote::Says(fault.says));
     }
@@ -3597,11 +4419,36 @@ fn close_faulted(
         // stopped with the engine's message (Q336).
         let message = fault.error.to_string();
         (gone.sink)(RegionNote::Says(vec![kill_shout(gone.asset, &message)]));
-        (gone.sink)(RegionNote::Killed { message });
+        (gone.sink)(RegionNote::Killed {
+            message: message.clone(),
+        });
+        // `TerminateWithError`'s own three writes (3455-3461): the run state
+        // goes to `Killed`, the flag goes off and the reason stands, with
+        // the interpreter left in `m_AllScripts` so `IsTerminated` answers
+        // and a reset — the SL wiki's crash monitor's route — starts the
+        // script again. The session keeps its run-time mark for that reset:
+        // `apply_reset` restarts the mark when it runs, and retiring it here
+        // would leave a restarted script answering no run time. The session
+        // counts in the same bound as every loaded script, and the drive
+        // guard takes nothing while the reason stands.
+        gone.general_enable = false;
+        gone.terminated = Some(message);
+        started.insert(item, gone);
+        // The lane keeps the session's service bodies with it (Q799), because
+        // the session is kept: the pin's `TerminateWithError`
+        // (`PhloxExecutionScheduler.cs` 3452-3478) leaves the interpreter in
+        // `m_AllScripts` and its `LSLSystemAPI` in `m_Apis`, and the reset that
+        // starts the killed script again (861-867) finds the same per-script
+        // object answering its calls. Retiring the bodies here would fault
+        // every one of them after the restart, and nothing re-seats them.
+        lane.forget_calls(item);
     } else {
+        // The faulted session is gone, so its run-time mark is retired with
+        // it (Q510), as the pin's stopped script keeps no run time to answer.
+        runtime.forget(SessionId::Item(item));
         (gone.sink)(RegionNote::Fault(fault.error.to_string()));
+        lane.forget(item);
     }
-    lane.forget(item);
 }
 
 /// Fold one drive's minimum event delay observations into the session's
@@ -3609,24 +4456,56 @@ fn close_faulted(
 /// the drives: the floor the script left, the deadline its handler starts
 /// armed, the trace's lines and a state change's cleared window.
 fn sync_delay(delay: &mut DelayState, state: &RegionStart, drive: &RegionDrive, now: u64) {
-    sync_delay_from(delay, state, drive, now, None);
+    sync_delay_from(delay, state, drive, now, Exempt::None);
+}
+
+/// Which of a drive's handler starts a minimum-delay delivery exempts from
+/// arming the floor.
+///
+/// The pin's `DeliverNextQueuedEvent` — the one delivery its
+/// `CheckSleepingScripts` MinDelay case makes — runs the event's handler
+/// through `DoEvent` and not `StartEvent`, so `ArmMinDelay` never runs for
+/// it and the deadline stays where the last handler start left it
+/// (`PhloxExecutionScheduler.cs` 2189-2216 and 3138-3147 at Pin10
+/// `7dbaf74dd6`; TB258 and [D237](../../../docs/DECISIONS.md)). Every other
+/// delivery the pin makes arms: `StartEvent` from `ProcessEventQueue`'s idle
+/// branch, and `TransitionToWait`'s drain of the queue behind it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Exempt {
+    /// Every start arms, as `StartEvent` and the drain do.
+    None,
+    /// The first start carrying this ran code arms nothing; the rest arm.
+    /// The window's delivery names its own event, so a drive that also
+    /// completes another start arms for that one.
+    Code(i32),
+    /// The first start of the drive arms nothing whatever its code; the rest
+    /// arm. The posted queue's head is the wake's release the same way the
+    /// window's is, and a head carries no ran code the drive reports before
+    /// it delivers — the queue's kinds and the ran vocabulary are not one
+    /// list — so the mark is on the start's position and not its name.
+    First,
 }
 
 /// [`sync_delay`] for a delivery, where the pin's `DeliverNextQueuedEvent`
 /// runs the event's handler without arming the floor (TB258): `exempt` is
-/// the delivered event's ran code, and the first start carrying it arms
-/// nothing. Every other start in the drive arms as `ArmMinDelay` does.
+/// the delivery's exemption, and the start or starts it names arm nothing.
+/// Every other start in the drive arms as `ArmMinDelay` does.
 fn sync_delay_from(
     delay: &mut DelayState,
     state: &RegionStart,
     drive: &RegionDrive,
     now: u64,
-    exempt: Option<i32>,
+    exempt: Exempt,
 ) {
     delay.floor_ms = drive.min_delay_ms;
     let mut exempted = false;
     for &(code, floor) in &drive.starts {
-        if exempt == Some(code) && !exempted {
+        let skip = match exempt {
+            Exempt::None => false,
+            Exempt::Code(wanted) => wanted == code && !exempted,
+            Exempt::First => !exempted,
+        };
+        if skip {
             exempted = true;
             continue;
         }
@@ -3737,7 +4616,7 @@ fn run_delivery(
     item: Uuid,
     kind: i32,
     arg: i32,
-    exempt: Option<i32>,
+    exempt: Exempt,
     start_event: bool,
     runtime: &SharedRuntime,
 ) -> bool {
@@ -3900,7 +4779,15 @@ fn run_delivery(
             // drain gate.
             let queued = !held.posted.is_empty();
             if sleep > 0.0 || !idle || queued {
-                schedule_held(host, held_id, false, &held.state, runtime.now_ms(), queued);
+                schedule_held(
+                    host,
+                    held_id,
+                    false,
+                    &held.state,
+                    runtime.now_ms(),
+                    queued,
+                    None,
+                );
             }
             idle && sleep <= 0.0
         }
@@ -3983,7 +4870,17 @@ fn drain_held(
         // a session that was not idle, and the pin's `TransitionToWait` delivers
         // one through `DoEvent` with no sample (Q509b).
         if !run_delivery(
-            lane, started, host, account, bridge, item, event.0, event.1, None, false, runtime,
+            lane,
+            started,
+            host,
+            account,
+            bridge,
+            item,
+            event.0,
+            event.1,
+            Exempt::None,
+            false,
+            runtime,
         ) {
             return;
         }
@@ -4013,6 +4910,14 @@ fn min_delay_wake(
     let holds = started
         .get(&item)
         .is_some_and(|held| held.state.finished && !held.delay.held.is_empty());
+    // Whether this wake delivered the window's own event. The pin's one
+    // queue makes the two deliveries below one and `DeliverNextQueuedEvent`
+    // runs a single event, so a wake that delivered from the window leaves
+    // whatever else waits to the transition behind it — which arms, as
+    // `TransitionToWait`'s drain does — and a wake whose window was empty
+    // leaves the posted queue's head to the nudge, and that head is the
+    // release the mark below is for.
+    let mut window_delivered = false;
     if holds && let Some((kind, arg)) = pop_deliverable(started, &item) {
         // The wake's delivery runs the event without arming the floor —
         // the pin's TB258: `DeliverNextQueuedEvent` goes through
@@ -4031,10 +4936,11 @@ fn min_delay_wake(
             item,
             kind,
             arg,
-            Some(kind),
+            Exempt::Code(kind),
             false,
             runtime,
         ) {
+            window_delivered = true;
             drain_held(lane, started, host, account, bridge, item, runtime);
         }
     }
@@ -4045,13 +4951,26 @@ fn min_delay_wake(
     // the MinDelay entry the heap just consumed. A wake that left an
     // idle session's posted queue non-empty nudges it runnable, and the
     // next drive's head delivers the event.
-    if let Some(held) = started.get(&item)
+    //
+    // That drive is the wake's delivery for the floor's sake too (Q844a):
+    // the head it releases is the pin's `DeliverNextQueuedEvent` event, so
+    // the mark says the drive arms nothing for it and the deadline stays at
+    // the wake's own reading. Without it the next post arriving at that same
+    // reading met a deadline a window later and waited it out, where the
+    // pin's `MinDelayHolds` reads false at `now == NextEventAllowedOn`
+    // (3157-3159) and its `ProcessEventQueue` starts the post at once
+    // (1846-1857) — the review's second finding, and the reason the drive's
+    // hold check and this mark are one rule seen from two queues.
+    if let Some(held) = started.get_mut(&item)
         && held.state.finished
         && !held.paused
         && !held.posted.is_empty()
         && !host.asleep(held_id)
         && !host.running.contains(&held_id)
     {
+        if !window_delivered {
+            held.wake_delivery = true;
+        }
         let _ = host.enqueue(held_id);
     }
 }
@@ -4102,8 +5021,14 @@ fn post_region_event(
             return Ok(());
         };
         // The pin drops a paused parcel's stimuli (`!Enabled`,
-        // 1801-1805): the post is refused, not queued.
-        if held.paused {
+        // 1801-1805): the post is refused, not queued. `Enabled` is the
+        // owner's flag conjoined with the parcel rule (`RuntimeState.cs`
+        // 351), so a script the owner stopped and one the engine ended are
+        // refused by the same guard (Q799): `TerminateWithError` turns the
+        // flag off (3460) and `ApplyEnableDisable`'s stop arm turns it
+        // off (2061-2073), and neither script takes a stimulus until a start
+        // or a reset puts it back.
+        if held.paused || !held.general_enable {
             return Ok(());
         }
         // The pin's handler lookup runs before every branch
@@ -4159,7 +5084,7 @@ fn post_region_event(
             item,
             event.kind(),
             event.arg(),
-            None,
+            Exempt::None,
             true,
             runtime,
         )
@@ -4300,6 +5225,13 @@ fn region_work(
             let _ = host.enqueue(fired_id);
         }
     }
+    // A start or stop asked for and not yet applied runs here, after this
+    // pass's wake handling and before its drives: the pin's `DoWork` calls
+    // `ProcessEnableDisable` (1363) between `CheckSleepingScripts` and
+    // `DoTimeslices`, so a stop takes the session off the lists before any
+    // drive of this pass runs it, and a timer wake the tick above posted
+    // cannot re-queue a script that has just been stopped.
+    process_enable_disable(lane, started, host, bridge, runtime);
     let runnable = std::mem::take(&mut host.running);
     let drives = runnable.len();
     for held_id in runnable {
@@ -5668,14 +6600,162 @@ impl ScriptThread {
     /// excludes and the shim's guard is the second line of — is the error and
     /// changes nothing.
     ///
-    /// Nothing in the region calls this yet. The packet that raises it, the
-    /// `Scene.ProcessScriptReset` route and the running flag the pin's
-    /// `wasStopped` arm reads all belong to the script lifecycle, Q799, which
-    /// waits on this row.
+    /// Q799 gave this the running flag its `wasStopped` and `wasCrashed`
+    /// arms read — [`Self::region_set_enabled`] for the viewer's checkbox
+    /// and `llSetScriptState`, [`RegionHeld::terminated`] for the engine's
+    /// kill — so a reset of a stopped script leaves it stopped and a reset
+    /// of a crashed one starts it again, as `ResetNow` 860-868 does. The
+    /// packet that raises it and the `Scene.ProcessScriptReset` route are
+    /// still to come: the viewer's packets are Q846's and the three
+    /// name-taking calls are Q509a's.
     pub fn region_reset(&self, item: Uuid) -> Result<bool, ScheduleError> {
         let (reply, rx) = mpsc::channel();
-        self.submit(Command::RegionReset { item, reply })?;
+        self.submit(Command::RegionReset {
+            item,
+            reply: Some(reply),
+        })?;
         rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// Queue the reset of `item` without waiting for it (Q846's review FIX):
+    /// the pin's `ResetScript` (`PhloxExecutionScheduler.cs` 785-790), which
+    /// enqueues the item id on `m_PendingResets`, wakes the scheduler through
+    /// `m_WorkArrived()` and returns void. [`Self::region_reset`] is the same
+    /// command with an answer, and the answer is what a caller that owns both
+    /// threads can afford and the region frame cannot: the reset runs the
+    /// engine's listen release and permission end through the scene bridge,
+    /// and each of those waits for the frame to acknowledge it, so a frame
+    /// waiting here waits behind a call that can only be answered by the frame
+    /// itself. The region's viewer packet takes this door, and the void return
+    /// of `Scene.PacketHandlers.ProcessScriptReset` (`Scene.PacketHandlers.cs`
+    /// 480-491) is what it answers.
+    ///
+    /// The only error is the command queue's: [`ScheduleError::Backlog`] when
+    /// the queue already holds [`COMMAND_QUEUE`] commands and
+    /// [`ScheduleError::Closed`] when the thread has stopped. What the reset
+    /// makes of the item is not returned at all — the pin's enqueue takes an id
+    /// and learns nothing, and an item this thread holds no session for passes
+    /// as its `m_AllScripts` miss does — while an engine refusal is reported on
+    /// this thread's own log, where [`Self::region_reset`] would have answered
+    /// it.
+    pub fn queue_region_reset(&self, item: Uuid) -> Result<(), ScheduleError> {
+        self.submit(Command::RegionReset { item, reply: None })
+    }
+
+    /// What the pin's scheduler answers about the item `item`'s session
+    /// (Q799): `GetScriptRunning`, `IsTerminated`, `IsParcelPaused` and
+    /// `IsLoaded` (`PhloxExecutionScheduler.cs` 924-961), and the owner's
+    /// flag itself beside them. `None` is an item this thread holds no
+    /// session for, which answers the pin's four `false`s for an item its
+    /// scheduler does not run.
+    ///
+    /// The read runs on the script thread, between two drives, so it sees
+    /// the session as its last applied request and drive left it: a start
+    /// or stop asked for through [`Self::region_set_enabled`] and not yet
+    /// applied answers first, which is the pin's own order
+    /// (`GetScriptRunning` 931-936, whose comment gives the reason — this
+    /// thread applies a request before it drops the entry).
+    pub fn region_lifecycle(&self, item: Uuid) -> Result<Option<ScriptLifecycle>, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::RegionLifecycle {
+            item,
+            answer: LifecycleAnswer::Channel(reply),
+        })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)
+    }
+
+    /// Ask for the item `item`'s lifecycle and hand the answer to `sink` when
+    /// this thread is ready, without the asker waiting (Q846's review FIX).
+    ///
+    /// The pin's `GetScriptRunning` (`PhloxExecutionScheduler.cs` 924-939) is a
+    /// lock read on the calling thread: the viewer's packet reaches it from the
+    /// scene's own thread and the scheduler's `m_AllScriptsLock` is the only
+    /// thing between them, so there is no hop and nothing to wait for.
+    /// Ferroan's sessions belong to this thread, so the same read is a command,
+    /// and a command from the frame would put the frame's reply behind a drive
+    /// that may itself be waiting for the frame — the reset's listen release
+    /// and permission end, and every LSL scene call, are frame round trips. The
+    /// sink is how the frame stays available while the read completes: it runs
+    /// on this thread, between two drives, with the answer, and the asker has
+    /// already returned.
+    ///
+    /// The cost of the hop is recorded, not hidden: the answer arrives after
+    /// this thread's command loop takes the command, so a viewer's checkbox
+    /// reads a session as its last applied drive left it and the reply can
+    /// arrive a frame or two after the pin's would. An item this thread holds
+    /// no session for answers `None` to the sink, which is the pin's
+    /// `HasScript` false and the no-reply case the viewer's read already has.
+    ///
+    /// The only error is the command queue's, as [`Self::queue_region_reset`]'s
+    /// is. A sink that panics takes this thread with it, as every command body
+    /// does; the frame's own sink sends one packet and cannot fail.
+    pub fn ask_region_lifecycle(
+        &self,
+        item: Uuid,
+        sink: impl FnOnce(Option<ScriptLifecycle>) + Send + 'static,
+    ) -> Result<(), ScheduleError> {
+        self.submit(Command::RegionLifecycle {
+            item,
+            answer: LifecycleAnswer::Sink(Box::new(sink)),
+        })
+    }
+
+    /// Ask for the item `item`'s session to be started or stopped (Q799):
+    /// the pin's `ChangeEnabledStatus` (`PhloxExecutionScheduler.cs`
+    /// 774-783), which records the request on the scheduler's queue and
+    /// wakes it rather than applying it, so the answer to
+    /// [`Self::region_lifecycle`] taken before the next pass is the request
+    /// and not the flag. The apply is `ProcessEnableDisable`'s
+    /// (`ApplyEnableDisable` 2038-2075), on the script thread between two
+    /// drives: a stop takes the session off the run queue and the sleep
+    /// heap and turns the owner's flag off, and a start turns it on and
+    /// puts the session back (`StartAfterStop` 2104-2135). An enable on a
+    /// script the engine ended runs [`Self::region_reset`] instead, which is
+    /// the pin's own route for restarting a crashed script (2043-2046).
+    ///
+    /// The reply is whether the session was there to ask about: `false` for
+    /// an item this thread holds no session for, which the pin's
+    /// `ChangeEnabledStatus` also answers silently — it enqueues for an item
+    /// id and its `ProcessEnableDisable` drops the entry when no interpreter
+    /// carries it.
+    ///
+    /// This is the general-enable door, the one the viewer's Running
+    /// checkbox takes: it changes the owner's flag and leaves the item's
+    /// stored `ScriptRunning` alone, as `EventManager.TriggerStartScript` →
+    /// `PhloxEngine.OnStartScript` → `ChangeEnabledStatus` does
+    /// (`PhloxEngine.cs` 1010-1014) without reaching
+    /// `SetItemRunningFlag` (1000-1008). `llSetScriptState` changes both,
+    /// and that door is Q509a's.
+    pub fn region_set_enabled(&self, item: Uuid, enable: bool) -> Result<bool, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::RegionSetEnabled {
+            item,
+            enable,
+            reply: Some(reply),
+        })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)
+    }
+
+    /// Queue the start or stop of `item` without waiting for it (Q846's review
+    /// FIX). [`Self::region_set_enabled`] carries the same command with an
+    /// answer; the pin's `ChangeEnabledStatus` (`PhloxExecutionScheduler.cs`
+    /// 774-783) carries none — it takes the `m_EnableDisableQueue` lock, records
+    /// the request with its sequence, writes `m_PendingEnable`, calls
+    /// `m_WorkArrived()` and returns void, so the region frame has nothing to
+    /// wait for and waiting here would put the frame behind a drive that may
+    /// itself be waiting for the frame.
+    ///
+    /// The only error is the command queue's, as [`Self::queue_region_reset`]'s
+    /// is. Whether the session was there is not returned at all: the pin
+    /// enqueues for an id and its `ProcessEnableDisable` drops the entry when no
+    /// interpreter carries it, and the `false` [`Self::region_set_enabled`]
+    /// answers has no queued counterpart.
+    pub fn queue_region_set_enabled(&self, item: Uuid, enable: bool) -> Result<(), ScheduleError> {
+        self.submit(Command::RegionSetEnabled {
+            item,
+            enable,
+            reply: None,
+        })
     }
 
     /// Test-only injection seam (Q630a): write `seconds` as the held
@@ -5946,6 +7026,71 @@ impl ScriptThread {
             ));
         }
         self.submit(Command::PostHttpResponse { item, post })
+    }
+
+    /// Post one inbound `http_request` event to the held region-start session
+    /// `item` (Q844a): the region's URL listener posts the request's id, its
+    /// method and its body to the script that asked for the URL, as the pin's
+    /// `HttpRequestHandler` posts them through
+    /// `url.engine.PostScriptEvent(url.itemID, "http_request", …)`
+    /// (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`). The post rides the session's
+    /// posted queue, as the pin's does: `PostScriptEvent` hands the event to
+    /// the scheduler's `PostEvent`, which appends it to the one `EventQueue`
+    /// every event of that script shares (`PhloxEngine.cs` 1773-1797 into
+    /// `RuntimeState.cs` 482 at Pin10) and delivers oldest-first
+    /// (`PhloxExecutionScheduler.cs` 1527). The engine's URL events carry only
+    /// the grant and the denial a call answers (Q844a), so an inbound request
+    /// runs in arrival order against the script's other events and its depth
+    /// and its drop count are the posted queue's, `script.event-queue`.
+    ///
+    /// Like [`ScriptThread::post_http_response`] this never waits: the listener
+    /// runs on a tokio task while the script thread may sit inside a call, and
+    /// a wait for admission would hold the client's connection for it. An item
+    /// the thread does not hold is dropped on the command loop.
+    ///
+    /// The caps are Ferroan's own bounds on outside input, not the pin's: the
+    /// request id and the method at most [`POST_KEY_BYTES`] bytes each — the id
+    /// is the poll service's `UUID.Random()` text, 36 characters, and the method
+    /// is the short text the server read off the request line — and the body at
+    /// most [`POST_HTTP_REQUEST_BODY_BYTES`], the URL module's own inbound cap
+    /// reused, refused before the command queues and reported under
+    /// `script.http-request-post-bytes`. The readout's observed value is the
+    /// byte length that would have been copied. The same three numbers are the
+    /// shim's boundary caps, so a post that reaches it is always within them.
+    pub fn post_http_request(
+        &self,
+        item: Uuid,
+        post: HttpRequestPost,
+    ) -> Result<(), ScheduleError> {
+        for (name, len, cap) in [
+            (
+                "http-request id",
+                u64::try_from(post.request_id.len()).unwrap_or(u64::MAX),
+                count(POST_KEY_BYTES),
+            ),
+            (
+                "http-request method",
+                u64::try_from(post.method.len()).unwrap_or(u64::MAX),
+                count(POST_KEY_BYTES),
+            ),
+            (
+                "http-request body",
+                u64::try_from(post.body.len()).unwrap_or(u64::MAX),
+                count(POST_HTTP_REQUEST_BODY_BYTES),
+            ),
+        ] {
+            if len > cap {
+                refuse(
+                    SCRIPT_HTTP_REQUEST_POST,
+                    Kind::Hard,
+                    cap,
+                    len,
+                    "http-request-post",
+                );
+                return Err(ScheduleError::Engine(format!("{name} exceeds the cap")));
+            }
+        }
+        self.submit(Command::PostHttpRequest { item, post })
     }
 
     /// Post one touch or collision object event to the held region-start
@@ -6507,14 +7652,28 @@ impl ScriptThread {
     /// keeps no owner and its scene calls are refused, as the routing-less
     /// restore always has. Host state stays P4.27b either way: a restored
     /// session's timer, queue, listens and touch sequence open fresh.
+    /// `lifecycle` is the row's own lifecycle figure (Q799) — the enable the
+    /// owner left it with and the reason the engine gave it — and the session
+    /// is born with it, so a restart does not run a script the owner had
+    /// stopped or the engine had killed. [`SavedLifecycle::fresh`] is what a
+    /// restore with no saved row passes.
+    /// `sleep_rest_ms` is the row's own wake figure
+    /// ([`SavedScript::sleep_rest_ms`], Q799's review FIX): the time the
+    /// saved sleep had left, clamped at zero. `None` — a restore with no
+    /// saved row, or one whose host held no wake — leaves the engine's own
+    /// sleep field as the figure, which is the reading every restore took
+    /// before this one.
     /// Q432c made the restore asynchronous for the frame's restart (Q802),
     /// so this synchronous form rides the same completion and waits for it.
+    #[allow(clippy::too_many_arguments)]
     pub fn restore_script(
         &self,
         item: Uuid,
         asset: Uuid,
         source: &[u8],
         state: &[u8],
+        lifecycle: SavedLifecycle,
+        sleep_rest_ms: Option<u64>,
         sink: RegionSink,
         routing: Option<RestoreRouting>,
     ) -> Result<RegionStart, ScheduleError> {
@@ -6524,6 +7683,8 @@ impl ScriptThread {
             asset,
             source,
             state,
+            lifecycle,
+            sleep_rest_ms,
             sink,
             routing,
             Box::new(move |result| {
@@ -6549,6 +7710,8 @@ impl ScriptThread {
         asset: Uuid,
         source: &[u8],
         state: &[u8],
+        lifecycle: SavedLifecycle,
+        sleep_rest_ms: Option<u64>,
         sink: RegionSink,
         routing: Option<RestoreRouting>,
         done: Box<dyn FnOnce(Result<RegionStart, ScheduleError>) + Send>,
@@ -6571,7 +7734,10 @@ impl ScriptThread {
         // ([`Self::region_start_async`]'s note). Return the error rather
         // than swallowing it, so the frame answers its own hold with the
         // refusal instead of leaving the reply to be dropped.
-        if body_tx.send((source.to_vec(), state.to_vec())).is_err() {
+        if body_tx
+            .send((source.to_vec(), state.to_vec(), lifecycle, sleep_rest_ms))
+            .is_err()
+        {
             return Err(ScheduleError::Closed);
         }
         Ok(())
@@ -7636,6 +8802,15 @@ fn script_main(
                                             session,
                                             held_id,
                                             paused: !run,
+                                            // Q799: a fresh session is born
+                                            // enabled and not terminated, as
+                                            // `RuntimeState`'s constructor
+                                            // leaves it, with no start or stop
+                                            // pending.
+                                            general_enable: true,
+                                            terminated: None,
+                                            pending_enable: None,
+                                            enable_seq: 0,
                                             asset,
                                             owner: Some(owner),
                                             local,
@@ -7644,7 +8819,9 @@ fn script_main(
                                             facts,
                                             posted,
                                             timer,
+                                            stopped: None,
                                             delay,
+                                            wake_delivery: false,
                                             throttle: ResetThrottle::default(),
                                             touch: TouchState::default(),
                                             posted_log: PostedLog::default(),
@@ -7684,6 +8861,7 @@ fn script_main(
                                                 &held.state,
                                                 now,
                                                 false,
+                                                None,
                                             );
                                         }
                                         started.insert(item, held);
@@ -8068,6 +9246,10 @@ fn script_main(
                                                 session,
                                                 held_id,
                                                 paused,
+                                                general_enable: true,
+                                                terminated: None,
+                                                pending_enable: None,
+                                                enable_seq: 0,
                                                 asset,
                                                 owner: Some(owner),
                                                 local,
@@ -8076,7 +9258,9 @@ fn script_main(
                                                 facts,
                                                 posted,
                                                 timer,
+                                                stopped: None,
                                                 delay,
+                                                wake_delivery: false,
                                                 // A document start is a fresh
                                                 // session, so its reset
                                                 // throttle starts empty (Q245),
@@ -8098,7 +9282,7 @@ fn script_main(
                                                 // half inside the drive, but the
                                                 // scheduler half — `ResetNow`'s
                                                 // (`PhloxExecutionScheduler.cs`
-                                                // 841-902) throttle count, the
+                                                // 841-903) throttle count, the
                                                 // run queue or the throttle's
                                                 // sleep for the fresh
                                                 // `state_entry` — runs here from
@@ -8154,6 +9338,7 @@ fn script_main(
                                                     &held.state,
                                                     now,
                                                     false,
+                                                    None,
                                                 );
                                             }
                                             started.insert(item, held);
@@ -8246,7 +9431,7 @@ fn script_main(
                 // `!mInExecution` holds without the shim's guard being reached.
                 // The thread's bridge rides along so the reset's two frame
                 // calls reach the frame as they do inside a drive.
-                let _ = reply.send(reset_held(
+                let reset = reset_held(
                     &mut lane,
                     &mut started,
                     &mut region_host,
@@ -8254,7 +9439,69 @@ fn script_main(
                     &runtime,
                     item,
                     runtime.now_ms(),
-                ));
+                );
+                match reply {
+                    Some(reply) => {
+                        let _ = reply.send(reset);
+                    }
+                    // The queued door (Q846's review FIX) has no one to
+                    // answer: what [`ScriptThread::region_reset`] returns is
+                    // a warning here, so the region frame never waits behind
+                    // the reset's own listen release and permission end, both
+                    // of which round-trip through the frame.
+                    None => {
+                        if let Err(error) = reset {
+                            tracing::warn!(
+                                "[PHLOX ENGINE]: ResetScript({item}) refused: {error:?}"
+                            );
+                        }
+                    }
+                }
+            }
+            Command::RegionLifecycle { item, answer } => {
+                // The pin's four reads take the lock the writes take
+                // (`PhloxExecutionScheduler.cs` 926-928); this command loop
+                // is that serialisation point, so the read sees the session
+                // exactly as its last applied request and drive left it.
+                let lifecycle = started.get(&item).map(RegionHeld::lifecycle);
+                match answer {
+                    LifecycleAnswer::Channel(reply) => {
+                        let _ = reply.send(lifecycle);
+                    }
+                    // The frame's ask (Q846's review FIX): the answer goes to
+                    // the sink this thread holds rather than back to an asker
+                    // it must not keep waiting, and `None` is the pin's
+                    // `HasScript` false.
+                    LifecycleAnswer::Sink(sink) => sink(lifecycle),
+                }
+            }
+            Command::RegionSetEnabled {
+                item,
+                enable,
+                reply,
+            } => {
+                note(&ran);
+                // `ChangeEnabledStatus` (774-783) records the request and
+                // wakes the scheduler rather than applying it: the apply is
+                // `ProcessEnableDisable`'s, on the next pass. The sequence is
+                // this session's own counter, so the entry a read answers
+                // carries the number it was asked under.
+                let asked = match started.get_mut(&item) {
+                    Some(held) => {
+                        held.enable_seq = held.enable_seq.saturating_add(1);
+                        held.pending_enable = Some((enable, held.enable_seq));
+                        true
+                    }
+                    None => false,
+                };
+                // The queued door (Q846's review FIX) answers nothing: the
+                // pin's `ChangeEnabledStatus` returns void, and an item this
+                // thread holds no session for passes the way its dropped
+                // `ProcessEnableDisable` entry passes, so there is nothing for
+                // this arm to report either.
+                if let Some(reply) = reply {
+                    let _ = reply.send(asked);
+                }
             }
             Command::InjectUnmarkedSleep {
                 item,
@@ -8281,16 +9528,52 @@ fn script_main(
                 let mut saved = Vec::with_capacity(items.len());
                 let mut buf = Vec::new();
                 let mut failure = None;
+                // One reading for the whole save, so every row's rest is
+                // measured against the same clock the pin's capture reads once
+                // (`SerializedRuntimeState.cs` 227: `tickCountNow` before the
+                // figures it clamps against).
+                let now = runtime.now_ms();
                 for item in items {
                     let Some(held) = started.get_mut(&item) else {
                         continue;
                     };
+                    // Q799's review FIX: the pin saves the wake's *remainder*
+                    // and clamps it at the capture time when the wake has
+                    // passed (`SerializedRuntimeState.cs` 228-236), so a
+                    // restart cannot repeat time the process already spent.
+                    // Two readings of "the session's plain sleep" feed it, and
+                    // they are the pin's one `NextWakeup`: the heap's absolute
+                    // deadline for a session that is asleep, and the figure the
+                    // stop kept for `StartAfterStop` (3333) for one that is not
+                    // — `UnregisterFromNotifications` takes the handle off the
+                    // heap and leaves `st.NextWakeup` alone, which is why the
+                    // pin's saved figure survives the stop. The remainder
+                    // against this reading is what the restore re-adds, and
+                    // `saturating_sub` is the pin's clamp: a wake that passed
+                    // before the save leaves zero, not a negative.
+                    let sleep_rest_ms = region_host
+                        .deadline(held.held_id, Wake::None)
+                        .or(held.stopped.as_ref().and_then(|kept| kept.sleep_until))
+                        .map(|ready_on| ready_on.saturating_sub(now));
                     buf.clear();
                     match executor::region_save(&held.session, &mut buf) {
                         Ok(()) => saved.push(SavedScript {
                             item,
                             asset: held.asset,
                             state: buf.clone(),
+                            // Q799: the pin writes the enable and the reason
+                            // into the saved row beside the engine's payload,
+                            // and a stop saves on purpose — "a stopped script
+                            // never runs again to get itself saved"
+                            // (`PhloxExecutionScheduler.cs` 2072) — so a
+                            // restart reads them back rather than running
+                            // `state_entry` again (3457-3469). Both figures
+                            // ride here, the payload holding neither.
+                            lifecycle: SavedLifecycle {
+                                general_enable: held.general_enable,
+                                terminated: held.terminated.clone(),
+                            },
+                            sleep_rest_ms,
                         }),
                         Err(error) => {
                             failure = Some(from_exec(error));
@@ -8323,7 +9606,7 @@ fn script_main(
                 done,
             } => {
                 let result = match body.recv() {
-                    Ok((source, state)) => {
+                    Ok((source, state, lifecycle, sleep_rest_ms)) => {
                         if started.contains_key(&item) {
                             Err(ScheduleError::Engine(
                                 "the item is already held on the script thread".to_owned(),
@@ -8371,28 +9654,147 @@ fn script_main(
                                         );
                                         runtime.mark(SessionId::Item(item), runtime.now_ms());
                                     }
-                                    // The scheduler drives the restored
-                                    // session from where its payload left
-                                    // it: a sleep parks on the heap, work
-                                    // left goes on the run queue, and a
-                                    // finished script stays held. Nothing is
-                                    // posted yet: the payload carries no host
-                                    // state, so the queue the session opens
-                                    // with is empty and no head is pending.
-                                    schedule_held(
-                                        &mut region_host,
-                                        held_id,
-                                        false,
-                                        &state,
-                                        runtime.now_ms(),
-                                        false,
-                                    );
+                                    // Q799: the enable the row was saved with
+                                    // decides whether the restored session is
+                                    // scheduled at all. The pin restores a
+                                    // stopped row frozen — "nothing goes on the
+                                    // run queue or the sleep heap and its timer
+                                    // is not armed. Its RunState, frame and
+                                    // timer's time left are kept for
+                                    // StartAfterStop"
+                                    // (`PhloxExecutionScheduler.cs` 440-445) —
+                                    // gating both arms on `ScriptState.Enabled`
+                                    // (449-465). Ferroan's payload carries no
+                                    // RunState of its own, so the gate is the
+                                    // saved enable and a stopped row leaves the
+                                    // session off every list. A terminated row
+                                    // is saved stopped (`close_faulted` writes
+                                    // both figures together), and the drive's
+                                    // own head guard would skip it in any case.
+                                    let enabled = lifecycle.general_enable;
+                                    let now = runtime.now_ms();
+                                    // Q799's review FIX: the rest a stopped row's
+                                    // sleep owes, kept while the session is frozen.
+                                    // The pin rebases the saved wake onto the
+                                    // restoring process's clock in
+                                    // `SerializedRuntimeState.ToRuntimeState`
+                                    // (`Source/InWorldz.Phlox/Serialization/SerializedRuntimeState.cs`
+                                    // 317-320: `relativeNextWakeup =
+                                    // currentTickCount + (NextWakeup -
+                                    // StateCapturedOn)`, clamped at zero) and the
+                                    // restore's `Sleeping` arm tracks it only when
+                                    // the row is enabled
+                                    // (`PhloxExecutionScheduler.cs` 456-462), the
+                                    // stopped row's wake staying in the state for
+                                    // `StartAfterStop` 2121-2124 to re-track when
+                                    // the owner ticks Running (440-445: "Its
+                                    // RunState, frame and timer's time left are
+                                    // kept for StartAfterStop").
+                                    //
+                                    // The figure is the row's own
+                                    // `sleep_rest_ms` (Q799's review FIX); the
+                                    // payload's sleep field is only the fallback
+                                    // for a row that carries none. The engine
+                                    // writes a **duration** and nothing ever
+                                    // decrements it (`Executor/src/Script.cpp`
+                                    // 224, 321 and 886 set it, 696 writes it,
+                                    // 923 reads it), so a payload saved 200 ms
+                                    // into a 300 ms sleep still answers 300 ms,
+                                    // and adding that to the new reading repeats
+                                    // the 200 ms the process already spent. The
+                                    // pin saves the clamped remainder instead
+                                    // (`SerializedRuntimeState.cs` 228-236) and
+                                    // this save reads that remainder off the heap
+                                    // the way the stop does (3333). A row with no
+                                    // figure behaves as every restore before
+                                    // this one did: the enable finds no rest,
+                                    // [`start_after_stop`] queues the session and
+                                    // the drive's `region_continue` clears the
+                                    // engine's sleep on the premise that the host
+                                    // served it, so the rest of the sleep is
+                                    // finished at once.
+                                    let mut stopped_rest = None;
+                                    if enabled {
+                                        // The scheduler drives the restored
+                                        // session from where its payload left
+                                        // it: a sleep parks on the heap, work
+                                        // left goes on the run queue, and a
+                                        // finished script stays held. Nothing is
+                                        // posted yet: the payload carries no host
+                                        // state, so the queue the session opens
+                                        // with is empty and no head is pending.
+                                        schedule_held(
+                                            &mut region_host,
+                                            held_id,
+                                            false,
+                                            &state,
+                                            now,
+                                            false,
+                                            sleep_rest_ms,
+                                        );
+                                    } else {
+                                        region_host.forget(held_id);
+                                        // The enabled arm's figure, the same one:
+                                        // the row's remainder when it carries one
+                                        // and the payload's duration otherwise.
+                                        // A sleep whose wake passed before the
+                                        // save leaves a remainder of zero and the
+                                        // wake lands on the restoring reading —
+                                        // the pin's clamp at capture
+                                        // (`SerializedRuntimeState.cs` 228-236)
+                                        // rebased at 317-320, `NextWakeup` equal
+                                        // to the current tick and tracked as a
+                                        // sleep that is due at once — rather than
+                                        // a whole further sleep counted from it.
+                                        let rest = sleep_rest_ms
+                                            .or((state.sleep > 0.0).then(|| sleep_ms(state.sleep)));
+                                        if let Some(rest) = rest {
+                                            stopped_rest = Some(StoppedRest {
+                                                sleep_until: Some(now.saturating_add(rest)),
+                                                // The pin keeps the timer's time
+                                                // left for the same start (465-470,
+                                                // `m_StoppedTimerLeft`), but the
+                                                // interval lives in host state the
+                                                // save payload does not carry, so a
+                                                // restored session has no timer to
+                                                // arm and there is no figure to
+                                                // keep. The stop's own arm reads it
+                                                // off the heap; nothing here can.
+                                                timer_left: None,
+                                            });
+                                        }
+                                    }
                                     started.insert(
                                         item,
                                         RegionHeld {
                                             session,
                                             held_id,
                                             paused: false,
+                                            // Q799: the session is born with the
+                                            // row's own lifecycle figure, so a
+                                            // restart does not run a script the
+                                            // owner had stopped or the engine
+                                            // had killed. What survives is that
+                                            // figure, not the item's flag — the
+                                            // region database never stores the
+                                            // flag
+                                            // (`PhloxExecutionScheduler.cs`
+                                            // 483-489), which is why the pin
+                                            // saves the enable into the script
+                                            // state on a stop (2072) and on a
+                                            // crash (3469) and reads it back
+                                            // here (440-465). The pin's other
+                                            // half of the read is
+                                            // `SetItemRunningFlag(false)` (483),
+                                            // which pushes the viewer's checkbox
+                                            // off to agree: Ferroan's script
+                                            // thread has no door to the item's
+                                            // flag, so the checkbox still reads
+                                            // running until that door exists.
+                                            general_enable: enabled,
+                                            terminated: lifecycle.terminated,
+                                            pending_enable: None,
+                                            enable_seq: 0,
                                             asset,
                                             // The routing a region's restart
                                             // carries (Q802): the part the
@@ -8422,6 +9824,11 @@ fn script_main(
                                             facts: routing.as_ref().and_then(|r| r.facts),
                                             posted: PostedQueue::new(),
                                             timer: TimerState::default(),
+                                            // Q799's review FIX: a stopped row's
+                                            // sleep rest, rebased onto this clock
+                                            // above, kept while the session is
+                                            // frozen for the owner's start to arm.
+                                            stopped: stopped_rest,
                                             // The restored session starts
                                             // with an empty minimum event
                                             // delay state (P4.10): the
@@ -8430,6 +9837,7 @@ fn script_main(
                                             // next drive's report mirrors
                                             // the engine's floor back.
                                             delay: DelayState::new(),
+                                            wake_delivery: false,
                                             // A restored session carries no
                                             // touch sequence: the pin's save
                                             // payload holds the engine state,
@@ -8547,6 +9955,71 @@ fn script_main(
                     let queued = held.posted.push(SessionPost::HttpResponse(post));
                     if queued {
                         let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
+            Command::PostHttpRequest { item, post } => {
+                // The pin's handler posts through the engine's own queue
+                // (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`), which posts
+                // nothing when the item is gone: a script removed between the
+                // listener's hit and the post loses the event with no readout,
+                // and this does the same.
+                //
+                // The event queues on the session's posted queue and not on
+                // the engine's URL events (Q844a). The pin appends it to the
+                // one `RuntimeState.QueueEvent` its script's events share
+                // (`RuntimeState.cs` 482) and delivers the oldest
+                // (`PhloxExecutionScheduler.cs` 1527), so a request that
+                // arrives between two posted events runs between them; a
+                // queue the engine keeps beside that one delivers it after
+                // both, which is the overtake the review found. It also
+                // carries the admission the pin's `ProcessEventQueue` runs
+                // before it marks the script runnable (1846-1868): a session
+                // the lane holds parks until the answer resumes it, and an
+                // idle session inside its floor's window queues and arms the
+                // wake once instead of waking. Both are the listen post's
+                // rules, and the inbound request takes them for the same
+                // reason — it is an event of the script's queue like any
+                // other. The depth and the drop count are therefore the
+                // posted queue's, `script.event-queue`.
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::HttpRequest(post));
+                    if queued && !held.state.lane_parked {
+                        let now = runtime.now_ms();
+                        if held.state.finished && held.delay.holds(now) {
+                            // The pin's floor branch (1846-1857): an idle
+                            // script inside its own minimum delay queues the
+                            // event and arms the heap wake once, and the
+                            // expiry releases it. Arming is what the floor
+                            // needs here: `sync_delay` folds a handler start's
+                            // floor into the deadline and arms nothing, so
+                            // without this the second request runs at the
+                            // first one's timestamp. The delivery's own start
+                            // arms nothing either (Q844a): the wake's release
+                            // of a posted head is the pin's
+                            // `DeliverNextQueuedEvent`, and
+                            // [`RegionHeld`]'s `wake_delivery` mark carries
+                            // that exemption to the drive that delivers, so a
+                            // third request arriving at the same instant
+                            // starts at once where the pin's `MinDelayHolds`
+                            // reads false (3157-3159). The drive's hold check
+                            // is the rule's other half: a post that arrives
+                            // while the session is not idle meets it there.
+                            if !region_host.min_delay_armed(held.held_id)
+                                && region_host
+                                    .sleep(held.held_id, held.delay.next_allowed_on, Wake::MinDelay)
+                                    .is_err()
+                            {
+                                let _ = region_host.enqueue(held.held_id);
+                            }
+                        } else {
+                            // A session the lane holds is parked until the
+                            // answer resumes it (P4.21), and one that is
+                            // neither parked nor inside its window is made
+                            // runnable for its next drive, as the listen
+                            // post's is.
+                            let _ = region_host.enqueue(held.held_id);
+                        }
                     }
                 }
             }
@@ -9901,6 +11374,136 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// An inbound request that arrives while a service call owns the session
+    /// queues behind it instead of waking it (Q844a, P4.21): the pin's
+    /// `ProcessEventQueue` appends the event to the script's one queue and
+    /// starts one only for a script in `RuntimeState.Status.Waiting`, queueing
+    /// every other state's including one inside a syscall
+    /// (`PhloxExecutionScheduler.cs` 1846-1868 at Pin10 `7dbaf74dd6`). The
+    /// listen post's park branch states the rule and this follows it. The
+    /// review's repro posted a request during `llRequestSimulatorData` and
+    /// read the fault "the session is not parked in a lane call" with both the
+    /// reply and the event lost: the post put a lane-held session back on the
+    /// run queue, and the next drive took a lane call the lane had already
+    /// taken. The park here is held by a body the test releases, so the
+    /// queue readout is the observation and the answer's resume is what
+    /// delivers the event.
+    #[test]
+    fn an_inbound_request_queues_behind_a_lane_call() {
+        use crate::lane::{LaneAnswer, LaneKind, LaneOutcome};
+        use std::sync::atomic::Ordering;
+        let mut thread = ScriptThread::start().unwrap();
+        let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // The same guard `a_lane_call_parks_the_script` declares: a failed
+        // assert unwinds while the body still spins, and `ScriptThread`'s drop
+        // joins the lane workers, so the release runs first and the regression
+        // fails red instead of hanging the join.
+        struct ReleaseOnDrop(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for ReleaseOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let _release_guard = ReleaseOnDrop(Arc::clone(&released));
+        let body_entered = Arc::clone(&entered);
+        let body_released = Arc::clone(&released);
+        thread
+            .lane_register(
+                "llRequestSimulatorData",
+                LaneRegistration {
+                    kind: LaneKind::Service,
+                    failure: LaneAnswer::String(Vec::new()),
+                    body: Arc::new(move |_args| {
+                        body_entered.store(true, Ordering::SeqCst);
+                        while !body_released.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        Ok(LaneOutcome {
+                            value: LaneAnswer::String(b"First User".to_vec()),
+                            delay_ms: 0,
+                            event: None,
+                            email: None,
+                        })
+                    }),
+                },
+            )
+            .unwrap();
+        let source = b"default {\
+            state_entry() {\
+                llRequestSimulatorData(\"5a5a5a5a-0000-4000-8000-00000000a270\", 1);\
+            }\
+            http_request(key id, string method, string body) {\
+                llSay(0, \"http \" + body);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(101),
+                asset(101),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.lane_parked, "the lane call did not park the script");
+        let until = Instant::now() + NOTE_WAIT;
+        while !entered.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < until,
+                "the service worker did not take the call"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+
+        thread
+            .post_http_request(
+                item(101),
+                HttpRequestPost {
+                    request_id: b"37333733-0000-4000-8000-00000000000C".to_vec(),
+                    method: b"POST".to_vec(),
+                    body: b"while parked".to_vec(),
+                },
+            )
+            .unwrap();
+
+        // The session is still held — a post that woke it takes the drive to a
+        // lane holding no call, and the session closes on that fault — and the
+        // request waits on the session's own queue under the name the
+        // recording spells it.
+        let state = thread
+            .session_state(item(101))
+            .expect("the readout")
+            .expect("the lane-held session survived the post");
+        assert_eq!(
+            state.queue,
+            ["HTTP_REQUEST"],
+            "the request is not queued on the session's own queue"
+        );
+        // Nothing but the drive's own trace reached the sink while the lane
+        // held the session: a post that woke it faults the session, and the
+        // fault is the first note the sink would carry.
+        while let Ok(note) = notes.try_recv() {
+            assert!(
+                matches!(note, RegionNote::Ran(_)),
+                "the post woke a session the lane holds: {note:?}"
+            );
+        }
+
+        released.store(true, Ordering::SeqCst);
+        let says = collect_says(&notes, 1);
+        assert_eq!(
+            says[0].message, b"http while parked",
+            "the resumed session did not deliver the request that waited behind the call"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
     /// The reset from outside a drive releases the park a lane call holds
     /// (Q850). [`a_lane_call_parks_the_script`] parks a script and releases the
     /// call with no reset in between, and the lane's own test does the same at
@@ -10030,7 +11633,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             "the reset left the session's own park standing, or lost the session"
         );
         // The pump runs the fresh `state_entry` the reset posted, as the pin's
-        // `ResetNow` puts the script back on the run queue (890-898).
+        // `ResetNow` puts the script back on the run queue (892-900).
         let report = thread.set_region_clock(Some(t0)).unwrap();
         assert!(
             !report.capped,
@@ -14790,6 +16393,170 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// `StartAfterStop`'s sleeping arm (`PhloxExecutionScheduler.cs`
+    /// 2121-2124): a script the owner stops mid-`llSleep` and starts again
+    /// waits out the rest of that sleep at the absolute wake it already had,
+    /// and does not go back on the run queue. The stop's
+    /// `UnregisterFromNotifications` (3247-3271) takes the standard-sleep
+    /// handle off the heap and leaves `st.NextWakeup` alone, and the start
+    /// re-tracks that value with `TrackSleep` (3424-3435).
+    ///
+    /// Each of the three assertions below fails on an implementation that
+    /// drops the rest: without it the start enqueues, the next drive's
+    /// `region_continue` zeroes the engine's sleep on the premise that the
+    /// host served it, and the rest of the sleep is finished at once, so
+    /// "b" arrives with the start instead of 30 ms after it.
+    #[test]
+    fn a_start_after_a_stop_waits_out_the_rest_of_the_sleep() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"a\"); llSleep(0.05); llSay(0, \"b\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread
+            .region_start(
+                item(260),
+                asset(260),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        // The start said "a" and parked in the 50 ms sleep the host armed at
+        // its own clock reading.
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"a")]);
+        assert_quiet(&notes);
+        let state = thread
+            .session_state(item(260))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.runstate, RunState::Sleeping);
+        assert_eq!(state.wake, Some(t0 + 50));
+
+        // The clock moves 10 ms into the sleep before the owner's stop is
+        // asked for: `ChangeEnabledStatus` (774-783) only records the
+        // request, and the pass that applies it reads the clock then. After
+        // it the session is off both lists.
+        thread.set_region_clock(Some(t0 + 10)).unwrap();
+        assert!(thread.region_set_enabled(item(260), false).unwrap());
+        thread.set_region_clock(Some(t0 + 10)).unwrap();
+        let state = thread
+            .session_state(item(260))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.runstate, RunState::Waiting);
+        assert_eq!(state.wake, None);
+
+        // The owner starts it again at 20 ms. The rest of the sleep comes
+        // back at the deadline the stop kept, and the session is not queued.
+        assert!(thread.region_set_enabled(item(260), true).unwrap());
+        thread.set_region_clock(Some(t0 + 20)).unwrap();
+        let state = thread
+            .session_state(item(260))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.runstate, RunState::Sleeping);
+        assert_eq!(state.wake, Some(t0 + 50));
+        assert_quiet(&notes);
+
+        // 40 ms in, still not due.
+        thread.set_region_clock(Some(t0 + 40)).unwrap();
+        assert_quiet(&notes);
+
+        // The sleep's own deadline says it.
+        thread.set_region_clock(Some(t0 + 60)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"b")]);
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// `StartAfterStop`'s timer arm (2110-2114) with
+    /// `ResumeTimerWithTimeLeft` (3009-3017): a script the owner stops with
+    /// a timer armed comes back with the time that timer had left, and
+    /// `TimerLastScheduledOn` moves back as if the timer had been scheduled
+    /// that long ago, so the phase survives the pause.
+    /// `ApplyEnableDisable` 2066-2068 keeps the figure — `TimerTimeLeft`
+    /// (2087-2094) — and `UnregisterFromNotifications` takes the handle off
+    /// the heap with the rest.
+    ///
+    /// The last two assertions fail on an implementation that keeps no time
+    /// left: `interval_ms` survives the disarm and nothing re-arms it, so the
+    /// handle stays at 0 and the timer is silent until the script calls
+    /// `llSetTimerEvent` again. The `armed_at` assertion is the pin's own
+    /// point in moving the mark back — Halcyon left it at the old value,
+    /// which counts the first pause again on a second one (3005-3008).
+    #[test]
+    fn a_start_after_a_stop_brings_the_timer_back_with_its_time_left() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSetTimerEvent(1.0); }\
+            timer() { llSay(0, \"tick\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread
+            .region_start(
+                item(261),
+                asset(261),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert_quiet(&notes);
+        let state = thread
+            .session_state(item(261))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.handles, 1);
+        assert_eq!(state.armed_at, Some(t0));
+        assert_eq!(state.wake, Some(t0 + 1000));
+
+        // The clock moves 400 ms in before the owner's stop is asked for, so
+        // the pass that applies it reads that reading and `TimerTimeLeft`
+        // (2093) takes its `now` off the same clock: the timer had 600 ms
+        // left, and the interval survives the disarm.
+        thread.set_region_clock(Some(t0 + 400)).unwrap();
+        assert!(thread.region_set_enabled(item(261), false).unwrap());
+        thread.set_region_clock(Some(t0 + 400)).unwrap();
+        let state = thread
+            .session_state(item(261))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.interval_ms, 1000);
+        assert_eq!(state.handles, 0);
+        assert_eq!(state.armed_at, None);
+        assert_eq!(state.wake, None);
+
+        // The owner starts it again at the same reading: the timer comes back
+        // with its 600 ms, at the wake it would have fired at anyway, and the
+        // mark is moved back by the 400 ms the stop took.
+        assert!(thread.region_set_enabled(item(261), true).unwrap());
+        thread.set_region_clock(Some(t0 + 400)).unwrap();
+        let state = thread
+            .session_state(item(261))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(state.handles, 1);
+        assert_eq!(state.wake, Some(t0 + 1000));
+        assert_eq!(state.armed_at, Some(t0));
+
+        // The phase is the pin's: the timer fires at its original wake.
+        thread.set_region_clock(Some(t0 + 1000)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"tick")]);
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
     /// A parcel-paused session stays paused for its lifetime: the scheduler
     /// never drives it, so nothing it queued runs and nothing reaches the
     /// sink, as the pin keeps the parcel flag on the script and removes it
@@ -15686,6 +17453,76 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// A clear takes the minimum-delay wake's release mark with the head it
+    /// was set for (Q844a). The mark exempts the next drive's first handler
+    /// start from arming the floor, and a head the queue has already dropped
+    /// has no release to honour, so a mark left standing would exempt a later,
+    /// unrelated event's first start instead. No pass reaches that orphan —
+    /// the wake's nudge and the drive that delivers are consecutive in one —
+    /// so the invariant is witnessed here on the clear itself and not end to
+    /// end, and the test says so rather than implying a run it does not drive.
+    #[test]
+    fn a_clear_takes_the_wake_release_mark_with_the_head() {
+        let account = ScriptAccount::new();
+        let clock = RegionClock {
+            sim_fps: account.region_fps(),
+            time_dilation: account.region_time_dilation(),
+        };
+        let (session, state, _drive) = executor::region_open(
+            b"default { state_entry() { } }",
+            executor::CHANGED_REGION_START,
+            false,
+            0,
+            true,
+            clock,
+            None,
+            None,
+        )
+        .unwrap();
+        let mut held = RegionHeld {
+            session,
+            held_id: 1,
+            paused: false,
+            general_enable: true,
+            terminated: None,
+            pending_enable: None,
+            enable_seq: 0,
+            asset: asset(61),
+            owner: None,
+            local: None,
+            sink: none(),
+            state,
+            facts: None,
+            posted: PostedQueue::new(),
+            timer: TimerState::default(),
+            stopped: None,
+            delay: DelayState::new(),
+            // The mark [`min_delay_wake`] sets when it nudges an idle
+            // session's posted queue runnable.
+            wake_delivery: true,
+            touch: TouchState::default(),
+            posted_log: PostedLog::default(),
+            pending_post: None,
+            pending_damage: None,
+            throttle: ResetThrottle::default(),
+        };
+        assert!(
+            held.posted.push(SessionPost::Timer),
+            "the queue admits one post"
+        );
+        let dropped = clear_session_queues(&mut held);
+        assert_eq!(
+            dropped,
+            vec![(RanEvent::Timer, false)],
+            "the clear reports the post it dropped"
+        );
+        assert!(held.posted.is_empty(), "the clear emptied the posted queue");
+        assert!(
+            !held.wake_delivery,
+            "the clear took the wake's release with the head it released"
+        );
+    }
+
     /// A start whose first drive says and then faults hands the say to the
     /// sink once before the start answers with the fault.
     #[test]
@@ -15713,6 +17550,85 @@ print(ll.UnescapeURL(\"%FF%41\"))
         assert!(thread.region_state(item(19)).unwrap().is_none());
         assert_quiet(&notes);
         thread.stop().unwrap();
+    }
+
+    /// `GetScriptRunning`'s own order (924-939), held where the command loop's
+    /// serialisation cannot reach it: a start or stop asked for and not yet
+    /// applied answers first, over the flag's own value, which is the pin's
+    /// "A start or stop asked for and not yet applied answers first".
+    ///
+    /// The window is closed from outside a drive — the loop takes one command
+    /// per pass and [`process_enable_disable`] applies a request before it drops
+    /// the entry — so a read taken through [`ScriptThread::region_lifecycle`]
+    /// always sees the applied flag and no test that drives a thread can see
+    /// anything else. The pin's harness reaches the window by stopping its
+    /// scheduler and pumping `DoWork` by hand
+    /// (`Tests/InWorldz.Phlox.Tests/SchedulerHarness`), which is the same place
+    /// this test reaches it. Each of the four arms below fails on an
+    /// implementation that reads the flag alone, that reads the pending entry
+    /// alone, or that reads neither.
+    #[test]
+    fn a_pending_enable_answers_before_the_flags_own_value() {
+        let account = ScriptAccount::new();
+        let clock = RegionClock {
+            sim_fps: account.region_fps(),
+            time_dilation: account.region_time_dilation(),
+        };
+        let held = |general_enable: bool, pending: Option<(bool, u64)>| {
+            let (session, state, _drive) = executor::region_open(
+                b"default { state_entry() { llSay(0, \"up\"); } }",
+                executor::CHANGED_REGION_START,
+                false,
+                0,
+                true,
+                clock,
+                None,
+                None,
+            )
+            .unwrap();
+            RegionHeld {
+                session,
+                held_id: 1,
+                paused: false,
+                general_enable,
+                terminated: None,
+                pending_enable: pending,
+                enable_seq: 0,
+                asset: asset(1),
+                owner: None,
+                local: None,
+                sink: Box::new(|_note| {}),
+                state,
+                facts: None,
+                posted: PostedQueue::new(),
+                timer: TimerState::default(),
+                stopped: None,
+                delay: DelayState::new(),
+                wake_delivery: false,
+                touch: TouchState::default(),
+                posted_log: PostedLog::default(),
+                pending_post: None,
+                pending_damage: None,
+                throttle: ResetThrottle::default(),
+            }
+        };
+
+        // The flag on and a stop asked for: the read answers the request.
+        assert!(
+            !held(true, Some((false, 7))).running(),
+            "a stop asked for and not applied did not answer first"
+        );
+        // The flag off and a start asked for: the read answers the request.
+        assert!(
+            held(false, Some((true, 8))).running(),
+            "a start asked for and not applied did not answer first"
+        );
+        // No request outstanding: the read is the flag, both ways.
+        assert!(held(true, None).running(), "a running flag read as stopped");
+        assert!(
+            !held(false, None).running(),
+            "a stopped flag read as running"
+        );
     }
 
     /// A sleep's deadline is taken when the drive that slept returns, not
@@ -15762,6 +17678,10 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 session: slow_session,
                 held_id: 1,
                 paused: false,
+                general_enable: true,
+                terminated: None,
+                pending_enable: None,
+                enable_seq: 0,
                 asset: asset(40),
                 owner: None,
                 local: None,
@@ -15770,7 +17690,9 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 facts: None,
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
+                stopped: None,
                 delay: DelayState::new(),
+                wake_delivery: false,
                 touch: TouchState::default(),
                 posted_log: PostedLog::default(),
                 pending_post: None,
@@ -15784,6 +17706,10 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 session,
                 held_id: 2,
                 paused: false,
+                general_enable: true,
+                terminated: None,
+                pending_enable: None,
+                enable_seq: 0,
                 asset: asset(41),
                 owner: None,
                 local: None,
@@ -15792,7 +17718,9 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 facts: None,
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
+                stopped: None,
                 delay: DelayState::new(),
+                wake_delivery: false,
                 touch: TouchState::default(),
                 posted_log: PostedLog::default(),
                 pending_post: None,

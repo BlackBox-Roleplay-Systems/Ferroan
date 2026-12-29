@@ -87,29 +87,46 @@ impl Proxies {
         self.statuses.get(index).map(|(status, _)| status.clone())
     }
 
-    /// Serve on listeners that are already bound, one closed upstream each.
+    /// Serve on listeners that are already bound, each with an upstream this
+    /// module binds and holds: a service that is there and gives no answer.
     ///
-    /// Does not bind port 0. [`listeners_and_closed`] has already chosen the
-    /// upstreams, and a new bind of port 0 could be given one of them.
+    /// The listeners are the caller's, so a bind of port 0 here is never given
+    /// a number the caller has already drawn. Each upstream is a listener of
+    /// this module's own, bound while that proxy's listener is still bound, so
+    /// the two numbers cannot be the same; it is served on the proxies' own
+    /// runtime and lives as long as this value does. It takes the connection,
+    /// reads the request and closes without a response byte.
+    ///
+    /// The old shape asked a host for a port that surely refuses: a bind of
+    /// port 0 whose socket was dropped, or a socket held and never listened on.
+    /// Neither promise is a host's to make. A dropped number can be taken by
+    /// another process between the draw and this run's connect, which is the
+    /// race #297 records, and a held one is refused on Linux and Windows but
+    /// not on macOS, where the connect waits for the host's timeout instead
+    /// (TASKS.md's R41 row carries #311's record of it). A service that is
+    /// there and gives nothing back reaches the same arm of the product: the
+    /// request is kept, counted by `refused_after_stop` when the owner has
+    /// marked the proxy, and a failure when it has not. So the tests below ask
+    /// for what they actually depend on — no answer — and no longer ask a host
+    /// for a refusal it never promised.
     #[cfg(test)]
     pub(crate) fn start_bound(
         listeners: Vec<std::net::TcpListener>,
-        upstreams: &[SocketAddr],
         paths: &[PathBuf],
     ) -> Result<(Vec<SocketAddr>, Self), String> {
-        if listeners.len() != upstreams.len() || listeners.len() != paths.len() {
-            return Err("proxy listeners, upstreams and paths differ in length".to_string());
+        if listeners.len() != paths.len() {
+            return Err("proxy listeners and paths differ in length".to_string());
         }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
             .map_err(|error| format!("could not start proxy runtime: {error}"))?;
-        let upstreams = upstreams.to_vec();
         let paths = paths.to_vec();
         let (addresses, statuses) = runtime.block_on(async move {
+            use tokio::io::AsyncReadExt as _;
             let mut addresses = Vec::new();
             let mut statuses = Vec::new();
-            for ((listener, upstream), path) in listeners.into_iter().zip(upstreams).zip(paths) {
+            for (listener, path) in listeners.into_iter().zip(paths) {
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent)
                         .map_err(|error| format!("could not create proxy directory: {error}"))?;
@@ -120,12 +137,33 @@ impl Proxies {
                 let listener = tokio::net::TcpListener::from_std(listener)
                     .map_err(|error| format!("could not use proxy listener: {error}"))?;
                 addresses.push(listener.local_addr().map_err(|error| error.to_string())?);
+                let upstream = tokio::net::TcpListener::bind("127.0.0.1:0")
+                    .await
+                    .map_err(|error| format!("could not bind a silent upstream: {error}"))?;
+                let upstream_address = upstream.local_addr().map_err(|error| error.to_string())?;
+                tokio::spawn(async move {
+                    loop {
+                        let Ok((mut socket, _)) = upstream.accept().await else {
+                            break;
+                        };
+                        // Read the request, then close without answering. The
+                        // read keeps the client's write from failing first, so
+                        // the exchange ends on the missing response rather than
+                        // on a broken pipe; either way the product reaches the
+                        // same arm, and the count is what the tests ask about.
+                        let mut buffer = [0u8; 1024];
+                        let _ = socket.read(&mut buffer).await;
+                        drop(socket);
+                    }
+                });
                 let status = ProxyStatus::default();
                 statuses.push((status.clone(), path.clone()));
                 tokio::spawn(async move {
+                    // The shared status preserves errors for finish(), even if
+                    // a scenario succeeds after an exchange failed.
                     if let Err(error) = ferroan_capture::serve_on_with_status(
                         listener,
-                        upstream,
+                        upstream_address,
                         &path,
                         DEFAULT_REPLY_TIMEOUT,
                         status,
@@ -164,68 +202,26 @@ impl Proxies {
     }
 }
 
-/// A localhost port with nothing bound.
-///
-/// Chosen after the proxy listeners. Binding port 0 and dropping the socket
-/// leaves a port a connect refuses on Linux, macOS and Windows. `taken` are
-/// the listen ports and any closed ports already chosen; the result is none
-/// of them. Nothing after this may bind port 0: that bind can be given the
-/// port, which is the #297 race. A socket that is held and never listens is
-/// not a closed port, because macOS does not refuse that connect.
-#[cfg(test)]
-pub(crate) struct ClosedUpstream {
-    address: SocketAddr,
-}
-
-#[cfg(test)]
-impl ClosedUpstream {
-    pub(crate) fn reserve(taken: &[SocketAddr]) -> Self {
-        for _ in 0..32 {
-            let socket = tokio::net::TcpSocket::new_v4().unwrap();
-            socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-            let address = socket.local_addr().unwrap();
-            drop(socket);
-            if !taken.contains(&address) {
-                return Self { address };
-            }
-        }
-        panic!("closed upstream collided with a proxy listen port");
-    }
-
-    pub(crate) fn address(&self) -> SocketAddr {
-        self.address
-    }
-}
-
-/// Bind `count` proxy listeners, then one closed upstream per listener.
-///
-/// Listeners stay bound. Each closed port is chosen only after that, so it
-/// is not a listen port, and the caller must not bind port 0 afterwards.
-#[cfg(test)]
-pub(crate) fn listeners_and_closed(
-    count: usize,
-) -> (Vec<std::net::TcpListener>, Vec<ClosedUpstream>) {
-    let listeners: Vec<_> = (0..count)
-        .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
-        .collect();
-    let mut taken: Vec<SocketAddr> = listeners
-        .iter()
-        .map(|listener| listener.local_addr().unwrap())
-        .collect();
-    let mut closed = Vec::with_capacity(count);
-    for _ in 0..count {
-        let upstream = ClosedUpstream::reserve(&taken);
-        taken.push(upstream.address());
-        closed.push(upstream);
-    }
-    (listeners, closed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::{Read, Write};
 
+    /// A request that meets an upstream which gives no answer, after the
+    /// harness has marked that proxy's upstream as stopping, is kept and is not
+    /// a failure; the same request against a proxy the harness did not mark is
+    /// one.
+    ///
+    /// Both proxies are served on listeners this test bound and on upstreams
+    /// `start_bound` holds to its end, each of which takes the request and
+    /// closes without a response byte. The old shape put nothing at the
+    /// upstream's number at all and required a real `ConnectionRefused`; that
+    /// refusal is a host's to give, and it gives nothing on macOS for a held
+    /// socket and nothing at all once another process has taken a dropped one
+    /// (#297's race, TASKS.md's R41 row and #311's record). What this test is
+    /// about is the harness's counting, not the shape of the error, so it asks
+    /// for a service that gives no answer and accepts every error a stopped
+    /// upstream can give.
     #[test]
     fn a_refusal_after_the_harness_stops_that_upstream_is_not_a_failure() {
         let paths: Vec<PathBuf> = ["stopped", "up"]
@@ -236,20 +232,16 @@ mod tests {
                     .join(format!("proxy-{name}-{}.cap", uuid::Uuid::new_v4()))
             })
             .collect();
-        // Two upstreams with nothing listening: one the harness is stopping,
-        // one that is meant to be up. Listeners are bound first. Each closed
-        // port is a bind of port 0 that is dropped, and it is not a listen port.
-        let (listeners, closed) = listeners_and_closed(2);
-        let stopped = closed[0].address();
-        let up = closed[1].address();
-        let refused = std::net::TcpStream::connect(stopped).unwrap_err();
-        assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
-        let (addresses, proxies) = Proxies::start_bound(listeners, &[stopped, up], &paths).unwrap();
-        assert!(
-            addresses
-                .iter()
-                .all(|address| *address != stopped && *address != up)
-        );
+        // The two proxy listeners are bound here and handed to `start_bound`,
+        // which serves each on an upstream it binds and holds.
+        let listeners: Vec<std::net::TcpListener> = (0..2)
+            .map(|_| std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+            .collect();
+        let (addresses, proxies) = Proxies::start_bound(listeners, &paths).unwrap();
+        assert_eq!(addresses.len(), 2);
+        assert_ne!(addresses[0], addresses[1], "one proxy is served twice");
+        // The harness is about to stop the first proxy's upstream on purpose;
+        // the second is meant to be up.
         proxies.upstream_stopping(0);
         for address in &addresses {
             let mut client = std::net::TcpStream::connect(address).unwrap();
@@ -263,9 +255,17 @@ mod tests {
             let _ = client.read_to_end(&mut response);
             assert!(response.is_empty());
         }
-        // Only the refusal while the upstream was meant to be up counts.
+        // Read the counters before `finish` consumes the proxies, then check
+        // them once every exchange has settled: only the unmarked proxy's
+        // request counts as a failure.
+        let stopped = proxies.status(0).unwrap();
+        let up = proxies.status(1).unwrap();
         let error = proxies.finish().unwrap_err();
         assert!(error.contains("recorded 1 failure(s)"), "{error}");
+        assert_eq!(stopped.refused_after_stop(), 1);
+        assert_eq!(stopped.failures(), 0);
+        assert_eq!(up.refused_after_stop(), 0);
+        assert_eq!(up.failures(), 1);
         for path in paths {
             let records = ferroan_capture::read_capture(&std::fs::read(&path).unwrap()).unwrap();
             assert_eq!(records.len(), 1, "{}", path.display());

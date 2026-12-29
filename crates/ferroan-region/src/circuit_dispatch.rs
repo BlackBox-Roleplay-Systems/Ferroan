@@ -19,6 +19,7 @@
 //! in [docs/found/Q795.md](../../../docs/found/Q795.md).
 
 use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
+use super::presence_bridge::presence_notifications;
 use super::profile_bridge::generic_message;
 use super::scene_call::{scene_call, scene_call_with_address};
 use super::*;
@@ -169,6 +170,24 @@ pub(super) async fn dispatch_circuits(
     let attachment_walks = Arc::new(ferroan_region::attachment_walk::AttachmentWalks::default());
     let walk_inventory =
         ferroan_region::attachment_walk::inventory_client(&config.inventory_server_uri);
+    // Q862: the presence connector the `requestonlinenotification` method
+    // answers from. Built here and not inside the terrain block below because
+    // the login-scene closure is `move`, and because `config` moves into the
+    // dispatch context further down.
+    let presence = PresenceClient::new(&config.presence_server_uri);
+    // The module that registers the method gates the request one layer earlier,
+    // the way `GroupsModule` gates the 207 deed packet above:
+    // `PresenceModule.OnNewClient` (`PresenceModule.cs` 111-114) registers
+    // `requestonlinenotification` only from a loaded module, and a region whose
+    // `[Modules]` section says `Setup_PresenceModule = disabled`
+    // (`RegionModulesControllerPlugin.cs` 104 and 259-266) never loads it, so
+    // `HandleGenericMessage` returns at `LLClientView.cs` 8985-8986 before it
+    // reads the packet and the service is asked nothing. The flag rides every
+    // later serve. A stock region names no key and loads the module, so the
+    // connector is built and the method is answered; the connector itself is not
+    // gated, because `[PresenceService] PresenceServerURI` is required and a
+    // connector that cannot answer refuses the post instead.
+    circuit.set_presence_module(config.presence_module);
     // Q758: the caps registry the membership rows leave as an
     // `AgentGroupDataUpdate` event while the viewing agent's event queue is
     // open (`LLClientView.cs` 4221-4225), the 389 being the path a region with
@@ -192,10 +211,8 @@ pub(super) async fn dispatch_circuits(
         let terrain_caps = caps;
         // The god mark's two existence tests (Q706): the account service and
         // the groups connector, neither of which the frame thread can reach;
-        // the administrator rule that gates them, which is the frame's own;
         // and the cap on the resolutions in flight.
         let mark_services = GodMarkServices {
-            staff: staff.clone(),
             land: config.land_management.clone(),
             account_uri: config.user_account_server_uri.clone(),
             scope: config.scope_id,
@@ -260,10 +277,19 @@ pub(super) async fn dispatch_circuits(
                 return group_names(groups.clone(), agent, ids);
             }
             if let SceneCall::GroupProfile(group) = call {
-                return group_profile(groups.clone(), profile_staff.clone(), agent, group);
+                return group_profile(groups.clone(), profile_staff.clone(), Arc::clone(&frame), agent, group);
             }
             if let SceneCall::GroupTitles(group) = call {
                 return group_titles(groups.clone(), agent, group);
+            }
+            // Q862: the `GenericMessage` (261) method `requestonlinenotification`,
+            // which `PresenceModule.OnNewClient` (`PresenceModule.cs` 113)
+            // registers. The method table is the client's own at the pin and the
+            // circuit holds the one name this row answers; the answer is the
+            // presence connector's, because the frame holds no presence record of
+            // its own.
+            if let SceneCall::RequestOnlineNotification(args) = call {
+                return presence_notifications(presence.clone(), args);
             }
             // Q860: the (261) generic messages join the same routing. The
             // circuit has already lower-cased and trimmed the packet's method
@@ -835,13 +861,14 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
             None => Vec::new(),
         };
         arrival.overlay = overlay_chunks(packets);
-        // `GodController`'s initial `IsViewerUIGod`, built at the same point
-        // as the C# presence (`ScenePresence.cs` 1208–1218). The account
-        // lookup runs for every grid-god candidate, estate staff included,
-        // as C# fetches the account for every presence, and shares the
-        // admission cache; a failure reads as no level.
+        // The presence's `GodController`, built at the same point as the C#
+        // one (`ScenePresence.cs` 1208–1218) and carried on the viewer's link
+        // from there (Q858). The account lookup runs for every grid-god
+        // candidate, estate staff included, as C# fetches the account for
+        // every presence, and shares the admission cache; a failure reads as
+        // no level.
         let god_level = staff.god_level(expect.agent_id).await;
-        let viewer_god = staff.viewer_ui_god(expect.agent_id, god_level);
+        let god = staff.god_controller(expect.agent_id, god_level);
         // The owner and the frame use the same region id space, even if attach fails.
         let attached = if let Some(frame) = terrain.as_deref() {
             let feed = frame.new_feed();
@@ -863,7 +890,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                     groups: group_powers.clone(),
                     ..ferroan_scene::DeleteRights::default()
                 },
-                viewer_god,
+                god,
             };
             let attached = match frame.attach(expect.agent_id, link) {
                 Ok(pending) => pending.wait().await.ok(),

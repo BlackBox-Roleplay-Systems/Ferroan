@@ -335,8 +335,10 @@ pub struct SceneCall {
 
 /// What the bridge answered: a value, a value with the pause or the shout
 /// the pin's body runs inside the call, a refusal whose text stops the
-/// script the way the pin's kill stops it, or a refusal with the shout the
-/// pin spoke inside the call before it threw.
+/// script the way the pin's kill stops it, a refusal with the shout the
+/// pin spoke inside the call before it threw, and — where one call speaks
+/// more than once — either of the last two carrying every shout it spoke,
+/// in order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SceneAnswer {
     /// The frame's answer.
@@ -372,6 +374,30 @@ pub enum SceneAnswer {
         /// prefixes it; `None` runs no shout.
         shout: Option<String>,
     },
+    /// The frame's answer with every shout the pin's bodies ran inside the
+    /// call, in the order it spoke them: `value` the call returns, `sleep_ms`
+    /// the milliseconds the pin's `ScriptSleep` leaves on the script — 0
+    /// leaves it alone — and `shouts` the DEBUG_CHANNEL texts the pin's
+    /// `ShoutError` ran, each cut to the chat's 1024 bytes and prefixed the
+    /// way [`Self::ValueDelayed`]'s one is. The shim speaks them all, in this
+    /// order, before it pushes `value`, because one call can speak more than
+    /// once: the pin's `SetPrimParams` lets `ShoutError` speak each miss and
+    /// the walk run on (`LSLSystemAPI.cs` 7801-7854 at Pin10), so a list
+    /// whose two collision-sound names miss speaks twice inside the call and
+    /// neither may wait for the command loop a posted repeat rides — a say the
+    /// script runs after the call must not precede either (Q504's review
+    /// FIX). An answer with no shout rides [`Self::Value`]; one that speaks
+    /// once may ride either, and [`Self::ValueDelayed`] is the shape the rows
+    /// that speak once keep.
+    ValueSpoken {
+        /// The frame's answer.
+        value: SceneValue,
+        /// The milliseconds the call leaves asleep; 0 leaves the script alone.
+        sleep_ms: u32,
+        /// Every shout the call runs, in the order the pin spoke them; empty
+        /// when the call runs none.
+        shouts: Vec<String>,
+    },
     /// The frame refused the call.
     Failed(Cow<'static, str>),
     /// The frame refused the call after the pin had already spoken inside it:
@@ -387,6 +413,24 @@ pub enum SceneAnswer {
         /// The shout the call ran before the refusal, cut and prefixed as the
         /// pin cuts and prefixes it.
         shout: String,
+        /// The refusal's text, which stops the script the way [`Self::Failed`]'s
+        /// does.
+        message: Cow<'static, str>,
+    },
+    /// The frame refused the call after the pin had already spoken inside it,
+    /// and spoke more than once: `shouts` every DEBUG_CHANNEL text the pin ran
+    /// before the exception left the syscall, in the order it ran them and cut
+    /// and prefixed the way [`Self::FailedShouted`]'s is, and `message` the
+    /// refusal's text. The shim speaks them all and then raises the kill, so a
+    /// list whose rules missed twice and whose `case PRIM_TYPE` then threw
+    /// (`LSLSystemAPI.cs` 8398 at Pin10) carries both diagnostics ahead of the
+    /// termination that follows them (Q504's review FIX). A refusal that spoke
+    /// once rides [`Self::FailedShouted`] and one that spoke nothing rides
+    /// [`Self::Failed`].
+    FailedSpoken {
+        /// Every shout the call ran before the refusal, in the order the pin
+        /// spoke them; empty when it ran none.
+        shouts: Vec<String>,
         /// The refusal's text, which stops the script the way [`Self::Failed`]'s
         /// does.
         message: Cow<'static, str>,
@@ -464,6 +508,65 @@ pub trait SceneBridge: Send + Sync {
     /// by the item, so an end naming no script names no entry and the end itself
     /// has no item to end.
     fn end_permissions(&self, _owner: SceneOwner, _item: Option<Uuid>) {}
+
+    /// Releases one script item's movement-control registrations at a stop, and
+    /// answers when they have gone (Q799's review FIX 3).
+    ///
+    /// The pin's `ApplyEnableDisable` disable arm calls `api.OnScriptStopped`
+    /// when the script was enabled (`PhloxExecutionScheduler.cs` 2071 at Pin10
+    /// `7dbaf74dd6`), and that is `LSLSystemAPI.OnScriptStopped` (720-725):
+    /// `PauseSensorForParcel()`, `m_PendingDataserver.Clear()` and
+    /// `ReleaseControlsOnUnload()` (761-773). The last of the three is this —
+    /// it finds the avatar holding the item's registration
+    /// (`ControlsHolder(UUID.Zero, hadRecord: true)`, 3509-3527), unregisters
+    /// it under `WhileHeld` and `OwnControlChange`, and **keeps the `Control`
+    /// record** for [`Self::retake_controls`] to take up again. The grant is
+    /// not touched here, which is what separates this from
+    /// [`Self::end_permissions`]: a stop leaves `PermsGranter` and `PermsMask`
+    /// alone, so the start's retake still passes the grant's own gate.
+    ///
+    /// Of the other two halves of `OnScriptStopped` Ferroan has none to run:
+    /// `llSensorRepeat` is unimplemented and `src/sensors.rs` is test-only
+    /// until Q242, and the engine records no owed dataserver query id for the
+    /// pin's clear at 723 to empty (`docs/found/Q799.md`).
+    ///
+    /// It takes the shape [`Self::release_listens`] takes and for the same
+    /// reasons — no LSL function reaches it, so it is a method of its own, and
+    /// no owner rides it, because the pin's holder scan reads the record and the
+    /// avatars and not the part: a session the frame cannot resolve to one still
+    /// releases what it took. The frame answers it on the thread that owns the
+    /// registrations (D39) while the script thread waits, so the stop's release is
+    /// a fact by the time the stop returns. The default is the no-op: a bridge
+    /// with no frame behind it holds no registration.
+    fn release_controls(&self, _item: Option<Uuid>) {}
+
+    /// Takes one script item's movement-control registrations again at the
+    /// owner's start (Q799's review FIX 3).
+    ///
+    /// The pin's `StartAfterStop` ends with `script.OnScriptInjected(false)`
+    /// (`PhloxExecutionScheduler.cs` 2135 at Pin10 `7dbaf74dd6`), whose
+    /// `Control` arm (910-936) runs `TakeControlsInternal(c[0], c[1], c[2],
+    /// UUID.Zero)` for a non-attachment or a non-crossing start. That reads the
+    /// item's own grant — `item.PermsGranter`, `item.PermsMask &
+    /// PERMISSION_TAKE_CONTROLS`, the granter's presence and not a child
+    /// (1323-1340) — and re-registers the three words the record kept, so the
+    /// avatar's movement is suppressed again exactly as the `llTakeControls`
+    /// that wrote the record left it. A record no `llTakeControls` ever wrote, or
+    /// a grant the item no longer holds, takes nothing: the pin's silent returns.
+    ///
+    /// The required-avatar argument is `UUID.Zero` here because `OnScriptInjected`
+    /// passes it, so the granter is the item's own and no second agent is
+    /// demanded; the crossing's `true` arm is a vehicle's and Ferroan holds no
+    /// crossing path for one.
+    ///
+    /// The owner rides this one, where [`Self::release_controls`] takes none: the
+    /// grant the pin's gates read is keyed by the part, and the frame resolves the
+    /// local id from the owner. Otherwise the shape is
+    /// [`Self::release_controls`]'s and the reasons are its, this being its pair —
+    /// and the release keeps the record and so does this, which takes the words
+    /// back without spending them, as the pin's walk over `MiscAttributes` removes
+    /// nothing and a second start retakes the same three.
+    fn retake_controls(&self, _owner: SceneOwner, _item: Option<Uuid>) {}
 }
 
 /// Decodes one list argument's flat array into the value tree. `tops` is the
