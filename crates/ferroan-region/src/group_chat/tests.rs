@@ -1977,7 +1977,7 @@ async fn the_bucket_is_the_group_name_when_the_viewer_carries_none() {
             .await,
         Outcome::Started
     );
-    // 666's answer, read off the same connector the module read it from and not
+    // 336's answer, read off the same connector the module read it from and not
     // typed here: the bucket is 338's `groupInfo.GroupName`.
     let name = region
         .client()
@@ -2034,7 +2034,7 @@ async fn the_bucket_is_the_group_name_when_the_viewer_carries_none() {
 /// The conversion itself is witnessed twice already — `create_update.rs` 384's
 /// own test for the rule and `ferroan-scene`'s instant-message bucket test for
 /// the same fixture — and neither of them goes through 338. What this one adds
-/// is the wiring: that the fan-out calls the conversion over 666's name and
+/// is the wiring: that the fan-out calls the conversion over 336's name and
 /// under **this** row's id and route, and that the truncate is reported.
 ///
 /// The name is outside input on the pin's side too: it arrives from the
@@ -2064,7 +2064,7 @@ async fn a_group_name_past_the_cut_delivers_the_bytes_the_oracle_recorded() {
         Outcome::Started,
         "the member did not open the session"
     );
-    // 666's answer carries the long name, read off the same connector the module
+    // 336's answer carries the long name, read off the same connector the module
     // read it from and not typed here, so the assertion below measures the rename
     // and not the test's own string.
     let stored = region

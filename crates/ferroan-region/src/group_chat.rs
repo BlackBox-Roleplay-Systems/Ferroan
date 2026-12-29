@@ -1335,8 +1335,8 @@ impl GroupChat {
             .insert(group, (Instant::now(), rows.to_vec()));
     }
 
-    /// `IGroupsServicesConnector.GetGroupRecord` (666, 705, 608), as the group
-    /// name or `None` when no record answers or the call failed. A failed call
+    /// `IGroupsServicesConnector.GetGroupRecord` (666, 705, 336, 608), as the
+    /// group name or `None` when no record answers or the call failed. A failed call
     /// is a refusal, not a panic: the pin's connector throws and the module
     /// does not catch, so the packet is lost either way.
     async fn record(&self, group: Uuid) -> Option<String> {
