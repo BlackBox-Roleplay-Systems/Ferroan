@@ -44,7 +44,7 @@ use std::time::{Duration, Instant};
 use ferroan_config::Config;
 use ferroan_diag::{
     Kind, PHYSICS_CAMERA_RAY_BACKLOG, PHYSICS_COLLISION_DELIVERIES, PHYSICS_CONTACT_HOLD,
-    PHYSICS_HANG_WITNESS_WALL, PHYSICS_REQUEST_QUEUE, drop_bound, refuse,
+    PHYSICS_REQUEST_QUEUE, drop_bound, refuse,
 };
 
 use crate::camera_ray::{
@@ -4176,6 +4176,11 @@ fn pause(hold: &Hold, stopping: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The nesting witness's wall limit, and nothing outside the witness uses
+    // it, so it is imported here and not at the top of the file, where a build
+    // without `cfg(test)` compiles the test module away and calls the import
+    // unused.
+    use ferroan_diag::PHYSICS_HANG_WITNESS_WALL;
     use std::sync::mpsc::TryRecvError;
     use std::thread;
     use std::time::Instant;
