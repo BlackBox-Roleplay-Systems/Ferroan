@@ -289,20 +289,24 @@ const MAX_GROUP_REQUESTS: usize = 8;
 /// point and not a cost: the second request is not issued until the first has
 /// answered, so two reads of one avatar on one circuit cannot overlap and an older
 /// service response cannot land after a newer one to leave the region's cache
-/// holding the stale list. This is how many the
-/// circuit may have out at once — the worker's one and the queue's
-/// [`PROFILE_QUEUE`] — and every one holds an HTTP call with a ten-second timeout
-/// and a one-mebibyte reply bound. The depth is Ferroan's own and not the pin's,
-/// whose queue is 5000, and it is not added to the groups' two or to
-/// `client.generic-requests`. The bound and its
+/// holding the stale list. This is how many the circuit may have admitted and
+/// not yet finished, the worker's one place among them, and every one holds an
+/// HTTP call with a ten-second timeout and a one-mebibyte reply bound. The count
+/// is Ferroan's own and not the pin's, whose queue is 5000, and it is not added
+/// to the groups' two. It is not added to [`MAX_GENERIC_REQUESTS`] either, which
+/// counts the pin's other half of the same dictionary: since Q860's fix the two
+/// rows share one queue and one worker, because that is what the pin's one engine
+/// gives, and [`ASYNC_QUEUE`] is sized to hold both caps. The bound and its
 /// readout are `client.profile-requests`
 /// ([docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md)).
 const MAX_PROFILE_REQUESTS: usize = 8;
-/// The queue beside that worker. [`MAX_PROFILE_REQUESTS`] is how many profile
-/// requests one circuit may have out at once and the worker holds the one it is
-/// running, so the queue is one shorter and the published bound does not move when
-/// a task per request becomes a worker.
-const PROFILE_QUEUE: usize = MAX_PROFILE_REQUESTS - 1;
+/// The one queue both halves of the pin's generic-message engine share (Q860).
+/// [`MAX_GENERIC_REQUESTS`] and [`MAX_PROFILE_REQUESTS`] each cap the jobs of
+/// their own row that a circuit may have admitted and not finished, so the queue
+/// holds both caps together and a `try_send` past its end cannot happen. Both
+/// arms that report it stay: a cap that moves without its queue must leave a
+/// readout behind rather than turn a refusal into a silent drop.
+const ASYNC_QUEUE: usize = MAX_GENERIC_REQUESTS + MAX_PROFILE_REQUESTS;
 /// The `UUIDNameBlock` entries one `UUIDGroupNameRequest` (237) carries. The
 /// pin's handler walks the packet's block list with no bound
 /// (`LLClientView.cs` 8967-8981) and fires one event per entry, and on a remote
@@ -316,12 +320,16 @@ const MAX_GROUP_NAMES: usize = 64;
 /// every method on the client's `m_asyncPacketProcess` job queue, bounded at
 /// 5000 jobs per client and dropped past that (`JobEngine.cs` 66, 182-216). One
 /// worker task per circuit drains them and carries each finished answer back
-/// (`GenericRequests`, `circuit_presence::start_generic_worker`), running one to
-/// completion before it takes the next, and the one job this row admits today
-/// holds a presence-service `getagents` call with a 30 s timeout and a 1 MiB
-/// reply bound, so the per-circuit cap is much tighter and it counts its own
+/// (`AsyncEngine`, [`spawn_async_engine`]), running one to completion before it
+/// takes the next, and the one job this row admits today holds a
+/// presence-service `getagents` call with a 30 s timeout and a 1 MiB reply
+/// bound, so the per-circuit cap is much tighter and it counts its own
 /// queue: `client.group-requests` and `client.group-updates` are Q758's and
-/// Q745's and the three are never added together.
+/// Q745's and the three are never added together. `client.profile-requests` is
+/// Q860's, and Q860's fix puts it on this same queue and this same worker,
+/// because the pin's one engine carries both halves of the one dictionary and a
+/// later presence request must not overtake an earlier profile read; the two
+/// counts stay their own and are never added together.
 const MAX_GENERIC_REQUESTS: usize = 8;
 /// The 351's quiet window, `LLClientView.cs` 11889: a request for the group the
 /// last one asked for, inside this long of its stamp, answers nothing.
@@ -1879,24 +1887,67 @@ enum GroupRequest {
     },
 }
 
-/// One circuit's `GenericMessage` bridges (Q862): the methods a viewer posts
-/// through packet 261, counting against [`MAX_GENERIC_REQUESTS`] rather than
-/// [`MAX_GROUP_REQUESTS`]. Created with the login scene in the serve loop.
+/// One circuit's `m_asyncPacketProcess` engine (Q862's bridge, Q860's fix): the
+/// one bounded queue every generic-message method goes on, the one worker task
+/// that drains it, and each row's own count of the jobs it has admitted and not
+/// yet finished. Created with the login scene in the serve loop.
 ///
-/// `jobs` is a queue and not a task per request. The pin queues each method
-/// (`LLClientView.cs` 786, `m_asyncPacketProcess.QueueJob`) onto the client's
-/// own `JobEngine` (555), which is built with the single-worker default
-/// (`JobEngine.cs` 71 and 75) and runs one action to completion (246) before it
-/// takes the next, so two requests for the same agent finish in the order they
-/// arrived and a slow first lookup cannot land after a newer one. One worker
-/// task per circuit drains this channel and carries each finished answer to the
-/// serve loop's channel arm, which `circuit_presence::start_generic_worker`
-/// hands back; `inflight` counts the jobs admitted and not yet finished against
-/// the bound.
+/// C# has one engine per client and not one per module. `PacketType.GenericMessage`
+/// sits in the static table as `new(HandleGenericMessage, true)`
+/// (`LLClientView.cs` 8536), so `ProcessPacketMethod` (777-791) queues the whole
+/// handler onto `m_asyncPacketProcess` (786), and that engine is
+/// `new JobEngine(name, name, 5000)` (555) with `m_concurrency` left at its
+/// default of 1 (`JobEngine.cs` 71, 75-81) over a `BlockingCollection<Job>` of
+/// 5000 (66), running one action to completion (246) before it takes the next.
+/// `HandleGenericMessage` (8983-9014) looks the method up in the one dictionary
+/// every module fills (380, 765-770) and invokes the handler it found inline at
+/// 9006, so `PresenceModule`'s `requestonlinenotification` (`PresenceModule.cs`
+/// 113, whose lookup at 124 asks the presence service) and `UserProfileModule`'s
+/// four reads (`UserProfileModule.cs` 433, 439, 440 and 445, whose classifieds
+/// call is at 563) are **one** queue and **one** worker at the pin: while a
+/// classifieds call is pending at 563 a later presence lookup cannot start at
+/// 124. Two workers here — the shape the two rows had before this fix — let the
+/// later one overtake the earlier one and let its reply reach the viewer first,
+/// so both halves go on this one queue and one task drains it, and the answers
+/// come back on one channel so the serve loop queues their packets in the order
+/// the jobs ran.
+///
+/// Each row keeps its own count and its own readout, and the queue is sized to
+/// hold both caps ([`ASYNC_QUEUE`]), because the pin's single 5000-job queue is
+/// one bound and Ferroan publishes two. The four group requests are registered
+/// `true` on the pin's same engine (8534 and 8680-8682) and [`GroupRequests`]
+/// still spawns a task per request as Q758 wrote them, which is not this row's to
+/// change; a flood of generic messages therefore cannot starve group handling for
+/// a client here and can starve it there.
 #[derive(Clone)]
-struct GenericRequests {
-    jobs: mpsc::Sender<GenericJob>,
-    inflight: Arc<AtomicUsize>,
+struct AsyncEngine {
+    /// The one queue, bounded by [`ASYNC_QUEUE`]. One sender and not one per
+    /// bridge: both reach it by cloning the engine, so a job is on the queue
+    /// whether Q862's method or Q860's read raised it. The worker holds the
+    /// receiver and the answer sender, and the serve loop holds the answer receiver
+    /// and, inside [`State`], the engine's only job sender — which is what ends the
+    /// worker when the circuit does.
+    jobs: mpsc::Sender<AsyncJob>,
+    /// Q862's presence jobs admitted and not finished, against
+    /// [`MAX_GENERIC_REQUESTS`] and `client.generic-requests`.
+    presence: Arc<AtomicUsize>,
+    /// Q860's profile jobs admitted and not finished, against
+    /// [`MAX_PROFILE_REQUESTS`] and `client.profile-requests`.
+    profile: Arc<AtomicUsize>,
+}
+
+/// One generic-message job on the circuit's one queue, and which row raised it:
+/// the worker lowers that row's count as its last instruction and reports a
+/// refusal of that row's queue under that row's id.
+/// The presence job is boxed and not inlined: `SceneCall` is the region's whole
+/// call union and makes the variant 312 bytes against the profile row's 48, and a
+/// queue of [`ASYNC_QUEUE`] of them would carry 312 bytes per admitted job to hold
+/// a 48-byte one.
+enum AsyncJob {
+    /// Q862's presence method (`circuit_presence.rs`).
+    Presence(Box<GenericJob>),
+    /// Q860's four profile reads (`circuit_profiles.rs`).
+    Profile(ProfileJob),
 }
 
 /// One queued presence lookup (Q862): the call the worker makes and the way its
@@ -1908,32 +1959,29 @@ struct GenericJob {
     answer: Box<dyn FnOnce(SceneResult) -> Option<GenericAnswer> + Send>,
 }
 
-/// One finished `GenericMessage` method's answer, on the channel the serve loop
-/// reads. A method with nothing to send never reaches it: the bridge drops the
-/// answer instead, as the pin's handlers do when both of their lists are empty.
+/// One finished `GenericMessage` method's answer, carried inside [`AsyncAnswer`].
+/// A method with nothing to send never reaches it: the bridge drops the answer
+/// instead, as the pin's handlers do when both of their lists are empty.
 #[derive(Clone, Debug)]
 enum GenericAnswer {
     /// `PresenceModule.OnRequestOnlineNotification` (116-146).
     PresenceNotifications(ScenePresenceNotifications),
 }
 
-/// One circuit's profile requests (Q860): the four (261) generic-message methods
-/// `UserProfileModule` registers, behind one worker and one bounded queue counting
-/// against [`MAX_PROFILE_REQUESTS`] rather than [`MAX_GROUP_REQUESTS`].
-/// The two are never added together, because in the pin they are **one** queue:
-/// the four group requests are registered `true` on the client's
-/// `m_asyncPacketProcess` engine (`LLClientView.cs` 8534 and 8680-8682), and so is
-/// `PacketType.GenericMessage` (8536, queued at 786), and that engine runs one job
-/// at a time (`JobEngine.cs` 71, 75-81). Ferroan gives each its own count and, for
-/// these four, its own worker, so a flood of generic messages cannot starve group
-/// handling for a client here and can starve it there; [`GroupRequests`] still
-/// spawns a task per request, which is Q758's shape and not this row's to change.
-#[derive(Clone)]
-struct ProfileRequests {
-    /// A request waiting for the worker, bounded by [`PROFILE_QUEUE`]. The worker
-    /// holds the answer channel itself and the serve loop holds the receiver, so
-    /// neither rides here.
-    jobs: mpsc::Sender<ProfileJob>,
+/// One finished generic-message job's answer, on the one channel the serve loop
+/// reads (Q860's fix). One channel and not one per row is what keeps the two
+/// rows' packets in the order the jobs ran: the pin invokes each handler inline
+/// inside its one job (`LLClientView.cs` 9006) and each send goes onto the one
+/// outbox, so a (42) the classifieds handler wrote before a later presence job
+/// ran leaves before the (322) that job writes. Two channels here would hand the
+/// serve loop a `select!` with both arms ready and let it take either, which is a
+/// wire order the pin never produces.
+#[derive(Clone, Debug)]
+enum AsyncAnswer {
+    /// Q862's presence method answered.
+    Presence(GenericAnswer),
+    /// Q860's four profile reads answered.
+    Profile(ProfileRequest),
 }
 
 /// One (261) generic message the worker has to take to the region: the method name
@@ -1967,6 +2015,116 @@ enum ProfileRequest {
     },
     /// `pickinforequest`: one pick record, position already parsed.
     PickInfo(ScenePickInfo),
+}
+
+/// Start one circuit's `m_asyncPacketProcess` engine and hand back its queue's
+/// sender side and the channel its finished answers arrive on, for the serve
+/// loop's select arm.
+///
+/// One worker and not a task per request, and **one** queue for both rows rather
+/// than a queue each: the pin's engine is built per client (`LLClientView.cs`
+/// 555), leaves its concurrency at 1 (`JobEngine.cs` 71 and 75-81) and runs each
+/// action to completion (246) before it takes the next, and `HandleGenericMessage`
+/// invokes whichever handler the one dictionary named (9006) inside that job. So
+/// the order the viewer posted is the order the lookups finish in, across Q862's
+/// presence method and Q860's four reads alike, and an older answer cannot land
+/// after a newer one — nor can a later presence notification reach the viewer
+/// ahead of a classifieds reply that was asked for first.
+///
+/// The worker leaves with the circuit. The engine's only job sender rides in
+/// [`State`], which the serve loop owns, so when the loop returns that sender goes
+/// with it, the worker's `recv` ends and the task ends too; a circuit that has gone
+/// is not answered for, and one whose serve loop has stopped draining the answers
+/// is reported and left to the readout.
+fn spawn_async_engine(
+    scene: LoginScene,
+    agent: Uuid,
+) -> (AsyncEngine, mpsc::Receiver<AsyncAnswer>) {
+    let (answers, answers_rx) = mpsc::channel(ASYNC_QUEUE);
+    let (jobs, mut queue) = mpsc::channel::<AsyncJob>(ASYNC_QUEUE);
+    let presence = Arc::new(AtomicUsize::new(0));
+    let profile = Arc::new(AtomicUsize::new(0));
+    let engine = AsyncEngine {
+        jobs: jobs.clone(),
+        presence: Arc::clone(&presence),
+        profile: Arc::clone(&profile),
+    };
+    tokio::spawn(async move {
+        while let Some(job) = queue.recv().await {
+            // Which row raised this job, so the count it raised is the count this
+            // loop lowers as its last instruction and a refusal of its queue is
+            // reported under its own id.
+            let raised_presence = matches!(job, AsyncJob::Presence(_));
+            // A closed answer channel means the serve loop has gone and with it
+            // the circuit, so nothing is asked and nothing is answered; the count
+            // is still lowered, and the loop ends when the queue's own senders
+            // have gone with it.
+            let answer = if answers.is_closed() {
+                None
+            } else {
+                match job {
+                    // The box is opened here and not in the pattern: a struct
+                    // pattern does not deref through `Box` on its own.
+                    AsyncJob::Presence(job) => {
+                        let GenericJob {
+                            agent,
+                            call,
+                            answer,
+                        } = *job;
+                        (answer)(scene(agent, call).reply().await).map(AsyncAnswer::Presence)
+                    }
+                    AsyncJob::Profile(ProfileJob { method, args }) => {
+                        circuit_profiles::answer_profile(
+                            scene(agent, SceneCall::GenericMessage { method, args })
+                                .reply()
+                                .await,
+                        )
+                        .map(AsyncAnswer::Profile)
+                    }
+                }
+            };
+            if let Some(answer) = answer
+                && let Err(error) = answers.try_send(answer)
+            {
+                match error {
+                    mpsc::error::TrySendError::Full(_) => {
+                        // Unreachable while the two counts hold: they admit at
+                        // most [`ASYNC_QUEUE`] between them and this channel is
+                        // that deep. Reported rather than swallowed, as the
+                        // bridges' own full arm is, so a cap that moves without
+                        // its queue still leaves a readout naming the row.
+                        let (id, bound, kind) = if raised_presence {
+                            (
+                                ferroan_diag::CLIENT_GENERIC_REQUESTS,
+                                MAX_GENERIC_REQUESTS,
+                                "presence",
+                            )
+                        } else {
+                            (
+                                ferroan_diag::CLIENT_PROFILE_REQUESTS,
+                                MAX_PROFILE_REQUESTS,
+                                "profiles",
+                            )
+                        };
+                        ferroan_diag::drop_bound(
+                            id,
+                            Kind::Hard,
+                            bound as u64,
+                            bound as u64 + 1,
+                            kind,
+                        );
+                    }
+                    mpsc::error::TrySendError::Closed(_) => {}
+                }
+            }
+            if raised_presence {
+                presence.fetch_sub(1, Ordering::AcqRel);
+            } else {
+                profile.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    });
+    (engine, answers_rx)
 }
 
 /// Why the region stopped a live circuit. Ordinary logout is not one of these:
@@ -2342,17 +2500,15 @@ struct State {
     /// login scene in the serve loop, beside [`Self::group`], and absent in the
     /// unit tests that do not drive them.
     group_requests: Option<GroupRequests>,
-    /// The circuit's `GenericMessage` (261) bridges (Q862): the methods a viewer
-    /// posts and the packets their answers become. Created with the login scene
-    /// in the serve loop, beside [`Self::group_requests`], and absent in the unit
+    /// The circuit's `m_asyncPacketProcess` engine (Q860, over Q862's bridge):
+    /// the one queue every generic-message method goes on, with the one worker
+    /// that drains it started beside it when the login scene arms the circuit.
+    /// Q862's presence method and Q860's four reads are one queue here as they
+    /// are one dictionary and one engine at the pin, so a later presence request
+    /// cannot overtake an earlier profile read. Created with the login scene in
+    /// the serve loop, beside [`Self::group_requests`], and absent in the unit
     /// tests that do not drive them.
-    generic_requests: Option<GenericRequests>,
-    /// The circuit's profile requests (Q860): the queue a request goes on and the
-    /// channel a finished answer returns on, with the one worker that drains the
-    /// queue started beside them when the login scene arms the circuit. Created
-    /// with the login scene in the serve loop, beside [`Self::group_requests`], and
-    /// absent in the unit tests that do not drive them.
-    profile_requests: Option<ProfileRequests>,
+    async_engine: Option<AsyncEngine>,
     /// `LLClientView.lastGroupProfileRequestID` and `lastGroupProfileRequestTS`
     /// (11878-11879), the pair behind the 351's ten-second rule. The pin
     /// initialises both when the client view is built — the id to `UUID.Zero`
@@ -2531,8 +2687,7 @@ impl State {
             caps: None,
             group: None,
             group_requests: None,
-            generic_requests: None,
-            profile_requests: None,
+            async_engine: None,
             last_group_profile_request: (Uuid::nil(), now),
             always_run: None,
             pending_update: None,
@@ -9483,29 +9638,20 @@ async fn serve_socket_reporting(
         });
         group_request_rx = Some(rx);
     }
-    // Q862's `GenericMessage` methods bridge the same way, on a third channel
-    // and a third in-flight count: 261 is registered async at `LLClientView.cs`
-    // 8536, and its bound is its own id rather than Q758's. One worker drains
-    // the queue rather than a task per request, as the pin's client job engine
-    // does (`JobEngine.cs` 71, 75 and 246).
-    let mut generic_rx = None;
+    // Q862's `GenericMessage` methods and Q860's four profile reads bridge
+    // together, on one queue and one worker: 261 is registered async at
+    // `LLClientView.cs` 8536 and `ProcessPacketMethod` (786) puts the whole
+    // handler on the client's `m_asyncPacketProcess` engine (555), whose
+    // concurrency is 1 (`JobEngine.cs` 71, 75 and 246). That one engine carries
+    // both halves of the one dictionary the two modules fill, so one task per
+    // circuit drains one queue for them and a later presence request cannot
+    // overtake an earlier profile read; each row keeps its own count and its own
+    // bound, `client.generic-requests` and `client.profile-requests`.
+    let mut async_rx = None;
     if let Some(scene) = state.login_scene.clone() {
-        generic_rx = circuit_presence::start_generic_worker(&mut state, scene);
-    }
-    // Q860's four profile requests bridge the same way, on a third channel and a
-    // third bound. In the pin the two are one engine and not two threads: a group
-    // handler and `HandleGenericMessage` are both registered `true` on the client's
-    // `m_asyncPacketProcess` job queue (`LLClientView.cs` 8534 and 8680-8682,
-    // 8536, queued at 786) and it runs one job at a time (`JobEngine.cs` 71), so
-    // the two bounds count work the pin runs serially and are never added together
-    // here. The worker `spawn_profile_worker` starts is that one job at a time:
-    // two reads of one avatar cannot overlap on this circuit, and the older answer
-    // cannot land after the newer one.
-    let mut profile_request_rx = None;
-    if let Some(scene) = state.login_scene.clone() {
-        let (bridges, rx) = circuit_profiles::spawn_profile_worker(scene, expect.agent_id);
-        state.profile_requests = Some(bridges);
-        profile_request_rx = Some(rx);
+        let (engine, rx) = spawn_async_engine(scene, expect.agent_id);
+        state.async_engine = Some(engine);
+        async_rx = Some(rx);
     }
     let mut name_rx = match extra.names {
         Some((names, rx)) => {
@@ -9714,43 +9860,40 @@ async fn serve_socket_reporting(
                 }
                 continue;
             }
-            generic_answer = async {
-                match generic_rx.as_mut() {
+            async_answer = async {
+                match async_rx.as_mut() {
                     Some(rx) => rx.recv().await,
                     None => std::future::pending().await,
                 }
-            }, if generic_rx.is_some() => {
-                match generic_answer {
-                    Some(GenericAnswer::PresenceNotifications(notices)) => {
+            }, if async_rx.is_some() => {
+                // One arm for both rows, as the pin's one engine gives one: the
+                // answers come back in the order the jobs ran and every send here
+                // goes onto the one outbox, so a (42) the classifieds handler
+                // wrote (`LLClientView.cs` 4411-4435) leaves before a (322) a
+                // later presence job wrote (3446-3462), and not after it as two
+                // ready arms of a `select!` would.
+                match async_answer {
+                    Some(AsyncAnswer::Presence(GenericAnswer::PresenceNotifications(
+                        notices,
+                    ))) => {
                         state.apply_generic_answer(notices)?;
                     }
-                    None => generic_rx = None,
-                }
-                continue;
-            }
-            profile_request_answer = async {
-                match profile_request_rx.as_mut() {
-                    Some(rx) => rx.recv().await,
-                    None => std::future::pending().await,
-                }
-            }, if profile_request_rx.is_some() => {
-                match profile_request_answer {
-                    Some(ProfileRequest::Classifieds {
+                    Some(AsyncAnswer::Profile(ProfileRequest::Classifieds {
                         target,
                         classifieds,
-                    }) => {
+                    })) => {
                         state.send_classifieds_reply(&expect, target, classifieds)?;
                     }
-                    Some(ProfileRequest::Notes { target, notes }) => {
+                    Some(AsyncAnswer::Profile(ProfileRequest::Notes { target, notes })) => {
                         state.send_notes_reply(&expect, target, notes)?;
                     }
-                    Some(ProfileRequest::Picks { target, picks }) => {
+                    Some(AsyncAnswer::Profile(ProfileRequest::Picks { target, picks })) => {
                         state.send_picks_reply(&expect, target, picks)?;
                     }
-                    Some(ProfileRequest::PickInfo(info)) => {
+                    Some(AsyncAnswer::Profile(ProfileRequest::PickInfo(info))) => {
                         state.send_pick_info_reply(&expect, info)?;
                     }
-                    None => profile_request_rx = None,
+                    None => async_rx = None,
                 }
                 continue;
             }

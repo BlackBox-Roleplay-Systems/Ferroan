@@ -22134,16 +22134,16 @@ async fn replay_recorded_datagram(expect: &CircuitExpect, name: &str, record: &s
         }
     });
     state.login_scene = Some(Arc::clone(&scene));
-    // The real worker and not a stand-in: the queue and the one task that drains
+    // The real engine and not a stand-in: the queue and the one task that drains
     // it are what keeps two requests for one agent in arrival order, and a replay
     // that built its own bridges would not be exercising that.
-    let mut rx = circuit_presence::start_generic_worker(&mut state, scene)
-        .expect("a circuit with a login scene has a worker");
+    let (engine, mut rx) = spawn_async_engine(scene, expect.agent_id);
+    state.async_engine = Some(engine);
     let inflight = state
-        .generic_requests
+        .async_engine
         .as_ref()
-        .expect("the worker installed the bridges")
-        .inflight
+        .expect("the worker installed the engine")
+        .presence
         .clone();
 
     let io = FakeIo::default();
@@ -22164,7 +22164,9 @@ async fn replay_recorded_datagram(expect: &CircuitExpect, name: &str, record: &s
             .unwrap_or_else(|poison| poison.into_inner())
             .len();
         if queued >= wanted_calls.len() && inflight.load(Ordering::Acquire) == 0 {
-            if let Ok(GenericAnswer::PresenceNotifications(notices)) = rx.try_recv() {
+            if let Ok(AsyncAnswer::Presence(GenericAnswer::PresenceNotifications(notices))) =
+                rx.try_recv()
+            {
                 answer = Some(notices);
             }
             break;
@@ -22331,11 +22333,26 @@ async fn the_recorded_generic_message_becomes_the_recorded_notifications() {
 /// noted is a retransmission and is dropped at `circuit.rs` 3760 before the door
 /// is reached, so two requests at one sequence would be one request.
 fn generic_datagram(expect: &CircuitExpect, args: &[Uuid], sequence: u32) -> Vec<u8> {
+    generic_datagram_named(expect, b"requestonlinenotification\0", args, sequence)
+}
+
+/// The same datagram with any method name in it, which is the shape a
+/// `UserProfileModule` read arrives in (Q860) as well as the shape
+/// [`generic_datagram`]'s presence method does: the pin decodes both the same way
+/// and looks both up in the one dictionary (`LLClientView.cs` 8990 reads the name,
+/// 8997-9001 the parameters, 8992 the lookup), so one builder serves both halves
+/// and a test that needs the two rows in one queue needs no second wire format.
+fn generic_datagram_named(
+    expect: &CircuitExpect,
+    method: &[u8],
+    args: &[Uuid],
+    sequence: u32,
+) -> Vec<u8> {
     use ferroan_protocol::msgs::generic_message::ParamList;
     let mut message = GenericMessage::default();
     message.agent_data.agent_id = expect.agent_id;
     message.agent_data.session_id = expect.session_id;
-    message.method_data.method = b"requestonlinenotification\0".to_vec();
+    message.method_data.method = method.to_vec();
     message.param_list = args
         .iter()
         .map(|id| ParamList {
@@ -22421,13 +22438,13 @@ async fn two_overlapping_presence_requests_finish_in_the_order_they_arrived() {
         .throttle
         .set_throttles(&ferroan_bot::throttle::initial_throttle_bytes(), 1.0);
     state.login_scene = Some(Arc::clone(&scene));
-    let mut rx = circuit_presence::start_generic_worker(&mut state, scene)
-        .expect("a circuit with a login scene has a worker");
+    let (engine, mut rx) = spawn_async_engine(scene, expect.agent_id);
+    state.async_engine = Some(engine);
     let inflight = state
-        .generic_requests
+        .async_engine
         .as_ref()
-        .expect("the worker installed the bridges")
-        .inflight
+        .expect("the worker installed the engine")
+        .presence
         .clone();
 
     let io = FakeIo::default();
@@ -22476,7 +22493,9 @@ async fn two_overlapping_presence_requests_finish_in_the_order_they_arrived() {
     gate.notify_one();
     let mut answers = Vec::new();
     for _ in 0..256 {
-        while let Ok(GenericAnswer::PresenceNotifications(notices)) = rx.try_recv() {
+        while let Ok(AsyncAnswer::Presence(GenericAnswer::PresenceNotifications(notices))) =
+            rx.try_recv()
+        {
             answers.push(notices);
         }
         if answers.len() == 2 && inflight.load(Ordering::Acquire) == 0 {
@@ -22504,5 +22523,175 @@ async fn two_overlapping_presence_requests_finish_in_the_order_they_arrived() {
         answers[1].online,
         asked[1..].to_vec(),
         "the second request's answer is second"
+    );
+}
+
+/// Q860's order **across** the two halves of the pin's generic-message
+/// dictionary: a classifieds read held open at the region, and a presence
+/// request posted behind it from the same viewer.
+///
+/// The review that asked for this fix found a viewer receiving one (322) before
+/// the (42) it had asked for first, because Ferroan ran one worker per row and
+/// the two queues were independent. The pin cannot do that. `m_asyncPacketProcess`
+/// is built per client (`LLClientView.cs` 555) and left at its default concurrency
+/// of one (`JobEngine.cs` 71 and 75), `HandleGenericMessage` looks the method up
+/// in the one dictionary every module fills (8536, 8992) and invokes the handler
+/// it found inline at 9006, and `QueueJob` puts the work on that one queue (786)
+/// running one action to completion (246) before it takes the next. So
+/// `PresenceModule`'s `requestonlinenotification` (`PresenceModule.cs` 113, whose
+/// handler asks the presence service at 124) and `UserProfileModule`'s
+/// `avatarclassifiedsrequest` (`UserProfileModule.cs` 433, whose RPC is at 563)
+/// are one queue and one job at a time, and a presence lookup cannot start while
+/// a classifieds call is pending.
+///
+/// So this holds the first service call open, posts the second from the same
+/// viewer, and checks the three things two workers got wrong: the second call has
+/// not started, each row has admitted its own request against its own count while
+/// the one queue holds one job, and when the first is released the two answers
+/// leave the engine in the order the viewer posted them. That last is the order
+/// the serve loop writes their packets onto the outbox in — the loop is one task
+/// reading one channel (`AsyncAnswer`) and `enqueue_task` appends to the one
+/// outbox, so nothing between the engine and the wire can reorder the pair, which
+/// is why two answer channels would have been the bug and not a detail.
+#[tokio::test(start_paused = true)]
+async fn a_presence_request_does_not_overtake_a_held_profile_read() {
+    let expect = CircuitExpect {
+        agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000860").unwrap(),
+        session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000861").unwrap(),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    // The avatar both requests ask about, so the two answers are told apart by
+    // which row wrote them and not by whose id they carry.
+    let asked = Uuid::parse_str("00000000-0000-4000-8000-000000000870").unwrap();
+
+    let started: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let gate = Arc::new(Notify::new());
+    let hold = Arc::clone(&gate);
+    let seen = Arc::clone(&started);
+    let scene: LoginScene = Arc::new(move |_agent, call| {
+        // Which row this call is, by the shape the engine carries it in.
+        let label = match &call {
+            SceneCall::GenericMessage { .. } => "classifieds",
+            SceneCall::RequestOnlineNotification(_) => "presence",
+            _ => return SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        };
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(label);
+        let hold = Arc::clone(&hold);
+        SceneAnswer::wait(async move {
+            // The classifieds call is the slow one: it holds the engine until the
+            // test opens the gate, by which time the presence request is queued
+            // behind it and admitted against its own count.
+            if label == "classifieds" {
+                hold.notified().await;
+            }
+            match label {
+                "classifieds" => Ok(SceneReply::Classifieds {
+                    target: asked,
+                    classifieds: vec![(asked, "held".to_owned())],
+                }),
+                _ => Ok(SceneReply::PresenceNotifications(ScenePresenceNotifications {
+                    online: vec![asked],
+                    offline: Vec::new(),
+                })),
+            }
+        })
+    });
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state
+        .throttle
+        .set_throttles(&ferroan_bot::throttle::initial_throttle_bytes(), 1.0);
+    state.login_scene = Some(Arc::clone(&scene));
+    let (engine, mut answers) = spawn_async_engine(scene, expect.agent_id);
+    state.async_engine = Some(engine);
+    let installed = state
+        .async_engine
+        .as_ref()
+        .expect("the engine is installed");
+    let presence_inflight = Arc::clone(&installed.presence);
+    let profile_inflight = Arc::clone(&installed.profile);
+
+    let io = FakeIo::default();
+    handle_packet(
+        &mut state,
+        &io,
+        &expect,
+        &generic_datagram_named(&expect, b"avatarclassifiedsrequest\0", &[asked], 4),
+    )
+    .await;
+    for _ in 0..256 {
+        if started.lock().unwrap().len() == 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        *started.lock().unwrap(),
+        ["classifieds"],
+        "the classifieds call is running and held"
+    );
+
+    // The online-notification request the review posted from the same viewer
+    // while the classifieds call was still out.
+    handle_packet(&mut state, &io, &expect, &generic_datagram(&expect, &[asked], 5)).await;
+    // Yield past the point where a second worker would have started its own
+    // lookup. One worker cannot: it is inside the first job.
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        *started.lock().unwrap(),
+        ["classifieds"],
+        "the presence lookup has not started: the pin's one worker is still inside the classifieds call"
+    );
+    assert_eq!(
+        (
+            profile_inflight.load(Ordering::Acquire),
+            presence_inflight.load(Ordering::Acquire)
+        ),
+        (1, 1),
+        "each row admitted its own request against its own count while the one queue holds one job"
+    );
+
+    gate.notify_one();
+    let mut order = Vec::new();
+    for _ in 0..256 {
+        while let Ok(answer) = answers.try_recv() {
+            order.push(match answer {
+                AsyncAnswer::Profile(ProfileRequest::Classifieds { classifieds, .. }) => {
+                    format!("classifieds:{}", classifieds[0].1)
+                }
+                AsyncAnswer::Presence(GenericAnswer::PresenceNotifications(notices)) => {
+                    format!("presence:{}", notices.online.len())
+                }
+                other => panic!("the engine answered {other:?}"),
+            });
+        }
+        if order.len() == 2
+            && profile_inflight.load(Ordering::Acquire) == 0
+            && presence_inflight.load(Ordering::Acquire) == 0
+        {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        profile_inflight.load(Ordering::Acquire),
+        0,
+        "the profile job settled before the wait ended"
+    );
+    assert_eq!(
+        presence_inflight.load(Ordering::Acquire),
+        0,
+        "the presence job settled before the wait ended"
+    );
+    assert_eq!(
+        order,
+        ["classifieds:held", "presence:1"],
+        "the two replies left in the order the viewer posted them, the (42) before the (322)"
     );
 }

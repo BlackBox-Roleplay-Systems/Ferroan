@@ -79,16 +79,14 @@
 //! waits.
 //!
 //! Ferroan has no job engine for a circuit, so it gives one:
-//! [`spawn_profile_worker`] below starts a single task per circuit over a queue
-//! bounded at [`PROFILE_QUEUE`], which runs the requests one at a time in the order
-//! they arrived and holds every one off the frame thread.
-//! [`MAX_PROFILE_REQUESTS`] is how many the circuit may have out at once — the
-//! worker's one and the queue's — where the pin's queue is 5000. The bound, its
-//! readout and the reason this count is never added to the groups' two or to
-//! `client.generic-requests`, Q862's half of the pin's one dictionary — which in the
-//! pin share that one engine, the four group requests being registered `true`
-//! beside it (8534 and 8680-8682)
-//! — are in [docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md).
+//! [`super::spawn_async_engine`] starts a single task per circuit over a queue
+//! bounded at [`super::ASYNC_QUEUE`], which runs the jobs one at a time in the
+//! order they arrived and holds every one off the frame thread.
+//! [`MAX_PROFILE_REQUESTS`] is how many of these the circuit may have admitted and
+//! not yet finished — the worker's one among them — where the pin's queue is 5000.
+//! The bound, its readout and the reason this count is never added to the groups'
+//! two are in
+//! [docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md).
 //!
 //! One worker and not a task per request is what keeps two reads of one avatar from
 //! overlapping. The second call is not made until the first has answered, so an
@@ -97,6 +95,16 @@
 //! order and not a Ferroan invention — its engine runs one job at a time — and
 //! [`super::GroupRequests`] still diverges from it, spawning a task per request as
 //! Q758 wrote them.
+//!
+//! That engine is **shared with Q862's presence method**, and not merely shared in
+//! the pin's sense of the two being registered on one queue: `client.generic-requests`
+//! counts the other half of the same `m_genericPacketHandlers` dictionary, and a
+//! worker per row let a later `requestonlinenotification` start while an earlier
+//! classifieds call was pending at `UserProfileModule.cs` 563 and reach the viewer
+//! ahead of the (42) that was asked for first. The pin cannot do that, since
+//! `HandleGenericMessage` (9006) invokes the handler inside the one job
+//! `ProcessPacketMethod` (786) queued. Each row keeps its own count and its own
+//! readout; [`super::AsyncJob`] is what says which row a job came from.
 //!
 //! What the pin runs in the client stack and not in the module stays here, so the
 //! two halves keep the pin's split: the method name's `ToLower().Trim()` and the
@@ -282,18 +290,21 @@ impl State {
     }
 
     /// One profile request (Q860): the method and its arguments onto this
-    /// circuit's queue, for [`spawn_profile_worker`]'s one worker to take to the
-    /// region. Nothing here touches the circuit's loop, nothing here blocks it and
-    /// nothing here starts a task.
+    /// circuit's queue, for [`super::spawn_async_engine`]'s one worker to take to
+    /// the region. Nothing here touches the circuit's loop, nothing here blocks it
+    /// and nothing here starts a task.
     ///
     /// The pin runs one generic message at a time per client, on the
     /// `m_asyncPacketProcess` engine and not on the packet thread
     /// (`LLClientView.cs` 8536 and 786, `JobEngine.cs` 71), and so does this: the
     /// queue is that engine's `BlockingCollection` in all but its bound, the worker
-    /// is its concurrency of one, and a request past the depth is dropped the way
-    /// `QueueJob` (182-215) drops one past 5000, with a warning the caller
+    /// is its concurrency of one, and a request past this row's count is dropped
+    /// the way `QueueJob` (182-215) drops one past 5000, with a warning the caller
     /// discards there and a readout here. Both are recorded in
     /// [docs/limits/client.profile-requests.md](../../../../docs/limits/client.profile-requests.md).
+    /// The queue itself is [`super::AsyncEngine`]'s and shared with Q862's presence
+    /// method, which is the pin's arrangement: one dictionary, one engine, one job
+    /// at a time across both halves.
     /// The same-agent check every one of the four needs has already run: 261
     /// carries both ids in its `AgentData` block and `valid_packet_ids` is
     /// generated for it (`GenericMessage::ID_CHECK`), so a packet whose ids do not
@@ -304,15 +315,38 @@ impl State {
         method: String,
         args: Vec<String>,
     ) -> Result<(), CircuitError> {
-        let Some(profiles) = self.profile_requests.as_ref() else {
+        // The engine and its queue are created together with the login scene, so
+        // a circuit without one has no bridges and no count, and this is the
+        // whole of the test for both.
+        let Some(engine) = self.async_engine.clone() else {
             return Ok(());
         };
-        match profiles.jobs.try_send(ProfileJob { method, args }) {
+        // The count is this row's own and not the shared queue's: a circuit may
+        // have [`MAX_PROFILE_REQUESTS`] of these out at once and
+        // [`MAX_GENERIC_REQUESTS`] of Q862's presence jobs out beside them, each
+        // under its own id, and the queue is deep enough for both.
+        let waiting = engine.profile.fetch_add(1, Ordering::AcqRel);
+        if waiting >= MAX_PROFILE_REQUESTS {
+            engine.profile.fetch_sub(1, Ordering::AcqRel);
+            ferroan_diag::drop_bound(
+                ferroan_diag::CLIENT_PROFILE_REQUESTS,
+                Kind::Hard,
+                MAX_PROFILE_REQUESTS as u64,
+                waiting as u64 + 1,
+                "profiles",
+            );
+            return Ok(());
+        }
+        match engine.jobs.try_send(AsyncJob::Profile(ProfileJob { method, args })) {
             Ok(()) => {}
-            // The queue is full, so the circuit has [`MAX_PROFILE_REQUESTS`] of
-            // them out and this one is dropped with the readout and its packet gets
-            // no reply, as the pin's own failure paths answer.
+            // Unreachable while the count above holds, since the shared queue is
+            // [`ASYNC_QUEUE`] deep and this row admits at most
+            // [`MAX_PROFILE_REQUESTS`] of it. Lowered and reported rather than
+            // swallowed, so a cap that moves without its queue still leaves a
+            // readout naming this row; the request gets no reply either way, as
+            // the pin's own failure paths answer.
             Err(mpsc::error::TrySendError::Full(_)) => {
+                engine.profile.fetch_sub(1, Ordering::AcqRel);
                 ferroan_diag::drop_bound(
                     ferroan_diag::CLIENT_PROFILE_REQUESTS,
                     Kind::Hard,
@@ -322,7 +356,9 @@ impl State {
                 );
             }
             // The serve loop has gone and with it the circuit.
-            Err(mpsc::error::TrySendError::Closed(_)) => {}
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                engine.profile.fetch_sub(1, Ordering::AcqRel);
+            }
         }
         Ok(())
     }
@@ -510,8 +546,14 @@ impl State {
 /// read: the region decides which of the four it answered and the circuit turns
 /// that answer into the packet the serve loop queues. Anything else —
 /// [`SceneReply::Missing`], a refusal, or a reply another row added — maps to no
-/// answer and sends nothing.
-fn answer_profile(result: SceneResult) -> Option<ProfileRequest> {
+/// answer and sends nothing, which is what each of those paths does at the pin: a
+/// region with no `[UserProfiles] ProfileServiceURL`, an unparseable argument and
+/// a pick whose position does not parse all send nothing at all.
+///
+/// [`super::spawn_async_engine`] calls it, since the one worker now carries Q862's
+/// presence jobs beside these four and the mapping is this row's half of that
+/// worker's two arms.
+pub(super) fn answer_profile(result: SceneResult) -> Option<ProfileRequest> {
     match result {
         Ok(SceneReply::Classifieds {
             target,
@@ -527,74 +569,18 @@ fn answer_profile(result: SceneResult) -> Option<ProfileRequest> {
     }
 }
 
-/// One circuit's profile bridge (Q860): the queue [`State::request_profile`] puts
-/// a request on, the single worker that takes them one at a time in the order they
-/// arrived, and the channel the finished answers come back on for the serve loop to
-/// read.
-///
-/// The worker is the pin's `m_asyncPacketProcess` engine in all but its name: one
-/// per client (`LLClientView.cs` 555), a concurrency of one (`JobEngine.cs` 71 and
-/// 75-81), a bounded queue behind it (66) and the handler invoked inside the job
-/// (9006), so a JSON-RPC call holds the worker for its length and every message
-/// behind it waits. Two reads of one avatar therefore cannot overlap on one
-/// circuit, and an older service response cannot land after a newer one to leave
-/// the region's cache holding the stale list. The queue's bound is Ferroan's own
-/// where the pin's is 5000.
-///
-/// The worker leaves with the circuit. The serve loop holds the queue's only other
-/// sender, so when the loop returns the worker's `recv` ends and the task ends with
-/// it; a circuit that has gone is not answered for, and one whose serve loop has
-/// stopped draining the answers is reported and left to the readout.
-///
-/// [`answer_profile`] turns the region's reply into the packets the serve loop
-/// queues; a [`SceneReply::Missing`] — a region with no `[UserProfiles]
-/// ProfileServiceURL`, an unparseable argument, or a pick whose position does not
-/// parse — maps to no answer at all and sends nothing, which is what each of those
-/// paths does at the pin.
-pub(super) fn spawn_profile_worker(
-    scene: LoginScene,
-    agent: Uuid,
-) -> (ProfileRequests, mpsc::Receiver<ProfileRequest>) {
-    let (tx, rx) = mpsc::channel(MAX_PROFILE_REQUESTS);
-    let (jobs, mut queue) = mpsc::channel::<ProfileJob>(PROFILE_QUEUE);
-    let answers = tx.clone();
-    tokio::spawn(async move {
-        while let Some(job) = queue.recv().await {
-            if answers.is_closed() {
-                break;
-            }
-            let result = scene(
-                agent,
-                SceneCall::GenericMessage {
-                    method: job.method,
-                    args: job.args,
-                },
-            )
-            .reply()
-            .await;
-            let Some(request) = answer_profile(result) else {
-                continue;
-            };
-            match answers.try_send(request) {
-                Ok(()) => {}
-                // The serve loop has stopped draining the channel; the answer has
-                // nowhere to go and the viewer gets no packet, as a failed call does
-                // at the pin.
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    ferroan_diag::drop_bound(
-                        ferroan_diag::CLIENT_PROFILE_REQUESTS,
-                        Kind::Hard,
-                        MAX_PROFILE_REQUESTS as u64,
-                        MAX_PROFILE_REQUESTS as u64 + 1,
-                        "profiles",
-                    );
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => break,
-            }
-        }
-    });
-    (ProfileRequests { jobs }, rx)
-}
+// The worker this row's queue needed is no longer this row's. Q860's fix put the
+// two halves of the pin's one generic-message dictionary on one queue and one
+// worker, because that is what `m_asyncPacketProcess` is: one per client
+// (`LLClientView.cs` 555), a concurrency of one (`JobEngine.cs` 71 and 75-81), a
+// bounded queue behind it (66) and the handler invoked inside the job (9006). A
+// profile worker beside a presence worker let a later `requestonlinenotification`
+// start while an earlier classifieds call was still pending at
+// `UserProfileModule.cs` 563 and reach the viewer before the reply asked for
+// first. The engine is `super::spawn_async_engine`, its queue is
+// [`super::AsyncEngine`], and this row's jobs arrive on it as
+// [`super::AsyncJob::Profile`]; what stays here is the four methods' own half —
+// the table lookup, [`State::request_profile`]'s admission and [`answer_profile`].
 
 #[cfg(test)]
 mod tests {
@@ -1201,15 +1187,19 @@ mod tests {
             counting.fetch_add(1, Ordering::AcqRel);
             SceneAnswer::wait(std::future::pending::<SceneResult>())
         });
-        let (bridges, _answers) = spawn_profile_worker(scene, agent);
-        state.profile_requests = Some(bridges);
+        let (engine, _answers) = spawn_async_engine(scene, agent);
+        state.async_engine = Some(engine);
 
-        // The two figures the probe drives are written out and not read from the
-        // consts they stand for, so a const that moves without its limits row fails
-        // here rather than passing green: the loop below counts the queue's own
-        // depth and would follow it anywhere.
+        // The figures the probe drives are written out and not read from the consts
+        // they stand for, so a const that moves without its limits row fails here
+        // rather than passing green: the loop below counts this row's own share of
+        // the queue and would follow it anywhere.
         assert_eq!(MAX_PROFILE_REQUESTS, 8, "the limits row's bound");
-        assert_eq!(PROFILE_QUEUE, 7, "the worker holds one of the eight");
+        assert_eq!(MAX_GENERIC_REQUESTS, 8, "the sibling row's bound");
+        assert_eq!(
+            ASYNC_QUEUE, 16,
+            "the one queue holds both rows' caps, and this row's eight of them"
+        );
 
         let before = limit_hits(ferroan_diag::CLIENT_PROFILE_REQUESTS, "drop");
         state
@@ -1222,7 +1212,7 @@ mod tests {
             within(Duration::from_secs(5), took_one).await,
             "the worker never took the first request"
         );
-        for _ in 0..PROFILE_QUEUE {
+        for _ in 0..7 {
             state
                 .request_profile("avatarpicksrequest".to_owned(), Vec::new())
                 .unwrap();
@@ -1286,8 +1276,8 @@ mod tests {
                 SceneAnswer::Ready(Ok(answer))
             }
         });
-        let (bridges, mut answers) = spawn_profile_worker(scene, agent);
-        state.profile_requests = Some(bridges);
+        let (engine, mut answers) = spawn_async_engine(scene, agent);
+        state.async_engine = Some(engine);
 
         for method in ["avatarpicksrequest"; 3] {
             state
@@ -1321,7 +1311,9 @@ mod tests {
                 .expect("the answer arrives")
                 .expect("the worker is still holding the queue");
             match request {
-                ProfileRequest::Picks { picks, .. } => order.push(picks[0].1.clone()),
+                AsyncAnswer::Profile(ProfileRequest::Picks { picks, .. }) => {
+                    order.push(picks[0].1.clone())
+                }
                 other => panic!("the worker answered {other:?}"),
             }
         }
@@ -1343,7 +1335,7 @@ mod tests {
             .request_profile("avatarpicksrequest".to_owned(), Vec::new())
             .unwrap();
         assert!(state.pending_task.is_empty());
-        assert!(state.profile_requests.is_none());
+        assert!(state.async_engine.is_none());
     }
 
     fn use_circuit(agent: Uuid, session: Uuid, code: u32) -> UseCircuitCode {
