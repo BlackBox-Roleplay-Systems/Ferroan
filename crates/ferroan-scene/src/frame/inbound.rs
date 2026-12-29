@@ -101,6 +101,18 @@ pub(super) enum Inbound {
         agent: Uuid,
         always_run: bool,
     },
+    /// The region's own crossing state for one avatar, raised when the hop
+    /// starts and cleared when it settles (Q511c). Neither event is a viewer's
+    /// packet: the pin raises `IsInTransit` inside
+    /// `EntityTransferModule.TeleportAgentWithinRegion` and clears it at every
+    /// exit of that transfer, and `osLocalTeleportAgent` reads the flag at
+    /// `LSLSystemAPI.cs` 13127 in the window between the two. A viewer that
+    /// stops moving leaves that window open, so the word cannot ride the
+    /// movement update alone.
+    InTransit {
+        agent: Uuid,
+        transit: bool,
+    },
     /// `AgentSetAppearance`: the visual parameters, baked texture entry and size
     /// the viewer asks for. Applied to the look, then the deferred broadcast and
     /// row write are queued.
@@ -497,10 +509,11 @@ pub(super) enum Inbound {
     /// surface block. The pin's `ProcessObjectGrabUpdate`
     /// (`Scene.PacketHandlers.cs` 355–398) computes the detect's grab offset
     /// as `pos - part.AbsolutePosition` (381), so the frame needs the
-    /// position and resolves the part by the uuid; `GrabOffsetInitial` and
-    /// `TimeSinceLast` are not carried — the movement that reads them
-    /// (`CanMoveObject`/`GrabMovement`, 366–368) is another row's, owned by
-    /// none, as `ObjectGrab`'s offset is. One post, no answer.
+    /// position and resolves the part by the uuid. `GrabOffsetInitial` and
+    /// `TimeSinceLast` are not carried: the pin's `GrabMovement` takes its
+    /// offset from the first update of a drag and not from either field
+    /// (`SceneObjectGroup.cs` 4878), so neither handler reads them. One post,
+    /// no answer.
     ObjectGrabUpdate {
         agent: Uuid,
         object_id: Uuid,
@@ -510,13 +523,40 @@ pub(super) enum Inbound {
     /// `ObjectDeGrab` (119, Q837): the viewer let go — the touched part's
     /// local id and the packet's first surface block. `HandleObjectDeGrab`
     /// (`LLClientView.cs` 9946–9971) and `ProcessObjectDeGrab`
-    /// (`Scene.PacketHandlers.cs` 400–429) read nothing else; the hold's own
-    /// release (`ReleaseGrab`/`ReleaseSpin`, 408–409) is the movement this
-    /// row leaves out. One post, no answer.
+    /// (`Scene.PacketHandlers.cs` 400–429) read nothing else. The hold's own
+    /// release (`ReleaseGrab`/`ReleaseSpin`, 408–409) needs no field the post
+    /// does not carry: it is the agent's, and a non-physical group holds no
+    /// drag for either to end (Q859). One post, no answer.
     ObjectDeGrab {
         agent: Uuid,
         local_id: u32,
         surface: Option<GrabSurface>,
+    },
+    /// `ObjectSpinStart` (120, Q859): the viewer's rotate-drag landing on the
+    /// object — the grabbed part's uuid. `HandleObjectSpinStart`
+    /// (`LLClientView.cs` 9973–9979) and `ProcessSpinStart`
+    /// (`Scene.PacketHandlers.cs` 437–447) read nothing else. One post, no
+    /// answer.
+    ObjectSpinStart {
+        agent: Uuid,
+        object_id: Uuid,
+    },
+    /// `ObjectSpinUpdate` (121, Q859): the held turn's rotation — the grabbed
+    /// part's uuid and the absolute rotation the viewer wants, in the wire's
+    /// own order. `ProcessSpinObject` (`Scene.PacketHandlers.cs` 455–470) reads
+    /// nothing else. One post, no answer.
+    ObjectSpinUpdate {
+        agent: Uuid,
+        object_id: Uuid,
+        rotation: [f32; 4],
+    },
+    /// `ObjectSpinStop` (122, Q859): the viewer let go of a rotate-drag — the
+    /// grabbed part's uuid. `ProcessSpinObjectStop`
+    /// (`Scene.PacketHandlers.cs` 475–478) reads nothing else. One post, no
+    /// answer.
+    ObjectSpinStop {
+        agent: Uuid,
+        object_id: Uuid,
     },
     /// `ObjectDuplicate`. One post carries every block; `group_id` is the
     /// packet's raw group, folded through the membership cache here as
@@ -1091,6 +1131,31 @@ pub(super) struct Avatar {
     /// one whose avatar has sat or gone to another region. Both divergences are
     /// recorded in docs/found/Q658a.md. Q658a.
     pub(super) frozen_until: Option<Instant>,
+    /// `ScenePresence.IsInTransit` (`ScenePresence.cs` 1120 at Pin10
+    /// `7dbaf74dd6`), the entity-transfer module's mark on a presence for the
+    /// length of a transfer: raised at `EntityTransferModule.cs` 1007 beside the
+    /// `SendTeleportStart` 1015 sends, and cleared on every exit of that transfer
+    /// (1103, 1115, 1125, 1186, 1203, 1212, 1225, 1262, 1271, 1306, 1347, 1360,
+    /// 1371, 1443, 1452 and 1494). Two of its readers decide what a script is
+    /// told: `osLocalTeleportAgent` returns on it before the permission check and
+    /// before the move (`LSLSystemAPI.cs` 13127), and `HandleAgentUpdate` returns
+    /// with no scene call for a presence carrying it (`LLClientView.cs`
+    /// 8833-8844), which is the drop `Body::apply` already makes from the same
+    /// word on the update.
+    ///
+    /// The pin holds the flag on the presence and writes it from the transfer
+    /// module; Ferroan's circuit holds it and delivers **both** of its
+    /// transitions here — raised when the hop starts, cleared when it settles
+    /// whichever way the hop ends — as [`Inbound::InTransit`] and not as a
+    /// viewer's packet (Q511c). A forwarded `AgentUpdate` carries the same word
+    /// as well, read off the circuit when it posts and not when the packet
+    /// arrived, and the circuit posts a transition behind any update it is still
+    /// holding, so the two agree and the region's own transition is the later of
+    /// them; neither direction waits on a packet the viewer may never send. The
+    /// update's copy is written on **every** update and not only when true,
+    /// which is what keeps a transfer that ends without a settle from
+    /// outliving itself. Q511c.
+    pub(super) in_transit: bool,
     pub(super) interest: Interest,
     /// Circuit generation that seated this presence. A later generation's
     /// remove leaves it in place.
@@ -1122,7 +1187,6 @@ pub(super) struct Avatar {
     /// 4291, sits inside the block comment at 4290–4298 — so no arrival waits on
     /// it and this part only declares the field.
     pub(super) got_attachments_data: bool,
-    #[cfg_attr(not(test), allow(dead_code))]
     /// The owner viewer's own circuit address, the one
     /// `IsFromOwnersViewerInRegion` reads at `LSLSystemAPI.cs` 15387 as
     /// `agent.ControllingClient?.RemoteEndPoint?.Address` — the UDP peer the
@@ -1133,9 +1197,12 @@ pub(super) struct Avatar {
     /// and goes with it at logout. The pin's `llSetContentType` HTML case
     /// re-stores `text/html` only when this equals the request's trimmed
     /// `x-remote-ip` (15389–15390), and reads no forwarded-for header, so the
-    /// address is the circuit's peer and nothing else. Q374's predicate is the
-    /// first reader, so this part only writes the field and the gate keeps a
-    /// non-test build quiet (docs/found/Q374a.md).
+    /// address is the circuit's peer and nothing else. Q844b's
+    /// `url_from_owners_viewer` is the first reader of it for a decision
+    /// (`crates/ferroan-scene/src/frame/scene_url_response.rs`), and it reads
+    /// the address in the form it is held: neither side un-maps an IPv4-mapped
+    /// address before comparing, which `docs/found/Q374a.md` records against
+    /// the pin's own `IPAddress.ToString()` on both sides of the test.
     pub(super) viewer_address: Option<std::net::SocketAddr>,
 }
 
@@ -1254,10 +1321,22 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             } else {
                 None
             };
-            let applied = scene
-                .presences
-                .get_mut(&agent)
-                .map(|avatar| avatar.body.apply(&update, ignored, &mut avatar.pose));
+            let applied = scene.presences.get_mut(&agent).map(|avatar| {
+                // The transfer's word, stored before the significance gate below
+                // decides anything about the packet. The pin reads `IsInTransit`
+                // off the presence at both of its readers and not off the
+                // update, so a dropped update still says where the avatar stands
+                // in its transfer, and `osLocalTeleportAgent`'s leg at 13127
+                // reads the same flag the next time the frame sees this agent.
+                // Written on every update, true or not. The region's own
+                // transition arrives beside it as `Inbound::InTransit`, posted
+                // behind any update the circuit is still holding and carrying
+                // the same word read at post time, so the two agree, the
+                // region's own is the later of them, and the flag does not wait
+                // on an update the viewer may never send (Q511c).
+                avatar.in_transit = update.in_transit;
+                avatar.body.apply(&update, ignored, &mut avatar.pose)
+            });
             // `HandleAgentUpdate` (2831-2843): the STAND_UP control runs the
             // pin's full `StandUp`, which releases the object seat and its
             // claim and broadcasts the corrected block (3420-3426). The body's
@@ -1299,6 +1378,11 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::AlwaysRun { agent, always_run } => {
             if let Some(avatar) = presences.get_mut(&agent) {
                 avatar.body.set_always_run(always_run);
+            }
+        }
+        Inbound::InTransit { agent, transit } => {
+            if let Some(avatar) = presences.get_mut(&agent) {
+                avatar.in_transit = transit;
             }
         }
         Inbound::Appearance { agent, input } => scene.set_appearance(agent, input, Instant::now()),
@@ -1499,7 +1583,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         }
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
-        Inbound::CollisionSound(delivery) => scene.collision_sound(&delivery),
+        Inbound::CollisionSound(delivery) => scene.apply_collision_delivery(&delivery),
         Inbound::LoopSound(sound) => scene.loop_sound(&sound),
         Inbound::SendSound(sound) => scene.send_sound(&sound),
         Inbound::AdjustSoundGain(change) => scene.adjust_sound_gain(&change),
@@ -1534,6 +1618,17 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             local_id,
             surface,
         } => scene.apply_object_de_grab(agent, local_id, surface),
+        Inbound::ObjectSpinStart { agent, object_id } => {
+            scene.apply_object_spin_start(agent, object_id)
+        }
+        Inbound::ObjectSpinUpdate {
+            agent,
+            object_id,
+            rotation,
+        } => scene.apply_object_spin_update(agent, object_id, rotation),
+        Inbound::ObjectSpinStop { agent, object_id } => {
+            scene.apply_object_spin_stop(agent, object_id)
+        }
         Inbound::ObjectDuplicate {
             agent,
             group_id,
@@ -1727,6 +1822,10 @@ impl Avatar {
             forced_from: None,
             // 1184 leaves a fresh presence movable, and no freeze has run.
             frozen_until: None,
+            // 1112's `m_inTransit` carries no initialiser, so a fresh presence
+            // starts at `false` as the pin's does, and the first update this
+            // presence receives is what writes it.
+            in_transit: false,
             interest,
             owner: Uuid::nil(),
             seat: None,

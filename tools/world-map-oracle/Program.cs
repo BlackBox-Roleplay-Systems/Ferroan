@@ -28,11 +28,15 @@
 // oracle reproduces both methods' shapes by hand — so what is recorded is the
 // pin's own output rather than a description of it.
 //
-// Three recordings come out: blocks.json, the rows, the datagrams and the grid
-// range envelope; queue.json, the module's queue and block state; and
-// search.json, the map name search (SearchCases.cs) — the handler's datagrams
-// on both categories, its grid calls, its decode of the name field and the
-// get_regions_by_name envelope.
+// Five recordings come out: blocks.json, the rows, the datagrams and the grid
+// range envelope; queue.json, the module's queue and block state;
+// layer.json, the capability, the configuration keys and the region image
+// (LayerCases.cs); search.json, the map name search (SearchCases.cs) — the
+// handler's datagrams on both categories, its grid calls, its decode of the name
+// field and the get_regions_by_name envelope; and items.json, the map-item
+// reply's datagrams (ItemCases.cs), which runs `SendMapItemReply` over a copy
+// of the harness `SendMapBlock` is captured through, as SearchCases.cs copies
+// it for the name search.
 
 using System.Globalization;
 using System.Net;
@@ -356,10 +360,17 @@ var layer = LayerCases.Run(revision);
 // get_regions_by_name envelope (SearchCases.cs).
 var search = SearchCases.Run();
 
+// The map-item reply is the wire the region answers a MapItemRequest with
+// (LLClientView.cs 2037-2110): its hand-rolled ten-byte header, the count byte
+// at 34, the name field's terminator inside its length and the MAXPAYLOAD cut a
+// batch of long names makes (ItemCases.cs).
+var items = ItemCases.Run();
+
 if (!Write(directory, action, "blocks", recording)
     || !Write(directory, action, "queue", queue)
     || !Write(directory, action, "layer", layer)
-    || !Write(directory, action, "search", search))
+    || !Write(directory, action, "search", search)
+    || !Write(directory, action, "items", items))
     return 1;
 return 0;
 

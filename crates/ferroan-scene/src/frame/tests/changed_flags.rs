@@ -23,6 +23,14 @@
 //! six sections above post on, so their three masks are witnessed on the same
 //! channel and by the same handler.
 //!
+//! The last three sections write a third way: a viewer's drag, through
+//! [`TerrainFrame::object_grab_update`], on a group whose script runs on one end
+//! or the other. Those are Q859's row and not Q848's — one of the three owes
+//! `Changed.POSITION` from the drag's own raiser, and the other two witness the
+//! subscription mask that decides whether the drag is admitted at all — and
+//! they sit here because a packet-door frame is the only place this crate can
+//! drive a real script's `changed` handler end to end.
+//!
 //! **What these sections do and do not witness.** This crate holds no recording
 //! of the flags below: the masks are the pin's `Changed` enum
 //! (`SceneObjectPart.cs` 47-65 at Pin10 `7dbaf74dd6`) read off the setter each
@@ -565,5 +573,301 @@ fn a_viewer_texture_edit_that_stores_nothing_raises_no_changed() {
         got,
         vec!["entry".to_owned(), ARRIVAL_MASK.to_owned()],
         "a viewer texture edit that stored nothing raised a changed event"
+    );
+}
+
+// ── The viewer's drag ────────────────────────────────────────────────────────
+
+/// The child the drag section's script runs on, the group's place, the place the
+/// packet asks the root for, the child's offset from the root, and the clock the
+/// drag's touch window is measured against. The places and the age are the ones
+/// `scene_grab_movement`'s drag cases carry, so one file's figures do not drift
+/// from the other's; the child's id sits in this row's own `0x0848_` block.
+const FLAG_CHILD_UUID: u128 = 0x0848_0006;
+const FLAG_DRAG_AT: [f32; 3] = [120.0, 64.0, 25.0];
+const FLAG_DRAG_TO: [f32; 3] = [123.0, 64.0, 25.0];
+const FLAG_DRAG_CHILD_OFFSET: [f32; 3] = [6.0, 0.0, 0.0];
+const FLAG_DRAG_AGE_MS: i64 = 10_000;
+
+/// One owned part at the given uuid and place, carrying the viewer masks that
+/// answer `CanMoveObject` and, for the child, the running item.
+fn flag_drag_part(uuid: u128, at: [f32; 3], scripted: bool) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(uuid);
+    part.owner_id = Uuid::from_u128(FLAG_AGENT);
+    part.base_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+    part.owner_mask = ferroan_types::PERM_ALL_AND_EXPORT;
+    part.group_position = at;
+    if scripted {
+        let mut row = crate::xml::blank_item(1);
+        row.item_id = Uuid::from_u128(FLAG_ITEM);
+        row.inv_type = INV_TYPE_LSL;
+        // The asset type, and not only the inventory type: `script_item_ids`,
+        // which the grab path's subscription read walks, filters the part's rows
+        // on `ASSET_TYPE_LSL_TEXT` (`stored_scene.rs`'s `lsl_item_ids`), so a row
+        // carrying only `INV_TYPE_LSL` reads as a part with no script and both
+        // subscription cases below would pass on an empty mask.
+        row.asset_type = crate::stored_scene::ASSET_TYPE_LSL_TEXT;
+        row.running = true;
+        part.items.push(row);
+    }
+    part
+}
+
+/// The section's group, as `root_scripted` says which end holds the running
+/// item: the two subscription cases put it on the root the packet grabs, since
+/// `GrabMovement`'s refusal at 4929–4934 reads the grabbed part and the root,
+/// and the position-event case puts it on a child the root's move has to tell —
+/// the shape the finding names, and the shape that witnesses the walk at
+/// `SceneObjectGroup.cs` 991–996, a frame posting to the root alone satisfying a
+/// root-scripted section and leaving a child silent.
+fn flag_drag_parts(root_scripted: bool) -> Vec<ObjectPart> {
+    let root = flag_drag_part(FLAG_ROOT_UUID, FLAG_DRAG_AT, root_scripted);
+    let mut child = flag_drag_part(
+        FLAG_CHILD_UUID,
+        [
+            FLAG_DRAG_AT[0] + FLAG_DRAG_CHILD_OFFSET[0],
+            FLAG_DRAG_AT[1],
+            FLAG_DRAG_AT[2],
+        ],
+        !root_scripted,
+    );
+    child.parent_id = 1;
+    vec![root, child]
+}
+
+/// The frame the drag sections run on, and the reason it is not
+/// [`started_section`]'s: a drag is admitted by `CanMoveObject`, which matches
+/// the agent against the parcel, so the frame carries `test_cover`'s parcel and
+/// the jolt config `scene_grab_movement`'s builder passes. The appearance
+/// sections above never reach that gate, and their frame carries no parcel.
+fn flag_drag_frame(root_scripted: bool) -> TerrainFrame {
+    let owner = Uuid::from_u128(FLAG_AGENT);
+    let flags = 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29);
+    let parcels = crate::parcels::ParcelMap::test_cover(owner, flags);
+    TerrainFrame::with_object_settings(
+        None,
+        Some(parcels),
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: flag_drag_parts(root_scripted),
+        }]),
+        None,
+        PhysicsScaleLimits::default(),
+        true,
+        false,
+        String::new(),
+        default_jolt_config().expect("the jolt config"),
+    )
+    .expect("the frame opened")
+}
+
+/// One drag section, started and seated, and its first two says. The start runs
+/// and is pumped to its own pair so the drag's cannot arrive ahead of them; the
+/// agent then attaches and logs in, which is what gives `CanMoveObject` a
+/// presence and the parcel an owner to match; and the clock goes a window's age
+/// ahead, as `scene_grab_movement` puts its own, so the drag is measured on the
+/// movement and not on how long the frame has been building. The item runs on
+/// whichever end `root_scripted` names.
+fn flag_drag_section(
+    script: &str,
+    root_scripted: bool,
+) -> (TerrainFrame, mpsc::Receiver<RegionNote>, Vec<HostSay>) {
+    let frame = flag_drag_frame(root_scripted);
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(FLAG_ITEM),
+        part_id: Uuid::from_u128(if root_scripted {
+            FLAG_ROOT_UUID
+        } else {
+            FLAG_CHILD_UUID
+        }),
+        asset_id: Uuid::nil(),
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    frame
+        .start_region_script(item, script.as_bytes(), true, sink, shipped_layout())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let all = pump_start(&frame, &rx, SAYS_PER_SECTION - 1);
+    let agent = Uuid::from_u128(FLAG_AGENT);
+    attach(&frame, agent);
+    login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+    wait_frames(&frame, 3);
+    frame.set_collision_clock_override(Some(FLAG_DRAG_AGE_MS));
+    (frame, rx, all)
+}
+
+/// The owner's drag on the group's root, through the same inbound door the
+/// region's decode arm posts, and the frames that drain it.
+fn flag_drag(agent: Uuid, frame: &TerrainFrame, at: [f32; 3]) {
+    frame
+        .object_grab_update(agent, Uuid::from_u128(FLAG_ROOT_UUID), at, None)
+        .expect("the grab update door took the post");
+    wait_frames(frame, 3);
+}
+
+/// The root's stored group position, which is the place the drag either wrote
+/// or refused to.
+fn flag_drag_pose(frame: &TerrainFrame) -> [f32; 3] {
+    let root = frame
+        .objects
+        .local_of_uuid(Uuid::from_u128(FLAG_ROOT_UUID))
+        .expect("the frame stored the root");
+    frame
+        .objects
+        .script_part(root)
+        .expect("the root is live")
+        .group_position
+}
+
+/// A drag tells every part of the group, including one the dragger never
+/// touched. The pin gates the event on the root having moved
+/// (`SceneObjectGroup.cs` 972, at the `1e-3f` its `ApproxEquals` carries) and
+/// then walks `m_parts.GetArray()` firing `Changed.POSITION` (32768) on each
+/// part (991–996). Ferroan's drag offered the viewers their updates and posted
+/// nothing at all, so a child listening for `changed` heard nothing while its
+/// unscripted root moved three metres under it. The section below is that child:
+/// the script runs on the child, the packet drags the root, and the mask the
+/// child is handed is the position's.
+///
+/// The root's own post is dropped rather than refused. It holds no item and so
+/// no session, which is the pin's `ScriptEvents & scriptEvents.changed` at 993
+/// read the way [`Scene::post_part_changed`] records it (D256): the frame posts
+/// to every part of the group and delivery decides.
+#[test]
+fn a_drag_raises_changed_position_on_a_scripted_child() {
+    let (frame, rx, mut all) = flag_drag_section(&section(""), false);
+    let agent = Uuid::from_u128(FLAG_AGENT);
+
+    flag_drag(agent, &frame, FLAG_DRAG_TO);
+
+    await_says(&rx, &mut all, SAYS_PER_SECTION);
+    settle(&rx, &mut all);
+    assert_eq!(
+        all.len(),
+        SAYS_PER_SECTION,
+        "the section said {} says and owes {SAYS_PER_SECTION}",
+        all.len()
+    );
+    assert_eq!(
+        messages(&all),
+        vec![
+            "entry".to_owned(),
+            ARRIVAL_MASK.to_owned(),
+            "changed 32768".to_owned()
+        ],
+        "a drag on an unscripted root did not tell the scripted child its group moved"
+    );
+    assert_eq!(
+        flag_drag_pose(&frame),
+        FLAG_DRAG_TO,
+        "the move the child was told about did not happen"
+    );
+}
+
+/// A script that declares no touch does not hold the drag. This is the finding's
+/// other direction and the one the inventory-presence test got wrong: `holds_anytouch`
+/// now reads the word the script thread published for the item's session, so a
+/// state declaring `changed` and nothing of the touch family subscribes to no
+/// touch and its group is dragged exactly as an unscripted one is. The pin asks
+/// the same question at 4930 — `ScriptEvents & scriptEvents.anytouch`, the OR of
+/// the three bits at `SceneObjectGroup.cs` 155 — and a state that declares none
+/// of them answers false there too.
+#[test]
+fn a_root_declaring_only_changed_is_still_dragged() {
+    let (frame, rx, mut all) = flag_drag_section(&section(""), true);
+    let agent = Uuid::from_u128(FLAG_AGENT);
+    assert_eq!(
+        flag_drag_pose(&frame),
+        FLAG_DRAG_AT,
+        "the group did not start at home"
+    );
+
+    flag_drag(agent, &frame, FLAG_DRAG_TO);
+
+    await_says(&rx, &mut all, SAYS_PER_SECTION);
+    settle(&rx, &mut all);
+    assert_eq!(
+        messages(&all),
+        vec![
+            "entry".to_owned(),
+            ARRIVAL_MASK.to_owned(),
+            "changed 32768".to_owned()
+        ],
+        "a script declaring no touch held the drag, or its own move raised nothing"
+    );
+    assert_eq!(
+        flag_drag_pose(&frame),
+        FLAG_DRAG_TO,
+        "the drag moved nothing"
+    );
+}
+
+/// [`section`]'s handler with a `touch_start` beside `changed`, which is the
+/// whole difference between the two subscription cases below. The script engine
+/// derives the word a session declares from the handlers its state names, so
+/// this one declares the touch bit and `section("")`'s does not, and that is
+/// the only thing the two tests differ in.
+const FLAG_TOUCH_SECTION: &str = r#"default
+{
+    state_entry()
+    {
+        llSay(0, "entry");
+    }
+    touch_start(integer total)
+    {
+        llSay(0, "touch");
+    }
+    changed(integer c)
+    {
+        llSay(0, "changed " + (string)(c));
+    }
+}
+"#;
+
+/// A script declaring `touch_start` holds the drag, and re-stamps the window
+/// while it does. `SceneObjectGroup.cs` 4929–4934 refuses the move on the
+/// grabbed part's or the root's `anytouch` and writes `lastTouchTime` at 4932
+/// as it does, so the section's group stays home and the sink stays quiet: the
+/// refusal posts nothing, as a move that stored nothing does not. The re-stamp
+/// is the second half of the pin's step and the reason the window closes rather
+/// than stays open — `the_touch_window_closes_at_250_ms_past_a_touch_timestamp`
+/// in `scene_grab_movement` measures it from the timestamp this writes.
+#[test]
+fn a_root_declaring_touch_start_holds_the_drag_and_re_stamps() {
+    let (frame, rx, mut all) = flag_drag_section(FLAG_TOUCH_SECTION, true);
+    let agent = Uuid::from_u128(FLAG_AGENT);
+    let root = frame
+        .objects
+        .local_of_uuid(Uuid::from_u128(FLAG_ROOT_UUID))
+        .expect("the frame stored the root");
+    assert_eq!(
+        frame.objects.last_touch(root),
+        0,
+        "the group's window is already open, or this proves nothing"
+    );
+
+    flag_drag(agent, &frame, FLAG_DRAG_TO);
+    settle(&rx, &mut all);
+
+    assert_eq!(
+        flag_drag_pose(&frame),
+        FLAG_DRAG_AT,
+        "a script holding `touch_start` did not hold the drag"
+    );
+    assert_ne!(
+        frame.objects.last_touch(root),
+        0,
+        "the refusal did not re-stamp the window 4932 writes"
+    );
+    assert_eq!(
+        messages(&all),
+        vec!["entry".to_owned(), ARRIVAL_MASK.to_owned()],
+        "the refused drag said something it should not have"
     );
 }
