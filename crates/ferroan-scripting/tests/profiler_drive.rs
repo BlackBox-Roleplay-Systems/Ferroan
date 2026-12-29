@@ -59,7 +59,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, EngineLayout, RegionEvent, RegionNote, RegionSink, RegionStart,
+    CHANGED_REGION_START, EngineLayout, RanEvent, RegionEvent, RegionNote, RegionSink, RegionStart,
     SceneAnswer, SceneBridge, SceneCall, ScriptThread, SessionId, StartRouting,
 };
 use uuid::Uuid;
@@ -98,6 +98,47 @@ const DRAIN_TOLERANCE: i32 = 8_192;
 /// fires at 50 ms, so the wait is eight times the sleep and a session that
 /// never settles is a hang the test reports rather than one it waits for.
 const SETTLE_WAIT: Duration = Duration::from_secs(10);
+
+/// The iteration count [`SLICE_CAP_SCRIPT`]'s loop runs, and the band it sits
+/// in. The handler has to end on the drive's **last** slice for the head
+/// queued behind it to be left there, and a drive is `kRegionStartSlices` 8
+/// windows of `kRegionStartWorkQuanta` work-clock reads each
+/// (`docs/limits/script.region-start-slices.md`), so the handler's completion
+/// has to land inside one window out of eight. The band is therefore about an
+/// eighth of the drive's budget wide and no wider can be, and the count below
+/// is measured against both of its edges rather than placed in the middle of
+/// them by eye. Measured at the tip this test was written on, on the one
+/// source below and the hoard of `HOARD_COUNT` chunks, reading the peak after
+/// the queued event is delivered:
+///
+/// | iterations | the drive that resumed the handler | peak after the delivery |
+/// | ---------- | ----------------------------------- | ----------------------- |
+/// | 54,000     | ends inside the drive               | held                    |
+/// | 55,000     | ends inside the drive               | held                    |
+/// | 55,250     | ends inside the drive               | held                    |
+/// | **55,500** | **ends at the cap, the head left**  | **folded**              |
+/// | 60,000     | ends at the cap, the head left      | folded                  |
+/// | 63,500     | ends at the cap, the head left      | folded                  |
+/// | 63,750     | ends inside the drive               | held                    |
+/// | 64,000     | the handler still in flight         | held                    |
+/// | 65,000     | the handler still in flight         | held                    |
+///
+/// The low edge is therefore between 55,250 and 55,500 and the high one
+/// between 63,500 and 63,750 in the debug profile, and the release profile and
+/// the release profile under `-C overflow-checks=on` read the same two edges
+/// to within 250 iterations on each side. `SLICE_LOOP_COUNT` sits 8 percent
+/// above the low edge and 6 percent below the high one, and it is the count
+/// the independent review measured the rise at on 27 December 2026.
+///
+/// The margins are what keep the test from reddening on the wrong thing: a
+/// count on an edge would flip on any change to the compiled loop's safepoint
+/// density rather than on the carry. They are not wide enough to carry it
+/// alone, which is why the test reads the drives' completions as well as the
+/// peak — outside the band the peak holds for a different reason, the head
+/// having been delivered inside the drive or the handler having been still in
+/// flight at the cap, and a reading that only said the peak held would pass
+/// either way. The completions say which of the three happened.
+const SLICE_LOOP_COUNT: usize = 60_000;
 
 /// One hoard of `count` chunks, spliced into a script at a `HOARD*` marker.
 /// `suffix` names the loop's two locals, so a script can hold two hoards in
@@ -328,6 +369,41 @@ default {
 }
 "#;
 
+/// The slice-cap test's script, at the `SLICE_LOOP` count.
+///
+/// `state_entry` turns profiling on and holds nothing, so the peak standing
+/// after the load is the figure the `llScriptProfiler(1)` reset put it at and
+/// no later fold has moved. The touching handler sleeps, then holds the hoard,
+/// then runs a counted loop. Each of the three is there for one reason: the
+/// sleep parks the drive, so a post made against the parked session is the
+/// pin's queued event and not a start; the hoard puts the usage tens of
+/// kilobytes above the peak, which is what a fold would read; and the loop is
+/// what carries the handler to the drive's last slice, the only way to leave a
+/// head queued behind a handler that has run to its end. `changed` holds
+/// nothing, so what the peak answers after the queued event is delivered is
+/// the hoard's figure if that delivery folded and the load's figure if it did
+/// not.
+const SLICE_CAP_SCRIPT: &str = r#"
+list keep;
+
+default {
+    state_entry() {
+        llScriptProfiler(1);
+    }
+
+    touch_start(integer count) {
+        llSleep(0.4);
+        HOARD
+        integer j;
+        integer n;
+        for (j = 0; j < SLICE_LOOP; ++j) { n += j; }
+    }
+
+    changed(integer change) {
+    }
+}
+"#;
+
 /// The routing these starts carry: no stored choice, on a region with the
 /// shipped ini's layout. None of these scripts carries a `//YEngine:` header,
 /// so the routing never decides anything here.
@@ -355,12 +431,14 @@ impl SceneBridge for NoFrame {
     }
 }
 
-/// One session on one thread: the thread, the notes it handed over, and the
-/// item every reading is taken for.
+/// One session on one thread: the thread, the notes it handed over, the
+/// event completions those notes carried one drive at a time, and the item
+/// every reading is taken for.
 struct Session {
     thread: ScriptThread,
     notes: Receiver<RegionNote>,
     item: Uuid,
+    drives: std::cell::RefCell<Vec<Vec<(RanEvent, bool)>>>,
 }
 
 impl Session {
@@ -380,7 +458,8 @@ impl Session {
         let source = template
             .replace("HOARD_TOUCH", &hoard_n(HOARD_TOUCH_COUNT, "t"))
             .replace("HOARD_EXIT", &hoard_n(HOARD_EXIT_COUNT, "e"))
-            .replace("HOARD", &hoard_n(HOARD_COUNT, ""));
+            .replace("HOARD", &hoard_n(HOARD_COUNT, ""))
+            .replace("SLICE_LOOP", &SLICE_LOOP_COUNT.to_string());
         thread.set_scene_bridge(Arc::new(NoFrame)).unwrap();
         thread
             .region_start(
@@ -398,6 +477,7 @@ impl Session {
             thread,
             notes: rx,
             item,
+            drives: std::cell::RefCell::new(Vec::new()),
         }
     }
 
@@ -449,13 +529,31 @@ impl Session {
     /// Drain the notes, failing on anything but the two benign shapes: a say
     /// this session's scripts never make, and a fault or a kill, either of
     /// which would leave the peak answering for a session the engine stopped.
+    /// A drive's completions are kept rather than dropped: they are the only
+    /// outside record of which drive completed which event, and the cap test
+    /// below reads that record.
     fn take_notes(&self) {
         while let Ok(note) = self.notes.try_recv() {
             match note {
-                RegionNote::Says(_) | RegionNote::Ran(_) => {}
+                RegionNote::Says(_) => {}
+                RegionNote::Ran(ran) => self.drives.borrow_mut().push(ran),
                 other => panic!("the session handed {other:?}"),
             }
         }
+    }
+
+    /// The event completions the session has handed over so far, one entry
+    /// per drive that completed an event, in the order the drives ran.
+    fn drives(&self) -> Vec<Vec<(RanEvent, bool)>> {
+        self.drives.borrow().clone()
+    }
+
+    /// One `changed`, posted the way the region posts a part's change: the
+    /// command puts it on the session's posted queue and enqueues the session,
+    /// whatever state the session is in, so a post made against a parked one
+    /// is the pin's queued event and one made against an idle one is its pop.
+    fn changed(&self) {
+        self.thread.post_changed(self.item, 1).unwrap();
     }
 }
 
@@ -713,6 +811,115 @@ fn a_touch_queued_behind_a_sleep_folds_nothing() {
         folded > delivered + FOLD_MARGIN,
         "the hoard was no longer foldable after the drain, so the reading above \
          witnessed no fold refused: delivered {delivered}, folded {folded}"
+    );
+    session.thread.stop().unwrap();
+}
+
+/// A head the slice cap left queued behind a handler that ran to its end on
+/// the drive's last slice is the pin's queued event, and the drive that
+/// delivers it folds nothing.
+///
+/// This is the placement the Q509b note leaves open, and the fourth the flag
+/// has to read. The entry reads "no handler in flight" off the script's state,
+/// and across a slice boundary that reading says nothing about when the head
+/// was queued: the handler that ended on the previous drive's last slice is
+/// gone, so the drive that picks the head up finds an idle script and reads
+/// its start as the pin's `Waiting` pop. The pin does not — the event was
+/// posted against `Running`, so `ProcessEventQueue`'s else branch queued it
+/// (1866-1868 at Pin10) and its delivery comes from `TransitionToWait`'s drain
+/// (1542-1545), whose `DoEvent` samples nothing.
+///
+/// [`a_head_delivered_behind_a_resumed_handler_folds_nothing`] is the shape
+/// this one is entered with and
+/// [`a_touch_queued_behind_a_sleep_folds_nothing`] the shape the window's drain
+/// begins: both are right already, the first because a handler is in flight at
+/// the entry, the second because the host carries the delivery's queue across
+/// the boundary in `posted_start_event`. Nothing carried the decision across
+/// the boundary *between* them, and this is the shape that falls in it.
+///
+/// Stop the cap from recording the head it leaves and the first reading below
+/// rises above the parked one by the hoard, which is the red this test exists
+/// for; stop the head's own pick from reading what the cap recorded and the
+/// same reading rises. The second reading is the other half of the witness, as
+/// in the two tests above: the fold was available at that moment and the
+/// engine's figure does not fall within a run, so a first reading that holds
+/// is a refusal and not a session that had stopped growing.
+#[test]
+fn a_head_left_by_the_slice_cap_folds_nothing() {
+    let mut session = Session::start(SLICE_CAP_SCRIPT, 0x0000_509b_0009);
+
+    // The load's drive ran `state_entry`, which turned profiling on — the
+    // pin's reset-on-from-off puts the peak at the usage of that instant —
+    // and held nothing, so this is the figure standing until a fold moves it.
+    let open = session.peak();
+    assert!(open > 0, "the start's profiler call folded nothing: {open}");
+
+    // The touch is the pin's pop and its own start folds, at the usage of
+    // that instant: the handler sleeps before it holds anything, so what it
+    // folds is the figure above and not a hoard.
+    session.touch();
+    let parked = session.peak();
+    assert!(
+        parked < open + FOLD_MARGIN,
+        "the touch's own start read above the figure the load left: open {open}, \
+         parked {parked}"
+    );
+
+    // The post is made against the parked session, so it is queued and not
+    // started.
+    session.changed();
+
+    // The wake resumes the handler, which holds the hoard and runs the loop;
+    // the loop carries it to the drive's last slice and the head waits there.
+    // The settle waits for the drive that delivers it.
+    session.settle();
+    let delivered = session.peak();
+
+    assert!(
+        delivered < parked + FOLD_MARGIN,
+        "the head the slice cap left folded the hoard the cut handler held: \
+         parked {parked}, delivered {delivered}"
+    );
+
+    // The shape the reading above is only meaningful for, read off the drives'
+    // own completions rather than assumed: the drive that completed the touch
+    // completed nothing else, so it ended at its cap with the head still
+    // queued, and a later drive is the one that delivered it. Outside
+    // `SLICE_LOOP_COUNT`'s band the peak holds for a different reason — the
+    // head delivered inside the drive, or the handler still in flight at the
+    // cap — and this is what tells the three apart.
+    let drives = session.drives();
+    let cut = drives
+        .iter()
+        .position(|ran| ran.iter().any(|(event, _)| *event == RanEvent::TouchStart))
+        .expect("the touch's completion is among the drives handed over");
+    assert_eq!(
+        drives[cut],
+        vec![(RanEvent::TouchStart, true)],
+        "the drive that completed the touch did not end at the slice cap, so \
+         the shape this test witnesses was not reached at {SLICE_LOOP_COUNT} \
+         iterations: {drives:?}"
+    );
+    assert!(
+        drives.get(cut + 1).is_some_and(|ran| {
+            ran.iter()
+                .any(|(event, ran_to_end)| *event == RanEvent::Changed && *ran_to_end)
+        }),
+        "no later drive completed the queued event: {drives:?}"
+    );
+
+    // The fold was available at that moment and was refused. This post is made
+    // against a session that has settled, so it is the pin's pop — the one
+    // delivery of the three that folds — and what it answers stands above the
+    // delivered one by the hoard's own size whatever the sleep, the wake and
+    // the loop added.
+    session.changed();
+    session.settle();
+    let folded = session.peak();
+    assert!(
+        folded > delivered + FOLD_MARGIN,
+        "the hoard was no longer foldable after the delivery, so the reading \
+         above witnessed no fold refused: delivered {delivered}, folded {folded}"
     );
     session.thread.stop().unwrap();
 }

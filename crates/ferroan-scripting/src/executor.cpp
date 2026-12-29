@@ -12855,6 +12855,22 @@ struct RegionSession {
     // boundary flag starts false for that one drive, where a handler in flight
     // is not what makes it false. Cleared by the drive it belongs to.
     bool reset_pending = false;
+    // The queue's head a drive left queued when its slice cap ended while a
+    // handler was in flight (Q875). The flag at the drive entry reads "no
+    // handler in flight" off the script's state, which says nothing about
+    // when the head was queued: a head that waited behind a handler which
+    // ended on the drive's last slice meets the next drive with the script
+    // idle, and the entry reads that idle as the pin's `Waiting`. The pin
+    // does not — the head was posted against `Running`, so `ProcessEventQueue`
+    // queued it (1866-1868) and its delivery comes from `TransitionToWait`'s
+    // drain (1542-1545), which calls `DoEvent` and samples nothing. So the
+    // drive that leaves the head records here that the head's start is a
+    // drain's, and the head's own pick reads and clears it. Written only
+    // where a handler was in flight at the drive's entry: a drive that
+    // started with no handler had nothing running for the head to wait
+    // behind, and the head then was posted to an idle script, which is the
+    // pop that does fold.
+    bool head_carried = false;
     // The event the handler in flight was called for, so a resume's
     // completion is attributed to it.
     // A resume (no new event) keeps it: the handler in flight is still the
@@ -13706,7 +13722,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     //     first pick is the queue's pop. Three things make it false instead.
     //     A handler in flight: a drive handed a head while one is, the pin
     //     having queued that event against `Running` or `Sleeping` (1866-1868)
-    //     and delivering it from a drain. A reset the previous drive ran: the
+    //     and delivering it from a drain. That reading does not survive a
+    //     drive's own cap: a head the previous drive left queued behind a
+    //     handler which ended on its last slice finds this drive idle, and
+    //     the entry would read the idle as the pop, so the drive that left
+    //     it records `head_carried` below. A reset the previous drive ran: the
     //     shim's arm reloaded the default state and left the fresh
     //     `state_entry` pending, and the pin's `Reset` set `Running`
     //     (RuntimeState.cs 413) with that event posted into the pending queue
@@ -13735,8 +13755,12 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // entries into this one never do, so they read the default.
     const bool posted_start_event = session.posted_start_event;
     session.posted_start_event = true;
+    // Taken out once because the cap below reads it too (Q875): whether a
+    // handler was already in flight is what tells a head this drive queued
+    // behind one from a head posted to an idle script.
+    const bool handler_in_flight = script->isHandlerActive();
     bool start_event_pending =
-        !script->isHandlerActive() && !reset_pending && posted_start_event;
+        !handler_in_flight && !reset_pending && posted_start_event;
     // Whether a head delivered a CHANGED this drive (Q507): the Changed arm
     // then pushes the head's mask, where a start-posted changed pushes
     // `session.change`. Set once at the delivery and read once by the arm —
@@ -13871,6 +13895,15 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // (ProcessEventQueue's FindEventHandler null, 1811): the plain
                 // script of P4.19e's recording, which has no link_message
                 // handler, is dropped that way.
+                //
+                // Every way out of this branch takes the head off the queue —
+                // the host pops it on DELIVERED and on DROPPED, and removes
+                // the timer on REPLACED — so a decision an earlier drive left
+                // with it (Q875, `head_carried`) is spent here whatever the
+                // slice does with the head. Read and cleared together, before
+                // the three outcomes separate.
+                const bool carried = session.head_carried;
+                session.head_carried = false;
                 if (head.kind == FERROAN_HEAD_TIMER && session.record.timer_requested) {
                     out.head_outcome = FERROAN_HEAD_REPLACED;
                     // The drive ends only when nothing is left: a dataserver
@@ -14060,6 +14093,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     out.head_outcome = FERROAN_HEAD_DROPPED;
                     out.finished = session.record.lane_events.empty();
                     return 0;
+                }
+                // The head's own start is a drain's when a drive that ended
+                // at its cap left it queued behind a handler (Q875): the
+                // script was not idle when the event was posted, so the pop
+                // the entry reads off this drive's idle never reached it.
+                if (carried) {
+                    start_event_pending = false;
                 }
                 event = kind_event;
                 if (head.kind == FERROAN_HEAD_CHANGED) {
@@ -14512,6 +14552,18 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                session.posted_owed || head.kind != FERROAN_HEAD_NONE ||
                !session.record.lane_events.empty() || !session.record.url_events.empty();
     out.finished = !out.more;
+    // A head still queued when the cap ended the drive, with a handler in
+    // flight when it began: that handler ran to its end on the drive's last
+    // slice and the head waited behind it (Q875). The head's event was
+    // posted against a script that was not idle, so its delivery is the
+    // pin's drain's and samples nothing, and the next drive — which finds
+    // the script idle and would read the delivery as the pop — is told so
+    // here. A drive that began with no handler in flight is not recorded:
+    // it had nothing running for the head to wait behind, so the head was
+    // posted to an idle script and its start is the pop that does fold.
+    if (head.kind != FERROAN_HEAD_NONE && handler_in_flight) {
+        session.head_carried = true;
+    }
     return 0;
 }
 
