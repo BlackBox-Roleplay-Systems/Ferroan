@@ -365,6 +365,7 @@ pub(super) fn scene_call_with_address(
         SceneCall::InventoryOffer(offer) => queued(frame.offer_item(agent, offer)),
         SceneCall::InventoryResponse(packet) => queued(frame.response_item(agent, packet)),
         SceneCall::InventoryMove(items) => queued(frame.inventory_move_items(agent, items)),
+        SceneCall::InventoryRemove(items) => queued(frame.inventory_remove_items(agent, items)),
         SceneCall::ObjectName(edits) => queued(frame.object_name(agent, edits)),
         SceneCall::ObjectDescription(edits) => queued(frame.object_description(agent, edits)),
         SceneCall::ObjectSaleInfo(blocks) => queued(frame.object_sale_info(agent, blocks)),
@@ -669,6 +670,17 @@ pub(super) fn scene_call_with_address(
         | SceneCall::GroupAccountTransactions { .. }
         | SceneCall::GroupActiveProposals { .. }
         | SceneCall::GroupVoteHistory { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q860's (261) generic messages take the same routing: the login-scene
+        // closure answers them from the profiles bridge, which is where the pin's
+        // `UserProfileModule` does it too, and the frame holds no profile record
+        // of its own. That closure returns before it falls through to this
+        // match, so on the production route the arm below is never reached and
+        // stands to keep the match exhaustive; reached directly, it answers with
+        // nothing, which is the pin's shape for a module that registered nothing
+        // — no `[UserProfiles] ProfileServiceURL`, or one that is empty: no
+        // packet, no error, and the viewer's request simply goes unanswered
+        // (`LLClientView.cs` 8985-8986).
+        SceneCall::GenericMessage { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // `GroupsModule.SendScenePresenceUpdate` (1507-1527) is the one group
         // call the frame does own: it stores the title on the presence and
         // broadcasts when it changed and the presence is not a child. The
@@ -1083,6 +1095,12 @@ mod tests {
             }),
         );
         let job = inbox.try_recv().expect("the arm queued the move");
+        // Q855 put both kinds of job on this one queue under one bound, so the
+        // test says which kind the arm queued rather than reading fields off
+        // the enum.
+        let ferroan_scene::inventory_ops::OpJob::Move(job) = job else {
+            panic!("a move call queues a move job");
+        };
         assert_eq!(job.actor, mover, "the circuit's agent and not another");
         assert_eq!(job.items, blocks, "every block, in packet order");
         assert!(
@@ -2132,5 +2150,111 @@ mod tests {
                 super::SceneAnswer::Ready(Ok(super::SceneReply::Missing))
             ));
         }
+    }
+
+    /// Q855 (P5.102): the removal arm carries the circuit's agent and both of
+    /// the packet's id lists, in their packet order and nil among them. The same
+    /// gap the move's test above names applies here and is wider: the three
+    /// removal packets are one arm and one job kind, so a deleted arm, an agent
+    /// taken from anywhere but this function's own parameter, or the two lists
+    /// swapped stay green in the circuit's suite (which stops at the `SceneCall`
+    /// it posts) and in the scene's (which starts from the job an arm would have
+    /// handed over). `Scene.RemoveInventoryItem` and `Scene.RemoveInventoryFolder`
+    /// (`Scene.Inventory.cs` 1862 and 1874) each give `remoteClient.AgentId` to
+    /// the one delete, and `HandleRemoveInventoryObjects` (10575-10590) raises
+    /// the folder event before the item event, so the order the two lists arrive
+    /// in is the order the pin deletes them in.
+    #[test]
+    fn the_inventory_remove_arm_carries_the_circuits_agent_and_both_lists() {
+        let frame = ferroan_scene::TerrainFrame::start_without_map().expect("the frame");
+        let mut inbox = frame
+            .inventory_op_inbox()
+            .expect("the frame hands out its inventory inbox");
+        let remover = uuid::Uuid::from_u128(0x855_0001);
+        let stranger = uuid::Uuid::from_u128(0x855_0002);
+        let folders = vec![
+            uuid::Uuid::from_u128(0x855_0010),
+            uuid::Uuid::nil(),
+            uuid::Uuid::from_u128(0x855_0011),
+        ];
+        let items = vec![
+            uuid::Uuid::from_u128(0x855_0040),
+            uuid::Uuid::from_u128(0x855_0041),
+        ];
+        let _answer = super::scene_call(
+            &frame,
+            remover,
+            ferroan_client::SceneCall::InventoryRemove(ferroan_scene::inventory_ops::RemoveItems {
+                folders: folders.clone(),
+                items: items.clone(),
+                // 284 raises both events (10584 and 10589).
+                folder_event: true,
+                item_event: true,
+            }),
+        );
+        let job = inbox.try_recv().expect("the arm queued the removal");
+        let ferroan_scene::inventory_ops::OpJob::Remove(job) = job else {
+            panic!("a removal call queues a removal job");
+        };
+        assert_eq!(
+            job.actor, remover,
+            "the circuit's agent and not another, and not {stranger}"
+        );
+        assert_eq!(
+            job.folders, folders,
+            "every folder id, in packet order and nil among them: the arm does not check them, the worker does"
+        );
+        assert_eq!(job.items, items, "every item id, in packet order");
+        assert!(
+            job.folder_event && job.item_event,
+            "both of the packet's event bits travel with the lists: the arm does not read them to decide either"
+        );
+        assert!(
+            inbox.try_recv().is_err(),
+            "one call is one job and not one per list"
+        );
+    }
+
+    /// Q855, the arm's half of the idless packet: a removal whose two lists are
+    /// empty still travels with both event bits set, because the bits are the
+    /// packet's id's and not the lengths of the lists it carried. The populated
+    /// case above asserts those two bits as well, but over three folders and two
+    /// items, so it stays green when the arm decides them by asking the lists —
+    /// an emptiness check on each — and that reading spends neither request
+    /// where the pin spends both: `fixtures/give/cases.json`'s `remove-no-ids`
+    /// runs both pinned scene methods over two empty lists and records
+    /// `calls: ["deleteFolders", "deleteItems"]`. The frame's own copy of the
+    /// two fields is `crates/ferroan-scene/src/frame.rs` 8577-8578, which this
+    /// arm reaches, so this is the test that reddens when either moves.
+    #[test]
+    fn an_idless_removal_travels_the_arm_with_both_events_still_set() {
+        let frame = ferroan_scene::TerrainFrame::start_without_map().expect("the frame");
+        let mut inbox = frame
+            .inventory_op_inbox()
+            .expect("the frame hands out its inventory inbox");
+        let remover = uuid::Uuid::from_u128(0x855_0003);
+        let _answer = super::scene_call(
+            &frame,
+            remover,
+            ferroan_client::SceneCall::InventoryRemove(ferroan_scene::inventory_ops::RemoveItems {
+                folders: vec![],
+                items: vec![],
+                folder_event: true,
+                item_event: true,
+            }),
+        );
+        let job = inbox.try_recv().expect("the arm queued the idless removal");
+        let ferroan_scene::inventory_ops::OpJob::Remove(job) = job else {
+            panic!("an idless removal still queues a removal job");
+        };
+        assert_eq!(job.actor, remover, "the circuit's authenticated agent");
+        assert!(
+            job.folders.is_empty() && job.items.is_empty(),
+            "and both lists empty, the frame not filtering them"
+        );
+        assert!(
+            job.folder_event && job.item_event,
+            "both events still travel with no list to raise them from"
+        );
     }
 }

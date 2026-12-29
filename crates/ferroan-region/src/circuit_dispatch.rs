@@ -20,6 +20,7 @@
 
 use super::group_bridge::{group_activate, group_names, group_profile, group_titles};
 use super::presence_bridge::presence_notifications;
+use super::profile_bridge::generic_message;
 use super::scene_call::{scene_call, scene_call_with_address};
 use super::*;
 use ferroan_client::CircuitServer;
@@ -150,6 +151,16 @@ pub(super) async fn dispatch_circuits(
     // packet fire-and-forget, so its work rides a spawned task and this is
     // what bounds those tasks (`group_chat_post`).
     let group_chat_posts = Arc::new(Semaphore::new(MAX_GROUP_CHAT_POSTS));
+    // UserProfileModule (P5.107, Q860): the four generic messages the module
+    // registers — the (42) classifieds, the (176) notes, the (178) picks and the
+    // (184) pick record — are answered from the profiles connector and not from
+    // the frame, and the connector is `[UserProfiles] ProfileServiceURL`. With
+    // the section absent or its URI empty the connector is unregistered and the
+    // bridge answers nothing for every method, which is the pin's
+    // `m_genericPacketHandlers.Count == 0` return at `LLClientView.cs`
+    // 8985-8986. Copied out here because the login-scene closure below is
+    // `move` and `config` moves into the dispatch context further down.
+    let profiles = config.profiles.clone();
     // The arrival walk's book and its inventory client (Q571e1). Built here and
     // not inside the frame block below because the login-scene closure is
     // `move`, and because `config` moves into the dispatch context further
@@ -279,6 +290,18 @@ pub(super) async fn dispatch_circuits(
             // its own.
             if let SceneCall::RequestOnlineNotification(args) = call {
                 return presence_notifications(presence.clone(), args);
+            }
+            // Q860: the (261) generic messages join the same routing. The
+            // circuit has already lower-cased and trimmed the packet's method
+            // name (`LLClientView.cs` 8990), so what reaches here is the key the
+            // module's dictionary is looked up by, and `profile_bridge::HANDLERS`
+            // holds the four methods `UserProfileModule.OnNewClient` registers
+            // (433, 439, 440 and 445) in name order. A method the table does not
+            // hold answers nothing, as the pin's dictionary lookup that misses
+            // does (8992); `autopilot`, registered at `LLClientView.cs` 8759, is
+            // one such method here and not in Ferroan at all.
+            if let SceneCall::GenericMessage { method, args } = call {
+                return generic_message(profiles.clone(), agent, &method, &args);
             }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
