@@ -2635,6 +2635,12 @@ impl State {
     /// task outbox, each over the same unacknowledged set. One shared budget
     /// let the dwell replies spend the whole window while the bucket they
     /// joined grew past it (Q884).
+    ///
+    /// The guard and that room are two layers and not one check. The guard
+    /// keeps a circuit whose task outbox is full from taking anything at all,
+    /// so those packets stay in the feed under `region.avatar-packets`; the
+    /// per-message room is what stops `pending_land` growing past the window
+    /// while the guard is still open.
     fn take_avatar_packets(&mut self) -> Result<(), CircuitError> {
         let Some(updates) = self.feed.as_ref().map(|feed| Arc::clone(&feed.updates)) else {
             return Ok(());
@@ -2652,12 +2658,18 @@ impl State {
             }
         }
 
-        // Nothing is taken from the feed while the bucket the feed's next
-        // packet would join has no room: the loop stops at the first message
-        // that does not fit, so a pass spends at most one of the feed's slots
-        // per hold episode and the rest wait there under `region.avatar-packets`
-        // rather than joining a queue nothing drains (Q884).
-        while self.held_avatar.is_none() {
+        // Nothing is taken from the feed while the task outbox has no room.
+        // The guard is the one this loop carried before the fix and it stays:
+        // the outbox is the bucket every avatar packet but the dwell reply
+        // joins, so a circuit whose window is full on that side leaves its
+        // packets in the feed, where `region.avatar-packets` bounds and reports
+        // them, instead of moving the head out of it to report a delay it could
+        // avoid by not taking it.
+        // The room the message actually joins is charged inside the loop, and
+        // that check is the bound the finding adds: a pass spends at most one
+        // of the feed's slots per hold episode, and the rest wait there rather
+        // than joining a queue nothing drains (Q884).
+        while self.task_room() > 0 && self.held_avatar.is_none() {
             let Some(packet) = updates.take_avatar_packets(1).into_iter().next() else {
                 break;
             };
