@@ -680,6 +680,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask grid cross mysql
        cargo xtask grid cross postgres
        cargo xtask grid service-generate|service-verify
+       cargo xtask grid linker-generate|linker-verify
        cargo xtask grid host-names-generate|host-names-verify
        cargo xtask world-map generate|verify
        cargo xtask presence cross mysql
@@ -1448,6 +1449,8 @@ fn main() -> ExitCode {
         ),
         ["grid", "service-generate"] => asset_oracle::grid_service(true),
         ["grid", "service-verify"] => asset_oracle::grid_service(false),
+        ["grid", "linker-generate"] => asset_oracle::grid_linker(true),
+        ["grid", "linker-verify"] => asset_oracle::grid_linker(false),
         ["grid", "host-names-generate"] => host_names::run(true),
         ["grid", "host-names-verify"] => host_names::run(false),
         ["world-map", "generate"] => {

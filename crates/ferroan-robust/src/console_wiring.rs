@@ -3,11 +3,14 @@
 
 //! The console registrations' production wiring, out of `main.rs` so a test
 //! can drive what the binary's branches delegate to: the grid's six behind
-//! the pin's suppression gate, the login's three without one.
+//! the pin's suppression gate, the hypergrid linker's four and the login's
+//! three without one.
 
 use std::sync::Arc;
 
-use ferroan_services::grid::{COMMANDS, GridService, SystemClock, run_console_command};
+use ferroan_services::grid::{
+    COMMANDS, GridService, HYPERGRID_COMMANDS, HypergridConsole, SystemClock, run_console_command,
+};
 use ferroan_services::login::{COMMANDS as LOGIN_COMMANDS, LLLoginService};
 use ferroan_services::regions::RegionStore;
 
@@ -43,6 +46,51 @@ pub fn register_grid_console_commands(
                     .join("\n")
             });
         }
+    }
+}
+
+/// Registers the hypergrid linker's four console commands on this process's
+/// remote console, with no suppression gate.
+///
+/// The pin registers them from the `HypergridLinker` constructor
+/// (`HypergridLinker.cs` 116–131), which `GridService.cs` 140 constructs
+/// **outside** the `!suppressConsoleCommands` block the six sit in (92–135) and
+/// inside its `m_RootInstance == null` block, so the gate reads nothing here and
+/// the linker's own two gates decide: `gridConfig == null` or
+/// `HypergridLinker = false` returns before the registrations (67–72), and a
+/// grid with no HyperGrid configuration throws (93–95). [`GridService::linker`]
+/// is `None` for exactly the first of those, which is the condition this reads.
+///
+/// One console is built and shared by all four, because the pin's three auto
+/// mapping statics (50–52) are per class and `link-mapping` writes them for the
+/// `link-region` that follows; a console per command would give each its own.
+/// Each registration carries the table's words and help fragment, and the
+/// closure runs on a blocking thread, so it drives the command's future on the
+/// runtime handle captured here and the handler's `Output` lines join into the
+/// one entry the console shows.
+///
+/// The commands are the server's console only: nothing here is reachable over
+/// HTTP or through the remote admin, which carries no route to a console
+/// command.
+pub fn register_hypergrid_console_commands(
+    guard: &ferroan_log::Guard,
+    service: Arc<GridService<dyn RegionStore, SystemClock>>,
+    handle: &tokio::runtime::Handle,
+) {
+    let Some(linker) = service.linker() else {
+        return;
+    };
+    let console = Arc::new(HypergridConsole::new(
+        Arc::clone(linker),
+        Arc::clone(service.store()),
+    ));
+    for entry in HYPERGRID_COMMANDS {
+        let command = entry.command;
+        let console = Arc::clone(&console);
+        let handle = handle.clone();
+        guard.register_console_command(entry.words, entry.help_xml, move |args| {
+            handle.block_on(console.run(command, args)).join("\n")
+        });
     }
 }
 
