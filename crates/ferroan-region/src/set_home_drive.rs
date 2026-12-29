@@ -81,6 +81,7 @@
 //! registered on cannot reach.
 
 use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 
 use ferroan_scene::{

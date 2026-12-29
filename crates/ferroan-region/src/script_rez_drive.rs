@@ -77,6 +77,7 @@
 //! and the caller's reply channel drops with the task instead of hanging it.
 
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 
 use ferroan_scene::inventory_rez::RezAsset;

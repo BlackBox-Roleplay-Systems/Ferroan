@@ -50,6 +50,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 use std::time::{SystemTime, UNIX_EPOCH};
 

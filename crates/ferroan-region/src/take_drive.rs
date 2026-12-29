@@ -52,6 +52,7 @@
 //! dies with the process.
 
 use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

@@ -42,6 +42,7 @@
 //! outlives it.
 
 use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 
 use ferroan_scene::{CrossInbox, CrossJob, TerrainFrame, to_xml2_in_region};

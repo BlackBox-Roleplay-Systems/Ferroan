@@ -87,6 +87,7 @@
 //! `estate_pending` counts it.
 
 use std::sync::{Arc, atomic::Ordering};
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 
 use ferroan_client::{CapsRegistry, windlight_refresh_event};

@@ -149,6 +149,7 @@
 //! event per block with no bound beyond the wire.
 
 use std::sync::{Arc, OnceLock};
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 
 use axum::http::StatusCode;

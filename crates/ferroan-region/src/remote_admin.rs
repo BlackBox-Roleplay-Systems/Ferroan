@@ -112,6 +112,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 
 use axum::Router;

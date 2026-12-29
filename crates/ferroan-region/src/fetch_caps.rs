@@ -92,6 +92,7 @@
 //! prices a mesh through `MeshModelCost`, which this stub does not compute.
 
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 

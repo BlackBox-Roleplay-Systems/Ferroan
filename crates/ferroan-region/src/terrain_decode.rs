@@ -85,6 +85,7 @@
 //! nowhere to go, which the pin cannot express because its load is synchronous.
 
 use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 
 use ferroan_scene::{TerrainDecodeJob, TerrainFrame};

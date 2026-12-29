@@ -72,6 +72,7 @@ use ferroan_scene::attachments::{self, AttachmentWalk};
 use ferroan_scene::inventory_rez::{AttachmentRez, RezObjectRequest};
 use std::collections::HashMap;
 use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 use std::sync::Mutex;
 use tokio::task::JoinHandle;

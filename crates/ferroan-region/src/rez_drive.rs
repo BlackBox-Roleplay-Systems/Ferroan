@@ -59,6 +59,7 @@
 //! with the process.
 
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 
 use ferroan_diag::{Kind, REGION_REZ_SCRIPT_SEEDS};

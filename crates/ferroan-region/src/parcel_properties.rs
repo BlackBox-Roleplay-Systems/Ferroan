@@ -79,6 +79,7 @@
 //! (../../../docs/LIMITS.md)).
 
 use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 
 use axum::http::StatusCode;

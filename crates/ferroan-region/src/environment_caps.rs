@@ -103,6 +103,7 @@
 //! setters do that this port cannot say.
 
 use std::sync::{Arc, OnceLock};
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 
 use axum::http::StatusCode;

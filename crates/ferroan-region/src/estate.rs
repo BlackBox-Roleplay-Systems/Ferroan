@@ -105,6 +105,7 @@
 //!   [`TerrainFrame::estate_home_targets`].
 
 use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 
 use axum::Router;

@@ -60,6 +60,7 @@
 //! is abandoned the way the pin's handler thread dies with the process.
 
 use std::sync::Arc;
+#[cfg(test)]
 use std::sync::atomic::AtomicU32;
 
 use ferroan_scene::TerrainFrame;
