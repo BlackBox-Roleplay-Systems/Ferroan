@@ -2063,12 +2063,20 @@ fn bot_outfits_tags_matches_the_bot_outfits_tags_oracle() {
         // through the four id lines below; Ferroan's door answers the ids it
         // removed, in the order the walk answered them. That order is the
         // dictionary's slot order and not a sorted one — 1758–1772 collects
-        // `foreach (var kvp in m_bots)` before any remove runs — which
-        // `bots-list-position-after-removal` witnesses for `GetAllBots()` (601–
-        // 605), the same dictionary and the same enumeration. The two bots were
-        // created in this order and nothing has been removed, so the answer is
-        // them in creation order; the sorted list this asserted before Q638 was
-        // the walk's order replaced by an order nobody's dictionary gives.
+        // `foreach (var kvp in m_bots)` before any remove runs — and this
+        // scenario cannot record it, because the pin answers void: its rows are
+        // the four ids' `_record_gone`, `_npc_gone` and `_presence_gone` lines
+        // beside `records_left`, membership and a count and no position in
+        // either. The position's witness is the scenario above, which walks the
+        // same dictionary through `GetAllBots()` (601–605) with the empty tag
+        // and has `check_bots_with_tag` compare every `answer_position{n}`
+        // against the recording — 0 for the first bot, -1 for the second it
+        // removed, 2 for the third and 1 for the fourth, which took the slot
+        // that removal freed. The first and the third answer in the order they
+        // were made, so with nothing removed here before the walk the answer is
+        // the two bots in creation order; the sorted list this asserted before
+        // Q638 was the walk's order replaced by an order nobody's dictionary
+        // gives.
         assert_eq!(removed, vec![bot1, bot2], "{scenario}: the removed ids");
         for (index, bot) in [bot1, bot2, bot3, bot4].into_iter().enumerate() {
             check_id_gone(&rows, scenario, &mut scene, index, bot);

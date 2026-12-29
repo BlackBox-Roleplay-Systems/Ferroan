@@ -1360,11 +1360,16 @@ pub struct BotSession {
     /// 1931 entries after 1024 adds and still 1931 with every one of them removed
     /// and one added back, and measured on rustc 1.100.0 a `HashMap<u32, u32>`
     /// holds 1792 buckets after 1024 inserts and still 1792 after all 1024 are
-    /// removed. The churn therefore costs holes and not growth — a `RemoveBot`
-    /// frees its slot for the next create to take, so the array sits at the peak
-    /// the region reached rather than growing with the churn through it — and at
-    /// 1024 live entries this map walks 1024 slots where the pin's container
-    /// holds 1931 and a `HashMap`'s bucket array holds 1792.
+    /// removed. Neither figure is re-measured by a committed command: what
+    /// `cargo xtask npc-oracle verify` re-measures against the pin on every run
+    /// is the order claim above, and these two, taken on 28 December 2026 from a
+    /// probe that is not committed, are context for the choice and not a gate —
+    /// a reviewer who wants them re-runs the same adds and removals over the two
+    /// containers named. The churn therefore costs holes and not growth — a
+    /// `RemoveBot` frees its slot for the next create to take, so the array sits
+    /// at the peak the region reached rather than growing with the churn through
+    /// it — and at 1024 live entries this map walks 1024 slots where the pin's
+    /// container holds 1931 and a `HashMap`'s bucket array holds 1792.
     bots: SlotMap<BotRecord>,
     /// The two outfit maps (145–151).
     outfits: OutfitStore,
