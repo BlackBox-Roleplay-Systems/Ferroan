@@ -47,7 +47,14 @@ const TYPE: u32 = item_type::AGENT_LOCATIONS;
 /// for a `MapItemReply` on the Land category.
 fn datagram(message: &MapItemReply) -> Vec<u8> {
     let mut out = Vec::new();
-    build_packet(message, 0, true, false, &[], &mut out);
+    // The writer is fallible since Q884: a variable block list past the 255
+    // count byte is refused whole rather than sent with a wrapped count
+    // (`build_packet`, TB455). Every batch here is cut by the arm at most one
+    // datagram's worth of rows, so the refusal is unreachable and a case that
+    // ever grows past it should say so rather than compare a truncated
+    // datagram.
+    build_packet(message, 0, true, false, &[], &mut out)
+        .expect("the batch is cut to one datagram, so its item list is past no count byte");
     out
 }
 
@@ -379,7 +386,8 @@ fn unhex(text: &str) -> Vec<u8> {
 /// the pin's own harness left on its captured datagrams.
 fn sent(message: &MapItemReply) -> Vec<u8> {
     let mut out = Vec::new();
-    build_packet(message, 1, true, false, &[], &mut out);
+    build_packet(message, 1, true, false, &[], &mut out)
+        .expect("the batch is cut to one datagram, so its item list is past no count byte");
     out
 }
 

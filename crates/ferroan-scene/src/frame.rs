@@ -86,7 +86,7 @@ use ferroan_diag::{
     REGION_TEMP_CLEANING_FRAMES, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
     SCRIPT_CAST_REFUSED_LOGS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
     SCRIPT_LINK_MESSAGE_POST, SCRIPT_OPEN_AGENT_REQUESTS, SCRIPT_REGION_SAY_CHARACTERS,
-    SCRIPT_REZ_REQUESTS, UDP_DATAGRAM, hit, refuse,
+    SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -261,7 +261,7 @@ use crate::prim_update::StoredPrimUpdate;
 use crate::prioritizer::{PriorityEntity, PriorityViewer, best_avatar_responsiveness};
 use crate::region_start::{
     INV_TYPE_LSL, REGION_START_ARRIVAL, RegionScriptItem, RegionScriptOutcome, RezInventoryAnswer,
-    StartArrival, decide_async, gate_facts_from, rez_arrival,
+    StartArrival, decide_async, gate_facts_from, remote_load_arrival, rez_arrival,
 };
 use crate::remote_data::{DoorError, RemoteDataDoor, ReplyOutcome};
 use crate::rez::{self, RezRequest, clean_string};
@@ -272,6 +272,7 @@ use crate::set_appearance::{
     AppearanceSave, SetAppearanceInput, apply_size, apply_texture_entries, apply_visual_params,
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
+use crate::sleeps::chat_sleep;
 use crate::stored_scene::{
     ASSET_TYPE_LSL_TEXT, LinkMember, MediaFacts, MoveState, PartFacts, REGION_EDGE,
     ScriptFieldEdit, ScriptWriteEffect, SitFacts, StoredScene,
@@ -4920,18 +4921,17 @@ pub(crate) enum Request {
     },
     /// Rez a default script on the script thread. The reply is its say.
     /// The ticket holds one `script.rez-requests` slot until the frame
-    /// hands the rez on.
+    /// hands the rez on. Test callers only (Q275's third ruling), and with no
+    /// start parameter: the doors that start a script a region keeps post
+    /// [`Request::StartRegionScript`], which carries the parameter the pin's
+    /// fresh instance keeps as its `StartParameter`
+    /// (`PhloxExecutionScheduler.cs` 368 at Pin10), while this one runs the
+    /// source and keeps no session for a figure to live in.
     RezScript {
         id: u64,
         source: Vec<u8>,
         lsl: bool,
         routing: RezRouting,
-        /// The start parameter the rezzed script keeps for
-        /// `ScriptThread::rez_start_param` (Q452): a remote load's copied
-        /// item carries the parameter its `llRemoteLoadScriptPin` had, and a
-        /// plain default-script rez carries 0, as the pin's region start and
-        /// crossing carry none (`PhloxExecutionScheduler.cs` 365-368).
-        start_param: i32,
         reply: oneshot::Sender<Result<HostSay, RezError>>,
         _ticket: RezTicket,
     },
@@ -11517,49 +11517,6 @@ impl TerrainFrame {
             source: source.to_vec(),
             lsl,
             routing,
-            start_param: 0,
-            reply,
-            _ticket: ticket,
-        })?;
-        Ok(answer)
-    }
-
-    /// Start one remotely-loaded script on the region's script thread (Q452):
-    /// the region's remote-load worker calls this once it holds the copied
-    /// item's asset. `source` is the item's asset bytes and `start_param` the
-    /// parameter the permitting `llRemoteLoadScriptPin` carried — the pin's
-    /// fresh instance takes it as its `StartParameter`
-    /// (`PhloxExecutionScheduler.cs` 368), and `ScriptThread::rez_start_param`
-    /// answers what the counted `id` keeps until its derez.
-    ///
-    /// The run is [`Self::rez_script`]'s: `state_entry` runs once on the
-    /// script thread under the destination part's scene-call context, `id` is
-    /// counted in `ActiveScripts` until [`Self::derez_script`], and the
-    /// answer carries the run's result — its say included. The viewer
-    /// routing of a rezzed script's chat is the production rez flow's gap, a
-    /// later row's (docs/found/Q452.md records it).
-    pub fn rez_remote_load_script(
-        &self,
-        id: u64,
-        source: &[u8],
-        start_param: i32,
-        routing: RezRouting,
-    ) -> Result<Pending<Result<HostSay, RezError>>, TerrainError> {
-        let (reply, answer) = pending();
-        if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
-            let _ = reply.send(Err(RezError::Exec(error)));
-            return Ok(answer);
-        }
-        let Some(ticket) = RezTicket::take(&self.rez_waiting) else {
-            let _ = reply.send(Err(RezError::Exec(ExecError::Backlog)));
-            return Ok(answer);
-        };
-        self.request(Request::RezScript {
-            id,
-            source: source.to_vec(),
-            lsl: true,
-            routing,
-            start_param,
             reply,
             _ticket: ticket,
         })?;
@@ -11681,6 +11638,61 @@ impl TerrainFrame {
             item,
             source: source.to_vec(),
             arrival: rez_arrival(start_parameter),
+            parcel_allows,
+            sink,
+            layout,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// Start one remotely loaded script's copy on the region's script thread
+    /// (Q452; moved off the one-shot rez door by Q275's third ruling). The
+    /// region's remote-load worker calls this once it holds the copied item's
+    /// asset: `source` is the item's asset bytes and `start_parameter` the
+    /// integer the permitting `llRemoteLoadScriptPin` carried.
+    ///
+    /// The load is the pin's `RezScriptFromPrim` start of the copy —
+    /// `CreateScriptInstance(destTaskItem, start_param, false,
+    /// DefaultScriptEngine, 1)` (`Scene.Inventory.cs` 2849 at Pin10) — so the
+    /// arrival is a `NewRez` with `PostOnRez` false: `state_entry` and no
+    /// `on_rez`, no arrival changed (`ArrivalChange`'s default for a `NewRez`
+    /// state source is 0, `PhloxExecutionScheduler.cs` 619-638), and the
+    /// instance keeps the parameter for its whole life (368). The copy is
+    /// therefore kept, not run once and dropped: the session is held by the
+    /// item's own UUID, the pin's registry key
+    /// (`m_AllScripts[interp.ItemId]`, 371-372), and it answers a later event
+    /// as a rezzed object's script does. It does not count against
+    /// `script.rezzed`, which nothing in production ever gave back.
+    ///
+    /// The door is [`Self::start_rez_script`]'s in every other respect — the
+    /// same re-read of the stored row, the same answers, the same
+    /// `parcel_allows` — and it is the held door rather than
+    /// [`Self::rez_script`]'s because a remotely loaded script may speak more
+    /// than a few times in its `state_entry`. The one-shot door has no session
+    /// behind it and zeroes the sleep each of its eight windows opens with, so
+    /// the engine's chat pause makes a start that needs more windows than that
+    /// answer `state_entry did not finish` (Q275 measured ten whispers and a
+    /// say refused there). Here a pause parks the session and the script
+    /// thread's scheduler drives it on.
+    pub fn start_remote_load_script(
+        &self,
+        item: RegionScriptItem,
+        source: &[u8],
+        parcel_allows: bool,
+        sink: RegionSink,
+        layout: EngineLayout,
+        start_parameter: i32,
+    ) -> Result<Pending<RegionScriptOutcome>, TerrainError> {
+        let (reply, answer) = pending();
+        if let Err(error) = ferroan_scripting::admit_source_len(source.len()) {
+            let _ = reply.send(RegionScriptOutcome::Refused(error.to_string()));
+            return Ok(answer);
+        }
+        self.request(Request::StartRegionScript {
+            item,
+            source: source.to_vec(),
+            arrival: remote_load_arrival(start_parameter),
             parcel_allows,
             sink,
             layout,
@@ -14943,7 +14955,6 @@ fn answer(
             source,
             lsl,
             routing,
-            start_param,
             reply,
             _ticket,
         } => match scene.script_clock.thread.as_ref() {
@@ -14954,12 +14965,11 @@ fn answer(
                 // refusal itself.
                 let held = Arc::new(Mutex::new(Some(reply)));
                 let done = Arc::clone(&held);
-                let sent = thread.rez_script_with_start_param(
+                let sent = thread.rez_script(
                     id,
                     &source,
                     lsl,
                     routing,
-                    start_param,
                     |_say| {},
                     move |result| {
                         if let Some(reply) = take_reply(&done) {
@@ -16686,8 +16696,31 @@ fn consider_child(scene: &mut Scene, agent: Uuid, now_ms: i64) {
 
 /// `[Startup] physics = Jolt` and no `[Jolt]` keys. Callers that have the
 /// region's ini pass that to [`TerrainFrame::with_object_settings`] instead.
+///
+/// This is the config every door that takes none hands the scene, and those
+/// doors are the test doors: the region's `main` builds its frame through
+/// [`TerrainFrame::with_region_ini`] and the ini it reads there (`main.rs`
+/// 917), so the pin's anti-abuse defaults reach a running region from the
+/// operator's file and not from here.
+///
+/// `[InWorldz.Phlox] ChatThrottle = false` is the one key this config carries
+/// beyond the physics line, and it is the shared test set-up the Q275 review
+/// asked for. A throttled `llSay` now parks the script that said it, as the
+/// pin's `ChatSleep` parks it (`LSLSystemAPI.cs` 257-261 at Pin10) and as its
+/// scheduler parks a `Sleeping` script off the run queue
+/// (`PhloxExecutionScheduler.cs` 1458, 1492-1495). The recordings the replay
+/// tests compare against were taken by the pin's own CLI harness, which
+/// clears a sleep between its windows and so records a completed run; the
+/// replays drive the frame's region-start entry, which parks. Turning the
+/// switch off here keeps every replay a test of the answer and not of the
+/// pause, in one place rather than in 287. The pin's default stays `true`
+/// (`PhloxEngine.cs` 185, 304) and a test in
+/// `ferroan_scripting::throttles` fails if it changes; the runs that are
+/// about the pause — `frame/tests/sleeps_run.rs` above all — build their own
+/// config and set the key themselves, on and off.
 fn default_jolt_config() -> Result<Config, TerrainError> {
-    Config::parse("[Startup]\nphysics = Jolt\n").map_err(|_| TerrainError::Thread)
+    Config::parse("[Startup]\nphysics = Jolt\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
+        .map_err(|_| TerrainError::Thread)
 }
 
 struct HeldSlot<T> {
@@ -22926,26 +22959,19 @@ impl Scene {
         // frame's wall-clock reads take (Q510's seam).
         let now = unix_seconds(self.wall_now());
         for reply in crate::parcels::access::list_replies(parcel, now) {
-            if reply.overflow {
-                // Ferroan's guard, not the pin's (Q651): the bucket holds more
-                // unexpired rows than one datagram carries, so the walk above
-                // stopped copying it and this reply is refused before the
-                // message is built — a request must not be able to spend the
-                // parcel's whole stored list on a packet that cannot leave.
-                // The pin splits the packet instead (`LLUDPServer.cs` 691-701)
-                // and this crate does not split messages (`docs/PROTOCOL.md`),
-                // the divergence `docs/found/Q651.md` records; the circuit's
-                // own `udp.datagram` refusal stays behind this one for every
-                // other avatar packet.
-                refuse(
-                    UDP_DATAGRAM,
-                    Kind::Hard,
-                    ferroan_protocol::packet::MAX_DATAGRAM as u64,
-                    crate::parcels::access::reply_datagram_bytes(reply.rows) as u64,
-                    "udp",
-                );
-                continue;
-            }
+            // The whole bucket, whatever it holds (Q884). The pin places no
+            // bound on this path — `SendAccessList` (1083-1112) copies every
+            // unexpired row and `SendLandAccessListData` assigns the complete
+            // list at 6915 — and the packet leaves through the shared split
+            // path (`LLUDPServer.cs` 691-701), which the circuit splits the
+            // same way now. Q651 refused a bucket past 169 rows here against
+            // `udp.datagram`, on the reading that a request must not spend the
+            // parcel's whole stored list on a packet that cannot leave; the
+            // encoder splits now, so that refusal cost a valid list and is
+            // gone. What bounds the bucket is the stored list's own cap,
+            // `MAX_PARCEL_ACCESS`, and on the send side the circuit's reliable
+            // window: one whose datagrams outnumber it is refused whole with
+            // `udp.unacked` and leaves nothing queued.
             let mut message = ferroan_protocol::msgs::ParcelAccessListReply::default();
             message.data.agent_id = agent;
             message.data.sequence_id = 0;
@@ -25755,7 +25781,8 @@ impl Scene {
             // Q371's two calls (P4.F3.7): the link-message call and the
             // object-message call. The bodies live in
             // `scene_link_object_message.rs`, beside the row; the 50 ms
-            // back-pressure the link call can raise is P4.23/Q275's.
+            // back-pressure the link call can raise is P4.23/Q275's and the
+            // handler carries it, the object call's path running none.
             SCENE_MESSAGE_LINKED => self.scene_message_linked(call),
             SCENE_MESSAGE_OBJECT => self.scene_message_object(call),
             SCENE_DIALOG => self.scene_dialog(call),
@@ -26547,7 +26574,8 @@ impl Scene {
     /// installed scene-chat sink. The pin's body is `LSLSystemAPI.cs`
     /// 1550-1561 at Pin10 — `CapChatBytes`, `HostSimChat` (the cut line spoken
     /// as the chat type through `Scene.SimChat`, 670-683) and `ChatSleep` (the
-    /// 15 ms chat throttle, 257-260, whose implementation is P4.23). A gone
+    /// 15 ms chat throttle, 257-260, P4.23/Q275's, as
+    /// [`crate::sleeps::chat_sleep`]). A gone
     /// part, a missing sink or the null host are the pin's silence: nothing is
     /// spoken and the call answers. The generated arm has already checked the
     /// argument counts, so a call without its channel or message is the shape
@@ -26599,7 +26627,15 @@ impl Scene {
                 sink.deliver(chat);
             }
         }
-        void()
+        // `ChatSleep` (257-261), after the send and under the engine's switch
+        // (P4.23/Q275): the pin's `llWhisper` and `llShout` bodies reach it on
+        // every path that speaks, a gone part included, and the pause is the
+        // recording's `say` section's 15 ms.
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: chat_sleep(self.chat_throttle),
+            shout: None,
+        }
     }
 
     /// `llRegionSay` (Q365, the P4.F3.2 row): the pin's body at
@@ -26610,10 +26646,9 @@ impl Scene {
     /// 658-663): the line's own `"Script error: "` prefix, `CapChatBytes` over
     /// the whole of it, spoken as `ChatTypeEnum.Say` on `DEBUG_CHANNEL`, then
     /// `ChatSleep` and `return`. Nothing else is sent, so the answer carries
-    /// the shout and no chat. The 15 ms `ChatSleep` is the P4.19o recording
-    /// (`fixtures/script-oracle/sleeps.txt`) and its implementation is P4.23
-    /// (Q275), so this call carries no pause, as Q364's whisper and shout
-    /// carry none.
+    /// the shout and no chat, and the pause is `ScriptShoutError`'s own
+    /// `ChatSleep` (269-272) — 15 ms under the engine's switch, P4.23/Q275's.
+    /// The line spoken below carries the same `ChatSleep` (1617).
     ///
     /// Any other channel cuts the text with [`cap_region_say`] — the pin's
     /// `CapCharacters` (1585-1591), 1024 UTF-16 code units and not
@@ -26642,7 +26677,7 @@ impl Scene {
         if *channel == 0 {
             return SceneAnswer::ValueDelayed {
                 value: SceneValue::Void,
-                sleep_ms: 0,
+                sleep_ms: chat_sleep(self.chat_throttle),
                 shout: Some(script_error_shout("llRegionSay: cannot use channel 0")),
             };
         }
@@ -26665,7 +26700,13 @@ impl Scene {
                 sink.deliver(chat);
             }
         }
-        void()
+        // `ChatSleep` (1617), after the send and under the engine's switch
+        // (P4.23/Q275).
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: chat_sleep(self.chat_throttle),
+            shout: None,
+        }
     }
 
     /// `llRegionSayTo` (Q365): the pin's body at `LSLSystemAPI.cs`
@@ -26715,7 +26756,7 @@ impl Scene {
         if *channel == DEBUG_CHANNEL {
             return SceneAnswer::ValueDelayed {
                 value: SceneValue::Void,
-                sleep_ms: 0,
+                sleep_ms: chat_sleep(self.chat_throttle),
                 shout: Some(script_error_shout(
                     "Cannot use llRegionSayTo() on DEBUG_CHANNEL.",
                 )),
@@ -26757,7 +26798,15 @@ impl Scene {
                 sink.deliver(chat);
             }
         }
-        void()
+        // `ChatSleep` (1675), after the send and under the engine's switch
+        // (P4.23/Q275). The two refusals above return before it, as the pin's
+        // comment at 1675 says, except the `DEBUG_CHANNEL` one — that is a
+        // `ScriptShoutError` (269-272), whose own `ChatSleep` carries it.
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: chat_sleep(self.chat_throttle),
+            shout: None,
+        }
     }
 
     /// `llOwnerSay` (Q365): the pin's body at `LSLSystemAPI.cs` 1594-1605 at
@@ -26784,8 +26833,8 @@ impl Scene {
     /// The text takes no API cut — the pin cuts nothing on this path — so it
     /// runs to the packet's own 1024-byte message field
     /// (`LLClientView.SendChatMessage` 1135-1148). `ChatSleep` (1603) runs
-    /// whether or not the owner hears it; like the other two it is the P4.19o
-    /// recording and P4.23's implementation, so this call carries no pause.
+    /// whether or not the owner hears it, and is carried now — P4.23/Q275, as
+    /// [`crate::sleeps::chat_sleep`].
     fn scene_owner_say(&mut self, call: &SceneCall) -> SceneAnswer {
         let void = || SceneAnswer::Value(SceneValue::Void);
         let Some(source) = self.scene_chat_speaker(&call.owner) else {
@@ -26832,7 +26881,16 @@ impl Scene {
                 sink.deliver(chat);
             }
         }
-        void()
+        // `ChatSleep` (1603), which the pin's own comment says runs whether or
+        // not the owner hears it (P4.23/Q275). The three returns above it are
+        // this port's null-host and missing-argument answers; the pin's body
+        // has no return before its `ChatSleep` and sleeps on every one of
+        // them, which docs/found/Q275.md records.
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: chat_sleep(self.chat_throttle),
+            shout: None,
+        }
     }
 
     /// One gated `os*` scene call (Q546): the pin's `OsslCheck` before the
@@ -29597,12 +29655,12 @@ impl Scene {
     /// `ScriptShoutError` (269-273 over `ShoutError`'s 658-663): the whole
     /// `Script error: No item named '…'` wording on DEBUG_CHANNEL, the script
     /// going on, suffixed ` in link N` unless the selection is the single
-    /// root part (6039-6041). The 15 ms pause riding the shout is the chat
-    /// throttle's, which is not modelled here, as nowhere else. Q432d's
-    /// `SceneAnswer::ValueDelayed` shout — the answer that speaks before
-    /// its value — carries the wording and the empty text together, the
-    /// text cut to the chat's 1024 bytes as the pin's `CapChatBytes` cuts
-    /// the whole line.
+    /// root part (6039-6041). The wrapper's 15 ms rides with it —
+    /// `ScriptShoutError` is `ShoutError` then `ChatSleep` (269-273 over
+    /// 257-261) — so `sleep_ms` is [`chat_sleep`] of the region's switch and
+    /// the bare refusals beside it stay at zero. Q432d's answer carries the
+    /// wording and the empty text together, cut to the chat's 1024 bytes as
+    /// the pin's `CapChatBytes` cuts the whole line.
     fn scene_get_link_inventory_creator(&self, call: &SceneCall) -> SceneAnswer {
         let Some(link) = call.args.ints.first() else {
             return SceneAnswer::Failed(
@@ -29641,7 +29699,7 @@ impl Scene {
         };
         SceneAnswer::ValueDelayed {
             value: SceneValue::Text(Vec::new()),
-            sleep_ms: 0,
+            sleep_ms: chat_sleep(self.chat_throttle),
             shout: Some(script_error_shout(&body)),
         }
     }
@@ -30727,26 +30785,26 @@ impl Scene {
     /// The `LSLError` shout's text: the pin's wrapper (277) puts the message
     /// in `LSL Runtime Error: `, `ShoutError` prefixes `Script error: ` and
     /// cuts the line to the chat's 1024 bytes (658-662) — the cut
-    /// `script_error_shout` carries — and the `ChatSleep` 15 ms the shout
-    /// takes is the throttle P4.23 owns, so a refusal's `sleep_ms` stays zero
-    /// the way Q432d's shout-alone answers carry it.
+    /// `script_error_shout` carries. The wrapper's pause is not this helper's:
+    /// `LSLError` is `ScriptShoutError` (269-273), `ShoutError` then `ChatSleep`
+    /// (257-261), so a refusal's `sleep_ms` is [`chat_sleep`] of the switch.
     fn lsl_runtime_shout(message: &str) -> String {
         script_error_shout(&format!("LSL Runtime Error: {message}"))
     }
 
-    /// `llDialog` (1724-1776): the parse, button-count and label refusals
-    /// shout and return with no sleep (1730-1743), the absent or child avatar
-    /// returns with neither shout nor sleep (1746-1747), and the send path
-    /// takes the 1 s (1775). The pin's `NeedsService` defers this call when
-    /// the owner's account is not cached (P4.21's seam); Ferroan holds no
-    /// account service and no cache, the deferral's condition never meets it
-    /// here, and the body runs inline — docs/found/Q367.md records the
-    /// divergence.
+    /// `llDialog` (1724-1776): the parse, button-count and label refusals each
+    /// raise `LSLError` (1730, 1731, 1739, 1740), so each shouts and parks
+    /// `ChatSleep`'s 15 under the switch; the absent or child avatar returns
+    /// with neither shout nor sleep (1746-1747), and the send path takes the
+    /// 1 s (1775). The pin's `NeedsService` defers this call when the owner's
+    /// account is not cached (P4.21's seam); Ferroan holds no account service
+    /// and no cache, the deferral's condition never meets it here, and the
+    /// body runs inline — docs/found/Q367.md records the divergence.
     fn scene_dialog(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let refused = |message: &str| SceneAnswer::ValueDelayed {
             value: SceneValue::Void,
-            sleep_ms: 0,
+            sleep_ms: chat_sleep(self.chat_throttle),
             shout: Some(Self::lsl_runtime_shout(message)),
         };
         // The null host (1726) returns before every check, and the host's
@@ -30858,11 +30916,11 @@ impl Scene {
             );
         };
         // 1782: the parse refusal, Halcyon's text naming llDialog (1781's
-        // comment), kept.
+        // comment), kept. It is `LSLError`, the wrapper's, so it parks 15.
         let Some(avatar) = try_parse_uuid(&String::from_utf8_lossy(avatar_text)) else {
             return SceneAnswer::ValueDelayed {
                 value: SceneValue::Void,
-                sleep_ms: 0,
+                sleep_ms: chat_sleep(self.chat_throttle),
                 shout: Some(Self::lsl_runtime_shout(
                     "First parameter to llDialog needs to be a key",
                 )),
@@ -42212,6 +42270,7 @@ fn step_avatars(
 
 #[cfg(test)]
 mod tests {
+    mod acceleration_worker;
     mod agent_data_scene_replay;
     mod agent_info_replay;
     mod agent_queries_replay;
@@ -42396,6 +42455,7 @@ mod tests {
     mod sit_ranges;
     mod sit_ranges_replay;
     mod sit_target_replay;
+    mod sleeps_run;
     mod speed_replay;
     mod stand_pose_replay;
     mod status_replay;
@@ -42432,6 +42492,10 @@ mod tests {
     use crate::stored_scene::ASSET_TYPE_LSL_TEXT;
     use crate::terse::ViewerUpdate;
     use crate::walk::AVATAR_SIZE_Z;
+    // The access-list reply refusal Q884 removed was the last production reader
+    // of this id in the file, so the test module names it itself rather than
+    // leaving the library import unused in a build without `cfg(test)`.
+    use ferroan_diag::UDP_DATAGRAM;
     use uuid::Uuid;
 
     fn z_is_written_or_snapped(z: f32, written: f32) -> bool {
@@ -42610,6 +42674,7 @@ mod tests {
             http_request: None,
             http_shard: "OpenSim".to_owned(),
             http_in_flight_throttle: true,
+            link_message_throttle: true,
             instant_message: None,
             off_region_send: None,
             experience_door: None,
@@ -42656,7 +42721,6 @@ mod tests {
             perms_questions: HashMap::new(),
             control_records: HashMap::new(),
             remote_load_tx,
-            next_remote_load_id: 1,
             script_runtime: None,
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),
@@ -43528,7 +43592,15 @@ mod tests {
         item.inv_type = INV_TYPE_LSL;
         item.running = true;
         part.items.push(item);
-        let frame = TerrainFrame::with_objects(
+        // `with_object_settings` and not `with_objects`, which takes no config:
+        // this test witnesses the whisper's `ChatSleep` parking the handler
+        // (the assert below), and `with_objects` hands the scene
+        // `default_jolt_config` (`crates/ferroan-scene/src/frame.rs`
+        // 15209-15212), the workspace's one shared test config, which carries
+        // `[InWorldz.Phlox] ChatThrottle = false` for the replays whose
+        // recordings were taken by a harness that serves the sleep.
+        let frame = TerrainFrame::with_object_settings(
+            None,
             None,
             Arc::new(vec![crate::ObjectGroup {
                 from_item_id: Uuid::nil(),
@@ -43536,6 +43608,14 @@ mod tests {
                 parts: vec![part],
             }]),
             None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            true,
+            String::new(),
+            ferroan_config::Config::parse(
+                "[Startup]\nphysics = Jolt\n\n[InWorldz.Phlox]\nChatThrottle = true\n",
+            )
+            .unwrap(),
         )
         .unwrap();
 
@@ -43547,6 +43627,7 @@ mod tests {
             .unwrap();
 
         let source = b"default { state_entry() { llWhisper(7, \"whisper\"); llShout(0, \"shout\"); llSay(0, \"say\"); } }";
+        let (tx, notes) = mpsc::channel();
         let started = frame
             .start_region_script(
                 RegionScriptItem {
@@ -43556,22 +43637,33 @@ mod tests {
                 },
                 source,
                 true,
-                Box::new(|_| {}),
+                Box::new(move |note| {
+                    let _ = tx.send(note);
+                }),
                 shipped_layout(),
             )
             .unwrap()
             .blocking_wait()
             .unwrap();
 
-        // The say rode the outbox and came back in the outcome, not the sink.
+        // The whisper's `ChatSleep` (P4.23/Q275) parks the handler at the
+        // drive's next safepoint, so the outcome is that first drive's
+        // readout: the item started and did not finish, and it carries no say.
         match started {
-            RegionScriptOutcome::Started { says, .. } => {
-                assert_eq!(says.len(), 1, "the say is the only outbox line");
-                assert_eq!(says[0].channel, 0);
-                assert_eq!(&says[0].message, b"say");
-            }
-            other => panic!("the item did not start: {other:?}"),
+            RegionScriptOutcome::Started {
+                finished: false, ..
+            } => {}
+            other => panic!("the item did not start, or ran past its pause: {other:?}"),
         }
+        // The shout and the say ride the drives the scheduler resumes the
+        // session with, and the sink is handed those says as they are made.
+        let said = wait_for_state_entry(&notes, Duration::from_secs(20), "the start");
+
+        // The say rode the outbox and came back over the sink: the scene-chat
+        // sink never sees it, and neither does the first drive's outcome.
+        assert_eq!(said.len(), 1, "the say is the only outbox line");
+        assert_eq!(said[0].channel, 0);
+        assert_eq!(&said[0].message, b"say");
 
         // The whisper and shout reached the sink, in call order, each with the
         // kind, channel, cut message and the part's identity and pose.
@@ -43693,9 +43785,17 @@ mod tests {
             }
         }
 
-        /// Run one script through the region-start drive, then answer with the
-        /// outcome and the lines the sink took.
+        /// Run one script through the region-start drive out to the end of its
+        /// state entry, then answer with the first drive's outcome and the
+        /// lines the sink took.
+        ///
+        /// The drive is run out and not taken where it answers because a chat
+        /// call now carries the pin's `ChatSleep` (P4.23/Q275), which parks the
+        /// handler: the outcome is the first drive's readout and the lines a
+        /// script speaks after the call ride the drives the scheduler resumes
+        /// the session with. `wait_for_state_entry` carries the reason.
         fn say(&self, source: &str) -> (RegionScriptOutcome, Vec<ScriptChat>) {
+            let (tx, notes) = mpsc::channel();
             let started = self
                 .frame
                 .start_region_script(
@@ -43706,12 +43806,15 @@ mod tests {
                     },
                     source.as_bytes(),
                     true,
-                    Box::new(|_| {}),
+                    Box::new(move |note| {
+                        let _ = tx.send(note);
+                    }),
                     shipped_layout(),
                 )
                 .unwrap()
                 .blocking_wait()
                 .unwrap();
+            wait_for_state_entry(&notes, Duration::from_secs(20), "the rig's script");
             let mut guard = self
                 .collected
                 .lock()
@@ -45288,7 +45391,7 @@ mod tests {
         );
 
         let (outcome, notes) = region_start_on_ini(
-            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = false\n",
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = false\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
             source,
         );
         assert_eq!(outcome, RegionScriptOutcome::Refused(stop.to_owned()));
@@ -45301,7 +45404,7 @@ mod tests {
         );
 
         let (outcome, notes) = region_start_on_ini(
-            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true\nOSFunctionThreatLevel = High\n",
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = true\nOSFunctionThreatLevel = High\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
             source,
         );
         assert!(
@@ -45322,7 +45425,7 @@ mod tests {
     #[test]
     fn an_unreadable_ossl_switch_fails_the_frame_start() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = yes\n",
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllowOSFunctions = yes\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let started = TerrainFrame::with_object_settings(
@@ -45492,7 +45595,9 @@ mod tests {
     fn the_frame_carries_the_gate_facts_onto_a_later_drive() {
         let owner = Uuid::from_u128(0x4347_00aa);
         let other = Uuid::from_u128(0x4347_00bb);
-        let ini = format!("[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osRegexIsMatch = {owner}\n");
+        let ini = format!(
+            "[Startup]\nphysics = Jolt\n[OSSL]\nAllow_osRegexIsMatch = {owner}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n"
+        );
         let source =
             b"default { state_entry() { llSay(0, \"a\"); llSleep(0.02); llSay(1, (string)osRegexIsMatch(\"abc\", \"b\")); } }";
 
@@ -46621,7 +46726,7 @@ mod tests {
     #[test]
     fn a_zero_step_rate_takes_one_step_on_each_frame_tick() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let frame = TerrainFrame::with_object_settings(
@@ -46861,7 +46966,7 @@ mod tests {
     fn a_description_edit_leaves_a_falling_body_where_it_fell() {
         let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -46944,7 +47049,7 @@ mod tests {
     #[test]
     fn the_frame_runs_the_part_door_over_what_the_worker_delivered() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -46998,7 +47103,7 @@ mod tests {
     fn a_buoyancy_edit_does_not_put_the_falling_body_back() {
         let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -47115,7 +47220,7 @@ mod tests {
     #[test]
     fn a_replaced_body_receives_the_stored_pair() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -47198,7 +47303,7 @@ mod tests {
     #[test]
     fn a_replaced_vehicle_body_is_not_given_the_stored_pair() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -47294,7 +47399,7 @@ mod tests {
     #[test]
     fn a_root_replaced_after_its_body_was_removed_is_not_given_the_stored_pair() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -47410,7 +47515,7 @@ mod tests {
     #[test]
     fn a_dropped_attachment_body_receives_the_stored_pair() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -47508,7 +47613,7 @@ mod tests {
     fn a_buoyancy_forwarded_by_the_sync_leaves_the_box_afloat() {
         let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -47794,7 +47899,7 @@ mod tests {
     fn a_scale_edit_recooks_the_body_the_fall_left() {
         let text = include_str!("../../../fixtures/jolt-record/camera-fall.txt");
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -48034,7 +48139,7 @@ mod tests {
     fn the_physical_branch_answers_the_actors_base_data_and_an_override_changes_nothing() {
         let text = include_str!("../../../fixtures/jolt-record/inertia.txt");
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -48492,7 +48597,7 @@ mod tests {
     #[test]
     fn a_successful_crossing_releases_the_crossed_bodies() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -48565,7 +48670,7 @@ mod tests {
     #[test]
     fn shape_type_edits_deliver_the_rows_closes_to_the_worker() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         // The recording's heartbeat, 1/11 s, not the frame's 0.0909.
@@ -48777,7 +48882,7 @@ mod tests {
     #[test]
     fn a_compound_over_the_limit_is_alerted_made_static_and_never_comes_back() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 3\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 3\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -48857,7 +48962,7 @@ mod tests {
     #[test]
     fn a_refused_linkset_clears_the_physics_flag_on_every_part() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 5\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 5\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -48966,7 +49071,7 @@ mod tests {
     #[test]
     fn a_startup_sync_past_the_old_ring_cap_carries_out_every_owner() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 3\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 3\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -49059,7 +49164,7 @@ mod tests {
     #[test]
     fn a_shape_edit_routed_to_the_recook_alerts_the_owner_and_clears_physics() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 10\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 10\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -49192,7 +49297,7 @@ mod tests {
     #[test]
     fn an_explicit_toggle_on_a_refused_group_alerts_again_and_leaves_it_static() {
         let config = ferroan_config::Config::parse(
-            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 3\n",
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nMaxPhysicalComplexity = 3\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
         )
         .unwrap();
         let physics = Physics::start(&config, 1.0 / 11.0).unwrap();
@@ -49361,6 +49466,64 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "frame did not tick");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Wait a region start's run out to the state entry's completion note,
+    /// answering with every say the sink was handed on the way.
+    ///
+    /// A pause the host wrote parks the handler at the drive's next safepoint
+    /// and ends that drive holding the session, so the outcome a start answers
+    /// with is that first drive's readout and not the run's: `finished` is
+    /// false, and the says after the pause ride the drives the script thread's
+    /// scheduler resumes the session with. The pin's `ScriptSleep` assigns
+    /// `NextWakeup` and `RunState.Sleeping` and leaves the handler running —
+    /// its own words are that the script sees its call work as before and runs
+    /// on after the sleep (`LSLSystemAPI.cs` 241-256 at Pin10) — so this is
+    /// Ferroan's shape and not the recording's, and `docs/found/Q275.md`
+    /// records where the two part. The wait ends on the note's own deadline
+    /// and not on a line of text: a run that faults or is killed never carries
+    /// the note, so it answers the deadline's panic rather than hanging, and a
+    /// drive's trace that arrives without the completion is read and waited
+    /// on rather than mistaken for the end.
+    fn wait_for_state_entry(
+        notes: &Receiver<ferroan_scripting::RegionNote>,
+        wait: Duration,
+        what: &str,
+    ) -> Vec<HostSay> {
+        use ferroan_scripting::{RanEvent, RegionNote};
+        let mut says: Vec<HostSay> = Vec::new();
+        loop {
+            match notes.recv_timeout(wait) {
+                Ok(RegionNote::Says(more)) => says.extend(more),
+                Ok(RegionNote::Ran(ran)) => {
+                    if ran
+                        .iter()
+                        .any(|&(event, ran_ok)| event == RanEvent::StateEntry && ran_ok)
+                    {
+                        break;
+                    }
+                }
+                Ok(RegionNote::Fault(fault)) => panic!("{fault}"),
+                Ok(RegionNote::Killed { message }) => {
+                    panic!("the script was killed: {message}")
+                }
+                Err(error) => panic!(
+                    "{what} did not reach the end of its state entry within {wait:?}: {error}"
+                ),
+            }
+        }
+        // The resume drive's ran-event trace may follow the says, as the sleep
+        // test beside `a_sleeping_region_start_is_driven_on_by_the_script_thread`
+        // reads; only the trace is tolerated inside the settle window and a
+        // stray note is a failure there too.
+        loop {
+            match notes.recv_timeout(Duration::from_millis(100)) {
+                Ok(RegionNote::Ran(_)) => {}
+                Ok(note) => panic!("a note arrived inside the settle window: {note:?}"),
+                Err(_) => break,
+            }
+        }
+        says
     }
 
     /// A look that turns an arrival to the identity rotation.
@@ -67772,6 +67935,7 @@ mod tests {
             http_request: None,
             http_shard: "OpenSim".to_owned(),
             http_in_flight_throttle: true,
+            link_message_throttle: true,
             instant_message: None,
             off_region_send: None,
             experience_door: None,
@@ -67818,7 +67982,6 @@ mod tests {
             perms_questions: HashMap::new(),
             control_records: HashMap::new(),
             remote_load_tx,
-            next_remote_load_id: 1,
             script_runtime: None,
             wallclock_zone: None,
             wall_override: Arc::new(Mutex::new(None)),
@@ -74844,16 +75007,18 @@ mod tests {
         );
     }
 
-    /// Q651's reply guard through the real dispatcher: a parcel whose access
-    /// bucket holds more unexpired rows than one datagram carries sends no
-    /// access reply and reports `udp.datagram`, so a request cannot spend the
-    /// parcel's whole stored list on a packet that cannot leave. The guard is
-    /// per bucket, so the ban bucket — empty here, so the one zero entry
-    /// (1098-1112) — still answers. The pin splits the packet instead
-    /// (`LLUDPServer.cs` 691-701) and this crate does not split messages
-    /// (`docs/PROTOCOL.md`, `docs/found/Q651.md`).
+    /// Q651's reply through the real dispatcher, at the bucket the old bound
+    /// dropped: a parcel whose access bucket holds 170 unexpired rows answers
+    /// with the whole bucket in stored order and refuses nothing. The pin places
+    /// no bound on this path — `SendAccessList` (`LandObject.cs` 1083-1112)
+    /// copies every unexpired row and `SendLandAccessListData`
+    /// (`LLClientView.cs` 6895-6920) assigns the complete list at 6915 — and the
+    /// packet leaves through the shared split path (`LLUDPServer.cs` 691-701),
+    /// which the circuit splits the same way now (Q884). The guard was per
+    /// bucket, so the ban bucket — empty here, so the one zero entry
+    /// (1098-1112) — answers beside it, in the pin's order.
     #[tokio::test]
-    async fn the_access_request_answers_nothing_for_a_bucket_past_the_budget() {
+    async fn the_access_request_answers_the_whole_bucket_past_the_old_budget() {
         let parcels = loaded_region_parcels().await;
         let mut scene = scene_with(&parcels);
         let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
@@ -74861,11 +75026,13 @@ mod tests {
         let (feed, _) = open_viewer_flags(&mut scene, viewer, true, 1 << 7);
         // Whatever the attach queued, the request's own packets come after.
         feed.take_avatar_packets(usize::MAX);
-        let budget = crate::parcels::access::MAX_REPLY_ENTRIES;
-        let mut seeded = parcels.by_local_id(local_id).cloned().unwrap();
+        // 170 rows, one past the 169 `udp.datagram` left in a datagram before
+        // Q884 removed the bound: this is the bucket that used to vanish.
         // Never-expiring rows, so the bucket's size does not depend on the
-        // frame's wall clock: one row past the budget.
-        seeded.access = (0..budget + 1)
+        // frame's wall clock.
+        let rows = 170;
+        let mut seeded = parcels.by_local_id(local_id).cloned().unwrap();
+        seeded.access = (0..rows)
             .map(|index| LandAccess {
                 agent: Uuid::from_u128(index as u128 + 1),
                 flags: 1,
@@ -74889,6 +75056,7 @@ mod tests {
             no_physics(),
             None,
         ));
+        let access_flag = crate::parcels::access::ACCESS;
         let ban_flag = crate::parcels::access::BAN;
         let packets = feed.take_avatar_packets(usize::MAX);
         let flags: Vec<u32> = packets
@@ -74900,12 +75068,31 @@ mod tests {
             .collect();
         assert_eq!(
             flags,
-            vec![ban_flag],
-            "the bucket past the budget answers with nothing and the ban bucket \
-             still answers"
+            vec![access_flag, ban_flag],
+            "the pin's order, the access bucket then the ban (1098-1112)"
         );
-        let AvatarPacket::AccessListReply(ban) = &packets[0] else {
-            panic!("the ban reply is the one packet");
+        let AvatarPacket::AccessListReply(access) = &packets[0] else {
+            panic!("the access reply is the first packet");
+        };
+        let blocks: Vec<(Uuid, i32, u32)> = access
+            .list
+            .iter()
+            .map(|block| (block.id, block.time, block.flags))
+            .collect();
+        assert_eq!(
+            blocks.len(),
+            rows,
+            "the whole bucket left, and not the 169 rows the old bound copied"
+        );
+        assert_eq!(
+            blocks,
+            (1..=rows)
+                .map(|index| (Uuid::from_u128(index as u128), 0, access_flag))
+                .collect::<Vec<_>>(),
+            "stored order, and the bucket's flag on every block (6907-6917)"
+        );
+        let AvatarPacket::AccessListReply(ban) = &packets[1] else {
+            panic!("the ban reply is the second packet");
         };
         assert_eq!(
             ban.list
@@ -74917,8 +75104,8 @@ mod tests {
         );
         assert_eq!(
             refuse_count(&ferroan_diag::metrics(), UDP_DATAGRAM) - before,
-            1,
-            "the guard reported udp.datagram once"
+            0,
+            "the request refused nothing: the bucket leaves through the splitter"
         );
     }
 
@@ -79335,7 +79522,10 @@ mod tests {
     #[test]
     fn the_terrain_interval_reads_the_key_and_refuses_what_it_cannot_divide_by() {
         let _limits = crate::parcels::limits_lock();
-        let empty = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
+        let empty = Config::parse(
+            "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
+        )
+        .unwrap();
         // The literal, not the constant: expecting
         // `DEFAULT_UPDATE_TERRAIN_FRAMES` here would still pass when the
         // constant drifts from the pin's 1000 (`Scene.cs` 388), and
@@ -79564,7 +79754,7 @@ mod tests {
             ))
             .unwrap();
         let config =
-            Config::parse("[Startup]\nphysics = Jolt\nUpdateTerrainEveryNFrames = 4\n").unwrap();
+            Config::parse("[Startup]\nphysics = Jolt\nUpdateTerrainEveryNFrames = 4\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n").unwrap();
         let frame = TerrainFrame::with_object_settings(
             Some(Heightmap::from_cells(256, 256, vec![21.0; 256 * 256])),
             None,
@@ -79684,7 +79874,10 @@ mod tests {
     /// rest, so the named arm's `x >> 2` walk (1501, 1506) has a border inside
     /// a selection that spans it to stop at.
     fn brush_frame_with(parcels: crate::parcels::ParcelMap) -> TerrainFrame {
-        let config = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
+        let config = Config::parse(
+            "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
+        )
+        .unwrap();
         TerrainFrame::with_object_settings(
             Some(Heightmap::from_cells(256, 256, vec![21.0; 256 * 256])),
             Some(parcels),
