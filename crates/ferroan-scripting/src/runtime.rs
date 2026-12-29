@@ -2155,9 +2155,8 @@ mod tests {
     /// step the review at `8575615eb1` names: an admission **did** run for the
     /// item and counted out while a sibling poster still stood, so the entry
     /// keeps standing with the latch raised — and then the session it admitted
-    /// ends,
-    /// a replacement finds the cell vacant and puts a placeholder of its own
-    /// in, and the sibling's refusal and the replacement's refusal are the
+    /// ends, a replacement finds the cell vacant and puts a placeholder of its
+    /// own in, and the sibling's refusal and the replacement's refusal are the
     /// last two count-outs. The entry then reads `placeholder` for a mark its
     /// own posters put and `admitted` for a session that is gone, and the
     /// reclaim takes the second half's word over the first's: the placeholder
