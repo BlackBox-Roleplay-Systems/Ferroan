@@ -891,7 +891,7 @@ mod tests {
                 time: "in-window",
             },
         ];
-        let line = pass_line(531, &killed, Path::new("/run/temp-objects/judgement.json"));
+        let line = pass_line(530, &killed, Path::new("/run/temp-objects/judgement.json"));
         assert!(line.contains("2 kill datagram(s) on owner"), "{line}");
         assert!(line.contains("5 kill datagram(s) on chat"), "{line}");
         assert!(
