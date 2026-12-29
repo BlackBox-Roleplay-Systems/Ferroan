@@ -41813,6 +41813,7 @@ mod tests {
     mod colour_replay;
     mod controls_replay;
     mod controls_state;
+    mod convert_numbers_replay;
 
     mod creation_replay;
     mod crossing_attachments;
