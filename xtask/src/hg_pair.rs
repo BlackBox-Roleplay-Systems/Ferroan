@@ -1613,9 +1613,13 @@ fn is_log_record(line: &str) -> bool {
 /// wrote, and a table whose two headers came out the other way round answers
 /// yes while printing `HandleShow`'s lines in an order the pin never prints —
 /// the location header labelled over the names, the names over the locations.
-/// Here the two sides are sequences of the same length, so a swap, a dropped
-/// line, a repeated one and a changed cell all refuse, and the refusal names
-/// the first line that differs and shows both tables.
+/// Nothing about the two sides' lengths is assumed, so a swap, a dropped line,
+/// a repeated one and a changed cell all refuse here, and the refusal names the
+/// first line that differs and shows both tables. Its first clause says which
+/// of the two failures it is: the swap a live run produced read
+/// "printed 5 line(s) and not the 5 the run asked for", which a reader takes for
+/// a count difference and is not one, so equal counts now say the counts agree
+/// and the lines do not.
 #[cfg(any(target_os = "linux", test))]
 fn require_table_lines(phase: &str, want: &[String], got: &[String]) -> Result<(), String> {
     if want == got {
@@ -1630,15 +1634,25 @@ fn require_table_lines(phase: &str, want: &[String], got: &[String]) -> Result<(
         Some(line) => format!("{line:?}"),
         None => "<no line at all>".to_owned(),
     };
+    let counts = if got.len() == want.len() {
+        format!(
+            "the same {} line(s) as the run asked for, and not those lines",
+            got.len()
+        )
+    } else {
+        format!(
+            "{} line(s) and not the {} the run asked for",
+            got.len(),
+            want.len()
+        )
+    };
     Err(format!(
-        "the linking grid's `show hyperlinks` {phase} printed {} line(s) and not the {} the run \
-         asked for; the first difference is line {}: printed {}, asked for {}\n\
+        "the linking grid's `show hyperlinks` {phase} printed {counts}; the first difference is \
+         line {}: printed {}, asked for {}\n\
          the table the command printed:\n{}\n\
          the table the run asked for:\n{}\n\
          the wait cannot see this: it asks whether each asked-for line occurs somewhere in the \
          bytes the command wrote, and two lines the other way round satisfy it",
-        got.len(),
-        want.len(),
         first + 1,
         shown(got, first),
         shown(want, first),
@@ -4274,6 +4288,15 @@ mod tests {
         assert!(
             refusal.contains("line 1"),
             "the refusal names the first differing line: {refusal}"
+        );
+        // The two sides carry the same count here, and the refusal says so
+        // rather than reporting two numbers that happen to be equal: the
+        // wording this comparison first carried read "printed 5 line(s) and not
+        // the 5 the run asked for" on the live swapped-header run, and a reader
+        // takes that for a count difference when the difference is an order.
+        assert!(
+            refusal.contains("the same 5 line(s) as the run asked for, and not those lines"),
+            "the refusal separates an order from a count: {refusal}"
         );
         // Both tables travel with it, so a reader sees what came out and what
         // was asked for without a second live run.
