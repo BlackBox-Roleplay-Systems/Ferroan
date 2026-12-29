@@ -38,7 +38,7 @@
 //! `merge_group` batch, a push to `main`, a schedule and a manual run it
 //! fails unless every parallel live job succeeded, and a documentation-only
 //! run succeeds only when those jobs were skipped. On a `pull_request` the
-//! eleven work jobs are skipped by design and the full harness runs in the
+//! twelve work jobs are skipped by design and the full harness runs in the
 //! merge queue and after the landing, so the gate takes a quick path: it
 //! succeeds when the scope job succeeded and every work job was skipped, and
 //! prints the note the job summary carries.
@@ -259,16 +259,18 @@ fn write_outputs(values: &[(&str, bool)]) -> Result<(), String> {
 
 /// The direct dependencies of the required live gate, one entry per parallel
 /// work job. Q591c split the old `scenarios` job into `scenarios_region`,
-/// `scenarios_services` and `scenarios_harness`, and Q591d split
+/// `scenarios_services` and `scenarios_harness`, Q591d split
 /// `scenarios_region` into `scenarios_archives`, `scenarios_terrain` and
-/// `scenarios_parcel`; the gate env names are the job ids upper-cased, which
-/// is the pairing
+/// `scenarios_parcel`, and Q901 split `scenarios_parcel` again into itself
+/// and `scenarios_scene`; the gate env names are the job ids upper-cased,
+/// which is the pairing
 /// `the_required_gate_reads_each_result_and_the_services_blocks_are_disjoint`
 /// checks against the workflow.
-const LIVE_JOBS: [&str; 11] = [
+const LIVE_JOBS: [&str; 12] = [
     "SCENARIOS_ARCHIVES",
     "SCENARIOS_TERRAIN",
     "SCENARIOS_PARCEL",
+    "SCENARIOS_SCENE",
     "SCENARIOS_SERVICES",
     "SCENARIOS_HARNESS",
     "FERROBOT",
@@ -281,7 +283,7 @@ const LIVE_JOBS: [&str; 11] = [
 
 /// The script oracle's compile step (Q810), read as the gate's own variable.
 ///
-/// It is not one of the eleven live jobs and [`LIVE_JOBS`] does not name it,
+/// It is not one of the twelve live jobs and [`LIVE_JOBS`] does not name it,
 /// because it does not run the harness: it compiles `tools/script-oracle` and
 /// stops, so a pull request that touches nothing under that folder skips it and
 /// the strict path's "every one succeeded" rule does not describe it. What the
@@ -316,7 +318,7 @@ fn evaluate(scope: &str, docs_only: &str, jobs: &[(&str, String)]) -> Result<(),
 }
 
 /// The note the pull-request quick path prints and puts in the job summary.
-const QUICK_PATH_NOTE: &str = "Pull request: the full live harness runs on the merge queue, on every push to main, on the nightly schedule and on a manual run; the eleven live jobs were skipped here.";
+const QUICK_PATH_NOTE: &str = "Pull request: the full live harness runs on the merge queue, on every push to main, on the nightly schedule and on a manual run; the twelve live jobs were skipped here.";
 
 /// The quick path on a `pull_request`: the scope job must have succeeded and
 /// every work job must have been skipped, because a pull request never runs
@@ -359,7 +361,7 @@ pub(crate) fn gate() -> ExitCode {
     // instead of guessing the quick path.
     let event = env::var("EVENT_NAME").unwrap_or_default();
     let result = (|| {
-        // Q810: read before the eleven, so a workflow that lost the variable
+        // Q810: read before the twelve, so a workflow that lost the variable
         // fails here with its name rather than as a missing job result.
         let compile = read(COMPILE_JOB)?;
         if !compile_result_ok(&compile) {
@@ -621,11 +623,11 @@ mod tests {
         assert!(!compile_result_ok("cancelled"));
         assert!(!compile_result_ok(""));
         assert_eq!(COMPILE_JOB, "SCRIPT_ORACLE_COMPILE");
-        // The compile step is not one of the eleven live jobs, so the strict
+        // The compile step is not one of the twelve live jobs, so the strict
         // path's rule does not describe it: a documentation-only batch skips it
         // and `evaluate` would demand a success that never comes.
         assert!(!LIVE_JOBS.contains(&COMPILE_JOB));
-        assert_eq!(LIVE_JOBS.len(), 11);
+        assert_eq!(LIVE_JOBS.len(), 12);
     }
 
     #[test]
@@ -700,11 +702,13 @@ mod tests {
                 tail = after;
             }
         }
-        // Non-vacuity: the eleven live jobs and the gate read `docs_only` and
+        // Non-vacuity: the twelve live jobs and the gate read `docs_only` and
         // the compile job reads `script_oracle`, so a `read` that does not carry
         // both means the parse found nothing rather than that everything matched.
+        // The floor is the exact count, one per work job plus the gate, so a job
+        // that lost its guard drops it as well as a parse that found nothing.
         assert!(
-            read.iter().filter(|name| *name == "docs_only").count() >= 11,
+            read.iter().filter(|name| *name == "docs_only").count() >= 13,
             "the parse found {} scope-output reads, not the dozen-odd the file carries",
             read.len()
         );
@@ -970,6 +974,9 @@ mod tests {
     /// 19 carries the region job took on after Q591c, so the region list is
     /// the 53 commands Q591d redistributed over `scenarios_archives`,
     /// `scenarios_terrain` and `scenarios_parcel`, in the old job's order.
+    /// Q901 split `scenarios_parcel` into itself and `scenarios_scene`, so the
+    /// union the list covers is now four jobs'; the list is the old region
+    /// job's own 53 and moves with neither split.
     /// Each area must still carry every one of them — the assertion is
     /// coverage, not equality — so a new row adds its verify command to its
     /// area job and edits neither list, and only retiring a command edits
@@ -1056,9 +1063,10 @@ mod tests {
     ];
 
     /// Q591c split the old single `scenarios` job into `scenarios_region`,
-    /// `scenarios_services` and `scenarios_harness`, and Q591d split
+    /// `scenarios_services` and `scenarios_harness`, Q591d split
     /// `scenarios_region` into `scenarios_archives`, `scenarios_terrain` and
-    /// `scenarios_parcel`. The splits must keep every check of the old job:
+    /// `scenarios_parcel`, and Q901 split `scenarios_parcel` into itself and
+    /// `scenarios_scene`. The splits must keep every check of the old job:
     /// each area job still covers the verify commands delivered to it (the
     /// two baselines above — the region baseline is the 53 commands the old
     /// region job ran, so no command can be dropped by the three-way split),
@@ -1069,7 +1077,13 @@ mod tests {
     /// The two pairs that share a build directory stay in one job and in order:
     /// the region baseline coverage fails if a member is dropped, the family-wide
     /// uniqueness fails if a command runs twice, and the per-job assertions below
-    /// fail if a member moves to another region job or the pair runs out of order.
+    /// fail if a member moves to another region job or the pair runs out of
+    /// order. Q901's split is why each half's block is cut at the job after it
+    /// rather than at the end of the region: a block that ran to the end of the
+    /// family would still hold the pair with a member sitting in the job beside
+    /// it. The two halves are also asserted contiguous in the family's own
+    /// order, so a merge resolution that interleaved them or carried a command
+    /// back across the cut fails here rather than riding the merge.
     #[test]
     fn the_scenarios_split_keeps_every_check_exactly_once() {
         let workflow = include_str!("../../.github/workflows/live.yml");
@@ -1077,6 +1091,7 @@ mod tests {
             "scenarios_archives",
             "scenarios_terrain",
             "scenarios_parcel",
+            "scenarios_scene",
             "scenarios_services",
             "scenarios_harness",
         ] {
@@ -1135,9 +1150,20 @@ mod tests {
             .split_once("\n  scenarios_services:\n")
             .expect("the services job is gone from the family")
             .0;
+        // Q901 cut `scenarios_parcel` in two, so each half ends where the next
+        // job begins: this one at `scenarios_scene` and the scene half at
+        // `scenarios_services`. A block that ran to the end of the region would
+        // still hold the jolt pair with a member moved into the job beside it.
         let parcel_block = region_before_services
             .split_once("\n  scenarios_parcel:\n")
             .expect("the parcel job is gone from the family")
+            .1
+            .split_once("\n  scenarios_scene:\n")
+            .expect("the scene job is gone from the family")
+            .0;
+        let scene_block = region_before_services
+            .split_once("\n  scenarios_scene:\n")
+            .expect("the scene job is gone from the family")
             .1;
         let archives_cmds: Vec<&str> = archives_block
             .lines()
@@ -1145,6 +1171,11 @@ mod tests {
             .filter(|line| line.starts_with("cargo xtask "))
             .collect();
         let parcel_cmds: Vec<&str> = parcel_block
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        let scene_cmds: Vec<&str> = scene_block
             .lines()
             .map(str::trim)
             .filter(|line| line.starts_with("cargo xtask "))
@@ -1190,6 +1221,24 @@ mod tests {
             .map(str::trim)
             .filter(|line| line.starts_with("cargo xtask "))
             .collect();
+        // Q901's cut is contiguous and unordered: the commands the parcel job
+        // keeps all come before the commands the scene job takes, no other
+        // job's command sits between them, and neither half interleaved the
+        // other. The old job's relative order is what the split promises to
+        // keep, and this is the only assertion that reads it.
+        let last_parcel = region_cmds
+            .iter()
+            .rposition(|command| parcel_cmds.contains(command))
+            .expect("the parcel job carries no command the region union names");
+        let first_scene = region_cmds
+            .iter()
+            .position(|command| scene_cmds.contains(command))
+            .expect("the scene job carries no command the region union names");
+        assert_eq!(
+            last_parcel + 1,
+            first_scene,
+            "Q901's split is not contiguous in the region order: the parcel job's last of them sits at {last_parcel} and the scene job's first at {first_scene}"
+        );
         let services_cmds: Vec<&str> = services_block
             .lines()
             .map(str::trim)
