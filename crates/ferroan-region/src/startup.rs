@@ -4942,6 +4942,70 @@ mod tests {
         );
     }
 
+    /// Q694d: `stage_listeners`' `admin_services` closure hands the account
+    /// service's URI and the region's own scope over, each read from the
+    /// configured key and neither of them from a literal.
+    ///
+    /// A source-structure witness, in the shape the three above use and for the
+    /// reason they give: the closure is a local of a stage that takes thirty
+    /// arguments and binds the region's listeners, so neither it nor `serve` is
+    /// reachable from this crate's tests. Every test that drives an
+    /// `admin_update_user` case builds `AdminServices` by hand and names its own
+    /// URI and its own scope — `crates/ferroan-region/tests/update_user.rs` is
+    /// the only reader of both — so all twenty-three recorded cases stay green
+    /// with `accounts_uri` another grid's or with `scope_id` another region's: a
+    /// shipped region then asks a different accounts service for the name, or
+    /// asks it at a scope the row is not stored under, and the pin's two lookups
+    /// — `RemoteAdminPlugin.cs` 1404 at the scene's scope and
+    /// `ChangeUserPassword` 2643 at `UUID.Zero` — stop being two calls that
+    /// differ in one cell. The mutations this reddens are the closure's own.
+    ///
+    /// These are the two fields no earlier witness named: Q694b's is the
+    /// authentication client's, Q694c's the grid, the inventory and the region,
+    /// and Q698's the map module's. `admin_exists_user` reads the same pair
+    /// through a replay that builds its own services, so neither hand-over had a
+    /// witness before this row, and this is the first body whose two calls differ
+    /// in the scope cell alone.
+    #[test]
+    fn stage_listeners_hands_the_account_service_and_its_scope_over() {
+        let source = include_str!("startup.rs");
+        let (_, below) = source
+            .split_once("async fn stage_listeners(")
+            .expect("stage_listeners");
+        let close = below.find("\n}\n").expect("the stage's close");
+        let stage = &below[..close + 3];
+        let at = stage
+            .find("let admin_services = ||")
+            .expect("the stage builds the admin services");
+        let end = stage[at..]
+            .find("};\n")
+            .map(|offset| at + offset + 3)
+            .expect("the closure's close");
+        // Whitespace-insensitive, as the three above are: each assertion is a
+        // substring of one squashed run, so a reflow of the closure cannot move
+        // it.
+        let closure: String = stage[at..end]
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+
+        assert!(
+            closure.contains("accounts_uri:config.user_account_server_uri.clone()"),
+            "`admin_services` does not hand the account service over from \
+             `[UserAccountService] UserAccountServerURI`, so the update body's \
+             two lookups and the exists body's one reach no accounts service and \
+             every case the pin answers fails"
+        );
+        assert!(
+            closure.contains("scope_id:config.scope_id"),
+            "`admin_services` does not hand the region's own scope over as \
+             `[RegionInfo] ScopeID`, so the update's first lookup at 1404 asks \
+             at a scope other than the scene's, and the second at 2643 — which \
+             asks at `UUID.Zero` and differs from the first in that one cell — \
+             stops being a second call at all"
+        );
+    }
+
     /// Q703: `stage_http`'s land-console registration hands the console the
     /// region's own resident and group legs, and not `None`.
     ///
