@@ -60,9 +60,9 @@ use uuid::Uuid;
 
 use super::{
     Delivery, DeliveryBudget, DeliveryError, EstateAsk, FrameDelivery, FrameEstate, Gate,
-    GroupChat, Identity, MAX_FANOUT, MAX_PRESENCE_CACHE, MAX_SESSION_MEMBERS, MAX_SESSIONS,
-    MESSAGING_MODULE, NoSeams, Outcome, PRESENCE_CACHE_SECONDS, Presence, agent_list_updates,
-    start_reply, unix_seconds,
+    GroupChat, Identity, MAX_DELIVERIES, MAX_FANOUT, MAX_PRESENCE_CACHE, MAX_SESSION_MEMBERS,
+    MAX_SESSIONS, MESSAGING_MODULE, NoSeams, Outcome, PRESENCE_CACHE_SECONDS, Presence,
+    agent_list_updates, start_reply, unix_seconds,
 };
 
 use crate::grid::PresenceRow;
@@ -3626,13 +3626,17 @@ async fn a_frame_that_does_not_read_holds_every_place_and_one_past_it_is_refused
     );
     let budget = DeliveryBudget::new();
     let delivery = FrameDelivery::with_budget(Arc::clone(&frame), budget.clone());
-    // The figure the ruling names, written out and not read off the constant: a
-    // test that read `MAX_DELIVERIES` here would follow the constant wherever it
-    // went and never say so. Both directions are witnessed — if the constant grew
-    // past this bound the delivery below would be accepted and the assertion
-    // after it fails, and if it shrank the hold cannot fill and the assertion
-    // before it fails.
-    const BOUND: usize = 4 * MAX_FANOUT;
+    // The figure `docs/limits/region.group-chat-deliveries.md` registers, written
+    // out as a literal and not as `4 * MAX_FANOUT`: that expression is the one
+    // `MAX_DELIVERIES` is defined by, so a bound read off it moves with the
+    // constant and stays green while the registered figure goes unwitnessed. The
+    // assertion below ties the two together, so the number is written once and a
+    // change to either side has to say so here.
+    const BOUND: usize = 4096;
+    assert_eq!(
+        MAX_DELIVERIES, BOUND,
+        "the region's budget is the figure the limit file registers"
+    );
     // Posts until the limit: every place spent by a request the loop has not
     // reached, which is four lines' worth of fan-out and past this region's
     // `MaxAgents` (100 by default, `RegionInfo.cs` 698) by a factor of forty.
@@ -3640,7 +3644,7 @@ async fn a_frame_that_does_not_read_holds_every_place_and_one_past_it_is_refused
     assert_eq!(
         held.len(),
         BOUND,
-        "the region's budget holds {} places, 4 x MAX_FANOUT",
+        "the region's budget holds every one of its {} places",
         BOUND
     );
     let before = limit_hits(ferroan_diag::REGION_GROUP_CHAT_DELIVERIES, "refuse");
