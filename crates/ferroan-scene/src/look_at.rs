@@ -299,8 +299,16 @@ pub(crate) fn levelled_rotation(
 }
 
 /// The spin `PrimTargetOmega` (`LSLSystemAPI.cs` 11218-11226) computes, for
-/// the addressed part's actor as `StoredScene::holds_actor` and
-/// `StoredScene::root_uses_physics` read it.
+/// the addressed part's actor as `StoredScene::actor_is_physical` reads it,
+/// which answers the pair 11220 tests — an actor exists, which is
+/// `StoredScene::holds_actor`'s own test, and `ActorOverrides::actor` (707)
+/// calls it `Physical` — over that part's root flags **and** the refusal record
+/// `track_actor_edits` writes at 3485. So a `PRIM_PHYSICS` edit the region turns
+/// down leaves the spin on 11223 here even though the flag byte is set:
+/// `DoPhysicsPropertyUpdate` returns at `SceneObjectPart.cs` 2499-2500
+/// **before** `pa.IsPhysical = UsePhysics` at 2541, and 11220-11222 tests the
+/// actor and not the byte. `StoredScene::root_uses_physics` reads the byte alone
+/// and is what the other physics callers weigh; this one does not.
 ///
 /// A physical actor takes 11222, `axis * (spinrate * gain)`: the gain scales
 /// the spin rate before it scales the axis, and the axis is not normalized

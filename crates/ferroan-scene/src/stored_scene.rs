@@ -1122,6 +1122,17 @@ pub(crate) struct OmegaSet {
     /// that is physical, 11223's for every other part (`LSLSystemAPI.cs`
     /// 11220-11223, Q889) — past the setter's NaN and infinity guard
     /// (`SceneObjectPart.cs` 1110-1113).
+    ///
+    /// **Except** for a physical group root whose worker answered: that one
+    /// records the actor's own angular velocity and not the branch's product,
+    /// read back through `Physics::scene_prim_state` after the gate rather than
+    /// inside it, because 11225 reads `part.AngularVelocity` on every call and
+    /// that getter refreshes a physical root's cache from the actor at 1104. So
+    /// two consecutive gain-0 stops on a body an impulse turned record the
+    /// body's live figure first and zero second, which is what makes the second
+    /// one's `NotEqual` gate compare a moving cache and write. A worker that
+    /// answers `Err`, or `Ok(None)` for a local it holds no body for, leaves the
+    /// branch's own figure here, as the write's two non-answering arms do.
     pub omega: [f32; 3],
 }
 
