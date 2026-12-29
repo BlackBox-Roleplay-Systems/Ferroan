@@ -35318,8 +35318,8 @@ mod tests {
                 hex(tokens[0]);
                 // The first vector is the value the entry point handed over and
                 // carries no name of its own; the three after it do.
-                for index in 3..=5 {
-                    hex(tokens[index]);
+                for word in &tokens[3..=5] {
+                    hex(word);
                 }
                 for (index, key) in [(6, "cache"), (10, "part"), (14, "actor")] {
                     assert_eq!(tokens[index], key, "fomega {rest:?}");
