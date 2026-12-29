@@ -601,16 +601,24 @@ mod tests {
 
     /// A record the item's stored Running flag held answers [`Stopped`] on
     /// both parcels, and says nothing about the events: the pin returns at
-    /// 405 without posting, so nothing ran and nothing was queued however the
-    /// parcel ruled (Q878, P4.G12.12a1).
+    /// 405 without posting, so nothing ran however the parcel ruled
+    /// (Q878, P4.G12.12a1).
     #[test]
     fn a_held_record_answers_stopped_on_either_parcel() {
-        // A held start's own record: the drive was refused, so nothing ran,
-        // and the engine still owes the load's three events.
+        // A held start's own record and its real figures: the load owes its
+        // `state_entry` alone, the held-fresh arm clearing both arrival debts
+        // (`executor.cpp`'s `on_rez_owed` and `changed_owed` under
+        // `held_fresh`, standing for the pin's 405 return before the posts at
+        // 542-549 and 563-583), which
+        // `crates/ferroan-scripting/tests/script_lifecycle.rs` asserts off the
+        // capture's `stopped-changed` scenario. `from_start` reads nothing
+        // from the record when `hold` is set — that is the property under
+        // test — and the figures are the real ones so that the fixture is a
+        // record the code can produce.
         let record = || RegionStart {
             queued_state_entry: true,
-            queued_changed: true,
-            queued_on_rez: true,
+            queued_changed: false,
+            queued_on_rez: false,
             ran_state_entry: false,
             ran_changed: false,
             ran_on_rez: false,
