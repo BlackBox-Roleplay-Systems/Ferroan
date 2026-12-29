@@ -1180,7 +1180,11 @@ fn fold_reply_values(text: &str) -> String {
 
 /// Rewrite the content of every `<tag>…</tag>` in `text`, in place, with
 /// `class(value)` where that is non-empty. The scan resumes past each element
-/// it rewrites, so a value that folds to itself cannot loop.
+/// it *examines* — past the rewritten content when a class replaced it, and
+/// past the element as it stands when none did — so a value that folds to
+/// itself cannot loop, and the next slice never starts inside an element's own
+/// content, where a value wider than the tag would put it on a continuation
+/// byte and [`str`] indexing would panic on the reply's external bytes.
 fn fold_element(text: &mut String, tag: &str, class: fn(&str) -> &'static str) {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
@@ -1193,10 +1197,17 @@ fn fold_element(text: &mut String, tag: &str, class: fn(&str) -> &'static str) {
         };
         let end = inner + offset;
         let folded = class(&text[inner..end]);
-        if !folded.is_empty() {
+        if folded.is_empty() {
+            // Nothing was replaced, so the element still stands as the pin
+            // wrote it and the resume point is past the `close` tag just
+            // examined. `inner + close.len()` is not that point: for a content
+            // wider than the tag it lands inside the content, at a byte offset
+            // taken from the tag's own length and not from the value's.
+            from = end + close.len();
+        } else {
             text.replace_range(inner..end, folded);
+            from = inner + folded.len() + close.len();
         }
-        from = inner + folded.len() + close.len();
     }
 }
 
@@ -3800,6 +3811,85 @@ mod tests {
         ] {
             assert_eq!(fold_reply_values(plain), plain, "{plain:?} is left alone");
         }
+    }
+
+    /// The fold's resume point, on a value wider than the tag it closes.
+    ///
+    /// `fold_element` used to resume at `inner + close.len()` once a value no
+    /// class had replaced, and for a content wider than the tag that offset is
+    /// inside the content rather than past the element: on a multi-byte value
+    /// it lands on a continuation byte, and the next `text[from..]` slice
+    /// panicked on the reply's own bytes. The reply is external input —
+    /// [`super::grid_step`] folds whatever the grid answered — so the scan has
+    /// to survive a value it leaves alone. No committed fixture trips it,
+    /// because the pin's own documents carry a decimal handle and a UUID in
+    /// these two cells; the test is about the resume point and not about a
+    /// captured case, and it covers both halves of the contract: the wide
+    /// value stands as written, and the element after it is still examined.
+    #[test]
+    fn the_fold_resumes_past_the_element_it_leaves_alone() {
+        // `</regionSecret>` is 15 bytes and `</regionMapTexture>` 19, so a
+        // content of two-byte characters wider than the tag puts the old
+        // resume point on the second byte of its last character. The widths
+        // are asserted because they are what makes the case bite.
+        let wide_secret = "é".repeat(8);
+        let wide_texture = "é".repeat(10);
+        assert_eq!(wide_secret.len(), 16);
+        assert_eq!(wide_texture.len(), 20);
+
+        for (tag, wide, folded_value) in [
+            (
+                "regionSecret",
+                wide_secret.as_str(),
+                "2a8e5c93-6b14-4f7d-9c05-8e3b62a1f947",
+            ),
+            (
+                "regionMapTexture",
+                wide_texture.as_str(),
+                "9f2c6a81-3d47-4e59-b862-1c7f0a95e2d4",
+            ),
+        ] {
+            let left_alone = format!("<{tag}>{wide}</{tag}>");
+            let reply = format!(
+                "<ServerResponse><result type=\"List\">{left_alone}\
+                 <{tag}>{folded_value}</{tag}></result></ServerResponse>"
+            );
+            let folded = fold_reply_values(&reply);
+            assert!(
+                folded.contains(&left_alone),
+                "{tag}: the wide value is in no class and stands as written, got {folded:?}"
+            );
+            assert!(
+                folded.contains(&format!("<{tag}>random-uuid</{tag}>")),
+                "{tag}: the element after it is still folded, got {folded:?}"
+            );
+        }
+    }
+
+    /// The same resume point on the shape a real recording carries: a
+    /// hyperlink row's secret is the remote region's handle as text
+    /// (`HypergridLinker.cs` 234, 410), a decimal run wider than the tag it
+    /// closes, and the cell the fold leaves alone. Every byte of it is ASCII,
+    /// so the old resume point did not panic here — it only re-entered the
+    /// content — and this is the case that keeps the fix from changing what a
+    /// committed fixture records.
+    #[test]
+    fn the_fold_leaves_a_wide_decimal_handle_alone() {
+        let handle = "1".repeat(20);
+        let reply = format!(
+            "<ServerResponse><result type=\"List\">\
+             <regionSecret>{handle}</regionSecret>\
+             <regionSecret>2a8e5c93-6b14-4f7d-9c05-8e3b62a1f947</regionSecret>\
+             </result></ServerResponse>"
+        );
+        let folded = fold_reply_values(&reply);
+        assert!(folded.contains(&format!("<regionSecret>{handle}</regionSecret>")));
+        assert!(folded.contains("<regionSecret>random-uuid</regionSecret>"));
+        // Nothing else moved: the fold rewrites no byte outside the two cells.
+        assert_eq!(
+            folded.len(),
+            reply.len() + "random-uuid".len() - "2a8e5c93-6b14-4f7d-9c05-8e3b62a1f947".len()
+        );
     }
 
     /// The table's format, against the pin's own capture rather than against
