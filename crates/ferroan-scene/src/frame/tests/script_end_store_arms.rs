@@ -55,10 +55,18 @@
 //! a row edits `row-after-unload`, one that stopped meaning a restore edits
 //! `start-reran`, and the run below reads both.
 //!
-//! The parse fails loudly on a line it does not know, the way
-//! `crates/ferroan-region/tests/key_value_replay.rs`'s does, so a recording that
-//! grows a fact this comparison ignores fails here instead of quietly comparing
-//! against half of it.
+//! What the parse refuses is a line it cannot place, and no more: one that is
+//! neither a head nor a `key<TAB>value` fact, a fact before the first section and
+//! a second `pin`. It does **not** refuse a fact no assertion reads —
+//! `Section::facts` holds every line the recording states and `Section::fact`
+//! panics only for a key this comparison asks for — so a recording that grows a
+//! fact this comparison ignores stores it and drops it, and the claim that such a
+//! fact reddens this run is false and was struck here. The run that does carry the
+//! claim is `crates/ferroan-region/tests/script_ends_with_object.rs`'s
+//! `a_taken_copy_is_read_against_the_pins_recording`, whose census names every
+//! fact the section states as either compared or unread with its reason, and whose
+//! own header says a census of keys reddens on a fact the set grows that the run
+//! has not answered.
 
 use super::{Scene, object_scene};
 use crate::culling;
