@@ -455,6 +455,12 @@ mod tests {
         let expect = CircuitExpect {
             agent_id: viewer,
             session_id: Uuid::from_u128(0x51),
+            // Q720's field, and nothing this arm reads: the (169)'s handler
+            // takes `AgentData.AvatarID` and the two replies go back on the
+            // circuit that asked, so the generation is not carried into the
+            // frame's post. `nil` is what the other circuit tests that need no
+            // admission carry.
+            generation: Uuid::nil(),
             circuit_code: 1,
             region_id: Uuid::nil(),
         };
