@@ -2000,6 +2000,33 @@ pub const SCRIPT_COMMAND_QUEUE: &str = "script.command-queue";
 /// `m_PendingUnloads` is unbounded and `PostUnloadRequest` never drops — and
 /// `docs/limits/script.exit-pending.md` carries the row.
 pub const SCRIPT_EXIT_PENDING: &str = "script.exit-pending";
+/// The let-go record the script thread's retirement sweep reads
+/// (`script.let-go-queue`, Q841): `SharedRuntime::retired` in
+/// `crates/ferroan-scripting/src/runtime.rs`, the pin's
+/// `PhloxEngine.m_LetGo` (`PhloxEngine.cs` 874-906 at Pin10
+/// `7dbaf74dd6`), one entry per item the region has let go and whose unload has
+/// not run, holding that item's count of outstanding ends and of those the
+/// count whose itemised batch the command queue refused. The pin's own value is
+/// an `int` raised by `LetGo` (881) and lowered by `LetGoUnloaded` (892-893)
+/// with no figure on it, and this is the same record with the same two
+/// operations, so the figure here is a **soft** readout and not a bound: no end
+/// is dropped for crossing it, `observe` reports the largest per-item count
+/// after each raise under `action="high-water"`, and what keeps the map from
+/// growing without end is the entry's own admission — `let_go` keeps an id only
+/// where an admission record or a posted load stands, so the map never holds
+/// more items than the thread holds sessions (`script.region-held`) or has loads
+/// outstanding for (`script.command-queue`, `script.thread-mailbox`). The
+/// per-item count is bounded by the carrier guarantee rather than by a figure:
+/// the frame's drain records every end it takes and then answers it exactly
+/// once, as one `ScriptThread::end_scripts` batch or as the owed
+/// `ScriptThread::retire_marked` sweep, so an entry stands exactly while an end
+/// of that item is outstanding and the count is the number of those ends. A
+/// wedge therefore holds the count up for as long as the region keeps recording
+/// ends of one item, which is the store's own contents and not a size the
+/// script thread allocates; `script.command-queue` is the readout that says a
+/// queue is wedged. The counter is a `u32` raised with `saturating_add`, so no
+/// path panics on it. `docs/limits/script.let-go-queue.md` carries the row.
+pub const SCRIPT_LET_GO_QUEUE: &str = "script.let-go-queue";
 pub const SCRIPT_SLEEP_HEAP: &str = "script.sleep-heap";
 pub const SCRIPT_RUN_QUEUE: &str = "script.run-queue";
 pub const SCRIPT_REZZED: &str = "script.rezzed";

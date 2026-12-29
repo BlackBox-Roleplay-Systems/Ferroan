@@ -119,7 +119,6 @@
 //! and derez's a thousand scripts leaves the map as empty as it started.
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
@@ -331,42 +330,78 @@ pub struct SharedRuntime {
     /// The items the region has let go and whose unload has not run yet
     /// (Q841): the pin's `PhloxEngine.m_LetGo` (`PhloxEngine.cs` 874 at
     /// Pin10 `7dbaf74dd6`), the one cell here the region frame writes and the
-    /// script thread reads, on the `http_release` pattern above. It is a set
-    /// and not the pin's per-item count because Ferroan's two doors cannot
-    /// queue a second removal of one item before the first unload runs: the
-    /// store records an end when its row leaves the prim or its group leaves
-    /// the scene, the drain takes the whole list, marks every end let go and
-    /// posts it once, and a post the command queue refuses owes one retirement
-    /// sweep on the store instead of putting the batch back. The sweep is one
-    /// flag and carries every end the marks name, so nothing is posted twice
-    /// and no count of postings is needed here.
+    /// script thread reads, on the `http_release` pattern above. It holds the
+    /// pin's own shape — a count per item and not a set of ids — because a set
+    /// cannot tell two departures of one item apart from one, and the pin's
+    /// count can: `LetGo` raises the item's number by one (881) and
+    /// `LetGoUnloaded` lowers it by one and removes the entry at zero
+    /// (891-893), so an old unload leaves a replacement's departure standing
+    /// where a set loses it. The count is what carries both of Q841's review
+    /// findings, and the fourth round's ruling is that both close with the
+    /// pin's number rather than with a second special case.
     ///
-    /// The set carries no bound of its own and adds no limit id, because
+    /// [`LetGo::owed`] is the one figure the pin has no counterpart for, and it
+    /// exists because Ferroan's post can be refused where the pin's cannot.
+    /// `PhloxScriptLoader.PostUnloadRequest` never drops one (277 at Pin10), so
+    /// every `LetGo` is answered by the `PerformUnload` that runs and lowers the
+    /// count; Ferroan's frame thread also never waits, but its batch can come
+    /// back `StatsError::Backlog`, and an end whose batch never reached the
+    /// queue is owed to the retirement sweep instead. So the count says how many
+    /// ends of this item are outstanding and [`LetGo::owed`] says how many of
+    /// those only a sweep can answer, `Command::EndScripts` takes one off the
+    /// count per named item and `Command::RetireMarked` takes off exactly the
+    /// owed number it read — never an end whose batch is still queued, which is
+    /// the over-take that cleared a replacement's departure in the fourth
+    /// round's first finding.
+    ///
+    /// Nothing else touches the count. Not [`Self::forget`], not a failed load,
+    /// not a new admission and not the last posting going: an end's own unload
+    /// is what takes it off, and a failed replacement therefore leaves nothing
+    /// behind because the end it was posted for still has its unload to run.
+    /// That is also the pin's shape — `LetGoUnloaded` has exactly one caller in
+    /// the engine, the `finally` of `PhloxScriptLoader.PerformUnload`
+    /// (`PhloxScriptLoader.cs` 437-441 at Pin10 `7dbaf74dd6`), so a load that
+    /// failed never moved `m_LetGo` on either side, and a reclaim beside it
+    /// would be a third thing touching the count that the pin has no answer
+    /// for.
+    ///
+    /// The map carries one entry per item and no figure bounds it, because
     /// [`Self::let_go`] keeps an id only where the item is admitted or posted
-    /// for admission ([`Self::posted`]): it can never hold more ids than the
+    /// for admission ([`Self::posted`]): it can never hold more entries than the
     /// thread holds sessions or has loads outstanding for, and those are what
     /// `script.region-held` and the command queue bound (docs/LIMITS.md). A
     /// departure whose item was never admitted costs one read here and no
     /// entry, so a queue that refuses every post cannot grow it — which is the
-    /// growth Q841's review FIX names — and a load the queue refuses takes its
-    /// entry back through [`Self::forget`], which is the second half of the
-    /// same bound (Q841's review FIX 1).
-    retired: Mutex<HashSet<Uuid>>,
+    /// growth Q841's review FIX A named. The per-item count is reported
+    /// against [`MAX_LET_GO_OUTSTANDING`] as `script.let-go-queue`, a readout
+    /// and not a bound: no end is dropped at it, and what its rising means is
+    /// that the region is recording ends of one item faster than a carrier
+    /// answers them.
+    retired: Mutex<HashMap<Uuid, LetGo>>,
     /// How many loads each item has posted and the script thread has not taken
     /// up yet (Q841's review FIX 1 and FIX 2), keyed by the item's UUID.
     ///
     /// [`PostedAdmission`] is the poster's end of this: it counts one in
     /// [`Self::admit_posted`] before the command queue takes the load and
     /// counts it out where the load's completion runs, so the count is the
-    /// number of postings whose record is still to be settled. Two of the three
-    /// readers need it. [`Self::let_go`] keeps an id here as well as under
+    /// number of postings whose record is still to be settled. Two readers need
+    /// it. [`Self::let_go`] keeps an item here as well as under
     /// [`Self::marks`], because a posted load for an item the thread already
     /// holds takes no mark of its own and would otherwise be let go with
     /// nothing owed to end it once the held session's cleanup retired the mark
-    /// (FIX 2). [`Self::forget`] reclaims the retirement entry only where this
-    /// count reaches zero, so a refused or failed load takes its record back
-    /// without retiring an id another pending start still stands behind
-    /// (FIX 1).
+    /// (FIX 2). And [`Self::un_admit_posted`] reads it on the last count-out to
+    /// decide whether the standing mark is these postings' own placeholder and
+    /// so reclaimable, which is the third and fourth self-review passes'
+    /// question.
+    ///
+    /// It no longer decides anything about the let-go record. Q841's fourth
+    /// round ruled that nothing but an unload touches that count, so
+    /// [`Self::forget`] stopped reading this cell and the reclaim below it
+    /// stopped retiring an entry: a failed replacement leaves nothing behind
+    /// because the end it was posted for still has its unload to run, which is
+    /// the pin's own shape (`PhloxScriptLoader.cs` 437-441 at Pin10
+    /// `7dbaf74dd6`, the one caller of `LetGoUnloaded`). The two flags beside
+    /// the count stay for the run-time marks and for those only.
     ///
     /// The count is a count and not a set because two posters can stand behind
     /// one item — a re-rez racing the previous start's refusal — and the first
@@ -386,6 +421,50 @@ pub struct SharedRuntime {
     /// (`COMMAND_QUEUE`, `MAILBOX` — `script.command-queue` and
     /// `script.thread-mailbox` in docs/LIMITS.md).
     posted: Mutex<HashMap<Uuid, PostedLoads>>,
+}
+
+/// The figure `script.let-go-queue` reports one item's outstanding ends
+/// against (Q841). A readout and not a bound: [`SharedRuntime::let_go`] is the
+/// only thing that raises the count, every raise has a carrier that answers it,
+/// and nothing is dropped for crossing this. 64 is the family's figure —
+/// `MAX_PENDING_SCRIPT_ENDS` in `crates/ferroan-scene/src/stored_scene.rs` and
+/// the command queue's own depth are both 64 — so one item's count reaching it
+/// reads as the queue it is owed to being wedged for a frame per end.
+pub(crate) const MAX_LET_GO_OUTSTANDING: u64 = 64;
+
+/// One item's outstanding let-go ends, and the number of those the retirement
+/// sweep alone can answer (Q841). The pin keeps the first half as a bare `int`
+/// in `PhloxEngine.m_LetGo` (`PhloxEngine.cs` 874 at Pin10 `7dbaf74dd6`); the
+/// second is Ferroan's, for the one thing the pin's post cannot do — come back
+/// refused.
+struct LetGo {
+    /// Ends of this item recorded and not answered yet: the pin's own number,
+    /// raised by [`SharedRuntime::let_go`] where `LetGo` raises at 881 and
+    /// lowered by [`SharedRuntime::let_go_unloaded`] and
+    /// [`SharedRuntime::let_go_unloaded_n`] where `LetGoUnloaded` lowers at
+    /// 892-893. The entry is removed when it reaches zero, which is the pin's
+    /// `m_LetGo.Remove(itemID)` at 892 and what makes
+    /// [`SharedRuntime::has_let_go`] a question about an entry and not about a
+    /// number. A `u32` raised with `saturating_add`, so the one path that could
+    /// reach a figure has no panic and no wrap; the pin's `int` would overflow
+    /// at 2^31 and cannot be reached from a region either.
+    outstanding: u32,
+    /// Of those, the ends whose itemised batch the command queue refused with a
+    /// backlog and which only the retirement sweep can answer
+    /// ([`SharedRuntime::let_go_unposted`] raises it). The sweep takes off
+    /// exactly this many and no more, so an end whose batch is still queued is
+    /// not taken off by a sweep that runs ahead of it — the over-take the
+    /// fourth round's first finding is. `LetGo` has no counterpart here: the
+    /// pin's post never fails, so every end it recorded is owed to the unload
+    /// it queued and the number alone is the whole answer.
+    ///
+    /// The sweep reads it under the same lock it takes the count off under, so
+    /// the pair it reads and the pair it lowers are one reading and not two. An
+    /// `owed` above `outstanding` cannot be built — every raise is preceded by
+    /// the `let_go` raise of the same end, and both carriers lower the two
+    /// together — and the sweep takes `min(owed, outstanding)` regardless, so a
+    /// miscount costs an end an answer and not an entry that stands forever.
+    owed: u32,
 }
 
 /// One item's outstanding posted loads, and the two things about the mark under
@@ -467,7 +546,7 @@ impl SharedRuntime {
             detects: Mutex::new(HashMap::new()),
             http_release: Mutex::new(None),
             damage: Mutex::new(HashMap::new()),
-            retired: Mutex::new(HashSet::new()),
+            retired: Mutex::new(HashMap::new()),
             posted: Mutex::new(HashMap::new()),
         })
     }
@@ -608,8 +687,8 @@ impl SharedRuntime {
     /// records nothing and latches nothing, so under the latch alone it is the
     /// last count-out of an entry whose latch is false and `forget` runs on a
     /// session the thread still holds — taking back its run-time mark, its sleep
-    /// depth, its detect records, its damage handoff and any retirement entry its
-    /// departure owed. The shape needs no race between two posters: one refused
+    /// depth, its detect records and its damage handoff. The shape needs no race
+    /// between two posters: one refused
     /// or failed load for an item the thread already holds is enough, and the
     /// hold may be one whose own posting left before the refusal was posted. The
     /// synchronous starts are no fourth route into the count — each of the four
@@ -663,16 +742,20 @@ impl SharedRuntime {
     /// the session's own removal, and a refusal that never admitted the
     /// session has nothing to retire.
     ///
-    /// An item's let-go record goes with it (Q841's review FIX 1), unless a
-    /// load for that item is still posted and not taken up: the record is the
-    /// pin's own (`PhloxEngine.m_LetGo`, `PhloxEngine.cs` 874 at Pin10
-    /// `7dbaf74dd6`) and it names an object that left, so the session going is
-    /// what retires it — but a replacement start posted behind the session's
-    /// cleanup is the object's next life, not the life that left, and the
-    /// record has to survive that cleanup for it (FIX 2). The posted-load count
-    /// is what tells the two apart. The four session records above go
-    /// first and their guards are released before this cell is read, in the
-    /// order the rest of the cell here takes them.
+    /// An item's let-go record does **not** go with it (Q841's fourth round).
+    /// The record is the pin's own (`PhloxEngine.m_LetGo`, `PhloxEngine.cs`
+    /// 874-906 at Pin10 `7dbaf74dd6`) and the pin's one lower is
+    /// `LetGoUnloaded`, whose only caller in the engine is the `finally` of
+    /// `PhloxScriptLoader.PerformUnload` (`PhloxScriptLoader.cs` 437-441 at
+    /// Pin10 `7dbaf74dd6`) — the unload itself. A session going is not an
+    /// unload, so nothing here touches the count, and the posted-load guard
+    /// that used to stand in front of this cell went with it. A failed
+    /// replacement therefore leaves nothing behind on its own account: the end
+    /// it was posted for still has its unload to run, and that unload is what
+    /// takes the last one off. The two guards this used to read — the
+    /// posted-load count here and [`PostedLoads::placeholder`] in
+    /// [`Self::un_admit_posted`] — were both dead in exactly the case they were
+    /// built for, which is what the fourth round's second finding read.
     pub fn forget(&self, id: SessionId) {
         let mut marks = self.lock_marks();
         marks.remove(&id);
@@ -685,44 +768,36 @@ impl SharedRuntime {
         // the same reason: the three hold the same session ids.
         self.lock_detects().remove(&id);
         self.lock_damage().remove(&id);
-        drop(marks);
-        drop(depths);
-        // A rezzed session has no let-go record: the region's doors let an
-        // item go, and a rez is not an item in a prim's contents.
-        let SessionId::Item(item) = id else {
-            return;
-        };
-        if self.lock_posted().contains_key(&item) {
-            return;
-        }
-        self.lock_retired().remove(&item);
     }
 
-    /// Mark `item` as let go: the region has ended its scripts and its unload
-    /// has not run yet (Q841). The region frame calls this where the pin's
-    /// `PhloxEngine.OnRemoveScript` calls `LetGo` (`PhloxEngine.cs` 858-863 at
-    /// Pin10 `7dbaf74dd6`) — under the same condition, before the core holds
-    /// are released and before the unload is posted, so that from the mark on
-    /// the instance runs nothing from its next timeslice on
-    /// ([`Self::has_let_go`]) and sets nothing up under the item's id.
+    /// Record one end of `item`: the region has ended its scripts and the
+    /// unload carrying this end has not run yet (Q841). The region frame calls
+    /// this where the pin's `PhloxEngine.OnRemoveScript` calls `LetGo`
+    /// (`PhloxEngine.cs` 858-863 at Pin10 `7dbaf74dd6`) — under the same
+    /// condition, before the core holds are released and before the unload is
+    /// posted, so that from the count on the instance runs nothing from its
+    /// next timeslice on ([`Self::has_let_go`]) and sets nothing up under the
+    /// item's id.
     ///
-    /// A mark already under the item is not counted twice: Ferroan's doors
-    /// cannot queue a second removal of one item before the first unload runs
-    /// (the field's own note), so the set's membership is the whole answer and
-    /// [`Self::let_go_unloaded`] clears it once.
+    /// This is the only thing that raises the count, and it raises it by one
+    /// per end and not by setting a mark: two departures of one item with one
+    /// unload between them leave one standing, which is the pin's own
+    /// arithmetic at 881 and 892-893 and the whole of Q841's fourth round's
+    /// first finding. A set cannot tell that order apart from the one departure
+    /// it looks like, and three rounds of review each found an order it could
+    /// not.
     ///
-    /// An item with no admission and no posted load is not kept (Q841's review
-    /// FIX A). The pin
-    /// marks every row it raises `RemoveScript` for, whether or not the engine
-    /// held an interpreter, and this set is the pin's own record; but the
-    /// record is also what the frame's retirement sweep reads, and an id kept
-    /// for a row that never had a session is an id nothing can ever retire
-    /// except by a sweep that finds no session to end. Keeping those made the
-    /// set grow with every departure a refusing queue could not post, which is
-    /// the growth the review names. A row the thread never held has no session
-    /// to guard and no end to owe, so the frame's two releases — the part's own
-    /// state and its listens — still run for it above, and only the record is
-    /// skipped.
+    /// An item with no admission and no posted load is not recorded (Q841's
+    /// review FIX A). The pin marks every row it raises `RemoveScript` for,
+    /// whether or not the engine held an interpreter, and this map is the pin's
+    /// own record; but the record is also what the frame's retirement sweep
+    /// reads, and an id kept for a row that never had a session is an id
+    /// nothing can ever retire except by a sweep that finds no session to end.
+    /// Keeping those made the map grow with every departure a refusing queue
+    /// could not post, which is the growth the review names. A row the thread
+    /// never held has no session to guard and no end to owe, so the frame's two
+    /// releases — the part's own state and its listens — still run for it
+    /// above, and only the record is skipped.
     ///
     /// A posted load counts as an admission even where the thread already holds
     /// the item and the poster therefore recorded no mark (Q841's review FIX
@@ -730,8 +805,8 @@ impl SharedRuntime {
     /// (`PhloxEngine.OnRemoveScript` 855 at Pin10 `7dbaf74dd6`), so the row is
     /// let go whether or not an interpreter stands; here the replacement start
     /// posted behind that session has no mark of its own to be seen by, and a
-    /// read of the marks alone would let the object go with the start
-    /// still on the queue and then admit it with nothing owed to end it.
+    /// read of the marks alone would let the object go with the start still on
+    /// the queue and then admit it with nothing owed to end it.
     pub fn let_go(&self, item: Uuid) {
         // The admission record is read first and released before `retired` is
         // taken, which is the order `clear` takes the two in, so no path here
@@ -748,27 +823,124 @@ impl SharedRuntime {
         if !admitted && !posted {
             return;
         }
-        self.lock_retired().insert(item);
+        let outstanding = {
+            let mut retired = self.lock_retired();
+            let entry = retired
+                .entry(item)
+                .or_insert(LetGo { outstanding: 0, owed: 0 });
+            entry.outstanding = entry.outstanding.saturating_add(1);
+            entry.outstanding
+        };
+        // The high water is the per-item count and not the map's length: the
+        // figure names a number of ends of one item outstanding, which is what
+        // a wedged queue holds up, and the map's own bound is the admission
+        // above rather than anything counted here (`script.let-go-queue`).
+        ferroan_diag::observe(
+            ferroan_diag::SCRIPT_LET_GO_QUEUE,
+            MAX_LET_GO_OUTSTANDING,
+            u64::from(outstanding),
+            "script let-go",
+        );
     }
 
-    /// Take the mark off `item` where its unload runs (Q841): the pin's
+    /// Record that the frame's batch for `items` was refused, so each end named
+    /// is owed to the retirement sweep rather than to an `EndScripts` that
+    /// never reached the queue (Q841).
+    ///
+    /// The pin has no counterpart and needs none: `PhloxScriptLoader.PostUnloadRequest`
+    /// posts onto `m_PendingUnloads` and never drops one (277-284 at Pin10
+    /// `7dbaf74dd6`), so every `LetGo` is answered by the `PerformUnload` the
+    /// master scheduler drains and [`LetGo::owed`] would always read zero.
+    /// Ferroan's post is a non-blocking send on a bounded channel, so the
+    /// drain's refusal has to be recorded somewhere, and the frame keeps one
+    /// flag on the store for "a sweep is owed" and no list of the ids it is
+    /// owed for. This is the per-item half of that: the flag says a sweep must
+    /// run, and this count says which ends it must answer and which a queued
+    /// batch will answer instead.
+    ///
+    /// An item with no entry gets nothing. That is either the guard in
+    /// [`Self::let_go`] having refused the same end — no session, no posting,
+    /// and no end to answer — or an `EndScripts` naming the item having run in
+    /// the window between the two calls, in which case the end is answered and
+    /// owing it again would take off a count no end raised.
+    ///
+    /// The sweep clamps its take-off to the count rather than trusting this
+    /// figure, so an owed number that outran the count would end the entry
+    /// instead of leaving it standing with nothing owed to clear it.
+    pub fn let_go_unposted(&self, items: &[Uuid]) {
+        let mut retired = self.lock_retired();
+        for item in items {
+            if let Some(entry) = retired.get_mut(item) {
+                entry.owed = entry.owed.saturating_add(1);
+            }
+        }
+    }
+
+    /// Take one end off `item` where its unload runs (Q841): the pin's
     /// `PhloxEngine.LetGoUnloaded` (`PhloxEngine.cs` 887-895), which Ferroan's
-    /// `Command::EndScripts` handler reaches through `end_session` — the
-    /// handler is the unload, the instance leaving the run queue, the sleep
-    /// heap, the lane and the run-time mark together. An item with no mark is
-    /// not an error, as [`Self::forget`] is not: a batch names an item the
-    /// thread does not hold and the pin's `PostScriptEvent` drops it the same
-    /// way.
+    /// `EndScripts` handler reaches through `end_session` — the handler is the
+    /// unload, the instance leaving the run queue, the sleep heap, the lane and
+    /// the run-time mark together. One end comes off per named item, after
+    /// `end_session` and not before, which is the pin's `finally` order at
+    /// `PhloxScriptLoader.cs` 437-441: the work runs whether or not the record
+    /// is still standing.
+    ///
+    /// An item with no entry is not an error, as [`Self::forget`] is not: a
+    /// batch names an item the thread does not hold and the pin's
+    /// `PostScriptEvent` drops it the same way. An entry whose count reaches
+    /// zero is removed, which is the pin's `m_LetGo.Remove(itemID)` at 892 and
+    /// what [`Self::has_let_go`] reads.
     pub fn let_go_unloaded(&self, item: Uuid) {
-        self.lock_retired().remove(&item);
+        let mut retired = self.lock_retired();
+        let Some(entry) = retired.get_mut(&item) else {
+            return;
+        };
+        entry.outstanding = entry.outstanding.saturating_sub(1);
+        if entry.outstanding == 0 {
+            retired.remove(&item);
+        }
+    }
+
+    /// Take `owed` ends off `item` in one sweep (Q841), and no more than the
+    /// sweep read.
+    ///
+    /// The pin has no counterpart, because the pin has no refusal to answer
+    /// for: this is [`Self::let_go_unloaded`] for the ends whose batch never
+    /// reached the queue, and the reason it is a separate call is that the two
+    /// must not take off the same ends. A sweep that took every marked item
+    /// would take off the ends a queued `EndScripts` is still owed, and that
+    /// batch's own take-off would then land on a count no end raised — clearing
+    /// a later departure of the same item, which is the fourth round's first
+    /// finding.
+    ///
+    /// Both fields move by the number taken, so an owed figure cannot outlive
+    /// the ends it named, and the take-off is clamped to the count so a sweep
+    /// reading a stale figure ends the entry rather than leaving it standing.
+    pub fn let_go_unloaded_n(&self, item: Uuid, owed: u32) {
+        let mut retired = self.lock_retired();
+        let Some(entry) = retired.get_mut(&item) else {
+            return;
+        };
+        let taken = owed.min(entry.outstanding);
+        entry.outstanding -= taken;
+        entry.owed = entry.owed.saturating_sub(taken);
+        if entry.outstanding == 0 {
+            retired.remove(&item);
+        }
     }
 
     /// Whether the region has let `item` go and its unload has not run yet
     /// (Q841): the pin's `PhloxEngine.HasLetGo` (`PhloxEngine.cs` 903-906),
     /// which its scheduler reads before every timeslice
     /// (`PhloxExecutionScheduler.cs` 1417) and before every deferred event
-    /// (1760), and whose `IScriptHostServices` default is `false` (73). The
-    /// pin takes the mark under the lock its set-ups take, so each set-up is
+    /// (1760), and whose `IScriptHostServices` default is `false` (73). It is
+    /// "there is an entry" here exactly as `m_LetGo.ContainsKey(itemID)` is
+    /// there at 906, and the entry stands exactly while an end of the item is
+    /// outstanding, so the question needs no figure: the start's first slice,
+    /// the speech and the take-copy checks and the frame's late-listen door all
+    /// keep asking it and none of them asks how many.
+    ///
+    /// The pin takes the mark under the lock its set-ups take, so each set-up is
     /// made either before the mark, as by any live instance, or not at all;
     /// Ferroan's frame owns the scene state a set-up writes (D39) and reads
     /// this cell from the call it is answering, which is the same ordering.
@@ -777,30 +949,72 @@ impl SharedRuntime {
     /// off the lock on its hot path; this cell is one uncontended mutex on a
     /// path that holds no other lock, so the count would buy nothing here.
     pub fn has_let_go(&self, item: Uuid) -> bool {
-        self.lock_retired().contains(&item)
+        self.lock_retired().contains_key(&item)
+    }
+
+    /// How many ends the region has recorded for `item` and no carrier has
+    /// answered yet (Q841): the pin's own figure, read out of the same cell.
+    /// `PhloxEngine.m_LetGo` is a `Dictionary<UUID, int>` and `HasLetGo` answers
+    /// `m_LetGo.ContainsKey(itemID)` (`PhloxEngine.cs` 903-906 at Pin10
+    /// `7dbaf74dd6`), so [`Self::has_let_go`] is the pin's question and this is
+    /// the number the pin holds beside it: `None` where `ContainsKey` answers
+    /// false, and otherwise `m_LetGo[itemID]` as `LetGo` raised it (881) and
+    /// `LetGoUnloaded` lowered it (891-893).
+    ///
+    /// No production caller needs the figure, and that is the point of the
+    /// design: the start's first slice, the speech and the take-copy checks, the
+    /// frame's late-listen door and the retirement sweep all ask "is there an
+    /// entry" or "what is owed", and none asks how many. This exists so a
+    /// witness can read the pin's count where the count is the answer —
+    /// `thread.rs`'s order table carries the pin's number per order and reads it
+    /// back after every one — rather than infer it from an entry's presence,
+    /// which cannot tell two departures and one unload from one of each.
+    pub fn let_go_count(&self, item: Uuid) -> Option<u32> {
+        self.lock_retired().get(&item).map(|entry| entry.outstanding)
     }
 
     /// Every item the region has let go and whose unload has not run yet
-    /// (Q841): a snapshot of the set, taken under the same lock [`Self::has_let_go`]
-    /// takes and returned by value, so the caller holds no guard across the work
-    /// it does with the list.
+    /// (Q841): a snapshot of the record, taken under the same lock
+    /// [`Self::has_let_go`] takes and returned by value, so the caller holds no
+    /// guard across the work it does with the list. An entry stands exactly
+    /// while [`LetGo::outstanding`] is above zero, because both carriers remove
+    /// it at zero, so the snapshot is of the items with an end outstanding and
+    /// not of the items ever recorded.
     ///
-    /// The set is the pin's own record of the same thing — `PhloxEngine.m_LetGo`,
-    /// the `Dictionary<UUID, int>` behind `LetGo`, `LetGoUnloaded` and `HasLetGo`
-    /// (`PhloxEngine.cs` 874-906 at Pin10 `7dbaf74dd6`) — and the pin reads it one
-    /// item at a time, from the scheduler before each timeslice. Ferroan's script
-    /// thread reads all of it at once for its retirement sweep, which is what lets
-    /// the frame carry an outstanding end in the mark alone instead of in a second
-    /// list of its own: a mark is the pin's witness that the item left and the
-    /// unload has not run, so the thread can retire from the record rather than
-    /// from a copy of it. The snapshot is of the marks and not of the sessions,
-    /// and every id in it was admitted at the moment the frame let it go
-    /// ([`Self::let_go`]), so the sweep reads a record of sessions rather than a
-    /// list of departures. `end_session` still answers nothing for an item the
-    /// thread does not hold — the arm a load refused between the post and the
-    /// sweep lands in — and that lookup costs the sweep nothing.
+    /// The map is the pin's own record of the same thing — `PhloxEngine.m_LetGo`,
+    /// the `Dictionary<UUID, int>` behind `LetGo`, `LetGoUnloaded` and
+    /// `HasLetGo` (`PhloxEngine.cs` 874-906 at Pin10 `7dbaf74dd6`) — and the pin
+    /// reads it one item at a time, from the scheduler before each timeslice.
+    /// Ferroan's script thread reads all of it at once for its retirement sweep,
+    /// which is what lets the frame carry an outstanding end in the record alone
+    /// instead of in a second list of its own.
+    ///
+    /// The sweep does not read this: it reads [`Self::let_go_owed_marks`], which
+    /// is this snapshot narrowed to the ends only a sweep can answer. This one
+    /// is the whole record and is what the witnesses read to say the record is
+    /// empty.
     pub fn let_go_marks(&self) -> Vec<Uuid> {
-        self.lock_retired().iter().copied().collect()
+        self.lock_retired().keys().copied().collect()
+    }
+
+    /// The items the retirement sweep owes an unload, and how many each (Q841):
+    /// a snapshot of [`LetGo::owed`] for the items whose owed figure is above
+    /// zero, taken under the same lock as [`Self::let_go_marks`] and returned by
+    /// value, so the sweep reads one figure and lowers one figure under no guard
+    /// at all.
+    ///
+    /// The pin has no counterpart: `m_LetGo` holds one number and the unload
+    /// that lowers it is the one the removal queued, so there is no subset of
+    /// the record a sweep could be owed. Ferroan's batch can be refused, and the
+    /// ends whose batch was refused are the only ones this returns — an end
+    /// whose batch is still queued is in [`Self::let_go_marks`] and not here,
+    /// and a sweep that took it would take off an end twice.
+    pub fn let_go_owed_marks(&self) -> Vec<(Uuid, u32)> {
+        self.lock_retired()
+            .iter()
+            .filter(|(_, entry)| entry.owed > 0)
+            .map(|(item, entry)| (*item, entry.owed))
+            .collect()
     }
 
     /// Publish the detect array the session's running event carries (Q494):
@@ -1155,7 +1369,7 @@ impl SharedRuntime {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn lock_retired(&self) -> std::sync::MutexGuard<'_, HashSet<Uuid>> {
+    fn lock_retired(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, LetGo>> {
         self.retired
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

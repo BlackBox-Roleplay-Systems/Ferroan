@@ -47,14 +47,26 @@ use ferroan_scripting::StatsError;
 /// (`PhloxEngine.m_LetGo`, `PhloxEngine.cs` 874-906 at Pin10 `7dbaf74dd6`) — so
 /// the thread recovers the ends from the record rather than from a second list,
 /// and a departure recorded while the queue refuses costs the store one flag and
-/// not one row per item. That record is the admitted items and not the
-/// departures (Q841's review FIX A), and FIX 1 and FIX 2 count the two states a
-/// posted load passes through beside it: `SharedRuntime::let_go` reads the
-/// admission record and the posted-load count and keeps an id only where one of
-/// the two stands, so a row whose script never ran and has no load queued behind
-/// it costs this drain its two releases and nothing else, and the set never
-/// exceeds the sessions the script thread holds, which already carry their own
-/// bound, and the loads the command queue and the mailbox can hold outstanding.
+/// not one row per item.
+///
+/// That record is a count per item and not a set, and the count is what closes
+/// Q841's fourth round. `SharedRuntime::let_go` raises the item's number by one
+/// per end and is the only thing that raises it, so two departures of one item
+/// with one unload between them leave one standing where a set lost it; and
+/// where the post was refused the drain raises [`SharedRuntime::let_go_unposted`]
+/// beside it, so the sweep takes off exactly the ends it is owed and never an
+/// end a queued batch will answer. The store's flag and the record's number are
+/// different questions — the flag says a sweep must run, the number says what it
+/// owes — and neither grows with every departure.
+///
+/// The record is the admitted items and not the departures (Q841's review FIX
+/// A), and FIX 1 and FIX 2 count the two states a posted load passes through
+/// beside it: `SharedRuntime::let_go` reads the admission record and the
+/// posted-load count and keeps an item only where one of the two stands, so a
+/// row whose script never ran and has no load queued behind it costs this drain
+/// its two releases and nothing else, and the map never exceeds the sessions the
+/// script thread holds, which already carry their own bound, and the loads the
+/// command queue and the mailbox can hold outstanding.
 /// The pin's own list is
 /// unbounded, `m_PendingUnloads` taking every `PostUnloadRequest` and never
 /// dropping one (`PhloxScriptLoader.cs` 277-284 at Pin10 `7dbaf74dd6`), so the
@@ -140,25 +152,46 @@ pub(super) fn drain_script_ends(scene: &mut Scene) {
         // have run above.
         return;
     };
+    // The same cell `let_go` above wrote, and set beside `thread` at the one
+    // place the frame installs both, so a thread in hand always has the record
+    // beside it.
+    let runtime = scene.script_runtime.clone();
     if !ends.is_empty() {
-        if ends.len() > crate::stored_scene::MAX_PENDING_SCRIPT_ENDS {
+        let items: Vec<Uuid> = ends.iter().map(|(_, item)| *item).collect();
+        if items.len() > crate::stored_scene::MAX_PENDING_SCRIPT_ENDS {
             // Past the figure the batch goes as the sweep and not as an
             // itemised post: the figure bounds the post and the copy of the ids
-            // it costs, and one sweep carries every end the marks name — this
-            // batch's included — in a single queue slot.
+            // it costs, and one sweep carries every end this batch recorded in a
+            // single queue slot.
+            //
+            // The store's flag says a sweep must run; the record now says which
+            // ends it is owed, per item, and that is the half the sweep reads.
+            // Without it the sweep would take every marked item — including the
+            // ends a queued batch from an earlier iteration is still owed — and
+            // that batch's own take-off would then land on a count no end
+            // raised.
             owed = true;
+            if let Some(runtime) = runtime.as_ref() {
+                runtime.let_go_unposted(&items);
+            }
         } else {
-            let items: Vec<Uuid> = ends.iter().map(|(_, item)| *item).collect();
             match thread.end_scripts(&items) {
                 Ok(()) => {}
                 // `send_reserved` already refused and reported
                 // `script.command-queue` for this attempt. The batch is not put
-                // back on the store's list: the marks above are the record of it
-                // and the sweep below carries it, so a queue that keeps refusing
-                // leaves one flag owed and not a list that grows with every
-                // departure. `frame/tests/script_end_post_replay.rs` drives this
+                // back on the store's list: the record above is of it and the
+                // sweep below carries it, so a queue that keeps refusing leaves
+                // one flag owed on the store and one number owed per item, and
+                // neither grows with every departure. The per-item number is the
+                // sweep's reading of what it owes; the flag is only that a sweep
+                // must run. `frame/tests/script_end_post_replay.rs` drives this
                 // arm through a real refusal.
-                Err(StatsError::Backlog) => owed = true,
+                Err(StatsError::Backlog) => {
+                    owed = true;
+                    if let Some(runtime) = runtime.as_ref() {
+                        runtime.let_go_unposted(&items);
+                    }
+                }
                 Err(StatsError::Closed) => {
                     owed = false;
                     log::debug!(
