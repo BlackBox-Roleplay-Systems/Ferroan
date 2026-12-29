@@ -805,6 +805,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask access-list generate|verify
        cargo xtask parcel-select generate|verify
        cargo xtask god-land generate|verify
+       cargo xtask land-restriction generate|verify   (the land rule, Q511c)
        cargo xtask parcel-freeze-eject generate|verify
        cargo xtask autoreturn generate|verify
        cargo xtask temp-objects generate|verify
@@ -1100,6 +1101,21 @@ fn main() -> ExitCode {
         }
         ["god-land", "generate"] => access_oracle::run("god-land", "GodLandOracle", true),
         ["god-land", "verify"] => access_oracle::run("god-land", "GodLandOracle", false),
+        // Q511c (P4.G14.1c): the land rule on a teleport inside the region. The
+        // pin's own `Scene.TestLandRestrictions` (Scene.cs 4593-4647) and the
+        // `ScenePresence.LocalTeleport` (ScenePresence.cs 1909-2000) that calls
+        // it, over three parcels seeded through `LandManagementModule` at Pin10,
+        // recording the clamp, the god, the ban with and without a free neighbour
+        // and the access list. The rule's reason strings and its narrowing are
+        // only observable through a direct call: `LocalTeleport` narrows first
+        // (1914-1938), so the rule's own clamp never binds through the door, and
+        // it takes the reason in a discarded `out` (1940).
+        ["land-restriction", "generate"] => {
+            access_oracle::run("land-restriction", "LandRestrictionOracle", true)
+        }
+        ["land-restriction", "verify"] => {
+            access_oracle::run("land-restriction", "LandRestrictionOracle", false)
+        }
         ["parcel-freeze-eject", "generate"] => {
             access_oracle::run("parcel-freeze-eject", "ParcelFreezeEjectOracle", true)
         }
