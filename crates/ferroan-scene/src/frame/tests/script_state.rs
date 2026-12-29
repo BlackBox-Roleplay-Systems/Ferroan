@@ -874,10 +874,7 @@ fn a_source_part_the_store_does_not_hold_answers_the_pins_null_host() {
             SceneOwner::Part(Uuid::from_u128(0x509_00F1)),
             "an owner UUID the stored map does not name",
         ),
-        (
-            SceneOwner::Local(0x509_00F2),
-            "a local id no part holds",
-        ),
+        (SceneOwner::Local(0x509_00F2), "a local id no part holds"),
     ] {
         for (func, call, want) in [
             (

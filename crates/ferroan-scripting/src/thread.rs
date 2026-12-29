@@ -3479,12 +3479,7 @@ fn process_enable_disable(
     batch: &[EnableRequest],
 ) {
     let now = runtime.now_ms();
-    for EnableRequest {
-        item,
-        enable,
-        seq,
-    } in batch.iter().copied()
-    {
+    for EnableRequest { item, enable, seq } in batch.iter().copied() {
         // `ApplyEnableDisable` 2043-2046: an enable on a script the engine
         // ended runs the reset instead, and the reset is the whole of it —
         // [`reset_held`] clears the reason, turns the flag on and re-queues
@@ -3527,7 +3522,9 @@ fn retire_pending_enable(
     seq: u64,
 ) {
     if let Some(held) = started.get_mut(&item)
-        && held.pending_enable.is_some_and(|(_, pending)| pending == seq)
+        && held
+            .pending_enable
+            .is_some_and(|(_, pending)| pending == seq)
     {
         held.pending_enable = None;
     }
@@ -17942,9 +17939,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
 
         // Stopped and applied — the lifecycle read is the barrier that says the
         // stop rode the channel and the pass applied it.
-        thread
-            .queue_region_set_enabled(item(71), false)
-            .unwrap();
+        thread.queue_region_set_enabled(item(71), false).unwrap();
         let (running, _terminated, life) = figures(&thread);
         assert!(!running, "the stop did not apply: {life:?}");
 
@@ -17965,12 +17960,8 @@ print(ll.UnescapeURL(\"%FF%41\"))
             .park_until(entered_tx, release_rx)
             .expect("the loop parked");
         entered_rx.recv().expect("the park announced");
-        thread
-            .queue_region_set_enabled(item(71), true)
-            .unwrap();
-        thread
-            .queue_region_set_enabled(item(71), false)
-            .unwrap();
+        thread.queue_region_set_enabled(item(71), true).unwrap();
+        thread.queue_region_set_enabled(item(71), false).unwrap();
         release_tx.send(()).expect("the loop was released");
 
         let (running, _terminated, life) = figures(&thread);
@@ -18100,7 +18091,15 @@ print(ll.UnescapeURL(\"%FF%41\"))
         // takes sit on the same basis `region_clock` bounds them with (Q510).
         let runtime = SharedRuntime::new(epoch);
         let pass_start = region_clock(epoch);
-        region_work(&mut lane, &mut started, &mut host, &account, None, &runtime, &[]);
+        region_work(
+            &mut lane,
+            &mut started,
+            &mut host,
+            &account,
+            None,
+            &runtime,
+            &[],
+        );
         let pass_end = region_clock(epoch);
         assert_eq!(collect_says(&notes, 1), vec![say(0, b"a")]);
         let ready = host.next_wake().expect("the second session slept");

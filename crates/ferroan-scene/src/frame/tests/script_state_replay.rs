@@ -700,11 +700,9 @@ fn state_by_name_run(frame: &TerrainFrame, recording: &StateByNameRecording) -> 
                 says.len()
             );
             assert_eq!(
-                says[0].channel,
-                STATE_BY_NAME_TARGET_CHANNEL,
+                says[0].channel, STATE_BY_NAME_TARGET_CHANNEL,
                 "the callee's entry said on channel {}, not the target's {}",
-                says[0].channel,
-                STATE_BY_NAME_TARGET_CHANNEL
+                says[0].channel, STATE_BY_NAME_TARGET_CHANNEL
             );
             assert_eq!(
                 says[0].message.as_slice(),

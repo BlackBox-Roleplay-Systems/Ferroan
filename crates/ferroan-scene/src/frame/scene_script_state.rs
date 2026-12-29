@@ -255,7 +255,7 @@ impl Scene {
         let (item_id, stored_running) = match self.objects.script_state_row(local_id, name) {
             ScriptNameScan::NoHost => return SceneAnswer::Value(SceneValue::Void),
             ScriptNameScan::NoItem => {
-                return self.script_state_miss("llResetOtherScript", name, SceneValue::Void)
+                return self.script_state_miss("llResetOtherScript", name, SceneValue::Void);
             }
             ScriptNameScan::Row(item_id, stored_running) => (item_id, stored_running),
         };
@@ -329,7 +329,7 @@ impl Scene {
         let (item_id, stored_running) = match self.objects.script_state_row(local_id, name) {
             ScriptNameScan::NoHost => return SceneAnswer::Value(SceneValue::Int(0)),
             ScriptNameScan::NoItem => {
-                return self.script_state_miss("llGetScriptState", name, SceneValue::Int(0))
+                return self.script_state_miss("llGetScriptState", name, SceneValue::Int(0));
             }
             ScriptNameScan::Row(item_id, stored_running) => (item_id, stored_running),
         };
@@ -385,7 +385,7 @@ impl Scene {
         let item_id = match self.objects.script_state_row(local_id, name) {
             ScriptNameScan::NoHost => return SceneAnswer::Value(SceneValue::Void),
             ScriptNameScan::NoItem => {
-                return self.script_state_miss("llSetScriptState", name, SceneValue::Void)
+                return self.script_state_miss("llSetScriptState", name, SceneValue::Void);
             }
             ScriptNameScan::Row(item_id, _) => item_id,
         };
