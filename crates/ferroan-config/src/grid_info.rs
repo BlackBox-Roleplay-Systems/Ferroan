@@ -438,9 +438,27 @@ fn host_name(host: &str) -> bool {
 /// the BMP and omits the identity mappings, this is the lowercase direction per
 /// character over all of Unicode.
 const INVARIANT_TABLE_GAPS: &[char] = &[
-    '\u{0130}', '\u{a7dd}', '\u{a7e2}', '\u{ab6c}', '\u{ab6d}', '\u{1df40}', '\u{1df48}',
-    '\u{1df4a}', '\u{1df4d}', '\u{1df51}', '\u{1df68}', '\u{1df6a}', '\u{1df6c}', '\u{1df6e}',
-    '\u{1df72}', '\u{1df74}', '\u{1df76}', '\u{1df78}', '\u{1df7a}', '\u{1df7c}', '\u{1df7e}',
+    '\u{0130}',
+    '\u{a7dd}',
+    '\u{a7e2}',
+    '\u{ab6c}',
+    '\u{ab6d}',
+    '\u{1df40}',
+    '\u{1df48}',
+    '\u{1df4a}',
+    '\u{1df4d}',
+    '\u{1df51}',
+    '\u{1df68}',
+    '\u{1df6a}',
+    '\u{1df6c}',
+    '\u{1df6e}',
+    '\u{1df72}',
+    '\u{1df74}',
+    '\u{1df76}',
+    '\u{1df78}',
+    '\u{1df7a}',
+    '\u{1df7c}',
+    '\u{1df7e}',
 ];
 
 /// `GridInfo.cs` 202's `url.ToLowerInvariant()`.
@@ -887,7 +905,8 @@ mod tests {
         let pin = pin.expect("the recording's PIN line");
         assert_eq!(pin.len(), 40, "the recording's pin: {pin}");
         assert!(
-            pin.bytes().all(|byte| byte.is_ascii_digit() || byte.is_ascii_hexdigit()),
+            pin.bytes()
+                .all(|byte| byte.is_ascii_digit() || byte.is_ascii_hexdigit()),
             "the recording's pin is not hex: {pin}"
         );
         let declared = declared.expect("the recording's ROWS line");
@@ -940,7 +959,10 @@ mod tests {
             .iter()
             .map(|byte| format!("{byte:02X}"))
             .collect();
-        assert_eq!(reencoded, hex, "{line}: {label} re-encodes to another spelling");
+        assert_eq!(
+            reencoded, hex,
+            "{line}: {label} re-encodes to another spelling"
+        );
         text
     }
 
@@ -1033,7 +1055,10 @@ mod tests {
             .expect("the review's row in the recording");
         assert_eq!(row.input, arriving);
         assert_eq!(row.lower, pin);
-        assert_eq!(row.uri, "https://\u{03b2}\u{03bf}\u{03bb}\u{03bf}\u{03c3}-grid.example:8443");
+        assert_eq!(
+            row.uri,
+            "https://\u{03b2}\u{03bf}\u{03bb}\u{03bf}\u{03c3}-grid.example:8443"
+        );
         assert_eq!(row.idn, "xn---grid-i9d7d5ab4b.example");
         // The short cut: an ASCII URI in lower case is answered as borrowed, as
         // the runtime's own `TextInfo.ToLower` answers it, and anything it maps

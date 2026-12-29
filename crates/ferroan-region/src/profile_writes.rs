@@ -1501,8 +1501,7 @@ mod tests {
             // of the same one.
             (
                 id(12),
-                "https://\u{0392}\u{039F}\u{039B}\u{039F}\u{03A3}-grid.example:8443/"
-                    .to_owned(),
+                "https://\u{0392}\u{039F}\u{039B}\u{039F}\u{03A3}-grid.example:8443/".to_owned(),
             ),
         ];
         let services = Services::new(
@@ -1548,8 +1547,7 @@ mod tests {
             (
                 12,
                 Endpoint::Foreign(
-                    "https://\u{03B2}\u{03BF}\u{03BB}\u{03BF}\u{03C3}-grid.example:8443"
-                        .to_owned(),
+                    "https://\u{03B2}\u{03BF}\u{03BB}\u{03BF}\u{03C3}-grid.example:8443".to_owned(),
                 ),
             ),
         ];

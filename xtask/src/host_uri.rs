@@ -78,7 +78,10 @@ pub fn run(writing: bool) -> ExitCode {
     }
     let cases_path = scratch.join("cases.txt");
     if let Err(error) = fs::write(&cases_path, case_text) {
-        eprintln!("host-uri: could not write {}: {error}", cases_path.display());
+        eprintln!(
+            "host-uri: could not write {}: {error}",
+            cases_path.display()
+        );
         return ExitCode::FAILURE;
     }
 
@@ -99,7 +102,9 @@ pub fn run(writing: bool) -> ExitCode {
         "--revision".to_string(),
         revision.clone(),
     ];
-    if !dotnet(&root, &reference, &artifacts, &project, "run", true, &program) {
+    if !dotnet(
+        &root, &reference, &artifacts, &project, "run", true, &program,
+    ) {
         return ExitCode::FAILURE;
     }
     println!("host-uri: {action} passed against {revision}");
@@ -178,7 +183,9 @@ fn dotnet(
             false
         }
         Err(error) => {
-            eprintln!("host-uri: could not run dotnet (the .NET SDK is required for this fixture): {error}");
+            eprintln!(
+                "host-uri: could not run dotnet (the .NET SDK is required for this fixture): {error}"
+            );
             false
         }
     }
@@ -219,7 +226,10 @@ fn cases() -> Vec<(String, String)> {
         ("sigma-dot-alpha", "https://\u{03A3}.\u{03B1}.example/"),
         ("sigma-space-alpha", "https://\u{03A3} \u{03B1}.example/"),
         ("final-sigma-literal", "https://\u{03C2}.example/"),
-        ("odysseus", "https://\u{039f}\u{0394}\u{03a5}\u{03A3}\u{03A3}\u{0395}\u{03A5}\u{03A3}.example/"),
+        (
+            "odysseus",
+            "https://\u{039f}\u{0394}\u{03a5}\u{03A3}\u{03A3}\u{0395}\u{03A5}\u{03A3}.example/",
+        ),
     ] {
         add(label, text.to_owned());
     }
