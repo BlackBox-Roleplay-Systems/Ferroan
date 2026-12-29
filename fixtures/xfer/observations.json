@@ -2,12 +2,22 @@
   "tool": "tools/xfer-oracle",
   "sources": [
     "Source/OpenSim.Region.CoreModules/Agent/Xfer/XferModule.cs",
+    "Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs",
     "Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs",
     "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPClient.cs",
     "Source/OpenSim.Region.ClientStack.LindenUDP/ThrottleRates.cs",
     "Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs",
+    "Source/OpenSim.Region.Framework/Scenes/Scene.cs",
+    "Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs",
+    "Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs",
+    "Source/OpenSim.Region.Framework/Scenes/SceneObjectPartInventory.cs",
     "Source/OpenSim.Framework/LocklessQueue.cs",
-    "Source/OpenSim.Framework/Util.cs"
+    "Source/OpenSim.Framework/ScriptCompileTarget.cs",
+    "Source/OpenSim.Framework/TaskInventoryItem.cs",
+    "Source/OpenSim.Framework/Util.cs",
+    "Tests/OpenSim.Tests.Common/Helpers/ClientStackHelpers.cs",
+    "Tests/OpenSim.Tests.Common/Helpers/SceneHelpers.cs",
+    "Tests/OpenSim.Tests.Common/Helpers/TaskInventoryHelpers.cs"
   ],
   "agent": "00000000-0000-4000-8000-000000000735",
   "session": "00000000-0000-4000-8000-000000000736",
@@ -3058,6 +3068,576 @@
                 "last_packet": 2,
                 "last_bytes": 500,
                 "burst": 0
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "inventory_cases": [
+    {
+      "name": "task_inventory_no_items",
+      "why": "A prim with nothing stored in it. \u0060m_inventorySerial\u0060 is still 0, so \u0060RequestInventoryFile\u0060 answers at 1529-1534 with \u0060SendTaskInventory(part, 0, empty)\u0060 and returns before it reads the gate at 1556-1567 or the cache at 1543-1570: the reply is the 29-byte datagram with a zero name length, nothing is registered with the download engine, and the part\u0027s five cache fields stay at their defaults. The gate readings are recorded because the case reads them the way 1556 and 1564 read them, but this path never reaches them.",
+      "prim": {
+        "uuid": "00000000-0000-4000-8000-0000000000c5",
+        "local_id": 720001,
+        "inventory_serial": 0,
+        "items": []
+      },
+      "gate": {
+        "is_vgod": false,
+        "include_assets": true
+      },
+      "steps": [
+        {
+          "op": "task_inventory",
+          "local_id": 720001,
+          "request": "400000000000ffff0121000000000000000000000000000000000000000000000000000000000000000081fc0a00",
+          "reply": [
+            {
+              "slot": 4,
+              "category": 4,
+              "flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff0122",
+              "task_id": "000000000000400080000000000000c5",
+              "task_id_is_part_uuid": true,
+              "serial": 0,
+              "name_len": 0,
+              "name": "",
+              "name_random": false,
+              "name_repeats": false,
+              "head": "400000000000ffff0122000000000000400080000000000000c5000000",
+              "datagram_len": 29
+            }
+          ],
+          "state": {
+            "serial": 0,
+            "file_name": "",
+            "name_random": false,
+            "file_name_bytes_len": 0,
+            "file_name_bytes": "",
+            "file_name_serial": 0,
+            "privileged": 0,
+            "data_len": 0,
+            "files": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "task_inventory_notecard",
+      "why": "One notecard, asked for twice. The first request has nothing to answer from \u2014 \u0060m_inventoryFileData\u0060 is empty, so 1551-1552 makes \u0060changed\u0060 true \u2014 builds the text at 1582-1663 and registers it under a fresh \u0060inventory_\u003Cuuid\u003E.tmp\u0060 name (1671-1673), sending the serial 1543-1547 last set. The gate at 1564 answers true, because the test scene carries no permissions module and the pin\u0027s own fa\u00E7ade (\u0060Scene.Permissions.cs\u0060 512-524) therefore answers true for everyone, so \u0060privilegedmask\u0060 is 1 (1565-1566) and the notecard\u0027s \u0060CurrentPermissions \u0026 (Modify | Copy)\u0060 at 1627 is non-zero, which exposes its asset id. The second request finds the shadow serial, the cached bytes and the privileged mask all unchanged (1543-1570), takes the cached path at 1572-1578 and re-registers the *same* name \u2014 which raises its \u0060refsCount\u0060 to 2 \u2014 under the serial it already sent.",
+      "prim": {
+        "uuid": "00000000-0000-4000-8000-0000000000c5",
+        "local_id": 720001,
+        "inventory_serial": 1,
+        "items": [
+          {
+            "item_id": "00000000-0000-4000-8000-0000000000c1",
+            "asset_id": "00000000-0000-4000-8000-0000000000c2",
+            "name": "notes",
+            "description": "",
+            "type": 7,
+            "inv_type": 7,
+            "flags": 0,
+            "base_permissions": 2147483647,
+            "current_permissions": 2147483647,
+            "group_permissions": 2147483647,
+            "everyone_permissions": 2147483647,
+            "next_permissions": 2147483647,
+            "creator_id": "00000000-0000-0000-0000-000000000000",
+            "last_owner_id": "00000000-0000-0000-0000-000000000000",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "owner_id": "00000000-0000-0000-0000-000000000000",
+            "creation_date": 1700000000
+          }
+        ]
+      },
+      "gate": {
+        "is_vgod": false,
+        "include_assets": true
+      },
+      "steps": [
+        {
+          "op": "task_inventory",
+          "local_id": 720001,
+          "request": "400000000000ffff0121000000000000000000000000000000000000000000000000000000000000000081fc0a00",
+          "reply": [
+            {
+              "slot": 4,
+              "category": 4,
+              "flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff0122",
+              "task_id": "000000000000400080000000000000c5",
+              "task_id_is_part_uuid": true,
+              "serial": 1,
+              "name_len": 51,
+              "name": "inventory_00000000-0000-0000-0000-000000000000.tmp\u0000",
+              "name_random": true,
+              "name_repeats": false,
+              "head": "400000000000ffff0122000000000000400080000000000000c5010033",
+              "datagram_len": 80
+            }
+          ],
+          "state": {
+            "serial": 1,
+            "file_name": "inventory_00000000-0000-0000-0000-000000000000.tmp",
+            "name_random": true,
+            "file_name_bytes_len": 51,
+            "file_name_bytes": "696e76656e746f72795f30303030303030302d303030302d303030302d303030302d3030303030303030303030302e746d70",
+            "file_name_serial": 1,
+            "privileged": 1,
+            "data_len": 817,
+            "files": [
+              {
+                "name": "inventory_00000000-0000-0000-0000-000000000000.tmp",
+                "name_random": true,
+                "refs": 1,
+                "data_len": 817,
+                "text": "\tinv_object\t0\n\t{\n\t\tobj_id\t00000000-0000-4000-8000-0000000000c5\n\t\tparent_id\t00000000-0000-0000-0000-000000000000\n\t\ttype\tcategory\n\t\tname\tContents|\n\t}\n\tinv_item\t0\n\t{\n\t\titem_id\t00000000-0000-4000-8000-0000000000c1\n\t\tparent_id\t00000000-0000-4000-8000-0000000000c5\n\tpermissions 0\n\t{\n\t\tbase_mask\t7fffffff\n\t\towner_mask\t7fffffff\n\t\tgroup_mask\t7fffffff\n\t\teveryone_mask\t7fffffff\n\t\tnext_owner_mask\t7fffffff\n\t\tcreator_id\t00000000-0000-0000-0000-000000000000\n\t\tlast_owner_id\t00000000-0000-0000-0000-000000000000\n\t\tgroup_id\t00000000-0000-0000-0000-000000000000\n\t\towner_id\t00000000-0000-0000-0000-000000000000\n\t\tgroup_owned\t0\n\t}\n\t\tasset_id\t00000000-0000-4000-8000-0000000000c2\n\t\ttype\tnotecard\n\t\tinv_type\tnotecard\n\t\tflags\t00000000\n\tsale_info\t0\n\t{\n\t\tsale_type\tnot\n\t\tsale_price\t0\n\t}\n\t\tname\tnotes|\n\t\tdesc\t|\n\t\tcreation_date\t1700000000\n\t}\n\u0000"
+              }
+            ]
+          }
+        },
+        {
+          "op": "task_inventory",
+          "local_id": 720001,
+          "request": "400000000000ffff0121000000000000000000000000000000000000000000000000000000000000000081fc0a00",
+          "reply": [
+            {
+              "slot": 4,
+              "category": 4,
+              "flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff0122",
+              "task_id": "000000000000400080000000000000c5",
+              "task_id_is_part_uuid": true,
+              "serial": 1,
+              "name_len": 51,
+              "name": "inventory_00000000-0000-0000-0000-000000000000.tmp\u0000",
+              "name_random": true,
+              "name_repeats": true,
+              "head": "400000000000ffff0122000000000000400080000000000000c5010033",
+              "datagram_len": 80
+            }
+          ],
+          "state": {
+            "serial": 1,
+            "file_name": "inventory_00000000-0000-0000-0000-000000000000.tmp",
+            "name_random": true,
+            "file_name_bytes_len": 51,
+            "file_name_bytes": "696e76656e746f72795f30303030303030302d303030302d303030302d303030302d3030303030303030303030302e746d70",
+            "file_name_serial": 1,
+            "privileged": 1,
+            "data_len": 817,
+            "files": [
+              {
+                "name": "inventory_00000000-0000-0000-0000-000000000000.tmp",
+                "name_random": true,
+                "refs": 2,
+                "data_len": 817,
+                "text": "\tinv_object\t0\n\t{\n\t\tobj_id\t00000000-0000-4000-8000-0000000000c5\n\t\tparent_id\t00000000-0000-0000-0000-000000000000\n\t\ttype\tcategory\n\t\tname\tContents|\n\t}\n\tinv_item\t0\n\t{\n\t\titem_id\t00000000-0000-4000-8000-0000000000c1\n\t\tparent_id\t00000000-0000-4000-8000-0000000000c5\n\tpermissions 0\n\t{\n\t\tbase_mask\t7fffffff\n\t\towner_mask\t7fffffff\n\t\tgroup_mask\t7fffffff\n\t\teveryone_mask\t7fffffff\n\t\tnext_owner_mask\t7fffffff\n\t\tcreator_id\t00000000-0000-0000-0000-000000000000\n\t\tlast_owner_id\t00000000-0000-0000-0000-000000000000\n\t\tgroup_id\t00000000-0000-0000-0000-000000000000\n\t\towner_id\t00000000-0000-0000-0000-000000000000\n\t\tgroup_owned\t0\n\t}\n\t\tasset_id\t00000000-0000-4000-8000-0000000000c2\n\t\ttype\tnotecard\n\t\tinv_type\tnotecard\n\t\tflags\t00000000\n\tsale_info\t0\n\t{\n\t\tsale_type\tnot\n\t\tsale_price\t0\n\t}\n\t\tname\tnotes|\n\t\tdesc\t|\n\t\tcreation_date\t1700000000\n\t}\n\u0000"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "task_inventory_script_plain",
+      "why": "An LSL script with no flags. \u0060ScriptCompileTargets.ForViewer\u0060 (58) leaves zero on the \u0060flags\u0060 line, \u0060ViewerRuntime\u0060 (69) answers null through \u0060FromFlags\u0060 (148-152), and 1648-1651 writes no metadata line at all \u2014 the one item type that can carry one is the one this item is, and it carries nothing to say. The asset-id switch takes the LSL arm (1628-1629), which asks that \u0060CurrentPermissions\u0060 carry Modify *and* Copy; the helpers\u0027 \u0060FULL_MASK_PERMISSIONS_GENERAL\u0060 default (TaskInventoryItem.cs 40, 119) does, so the asset id is exposed and \u0060privilegedmask\u0060 is 1.",
+      "prim": {
+        "uuid": "00000000-0000-4000-8000-0000000000c5",
+        "local_id": 720001,
+        "inventory_serial": 1,
+        "items": [
+          {
+            "item_id": "00000000-0000-4000-8000-0000000000c3",
+            "asset_id": "00000000-0000-4000-8000-0000000000c4",
+            "name": "plain",
+            "description": "",
+            "type": 10,
+            "inv_type": 10,
+            "flags": 0,
+            "base_permissions": 2147483647,
+            "current_permissions": 2147483647,
+            "group_permissions": 2147483647,
+            "everyone_permissions": 2147483647,
+            "next_permissions": 2147483647,
+            "creator_id": "00000000-0000-0000-0000-000000000000",
+            "last_owner_id": "00000000-0000-0000-0000-000000000000",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "owner_id": "00000000-0000-0000-0000-000000000000",
+            "creation_date": 1700000000
+          }
+        ]
+      },
+      "gate": {
+        "is_vgod": false,
+        "include_assets": true
+      },
+      "steps": [
+        {
+          "op": "task_inventory",
+          "local_id": 720001,
+          "request": "400000000000ffff0121000000000000000000000000000000000000000000000000000000000000000081fc0a00",
+          "reply": [
+            {
+              "slot": 4,
+              "category": 4,
+              "flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff0122",
+              "task_id": "000000000000400080000000000000c5",
+              "task_id_is_part_uuid": true,
+              "serial": 1,
+              "name_len": 51,
+              "name": "inventory_00000000-0000-0000-0000-000000000000.tmp\u0000",
+              "name_random": true,
+              "name_repeats": false,
+              "head": "400000000000ffff0122000000000000400080000000000000c5010033",
+              "datagram_len": 80
+            }
+          ],
+          "state": {
+            "serial": 1,
+            "file_name": "inventory_00000000-0000-0000-0000-000000000000.tmp",
+            "name_random": true,
+            "file_name_bytes_len": 51,
+            "file_name_bytes": "696e76656e746f72795f30303030303030302d303030302d303030302d303030302d3030303030303030303030302e746d70",
+            "file_name_serial": 1,
+            "privileged": 1,
+            "data_len": 814,
+            "files": [
+              {
+                "name": "inventory_00000000-0000-0000-0000-000000000000.tmp",
+                "name_random": true,
+                "refs": 1,
+                "data_len": 814,
+                "text": "\tinv_object\t0\n\t{\n\t\tobj_id\t00000000-0000-4000-8000-0000000000c5\n\t\tparent_id\t00000000-0000-0000-0000-000000000000\n\t\ttype\tcategory\n\t\tname\tContents|\n\t}\n\tinv_item\t0\n\t{\n\t\titem_id\t00000000-0000-4000-8000-0000000000c3\n\t\tparent_id\t00000000-0000-4000-8000-0000000000c5\n\tpermissions 0\n\t{\n\t\tbase_mask\t7fffffff\n\t\towner_mask\t7fffffff\n\t\tgroup_mask\t7fffffff\n\t\teveryone_mask\t7fffffff\n\t\tnext_owner_mask\t7fffffff\n\t\tcreator_id\t00000000-0000-0000-0000-000000000000\n\t\tlast_owner_id\t00000000-0000-0000-0000-000000000000\n\t\tgroup_id\t00000000-0000-0000-0000-000000000000\n\t\towner_id\t00000000-0000-0000-0000-000000000000\n\t\tgroup_owned\t0\n\t}\n\t\tasset_id\t00000000-0000-4000-8000-0000000000c4\n\t\ttype\tlsltext\n\t\tinv_type\tscript\n\t\tflags\t00000000\n\tsale_info\t0\n\t{\n\t\tsale_type\tnot\n\t\tsale_price\t0\n\t}\n\t\tname\tplain|\n\t\tdesc\t|\n\t\tcreation_date\t1700000000\n\t}\n\u0000"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "task_inventory_script_luau",
+      "why": "The same script carrying both the Lua subtype in the low byte and \u0060ScriptCompileTargets.LslOnLuauFlag\u0060 (50). \u0060ForViewer\u0060 (58) takes \u0060RegionOnlyFlags\u0060 (75) \u2014 the LSL-on-Lua bit and \u0060ScriptEngineChoices.Mask\u0060 (190) \u2014 out of what the \u0060flags\u0060 line carries, so the line reads the subtype alone; \u0060ViewerRuntime\u0060 (69) answers \u0060luau\u0060 and 1648-1651 writes it as the one-line LLSD XML a viewer reads out of an item\u0027s metadata. Both region-only bits are gone from the line and neither is gone from the runtime the line names.",
+      "prim": {
+        "uuid": "00000000-0000-4000-8000-0000000000c5",
+        "local_id": 720001,
+        "inventory_serial": 1,
+        "items": [
+          {
+            "item_id": "00000000-0000-4000-8000-0000000000c3",
+            "asset_id": "00000000-0000-4000-8000-0000000000c4",
+            "name": "luau",
+            "description": "",
+            "type": 10,
+            "inv_type": 10,
+            "flags": 16777217,
+            "base_permissions": 2147483647,
+            "current_permissions": 2147483647,
+            "group_permissions": 2147483647,
+            "everyone_permissions": 2147483647,
+            "next_permissions": 2147483647,
+            "creator_id": "00000000-0000-0000-0000-000000000000",
+            "last_owner_id": "00000000-0000-0000-0000-000000000000",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "owner_id": "00000000-0000-0000-0000-000000000000",
+            "creation_date": 1700000000
+          }
+        ]
+      },
+      "gate": {
+        "is_vgod": false,
+        "include_assets": true
+      },
+      "steps": [
+        {
+          "op": "task_inventory",
+          "local_id": 720001,
+          "request": "400000000000ffff0121000000000000000000000000000000000000000000000000000000000000000081fc0a00",
+          "reply": [
+            {
+              "slot": 4,
+              "category": 4,
+              "flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff0122",
+              "task_id": "000000000000400080000000000000c5",
+              "task_id_is_part_uuid": true,
+              "serial": 1,
+              "name_len": 51,
+              "name": "inventory_00000000-0000-0000-0000-000000000000.tmp\u0000",
+              "name_random": true,
+              "name_repeats": false,
+              "head": "400000000000ffff0122000000000000400080000000000000c5010033",
+              "datagram_len": 80
+            }
+          ],
+          "state": {
+            "serial": 1,
+            "file_name": "inventory_00000000-0000-0000-0000-000000000000.tmp",
+            "name_random": true,
+            "file_name_bytes_len": 51,
+            "file_name_bytes": "696e76656e746f72795f30303030303030302d303030302d303030302d303030302d3030303030303030303030302e746d70",
+            "file_name_serial": 1,
+            "privileged": 1,
+            "data_len": 916,
+            "files": [
+              {
+                "name": "inventory_00000000-0000-0000-0000-000000000000.tmp",
+                "name_random": true,
+                "refs": 1,
+                "data_len": 916,
+                "text": "\tinv_object\t0\n\t{\n\t\tobj_id\t00000000-0000-4000-8000-0000000000c5\n\t\tparent_id\t00000000-0000-0000-0000-000000000000\n\t\ttype\tcategory\n\t\tname\tContents|\n\t}\n\tinv_item\t0\n\t{\n\t\titem_id\t00000000-0000-4000-8000-0000000000c3\n\t\tparent_id\t00000000-0000-4000-8000-0000000000c5\n\tpermissions 0\n\t{\n\t\tbase_mask\t7fffffff\n\t\towner_mask\t7fffffff\n\t\tgroup_mask\t7fffffff\n\t\teveryone_mask\t7fffffff\n\t\tnext_owner_mask\t7fffffff\n\t\tcreator_id\t00000000-0000-0000-0000-000000000000\n\t\tlast_owner_id\t00000000-0000-0000-0000-000000000000\n\t\tgroup_id\t00000000-0000-0000-0000-000000000000\n\t\towner_id\t00000000-0000-0000-0000-000000000000\n\t\tgroup_owned\t0\n\t}\n\t\tasset_id\t00000000-0000-4000-8000-0000000000c4\n\t\ttype\tlsltext\n\t\tinv_type\tscript\n\t\tflags\t00000001\n\t\tmetadata\t\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Escript\u003C/key\u003E\u003Cmap\u003E\u003Ckey\u003Eruntime\u003C/key\u003E\u003Cstring\u003Eluau\u003C/string\u003E\u003C/map\u003E\u003C/map\u003E\u003C/llsd\u003E\n\tsale_info\t0\n\t{\n\t\tsale_type\tnot\n\t\tsale_price\t0\n\t}\n\t\tname\tluau|\n\t\tdesc\t|\n\t\tcreation_date\t1700000000\n\t}\n\u0000"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "task_inventory_deny_assets",
+      "why": "The same notecard in the same prim, with the permissions fa\u00E7ade answering false. The gate is read at 1564 before any text is built and its answer changes what the text says rather than refusing the request: \u0060privilegedmask\u0060 stays 0 (1565-1566), and 1641-1642 writes \u0060UUID.ZeroString\u0060 for the asset id because \u0060includeAssets\u0060 is false. The reply still goes out to the asker \u2014 no path in 1521-1680 refuses one \u2014 and because the cached privileged mask is now 0 rather than 1, a later request from a viewer who may edit would rebuild rather than answer from this file.",
+      "prim": {
+        "uuid": "00000000-0000-4000-8000-0000000000c5",
+        "local_id": 720001,
+        "inventory_serial": 1,
+        "items": [
+          {
+            "item_id": "00000000-0000-4000-8000-0000000000c1",
+            "asset_id": "00000000-0000-4000-8000-0000000000c2",
+            "name": "notes",
+            "description": "",
+            "type": 7,
+            "inv_type": 7,
+            "flags": 0,
+            "base_permissions": 2147483647,
+            "current_permissions": 2147483647,
+            "group_permissions": 2147483647,
+            "everyone_permissions": 2147483647,
+            "next_permissions": 2147483647,
+            "creator_id": "00000000-0000-0000-0000-000000000000",
+            "last_owner_id": "00000000-0000-0000-0000-000000000000",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "owner_id": "00000000-0000-0000-0000-000000000000",
+            "creation_date": 1700000000
+          }
+        ]
+      },
+      "gate": {
+        "is_vgod": false,
+        "include_assets": false
+      },
+      "steps": [
+        {
+          "op": "task_inventory",
+          "local_id": 720001,
+          "request": "400000000000ffff0121000000000000000000000000000000000000000000000000000000000000000081fc0a00",
+          "reply": [
+            {
+              "slot": 4,
+              "category": 4,
+              "flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff0122",
+              "task_id": "000000000000400080000000000000c5",
+              "task_id_is_part_uuid": true,
+              "serial": 1,
+              "name_len": 51,
+              "name": "inventory_00000000-0000-0000-0000-000000000000.tmp\u0000",
+              "name_random": true,
+              "name_repeats": false,
+              "head": "400000000000ffff0122000000000000400080000000000000c5010033",
+              "datagram_len": 80
+            }
+          ],
+          "state": {
+            "serial": 1,
+            "file_name": "inventory_00000000-0000-0000-0000-000000000000.tmp",
+            "name_random": true,
+            "file_name_bytes_len": 51,
+            "file_name_bytes": "696e76656e746f72795f30303030303030302d303030302d303030302d303030302d3030303030303030303030302e746d70",
+            "file_name_serial": 1,
+            "privileged": 0,
+            "data_len": 817,
+            "files": [
+              {
+                "name": "inventory_00000000-0000-0000-0000-000000000000.tmp",
+                "name_random": true,
+                "refs": 1,
+                "data_len": 817,
+                "text": "\tinv_object\t0\n\t{\n\t\tobj_id\t00000000-0000-4000-8000-0000000000c5\n\t\tparent_id\t00000000-0000-0000-0000-000000000000\n\t\ttype\tcategory\n\t\tname\tContents|\n\t}\n\tinv_item\t0\n\t{\n\t\titem_id\t00000000-0000-4000-8000-0000000000c1\n\t\tparent_id\t00000000-0000-4000-8000-0000000000c5\n\tpermissions 0\n\t{\n\t\tbase_mask\t7fffffff\n\t\towner_mask\t7fffffff\n\t\tgroup_mask\t7fffffff\n\t\teveryone_mask\t7fffffff\n\t\tnext_owner_mask\t7fffffff\n\t\tcreator_id\t00000000-0000-0000-0000-000000000000\n\t\tlast_owner_id\t00000000-0000-0000-0000-000000000000\n\t\tgroup_id\t00000000-0000-0000-0000-000000000000\n\t\towner_id\t00000000-0000-0000-0000-000000000000\n\t\tgroup_owned\t0\n\t}\n\t\tasset_id\t00000000-0000-0000-0000-000000000000\n\t\ttype\tnotecard\n\t\tinv_type\tnotecard\n\t\tflags\t00000000\n\tsale_info\t0\n\t{\n\t\tsale_type\tnot\n\t\tsale_price\t0\n\t}\n\t\tname\tnotes|\n\t\tdesc\t|\n\t\tcreation_date\t1700000000\n\t}\n\u0000"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "task_inventory_notecard_partial_perms",
+      "why": "A notecard whose five permission masks are five distinct figures and whose \u0060CurrentPermissions\u0060 carries \u0060PermissionMask.Modify\u0060 (0x04000, \u0060Util.cs\u0060) without \u0060PermissionMask.Copy\u0060 (0x08000). The helpers leave all five masks at \u0060FULL_MASK_PERMISSIONS_GENERAL\u0060 (\u0060TaskInventoryItem.cs\u0060 40, 118-122), so every case above carries one figure on the five lines 1594-1598 write and no line can be told from another: a builder that wrote \u0060BasePermissions\u0060 on the \u0060owner_mask\u0060 line would match all of them. These five are distinct and permuted against the script case\u0027s, so each of the five carries a figure of its own on both sides. The gate at 1564 answers true as in every open case, so the switch at 1624-1637 is reached, and its notecard arm at 1627 asks that \u0060CurrentPermissions\u0060 carry *either* bit \u2014 Modify alone answers yes \u2014 so 1638 exposes the asset id. The script case below carries the same one bit and the LSL arm\u0027s both-bits test refuses it, so the two recordings agree on every line but \u0060asset_id\u0060 and part company on the one line the switch writes.",
+      "prim": {
+        "uuid": "00000000-0000-4000-8000-0000000000c5",
+        "local_id": 720001,
+        "inventory_serial": 1,
+        "items": [
+          {
+            "item_id": "00000000-0000-4000-8000-0000000000c1",
+            "asset_id": "00000000-0000-4000-8000-0000000000c2",
+            "name": "notes",
+            "description": "",
+            "type": 7,
+            "inv_type": 7,
+            "flags": 0,
+            "base_permissions": 65537,
+            "current_permissions": 16384,
+            "group_permissions": 8,
+            "everyone_permissions": 4,
+            "next_permissions": 16,
+            "creator_id": "00000000-0000-0000-0000-000000000000",
+            "last_owner_id": "00000000-0000-0000-0000-000000000000",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "owner_id": "00000000-0000-0000-0000-000000000000",
+            "creation_date": 1700000000
+          }
+        ]
+      },
+      "gate": {
+        "is_vgod": false,
+        "include_assets": true
+      },
+      "steps": [
+        {
+          "op": "task_inventory",
+          "local_id": 720001,
+          "request": "400000000000ffff0121000000000000000000000000000000000000000000000000000000000000000081fc0a00",
+          "reply": [
+            {
+              "slot": 4,
+              "category": 4,
+              "flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff0122",
+              "task_id": "000000000000400080000000000000c5",
+              "task_id_is_part_uuid": true,
+              "serial": 1,
+              "name_len": 51,
+              "name": "inventory_00000000-0000-0000-0000-000000000000.tmp\u0000",
+              "name_random": true,
+              "name_repeats": false,
+              "head": "400000000000ffff0122000000000000400080000000000000c5010033",
+              "datagram_len": 80
+            }
+          ],
+          "state": {
+            "serial": 1,
+            "file_name": "inventory_00000000-0000-0000-0000-000000000000.tmp",
+            "name_random": true,
+            "file_name_bytes_len": 51,
+            "file_name_bytes": "696e76656e746f72795f30303030303030302d303030302d303030302d303030302d3030303030303030303030302e746d70",
+            "file_name_serial": 1,
+            "privileged": 1,
+            "data_len": 817,
+            "files": [
+              {
+                "name": "inventory_00000000-0000-0000-0000-000000000000.tmp",
+                "name_random": true,
+                "refs": 1,
+                "data_len": 817,
+                "text": "\tinv_object\t0\n\t{\n\t\tobj_id\t00000000-0000-4000-8000-0000000000c5\n\t\tparent_id\t00000000-0000-0000-0000-000000000000\n\t\ttype\tcategory\n\t\tname\tContents|\n\t}\n\tinv_item\t0\n\t{\n\t\titem_id\t00000000-0000-4000-8000-0000000000c1\n\t\tparent_id\t00000000-0000-4000-8000-0000000000c5\n\tpermissions 0\n\t{\n\t\tbase_mask\t00010001\n\t\towner_mask\t00004000\n\t\tgroup_mask\t00000008\n\t\teveryone_mask\t00000004\n\t\tnext_owner_mask\t00000010\n\t\tcreator_id\t00000000-0000-0000-0000-000000000000\n\t\tlast_owner_id\t00000000-0000-0000-0000-000000000000\n\t\tgroup_id\t00000000-0000-0000-0000-000000000000\n\t\towner_id\t00000000-0000-0000-0000-000000000000\n\t\tgroup_owned\t0\n\t}\n\t\tasset_id\t00000000-0000-4000-8000-0000000000c2\n\t\ttype\tnotecard\n\t\tinv_type\tnotecard\n\t\tflags\t00000000\n\tsale_info\t0\n\t{\n\t\tsale_type\tnot\n\t\tsale_price\t0\n\t}\n\t\tname\tnotes|\n\t\tdesc\t|\n\t\tcreation_date\t1700000000\n\t}\n\u0000"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "task_inventory_script_partial_perms",
+      "why": "The same one bit on an LSL script, and the arm of the switch at 1624-1637 that asks for both bits rather than either: \u0060(CurrentPermissions \u0026 (Modify | Copy)) == (Modify | Copy)\u0060 at 1628-1629, false here, so 1638 writes \u0060UUID.ZeroString\u0060 while the gate at 1564 is still open and \u0060privilegedmask\u0060 is 1. That is the reading \u0060task_inventory_deny_assets\u0060 cannot carry. There the zero comes from 1641-1642 because \u0060includeAssets\u0060 is false and the switch is never reached; here it comes from 1638 with the switch reached and answered, so a builder that dropped the switch, or that read the gate\u0027s answer where the switch belongs, exposes this asset id where the recording zeroes it. The five masks are five distinct figures permuted against the notecard case\u0027s, for the reason its \u0060why\u0060 gives, and the item is the same plain script the \u0060task_inventory_script_plain\u0060 case holds so the two differ in the masks and in nothing else the text carries.",
+      "prim": {
+        "uuid": "00000000-0000-4000-8000-0000000000c5",
+        "local_id": 720001,
+        "inventory_serial": 1,
+        "items": [
+          {
+            "item_id": "00000000-0000-4000-8000-0000000000c3",
+            "asset_id": "00000000-0000-4000-8000-0000000000c4",
+            "name": "plain",
+            "description": "",
+            "type": 10,
+            "inv_type": 10,
+            "flags": 0,
+            "base_permissions": 32,
+            "current_permissions": 16384,
+            "group_permissions": 128,
+            "everyone_permissions": 64,
+            "next_permissions": 256,
+            "creator_id": "00000000-0000-0000-0000-000000000000",
+            "last_owner_id": "00000000-0000-0000-0000-000000000000",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "owner_id": "00000000-0000-0000-0000-000000000000",
+            "creation_date": 1700000000
+          }
+        ]
+      },
+      "gate": {
+        "is_vgod": false,
+        "include_assets": true
+      },
+      "steps": [
+        {
+          "op": "task_inventory",
+          "local_id": 720001,
+          "request": "400000000000ffff0121000000000000000000000000000000000000000000000000000000000000000081fc0a00",
+          "reply": [
+            {
+              "slot": 4,
+              "category": 4,
+              "flags": 64,
+              "sequence": 0,
+              "extra": 0,
+              "id": "ffff0122",
+              "task_id": "000000000000400080000000000000c5",
+              "task_id_is_part_uuid": true,
+              "serial": 1,
+              "name_len": 51,
+              "name": "inventory_00000000-0000-0000-0000-000000000000.tmp\u0000",
+              "name_random": true,
+              "name_repeats": false,
+              "head": "400000000000ffff0122000000000000400080000000000000c5010033",
+              "datagram_len": 80
+            }
+          ],
+          "state": {
+            "serial": 1,
+            "file_name": "inventory_00000000-0000-0000-0000-000000000000.tmp",
+            "name_random": true,
+            "file_name_bytes_len": 51,
+            "file_name_bytes": "696e76656e746f72795f30303030303030302d303030302d303030302d303030302d3030303030303030303030302e746d70",
+            "file_name_serial": 1,
+            "privileged": 1,
+            "data_len": 814,
+            "files": [
+              {
+                "name": "inventory_00000000-0000-0000-0000-000000000000.tmp",
+                "name_random": true,
+                "refs": 1,
+                "data_len": 814,
+                "text": "\tinv_object\t0\n\t{\n\t\tobj_id\t00000000-0000-4000-8000-0000000000c5\n\t\tparent_id\t00000000-0000-0000-0000-000000000000\n\t\ttype\tcategory\n\t\tname\tContents|\n\t}\n\tinv_item\t0\n\t{\n\t\titem_id\t00000000-0000-4000-8000-0000000000c3\n\t\tparent_id\t00000000-0000-4000-8000-0000000000c5\n\tpermissions 0\n\t{\n\t\tbase_mask\t00000020\n\t\towner_mask\t00004000\n\t\tgroup_mask\t00000080\n\t\teveryone_mask\t00000040\n\t\tnext_owner_mask\t00000100\n\t\tcreator_id\t00000000-0000-0000-0000-000000000000\n\t\tlast_owner_id\t00000000-0000-0000-0000-000000000000\n\t\tgroup_id\t00000000-0000-0000-0000-000000000000\n\t\towner_id\t00000000-0000-0000-0000-000000000000\n\t\tgroup_owned\t0\n\t}\n\t\tasset_id\t00000000-0000-0000-0000-000000000000\n\t\ttype\tlsltext\n\t\tinv_type\tscript\n\t\tflags\t00000000\n\tsale_info\t0\n\t{\n\t\tsale_type\tnot\n\t\tsale_price\t0\n\t}\n\t\tname\tplain|\n\t\tdesc\t|\n\t\tcreation_date\t1700000000\n\t}\n\u0000"
               }
             ]
           }

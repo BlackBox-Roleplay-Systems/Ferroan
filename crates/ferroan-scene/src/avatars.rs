@@ -592,6 +592,26 @@ pub enum AvatarPacket {
     /// the `Task` category (3881). The packet carries no `AgentData`, so there
     /// is no session to stamp.
     ScriptTeleportRequest(Box<ferroan_protocol::msgs::ScriptTeleportRequest>),
+    /// `LLClientView.SendTaskInventory` (Q856, P5.103): one prim's task
+    /// inventory, answered to the viewer that asked for it with a
+    /// `RequestTaskInventory` (289). `Scene.RequestTaskInventory`
+    /// (`Scene.Inventory.cs` 1882-1890) resolves the local id and calls
+    /// `RequestInventoryFile` (`SceneObjectPartInventory.cs` 1521-1680), which
+    /// registers the file with [`crate::xfer::XferModule::add_new_file`] and
+    /// names it here: the part's UUID as the task id, the serial the cache
+    /// settled on, and the name's transport bytes. C# does not build a packet
+    /// class for it. It copies a hand-written ten-byte header whose first byte is
+    /// `Helpers.MSG_RELIABLE` and whose comment records the choice — "//|
+    /// Helpers.MSG_ZEROCODED, not doing spec zeroencode on this" (2964-2969) —
+    /// then the id at 10, the serial at 26, the name's length at 28 and the name
+    /// at 29 (2971-2988), and writes it on the `Task` category. The generated
+    /// `ReplyTaskInventory` is those same bytes with the name's one-byte length
+    /// the template's `Variable 1` gives, so the circuit's arm keeps the reliable
+    /// flag and overrides only the coding, because the template marks 290
+    /// `Zerocoded` where the pin's own header does not. The packet carries no
+    /// `AgentData`, so there is no session to stamp. The file itself rides the
+    /// feed as [`AvatarPacket::Xfer`] once the viewer asks for it by name.
+    ReplyTaskInventory(Box<ferroan_protocol::msgs::ReplyTaskInventory>),
 }
 
 /// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`

@@ -398,10 +398,12 @@ fn the_recorded_linked_object_lands_as_one_linkset() {
         locals, both,
         "the root's one mark puts a body's worth of prims behind every part"
     );
-    let (_, link_root, children) = frame.objects.link_children(child_id).expect("the linkset");
+    // `group_parts` is the walk that answers it, root first: `linkset_target`
+    // replaced `link_children`, which deep-copied every member (Q856).
+    let (link_root, members) = frame.objects.group_parts(child_id).expect("the linkset");
     assert_eq!(
-        children.len(),
-        1,
+        members.len(),
+        2,
         "the runtime linkset holds the child under its root"
     );
     assert_eq!(link_root.local_id, root_id);
@@ -459,13 +461,10 @@ fn the_rezzed_linkset_reaches_the_backup_and_comes_back() {
         .expect("the recorded parts");
     check_recorded_part(&root, &parts[0], "restored root");
     check_recorded_part(&child, &parts[1], "restored child");
-    let (_, link_root, children) = after
-        .objects
-        .link_children(after_child)
-        .expect("the linkset");
+    let (link_root, members) = after.objects.group_parts(after_child).expect("the linkset");
     assert_eq!(
-        (link_root.local_id, children.len()),
-        (after_root, 1),
+        (link_root.local_id, members.len()),
+        (after_root, 2),
         "the restored group is a linkset, not two solos"
     );
 }
