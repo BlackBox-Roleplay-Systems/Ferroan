@@ -49,14 +49,14 @@ metadata, the revision `docs/REFERENCES.md` records for `OpenSim-Tranquillity`
 through `tools/oracle-pins`, and that checkout's own HEAD — and stops when the
 last two differ, so a checkout that had moved cannot write a digest under a pin
 it claims. The refusal was exercised: from a copy of the output placed under a
-tree whose `REFERENCES.md` names another revision, it answers
+tree whose `REFERENCES.md` names another revision it answers, naming the root it
+was built with — written `$FERROAN_REF` here because this repository keeps no
+home path — and exits 1 with neither output file written:
 
-    instant-message: /home/cinder/Git/reference/OpenSim-Tranquillity is at
+    instant-message: $FERROAN_REF/OpenSim-Tranquillity is at
     7dbaf74dd6d4c520d31875b7e37a31fade29323a, so the sources compiled are not
     the pin 0000000000000000000000000000000000000000 this fixture would be
     labelled with
-
-and exits 1 with neither output file written.
 
 ```sh
 dotnet build tools/instant-message-oracle/InstantMessageOracle.csproj -c Release \
