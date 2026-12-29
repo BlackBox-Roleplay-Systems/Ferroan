@@ -1311,9 +1311,11 @@ enum Command {
     /// session that item names — so the frame sends this command once per due
     /// repeater, for the item the repeater belongs to. The never-wait shape of
     /// `PostChanged`: the sweep runs on the frame thread and the frame loop
-    /// never waits for the script thread, so a queue that is full or an item the
-    /// thread does not hold is dropped and reported through the diagnostics
-    /// helper rather than waited on.
+    /// never waits for the script thread. The two refusals do not report alike:
+    /// a post the queue refuses is dropped and reported through
+    /// `PostedQueue::push`'s own bound ids, while an item the thread does not
+    /// hold is dropped with no report at all, as the pin's `PostScriptEvent`
+    /// answers false and its caller ignores the answer.
     PostSensor {
         item: Uuid,
         post: SensorPost,

@@ -1363,8 +1363,10 @@ pub enum SessionPost {
     /// and not to the prim's lane: the pin's `PostScriptEvent` takes an item
     /// id and the sweep's record carries the arming script's, so a second
     /// script in the same prim with no repeater of its own hears nothing. A
-    /// script whose state has no `sensor()` or `no_sensor()` handler drops the
-    /// event at delivery, as the pin's `FindEventHandler` does.
+    /// script whose state has no `sensor()` or `no_sensor()` handler never takes
+    /// a queue slot at all: `Command::PostSensor`'s arm asks the pin's
+    /// `FindEventHandler` question at admission, ahead of the depth cap, where
+    /// `PhloxExecutionScheduler.cs` 1811-1813 asks it inside `PostEvent`.
     Sensor(SensorPost),
 }
 
