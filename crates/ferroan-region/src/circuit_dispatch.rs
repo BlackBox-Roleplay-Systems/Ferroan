@@ -219,6 +219,16 @@ pub(super) async fn dispatch_circuits(
             groups: groups.clone(),
             marks: Arc::new(AtomicUsize::new(0)),
         };
+        // Q861: the four profile writes read two things the connector cannot answer
+        // — the sender's locality, from the account service, and a note target's
+        // root NPC-ness, from the frame — so they take the same copied-out services
+        // the god marks do, and `profiles` rides inside them.
+        let profile_services = profile_writes::Services::new(
+            profiles.clone(),
+            config.user_account_server_uri.clone(),
+            config.scope_id,
+            Arc::clone(&frame),
+        );
         // The two wear posts' cap (Q571e1), per region as the god marks' is: the
         // posts are tasks of their own, the frame's request channel refuses for
         // no room, and this count is the only bound a flood of 395s or 396s
@@ -313,16 +323,24 @@ pub(super) async fn dispatch_circuits(
             // answer no packet when the service takes the call, so a
             // [`SceneReply::Missing`] here is the success and not a failure.
             if let SceneCall::AvatarNotesUpdate(notes) = call {
-                return profile_writes::avatar_notes_update(profiles.clone(), agent, notes);
+                return profile_writes::avatar_notes_update(
+                    profile_services.clone(),
+                    agent,
+                    notes,
+                );
             }
             if let SceneCall::ClassifiedDelete(classified) = call {
-                return profile_writes::classified_delete(profiles.clone(), agent, classified);
+                return profile_writes::classified_delete(
+                    profile_services.clone(),
+                    agent,
+                    classified,
+                );
             }
             if let SceneCall::PickDelete(pick) = call {
-                return profile_writes::pick_delete(profiles.clone(), agent, pick);
+                return profile_writes::pick_delete(profile_services.clone(), agent, pick);
             }
             if let SceneCall::UpdateUserInfo(info) = call {
-                return profile_writes::update_user_info(profiles.clone(), agent, info);
+                return profile_writes::update_user_info(profile_services.clone(), agent, info);
             }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
