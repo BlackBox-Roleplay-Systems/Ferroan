@@ -588,6 +588,13 @@ pub enum SceneCall {
     /// `SetAlwaysRun`. One inbound slot, no answer. A refused post waits on
     /// the circuit (the latest only) and is posted again first.
     AlwaysRun(bool),
+    /// The region's own crossing state for this agent, raised when the hop
+    /// starts and cleared when it settles whichever way the hop ends (Q511c).
+    /// One inbound slot, no answer, the latest only, and posted behind any
+    /// `AgentUpdate` the circuit is still holding. Neither transition waits on a
+    /// movement update: a viewer that stops moving sends none, and the script
+    /// door reads the flag in the window between the two.
+    InTransit(bool),
     /// `AgentAnimation`: each block's id and `StartAnim`. One inbound slot,
     /// no answer. A refused post waits on the circuit, behind any animation
     /// post already waiting, and is posted again.
@@ -2426,8 +2433,20 @@ struct State {
     /// Sent again before the next `AgentUpdate` and on each maintenance pass.
     always_run: Option<(Uuid, bool)>,
     /// The latest `AgentUpdate` the frame has not taken yet. It waits behind
-    /// a refused `SetAlwaysRun`, so it is never applied with the old value.
+    /// a refused `SetAlwaysRun`, so it is never applied with the old value, and
+    /// its crossing word is read off this circuit when it posts and not when the
+    /// packet arrived, so an update held across a hop never carries the word
+    /// from before it. An update that *arrived* during a hop never enters this
+    /// hold at all: [`Self::forward_agent_update`] drops it where the pin drops
+    /// it, at receipt (Q511c).
     pending_update: Option<(Uuid, AgentMotionUpdate)>,
+    /// The latest crossing state the frame has not taken yet, raised when the
+    /// hop starts and cleared when it settles (Q511c). Only the newest is worth
+    /// keeping, as with [`Self::always_run`] and [`Self::pending_update`], and
+    /// it is posted behind any update the circuit is still holding, so the
+    /// region's own transition is the later of the two words; the held update
+    /// carries this same state when it drains, so the two cannot disagree.
+    pending_transit: Option<(Uuid, bool)>,
     /// The latest `AgentSetAppearance` the frame has not taken yet. A viewer
     /// sends it once per bake and does not resend, so a refused post would
     /// lose the look until the next outfit change; only the newest is worth
@@ -2586,6 +2605,7 @@ impl State {
             last_group_profile_request: (Uuid::nil(), now),
             always_run: None,
             pending_update: None,
+            pending_transit: None,
             pending_set_appearance: None,
             pending_animations: VecDeque::new(),
             return_wait: false,
@@ -6335,7 +6355,28 @@ impl State {
     }
 
     /// `AgentUpdate` onto the frame, without waiting. A missing scene leaves
-    /// the circuit up. A refused post waits here, the latest only.
+    /// the circuit up. A refused post waits here, the latest only. An update
+    /// that arrives while the avatar is on its way to another region is dropped
+    /// here and never held (Q511c).
+    ///
+    /// The pin takes that drop off the presence at the moment it handles the
+    /// update: `LLClientView.HandleAgentUpdate` returns on
+    /// `SceneAgent.IsInTransit` (`LLClientView.cs` 8833-8845 at Pin10
+    /// `7dbaf74dd6`), so a packet inside the transfer window is never handled and
+    /// the movement waits for the next update the viewer sends after the crossing.
+    /// Holding it instead and posting it when the transfer settles lands it
+    /// *behind* the crossing it arrived during — the word the frame's guard reads
+    /// is the circuit's at post time, the settle has cleared it, and the movement
+    /// takes effect after a transfer that may have failed: the pin's own failure
+    /// exit sends `SendTeleportFailed` and clears `IsInTransit` on the next line
+    /// (`EntityTransferModule.cs` 1102-1103), so a held update posts behind both.
+    ///
+    /// The drop is silent and not a refusal the viewer is told about, as the
+    /// pin's is, and it costs nothing else: no hold, no post, and no sequence
+    /// number spent, `Body::apply`'s filter keeping the last sequence it handled
+    /// so the next update still carries the movement. The region's own raise and
+    /// its clear are separate notifications and are posted whatever this does
+    /// ([`Self::forward_transit`]).
     fn forward_agent_update(
         &mut self,
         expect: &CircuitExpect,
@@ -6343,6 +6384,13 @@ impl State {
         message: &AgentUpdate,
     ) {
         if self.login_scene.is_none() {
+            return;
+        }
+        if self.in_transit {
+            // Dropped at receipt, the pin's own moment and not at post time. The
+            // stamp below can therefore only answer false, and the word the
+            // frame's guard reads is re-sampled where the post happens, for an
+            // update this hold keeps across a hop (`Self::flush_motion`).
             return;
         }
         let child = self
@@ -6427,6 +6475,20 @@ impl State {
         self.flush_motion();
     }
 
+    /// The region's own crossing state onto the frame, without waiting and
+    /// without a viewer packet (Q511c). The pin raises `IsInTransit` inside
+    /// `EntityTransferModule.TeleportAgentWithinRegion` and clears it at every
+    /// exit of that transfer, and neither is something the viewer sends, so the
+    /// frame cannot wait for its next movement update to hear it. Only the
+    /// latest value matters, so a refused post replaces any older one waiting.
+    fn forward_transit(&mut self, agent: Uuid, transit: bool) {
+        if self.login_scene.is_none() {
+            return;
+        }
+        self.pending_transit = Some((agent, transit));
+        self.flush_motion();
+    }
+
     /// A property, select, or delete post. A full inbound queue drops it.
     fn post_scene(&mut self, agent: Uuid, call: SceneCall) {
         if let Some(scene) = self.login_scene.clone() {
@@ -6445,11 +6507,14 @@ impl State {
 
     /// Post waiting `AgentAnimation` posts oldest first, then the waiting
     /// `RegionHandshakeReply`, the waiting `AgentSetAppearance`, the waiting
-    /// `SetAlwaysRun`, and the waiting `AgentUpdate`. The update stays while
-    /// the always-run is still refused, so it never applies with the old speed.
-    /// An animation post does not wait behind that always-run: a stop has to
-    /// land. Neither does the appearance: it goes before the always-run, whose
-    /// refusal returns early here, and it has no ordering relation to it.
+    /// `SetAlwaysRun`, the waiting `AgentUpdate`, and last the waiting crossing
+    /// state. The update stays while the always-run is still refused, so it
+    /// never applies with the old speed. An animation post does not wait behind
+    /// that always-run: a stop has to land. Neither does the appearance, which
+    /// goes before it, nor the crossing state, which goes after the update. The
+    /// region's word is not a viewer's and must not wait on a packet, and an
+    /// update carrying a stale word must not land after the transition that
+    /// supersedes it, so the two ends of the order are the two that matter (Q511c).
     fn flush_motion(&mut self) {
         self.flush_animations();
         let Some(scene) = self.login_scene.clone() else {
@@ -6469,16 +6534,38 @@ impl State {
         {
             self.pending_set_appearance = None;
         }
+        let mut always_run_held = false;
         if let Some((agent, always_run)) = self.always_run {
             if scene(agent, SceneCall::AlwaysRun(always_run)).refused() {
-                return;
+                always_run_held = true;
+            } else {
+                self.always_run = None;
             }
-            self.always_run = None;
         }
-        if let Some((agent, update)) = self.pending_update
-            && !scene(agent, SceneCall::AgentUpdate(update)).refused()
+        if !always_run_held && let Some((agent, mut update)) = self.pending_update {
+            // The crossing word is read here and not when the packet arrived. The
+            // packet that arrived *inside* the transfer window never reached this
+            // hold — `forward_agent_update` drops it where the pin drops it, at
+            // receipt — so what stands here was received before the hop and the
+            // hop started while the hold was on. A word sampled at receipt would
+            // then be the one from before the hop, and the frame writes that word
+            // onto the presence on every update, so it would clear the flag the
+            // region had just raised. The pin takes the same drop off the
+            // presence and not off the packet: `HandleAgentUpdate` returns on
+            // `SceneAgent.IsInTransit` at the moment it handles the update
+            // (`LLClientView.cs` 8833-8835 at Pin10 `7dbaf74dd6`), and
+            // `Body::apply` returns on the word the same way, so the movement
+            // waits for the next update instead of landing behind the crossing it
+            // belongs to (Q511c).
+            update.in_transit = self.in_transit;
+            if !scene(agent, SceneCall::AgentUpdate(update)).refused() {
+                self.pending_update = None;
+            }
+        }
+        if let Some((agent, transit)) = self.pending_transit
+            && !scene(agent, SceneCall::InTransit(transit)).refused()
         {
-            self.pending_update = None;
+            self.pending_transit = None;
         }
     }
 
@@ -6779,6 +6866,19 @@ impl State {
                     look_at,
                 };
                 self.teleport_landmark(sock, to, expect, destination).await
+            }
+            ServerTeleportCommand::Request(
+                ferroan_scene::ServerTeleport::RequestLocalTeleport {
+                    position,
+                    look_at,
+                    flags,
+                },
+            ) => {
+                // Q511c, the script door: the presence has already moved and
+                // the frame ran every check this path has. One packet and no
+                // run behind it, for the reason
+                // [`ferroan_scene::ServerTeleport::RequestLocalTeleport`] gives.
+                self.send_local_move(expect, position, look_at, flags).await
             }
             ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Home) => {
                 self.teleport_home(sock, to, expect).await
@@ -7424,6 +7524,70 @@ impl State {
         Ok(())
     }
 
+    /// Q511c's script door, and the one server-teleport command that is a
+    /// packet and not a run: [`ferroan_scene::ServerTeleport::RequestLocalTeleport`].
+    ///
+    /// `ScenePresence.LocalTeleport` (`ScenePresence.cs` 1988 at Pin10
+    /// `7dbaf74dd6`) calls `ControllingClient.SendLocalTeleport(newpos, lookat,
+    /// tpflags)` and nothing else, and `LLClientView.SendLocalTeleport` (2242-2256)
+    /// puts one `TeleportLocal` packet on `ThrottleOutPacketType.Task` — the
+    /// queued category, behind any terse update already built, which is what
+    /// [`Self::enqueue_task`] is and why the pin's own comment there says so
+    /// (the snap-back a skipped throttle caused). So this sends no
+    /// `TeleportStart`: the one in front of [`Self::send_local`] belongs to
+    /// `EntityTransferModule.TeleportAgentWithinRegion` (752), the viewer's door,
+    /// and `LocalTeleport` never reaches the entity-transfer module.
+    ///
+    /// Nor does it run the checks [`Self::teleport_to`] does. The handle compare,
+    /// the `in_transit` and child-agent refusals, the movement freeze and the
+    /// `Godlike` fold are all the module's, and the pin runs none of them on
+    /// this path — `tpflags` is built from `ViaLocation` and `IsFlying` alone
+    /// (1962-1964) and the circuit adds nothing to it. The one bound kept is the
+    /// pending-teleport count, because a script can call `osLocalTeleportAgent`
+    /// in a loop and the queue would otherwise grow without limit; the pin sets
+    /// no bound and the refusal is silent, as every refusal on this path is —
+    /// no `TeleportFailed` packet goes out, and the frame has already written the
+    /// pose, so the viewer's next terse update puts it right.
+    ///
+    /// No socket and no address, which is the only reason this helper's shape
+    /// differs from [`Self::send_local`]'s: the packet is queued and the seat's
+    /// own flush sends it, so nothing leaves here and there is nothing to send
+    /// to.
+    async fn send_local_move(
+        &mut self,
+        expect: &CircuitExpect,
+        position: [f32; 3],
+        look_at: [f32; 3],
+        flags: u32,
+    ) -> Result<(), CircuitError> {
+        if self.pending_teleports >= MAX_PENDING_TELEPORTS {
+            ferroan_diag::refuse(
+                ferroan_diag::UDP_PENDING_TELEPORTS,
+                Kind::Hard,
+                MAX_PENDING_TELEPORTS as u64,
+                self.pending_teleports as u64 + 1,
+                "udp",
+            );
+            return Ok(());
+        }
+        let local = teleport::local_packet(expect.agent_id, position, look_at, flags);
+        self.enqueue_task(&local)?;
+        // The seat's own copy of where the avatar is, and the region's shared
+        // one, both following the pose the frame already wrote. `arrival.teleport`
+        // is `Some` for every seated agent (`circuit_dispatch.rs` 791, and the
+        // source hop's own seat at 1395); a seat without one has no shared
+        // position to keep and still gets its packet, which is the pin's answer.
+        self.arrival.position = position;
+        self.arrival.look_at = look_at;
+        if let Some(region) = self.arrival.teleport.clone() {
+            *region
+                .position
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = position;
+        }
+        Ok(())
+    }
+
     /// The far half of [`Self::teleport_to`]: the transfer task the source hop
     /// runs, for the viewer's request and the region's server-initiated spec
     /// alike. `DoTeleportInternal` sends its `TeleportStart` from the same
@@ -7471,6 +7635,11 @@ impl State {
         self.bake = None;
         self.note_slot_transit(true);
         self.hop_agent = expect.agent_id;
+        // The frame hears the raise here, and not on the viewer's next movement
+        // update: a viewer that stops moving sends none, and the window between
+        // this line and the settle is exactly where `osLocalTeleportAgent`'s
+        // guard at `LSLSystemAPI.cs` 13127 has to read the word (Q511c).
+        self.forward_transit(expect.agent_id, true);
         let out = HopOut::new(tx);
         tokio::spawn(async move {
             let _settle = SettleOnDrop(out.clone());
@@ -7547,6 +7716,15 @@ impl State {
             HopCommand::Settle => {
                 self.in_transit = false;
                 self.note_slot_transit(false);
+                // The frame hears the clear as it hears the raise. This is the
+                // one clear path and it covers a failure too: `SettleOnDrop`
+                // sends this settle when the hop task ends without reaching its
+                // own clear, which is what a transfer that answered
+                // `teleport_failed` does, so an avatar that sends nothing further
+                // is not left marked (`EntityTransferModule.cs` 1103).
+                if self.hop_agent != Uuid::nil() {
+                    self.forward_transit(self.hop_agent, false);
+                }
                 Ok(())
             }
             HopCommand::Start { flags, done } => {
@@ -10484,6 +10662,7 @@ mod tests {
                 | SceneCall::InventoryResponse(_)
                 | SceneCall::InventoryMove(_)
                 | SceneCall::AlwaysRun(_)
+                | SceneCall::InTransit(_)
                 | SceneCall::AgentAnimation(_)
                 | SceneCall::SetAppearance(_)
                 | SceneCall::HandshakeReply(_)
