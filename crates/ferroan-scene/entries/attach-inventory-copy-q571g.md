@@ -63,7 +63,7 @@ was refused here with a take-copy alert and copied there. The gate is closed by
 `src/take.rs`'s `DerezGate`, which carries these citations: the copy is asked with
 `DerezGate::None`, the packet's two callers keep `DerezGate::Rights`, and the copy
 leg no longer reads the wearer's viewer link, because a presence with no link is a
-state this frame represents (`src/frame.rs` 12562–12565 allocates a local id for
+state this frame represents (`src/frame.rs` 12691–12694 allocates a local id for
 one) and a refusal drawn from a lookup an ungated path never makes has no
 counterpart in the pin. What the closure costs — a wearer can obtain a copy of a
 group whose masks lack `PERM_COPY` by wearing it, which is what the pin does and
@@ -81,7 +81,7 @@ and applied again by the review of 28 December at 13:45**. At the bound the hold
 refusal (`src/frame/scene_attachments.rs`, inside
 `update_user_inventory_with_attachment`) published no id, and its caller ran the
 seat at 728 regardless, so a worn object carried a nil `FromItemID` — and
-`scene_attachment_save.rs` 434–461 then reads that nil as a temporary attachment's
+`scene_attachment_save.rs` 445–475 then reads that nil as a temporary attachment's
 and removes the group, so the resident's object goes with the copy it never got.
 The shape was committed as `2c4ddabc13` and reverted as `3e84247fad` on two
 reasons, **and both are wrong against the pin**. The first was that the pin owes

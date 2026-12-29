@@ -40602,7 +40602,7 @@ impl Scene {
         // The rights the packet door tests each group against. The attachment
         // copy tests nothing (`crate::take::DerezGate::None`) and so does not
         // look them up either. A wearer whose presence carries no viewer link is
-        // a state this frame represents — the `Request::Attach` arm at 11944–11947
+        // a state this frame represents — the `Request::Attach` arm at 12691–12694
         // allocates a local id for one — and a refusal drawn from a lookup this
         // gate never reads would be one the pin has no counterpart for: its
         // `ScenePresence` always carries a `ControllingClient`, and
