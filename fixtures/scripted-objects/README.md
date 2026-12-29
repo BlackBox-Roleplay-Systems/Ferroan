@@ -102,7 +102,11 @@ bytes are the payload verbatim.
 
 The run refuses, naming the store path and the asset id, when a row it wrote
 does not read back as the row it meant to write. That is the check that catches
-a set whose asset the region cannot be served.
+a set whose asset the region cannot be served. Before it writes anything it also
+refuses an asset id the served store already holds, the same promise the region
+store makes for a prim id, so a set cannot replace a row another fixture put
+there; today's ordering cannot reach that clash, because every run clears the
+grid root and both stores start from the schema-only committed fixture.
 
 Every asset id here is one no asset set claims, so the pin's `AssetService`
 constructor (`AssetService.cs` 74-81), which re-stores an asset set's own entry
