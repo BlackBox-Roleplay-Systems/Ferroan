@@ -110,21 +110,22 @@ use ferroan_protocol::msgs::{
     ChatFromViewer, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, DeRezObject,
     DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
     EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
-    GroupProfileReply, GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest,
+    GetScriptRunning, GroupProfileReply, GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest,
     ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
-    MapNameRequest, ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectAttach,
-    ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink, ObjectDescription, ObjectDeselect,
-    ObjectDetach, ObjectDrop, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectGrab,
-    ObjectGrabUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectOwner,
-    ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape, OfflineNotification,
-    OnlineNotification, PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelBuy,
-    ParcelBuyPass, ParcelDeedToGroup, ParcelDivide, ParcelDwellRequest, ParcelGodForceOwner,
-    ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin, ParcelObjectOwnersRequest,
-    ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReclaim, ParcelRelease,
-    ParcelReturnObjects, ParcelSelectObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
-    RequestGodlikePowers, RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice,
-    RequestRegionInfo, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
-    RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, SendXferPacket, SetAlwaysRun,
+    MapNameRequest, ModifyLand, MoneyBalanceRequest, MoveInventoryItem, MultipleObjectUpdate,
+    ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink,
+    ObjectDescription, ObjectDeselect, ObjectDetach, ObjectDrop, ObjectDuplicate,
+    ObjectExtraParams, ObjectFlagUpdate, ObjectGrab, ObjectGrabUpdate, ObjectImage, ObjectLink,
+    ObjectMaterial, ObjectName, ObjectOwner, ObjectPermissions, ObjectSaleInfo, ObjectSelect,
+    ObjectShape, OfflineNotification, OnlineNotification, PacketAck, ParcelAccessListRequest,
+    ParcelAccessListUpdate, ParcelBuy, ParcelBuyPass, ParcelDeedToGroup, ParcelDivide,
+    ParcelDwellRequest, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelInfoRequest, ParcelJoin,
+    ParcelObjectOwnersRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelReclaim, ParcelRelease, ParcelReturnObjects, ParcelSelectObjects,
+    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestGodlikePowers, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer,
+    RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv, ScriptAnswerYes,
+    ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun, SetScriptRunning,
     SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
     TeleportLureRequest, UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode,
     agent_group_data_update, force_object_select, group_profile_reply, group_titles_reply,
@@ -587,6 +588,15 @@ pub enum SceneCall {
     /// `TaskInventoryAccepted` (10) or `TaskInventoryDeclined` (11) (Q665).
     /// One post, no answer.
     InventoryResponse(ferroan_scene::inventory_transfer::ResponsePacket),
+    /// `MoveInventoryItem` (268) (Q854): the blocks a viewer asked to move, in
+    /// packet order, each with the folder it goes to and the new name. One
+    /// post, no answer. The mover is the `agent` the circuit posts with — the
+    /// circuit's own authenticated agent, which is what
+    /// `LLClientView.HandleMoveInventoryItem` (10525-10545) passes to the
+    /// `InventoryItemBase` it builds and what `Scene.MoveInventoryItem`
+    /// (`Scene.Inventory.cs` 1685-1700) gives to `MoveItems` and to every
+    /// `GetItem` read-back — and no block carries an agent id of its own.
+    InventoryMove(ferroan_scene::inventory_ops::MoveItems),
     /// `ImprovedInstantMessage` whose dialog is one of a group chat session's
     /// four — `SessionAdd` (13), `SessionGroupStart` (15), `SessionSend` (17)
     /// or `SessionDrop` (18) (Q753). One post, no answer: what a session costs
@@ -964,6 +974,36 @@ pub enum SceneCall {
         item_id: Uuid,
         questions: i32,
     },
+    /// `GetScriptRunning` (243), the viewer's Running checkbox asking (Q846).
+    /// The actor is the circuit's agent: the packet carries no `AgentData` at
+    /// all, and the pin's `HandleGetScriptRunning` (`LLClientView.cs`
+    /// 11481–11485) hands the client view `c` to the event, which
+    /// `Scene.SubscribeToClientScriptEvents` wires to `Scene.GetScriptRunning`
+    /// (`Scene.cs` 3700) and that forwards the client view on to the engine
+    /// without reading an agent id (`Scene.Inventory.cs` 3576–3579) — unlike
+    /// the write and the reset, which both read one (`Scene.Inventory.cs`
+    /// 3563 and `Scene.PacketHandlers.cs` 487). One post, no answer down the
+    /// channel: the reply leaves from inside the frame, as the region's event
+    /// element where one is installed and as the viewer's own packet feed where
+    /// none is, and a script the engine does not hold gets nothing.
+    GetScriptRunning { object_id: Uuid, item_id: Uuid },
+    /// `SetScriptRunning` (245), the viewer's Running checkbox written (Q846).
+    /// The actor is the circuit's agent and not the packet's `AgentData`,
+    /// which the pin never reads: `HandleSetScriptRunning` (11487–11491) hands
+    /// the client view to the event and `Scene.SetScriptRunning`
+    /// (`Scene.Inventory.cs` 3561–3574) takes `controllingClient.AgentId`. One
+    /// post, no answer: a refusal is silent at the pin too.
+    SetScriptRunning {
+        object_id: Uuid,
+        item_id: Uuid,
+        running: bool,
+    },
+    /// `ScriptReset` (246), the script editor's reset (Q846). As
+    /// [`SceneCall::SetScriptRunning`], the actor is the circuit's agent and
+    /// the packet's `AgentData` is carried and not read
+    /// (`LLClientView.cs` 11493–11497 over `Scene.PacketHandlers.cs`
+    /// 480–491). One post, no answer.
+    ScriptReset { object_id: Uuid, item_id: Uuid },
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
     /// `AgentDataUpdateRequest`. The frame answers with the agent's active
@@ -2547,6 +2587,16 @@ impl State {
                 // from the installed telehub state and it carries no
                 // `AgentData`, so there is no session to stamp.
                 AvatarPacket::TelehubInfo(packet) => encode_payload(packet.as_ref())?,
+                // `SendScriptRunningReply` (Q846) writes the packet with
+                // `OutPacket(scriptRunningReply, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 3706 at Pin10), the task outbox and
+                // reliable; the template marks Low 244 `Unencoded` and the
+                // pin's capture of it carries flag byte 64, `RELIABLE` with
+                // `ZEROCODED` off, so `encode_payload`'s two rules give plain
+                // exactly as they do for `TelehubInfo` above. The frame built
+                // this one and it carries no `AgentData`, so there is no
+                // session to stamp.
+                AvatarPacket::ScriptRunningReply(packet) => encode_payload(packet.as_ref())?,
                 // `SendEstateList` (Q617) ends with
                 // `OutPacket(packet, ThrottleOutPacketType.Task)`
                 // (`LLClientView.cs` 6562–6563), which is the task outbox and
@@ -4565,6 +4615,58 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == GetScriptRunning::ID {
+            // `LLClientView.HandleGetScriptRunning` (11481-11485 at Pin10)
+            // reads the two `Script` fields and nothing else. The packet
+            // carries no `AgentData`, so `valid_packet_ids` has no offsets for
+            // it and the gate passes; the actor is still the circuit's
+            // authenticated agent, which is what
+            // `Scene.GetScriptRunning` (`Scene.Inventory.cs` 3576-3579) takes
+            // off the client view the handler hands over.
+            if let Ok(request) = packet.decode::<GetScriptRunning>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::GetScriptRunning {
+                        object_id: request.script.object_id,
+                        item_id: request.script.item_id,
+                    },
+                );
+            }
+        } else if packet.id == SetScriptRunning::ID {
+            // `LLClientView.HandleSetScriptRunning` (11487-11491) reads the
+            // three `Script` fields and not the packet's `AgentData`: the pin
+            // hands the client view to the event and
+            // `Scene.SetScriptRunning` (`Scene.Inventory.cs` 3561-3574) takes
+            // `controllingClient.AgentId`, so the acting agent is the
+            // circuit's authenticated one. The packet is `NotTrusted` and
+            // carries `AgentID` at body offset 0 and `SessionID` at 16, so
+            // `valid_packet_ids` has already held both against this circuit
+            // before the chain runs.
+            if let Ok(request) = packet.decode::<SetScriptRunning>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::SetScriptRunning {
+                        object_id: request.script.object_id,
+                        item_id: request.script.item_id,
+                        running: request.script.running,
+                    },
+                );
+            }
+        } else if packet.id == ScriptReset::ID {
+            // `LLClientView.HandleScriptReset` (11493-11497) reads the two
+            // `Script` fields and not the packet's `AgentData`, for the reason
+            // above; `Scene.PacketHandlers.ProcessScriptReset` (480-491) then
+            // resolves the part, runs `CanResetScript` against the client
+            // view's agent and triggers the reset.
+            if let Ok(request) = packet.decode::<ScriptReset>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ScriptReset {
+                        object_id: request.script.object_id,
+                        item_id: request.script.item_id,
+                    },
+                );
+            }
         } else if packet.id == RequestObjectPropertiesFamily::ID {
             if let Ok(request) = packet.decode::<RequestObjectPropertiesFamily>() {
                 self.post_scene(
@@ -4765,6 +4867,42 @@ impl State {
                         }),
                     );
                 }
+            }
+        } else if packet.id == MoveInventoryItem::ID {
+            // `HandleMoveInventoryItem` (LLClientView.cs 10525-10545) reads
+            // every `InventoryData` block into an `InventoryItemBase` built
+            // with `c.m_agentId` as its owner and raises `OnMoveInventoryItem`
+            // once for the whole list; `Scene` subscribes it (`Scene.cs`
+            // 3670-3690) and `Scene.MoveInventoryItem` (`Scene.Inventory.cs`
+            // 1685-1700) makes the one `MoveItems` call and the read-backs
+            // (Q854). `NeedValidateIDs` already compared the packet's two
+            // `AgentData` ids with this circuit's, so the agent below is
+            // `expect.agent_id` and no block carries an agent id of its own.
+            //
+            // Both counts are the wire format's: `InventoryData` is a variable
+            // block list whose count is one byte (`Reader::block_count`), so a
+            // packet holds at most 255 blocks, and each `NewName` is a
+            // `Variable 1` field whose length is one byte (`Reader::var1`), so
+            // at most 255 bytes. Neither needs a bound of its own and neither
+            // gets a limit id. The name goes through `Util.FieldToString`
+            // (`Util.cs` 1680-1740) the way the pin's handler reads it, and the
+            // pin's own comment at 10540 records that a block with no name
+            // yields the empty string, which the move still carries.
+            if let Ok(request) = packet.decode::<MoveInventoryItem>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::InventoryMove(ferroan_scene::inventory_ops::MoveItems {
+                        items: request
+                            .inventory_data
+                            .iter()
+                            .map(|block| ferroan_scene::inventory_ops::MoveItem {
+                                id: block.item_id,
+                                folder: block.folder_id,
+                                name: ferroan_protocol::field_to_string(&block.new_name),
+                            })
+                            .collect(),
+                    }),
+                );
             }
         } else if packet.id == ObjectName::ID {
             // HandleObjectName does not check AgentData. NeedValidateIDs already did.
@@ -9979,6 +10117,7 @@ mod tests {
                 SceneCall::AgentUpdate(_)
                 | SceneCall::InventoryOffer(_)
                 | SceneCall::InventoryResponse(_)
+                | SceneCall::InventoryMove(_)
                 | SceneCall::AlwaysRun(_)
                 | SceneCall::AgentAnimation(_)
                 | SceneCall::SetAppearance(_)
@@ -10125,6 +10264,12 @@ mod tests {
                         .collect();
                     Ok(SceneReply::Places(places))
                 }
+                // Q846's three script-control calls are one post and no
+                // answer, so the stub gives the applied reply the region's own
+                // `queued` gives a post that took.
+                SceneCall::GetScriptRunning { .. }
+                | SceneCall::SetScriptRunning { .. }
+                | SceneCall::ScriptReset { .. } => Ok(SceneReply::Applied),
             };
             result.into()
         }));

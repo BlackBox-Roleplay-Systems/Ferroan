@@ -26,6 +26,10 @@ static class Cases
         void XmlParse(string id, string raw) =>
             cases.Add(new Case(id, "xml-parse", raw, null));
 
+        void XmlStreamParse(string id, string raw) =>
+            cases.Add(new Case(id, "xml-stream-parse", raw, null));
+
+
         QueryParse("query-empty", "");
         QueryParse("query-one", "a=1");
         QueryParse("query-two", "a=1&b=2");
@@ -124,6 +128,132 @@ static class Cases
         XmlParse("xml-cdata-then-sibling", "<ServerResponse><a><![CDATA[x<y]]></a><b>2</b></ServerResponse>");
         XmlParse("xml-attribute-control", "<ServerResponse><a type=\"\u0001\">x</a></ServerResponse>");
         XmlParse("xml-attribute-list-control", "<ServerResponse><a type=\"List\" note=\"\u0001\"><b>1</b></a></ServerResponse>");
+
+        // Q854. `ServerUtils` has two `ParseXmlResponse` overloads and they do
+        // not answer the same for the same bytes. The `string` one (509-526)
+        // wraps the reader in `try`/`catch` and returns an empty map at 525, so
+        // an undecodable document is logged and dropped. The `Stream` one
+        // (537-545) has no `catch` and so lets whatever `ScanXmlResponse`
+        // raised at 477 reach its caller. Each case below records both readings
+        // of one input, which is what makes the difference measured rather than
+        // asserted: the move's decode keeps the `Stream` one's, every other
+        // connector reply keeps the `string` one's.
+        //
+        // The first is the body Q854's independent review posted at a healthy
+        // `MOVEITEMS`: a `ServerResponse` whose `RESULT` is opened and never
+        // closed.
+        XmlStreamParse("xml-stream-truncated-result", "<ServerResponse><RESULT>");
+        XmlStreamParse("xml-stream-mismatched-end", "<ServerResponse><RESULT>1</wrong>");
+        XmlStreamParse("xml-stream-garbage", "not xml");
+        XmlStreamParse("xml-stream-bad-child", "<ServerResponse><a>1<b>2</b></a></ServerResponse>");
+        XmlStreamParse("xml-stream-no-server-response", "<other>a</other>");
+        XmlStreamParse("xml-stream-empty", "");
+        // The controls: bytes both overloads read, recorded so that a reader can
+        // tell a case above apart from a case where neither throws.
+        XmlStreamParse("xml-stream-result-true", "<ServerResponse><RESULT>True</RESULT></ServerResponse>");
+        XmlStreamParse("xml-stream-result-false", "<ServerResponse><RESULT>False</RESULT></ServerResponse>");
+        XmlStreamParse("xml-stream-list", "<ServerResponse><item type=\"List\"><ID>1</ID></item></ServerResponse>");
+
+        // Q854. `ReadToFollowing` at 541 is a forward scan over nodes and not a
+        // parse of the whole document, so what it throws on is narrower than
+        // "the document is not well formed": it reads past character data and
+        // past elements that are not the root. These four measure where the
+        // scan stops throwing, which is what decides whether Ferroan's scan
+        // skips text or refuses it.
+        XmlStreamParse("xml-stream-leading-text", "hello <ServerResponse><RESULT>True</RESULT></ServerResponse>");
+        XmlStreamParse("xml-stream-root-after-element", "<other>a</other><ServerResponse><RESULT>True</RESULT></ServerResponse>");
+        XmlStreamParse("xml-stream-broken-tag", "<ServerResponsed");
+        XmlStreamParse("xml-stream-mismatched-root", "<a></b>");
+        // The scan's two ends: an element it never sees closed, and a document
+        // type declaration, which the reader's settings prohibit. Neither is
+        // character data a forward scan reads past, and which of the two the
+        // pin refuses is measured here rather than assumed.
+        XmlStreamParse("xml-stream-unterminated-element", "<other>a");
+        XmlStreamParse("xml-stream-doctype", "<!DOCTYPE x><ServerResponse><RESULT>1</RESULT></ServerResponse>");
+        // And the same question inside the root, where the scan has stopped and
+        // `ScanXmlResponse` reads children: character data before the first
+        // child and between two. The reader's `IgnoreWhitespace` (530) trims
+        // what is only whitespace; whether it reads past what is not is measured
+        // here, because a strict caller has to know which.
+        XmlStreamParse("xml-stream-text-before-child", "<ServerResponse>text<a>1</a></ServerResponse>");
+        XmlStreamParse("xml-stream-text-between-children", "<ServerResponse><a>1</a>text</ServerResponse>");
+
+        // Q854's independent review, its first finding: character data that is
+        // not character data. The first body is the reviewer's — a service that
+        // answers a plain-text error instead of a document. `&` opens an entity
+        // or a character reference and nothing else is character data, so the
+        // scan at 541 throws where it reads past the text of
+        // `xml-stream-garbage` above, and the two overloads part again here: the
+        // `string` one catches at 520 and answers `[]`, the `Stream` one has
+        // nothing to catch with. The next two put the same byte where each of
+        // the scan's three reads past text meets it — before the root and
+        // between two children — so the fix cannot be made at one of them.
+        XmlStreamParse("xml-stream-bare-ampersand", "Missing IDLIST & DESTLIST");
+        XmlStreamParse(
+            "xml-stream-ampersand-before-root",
+            "a & b <ServerResponse><RESULT>True</RESULT></ServerResponse>");
+        XmlStreamParse(
+            "xml-stream-ampersand-between-children",
+            "<ServerResponse><a>1</a>&<b>2</b></ServerResponse>");
+        // The control beside them, and the half of the finding that says what
+        // must keep working: a reference the reader resolves *is* character data
+        // it reads past, which is what makes `xml-stream-leading-text` answer.
+        // A fix that refused every `&` in skipped text would redden this.
+        XmlStreamParse(
+            "xml-stream-entity-in-skipped-text",
+            "ok &amp; <ServerResponse><RESULT>True</RESULT></ServerResponse>");
+        XmlStreamParse(
+            "xml-stream-character-reference-in-skipped-text",
+            "ok &#65; <ServerResponse><RESULT>True</RESULT></ServerResponse>");
+        // And the other string XML forbids inside character data, measured here
+        // rather than assumed: `]]>` outside a CDATA section, in the element the
+        // scan skips over to reach the root.
+        XmlStreamParse(
+            "xml-stream-close-bracket",
+            "<other>a]]>b</other><ServerResponse><RESULT>True</RESULT></ServerResponse>");
+
+        // Q854's independent review of `3a747819a8`, its one FIX: a character
+        // reference whose syntax the reader does not have. The first body is the
+        // reviewer's — a complete HTTP 200 answer carrying a paragraph in front
+        // of two healthy item rows, and an upper-case `&#X` in the paragraph. The
+        // reader takes the `&#`, looks for a decimal digit and finds the `X`, so
+        // it raises inside `ReadToFollowing` (541) exactly as a bare `&` does,
+        // and the two rows behind it are never reached. Lower-case `&#x2014;` is
+        // the control the finding names as still valid, and it is character data
+        // the reader resolves, so the scan reads past it to the root.
+        XmlStreamParse(
+            "xml-stream-uppercase-hex-ref-before-root",
+            "<p>Inventory unavailable &#X2014; retry later</p>"
+                + "<ServerResponse>"
+                + "<item><ID>00000000-0000-0000-0000-0000000000d1</ID><Name>one</Name></item>"
+                + "<item><ID>00000000-0000-0000-0000-0000000000d2</ID><Name>two</Name></item>"
+                + "</ServerResponse>");
+        XmlStreamParse(
+            "xml-stream-lowercase-hex-ref-in-skipped-text",
+            "ok &#x2014; <ServerResponse><RESULT>True</RESULT></ServerResponse>");
+        // The same reference inside the element the pin reads rather than past
+        // which it scans, so the rule is witnessed where `ScanXmlResponse`'s
+        // `ReadElementContentAsString` (477) meets it and not only in `skip_text`.
+        XmlStreamParse(
+            "xml-stream-uppercase-hex-ref-in-element-text",
+            "<ServerResponse><RESULT>a &#X41; b</RESULT></ServerResponse>");
+        // And the two other spellings of the same grammar rule, each on the
+        // branch of the reader that takes it: a sign is not a digit, in either
+        // radix, and the reader raises on both.
+        XmlStreamParse("xml-stream-signed-hex-ref", "<ServerResponse><RESULT>&#x+41;</RESULT></ServerResponse>");
+        XmlStreamParse("xml-stream-signed-decimal-ref", "<ServerResponse><RESULT>&#+41;</RESULT></ServerResponse>");
+        // The control that says where the tightening stops: leading zeros are
+        // digits, so this is a reference the reader resolves to `A` and not a
+        // refusal. A reader that refused every reference but the shortest would
+        // redden this one.
+        XmlStreamParse("xml-stream-hex-ref-leading-zeros", "<ServerResponse><RESULT>&#x0041;</RESULT></ServerResponse>");
+
+        // The connector-level answer to the same bytes — what the pin's own
+        // `XInventoryServicesConnector` returns or throws for each — is
+        // recorded separately, under `fixtures/inventory-move-reply`, by
+        // MoveReplyCases.cs. It is a different suite because it calls a
+        // different pinned file over a loopback responder, as
+        // `fixtures/map-upload` does for the map connector.
 
         return cases;
     }
