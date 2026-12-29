@@ -136,6 +136,28 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
     )
 }
 
+/// The three flag edits the capture walk makes, as `(index, temporary)`: the
+/// second box's bit goes on first, then the first box's, then the second box's
+/// comes off. The guard test in `tests` checks the relationships this order
+/// rests on.
+///
+/// The order is the falsification window's guarantee. The pin stamps the
+/// deadline only when the bit goes on (`AddFlag`, 0→1 only, `SceneObjectPart.cs`
+/// 2158-2170 at Pin10) and `RemFlag` writes nothing to it (3207-3210), so a
+/// server that deletes at the deadline while ignoring the flag — the behaviour
+/// this row exists to catch — deletes the second box at the first sweep after
+/// *its* deadline. With the second box's bit going on first, that deadline
+/// falls strictly before the first box's, so the sweep that kills the first
+/// box has already passed the second one's: the wrong deletion lands at that
+/// sweep or an earlier one, while `scan` is still watching, and
+/// `second_survived_on_every_viewer` refuses the run. Marking the first box
+/// first separates the two deadlines in the other order: the sweep that kills
+/// the first box can fall between them, the wrong deletion then waits for the
+/// next sweep 16.362 s later (`Scene.cs` 391, 1857 at the shipped frame time),
+/// and the 12 s tail (`AFTER_KILL`) ends before it — the recorded fixture
+/// would be byte-identical and the run would pass with the wrong server.
+const EDITS: [(usize, bool); 3] = [(1, true), (0, true), (1, false)];
+
 async fn capture(harness: &Harness, owner: &mut Session, chat: &mut Session) -> Result<(), String> {
     let mut known = super::edit_transform::collect_known(owner, chat).await?;
     let mut rezzed = Vec::new();
@@ -175,11 +197,14 @@ async fn capture(harness: &Harness, owner: &mut Session, chat: &mut Session) -> 
         return Err(format!("expected two boxes, rezzed {}", rezzed.len()));
     }
 
-    // Both flags go on before either comes off, so the second object carries a
-    // deadline the sweep will find and pass.
-    edit_flag(owner, chat, &mut rezzed, 0, true).await?;
-    edit_flag(owner, chat, &mut rezzed, 1, true).await?;
-    edit_flag(owner, chat, &mut rezzed, 1, false).await?;
+    // Both flags go on before either comes off, and the second box's goes on
+    // first, so its deadline falls before the first box's and a wrong deletion
+    // of it is witnessed while the first box is still being waited for or at
+    // the sweep that kills it. `EDITS` carries the order; the guard test names
+    // what it guarantees.
+    for &(index, temporary) in &EDITS {
+        edit_flag(owner, chat, &mut rezzed, index, temporary).await?;
+    }
 
     let deadline = Instant::now() + SWEEP_WAIT;
     while Instant::now() < deadline && rezzed[0].owner_kill_ms.is_none() {
@@ -521,6 +546,54 @@ mod tests {
     use std::net::SocketAddr;
     use tokio::net::UdpSocket;
     use tokio::sync::mpsc;
+
+    /// The edit schedule's own relationships, checked where the schedule lives.
+    /// Each box's bit goes on exactly once — a second set after a clear would
+    /// stamp a second deadline — the only clear is the second box's and it is
+    /// the last edit, so both flags are on before either comes off, and the
+    /// second box's set precedes the first box's. That last relationship is
+    /// the one the falsification window rests on: it puts the second box's
+    /// deadline strictly before the first box's, so the sweep that kills the
+    /// first box has already passed the second one's and a server deleting at
+    /// deadlines while ignoring the flag kills the second box inside the
+    /// watched window instead of at a sweep the 12 s tail outlasts.
+    #[test]
+    fn the_edit_schedule_puts_the_cleared_boxes_deadline_before_the_killed_ones() {
+        for box_index in [0usize, 1] {
+            let sets = EDITS
+                .iter()
+                .filter(|&&(i, temporary)| i == box_index && temporary)
+                .count();
+            assert_eq!(sets, 1, "box {box_index}'s bit goes on exactly once");
+        }
+        let clears: Vec<usize> = EDITS
+            .iter()
+            .filter(|&&(_, temporary)| !temporary)
+            .map(|&(i, _)| i)
+            .collect();
+        assert_eq!(clears, vec![1], "the second box is the only one cleared");
+        let cleared = EDITS
+            .iter()
+            .position(|&(_, temporary)| !temporary)
+            .expect("the schedule clears exactly once");
+        assert_eq!(
+            cleared,
+            EDITS.len() - 1,
+            "the clear is the last edit, so both flags go on before either comes off"
+        );
+        let second_set = EDITS
+            .iter()
+            .position(|&(i, temporary)| i == 1 && temporary)
+            .expect("the second box is set");
+        let first_set = EDITS
+            .iter()
+            .position(|&(i, temporary)| i == 0 && temporary)
+            .expect("the first box is set");
+        assert!(
+            second_set < first_set,
+            "the second box's bit must go on before the first box's, or the sweep that kills the first can fall before the second's deadline and its wrong deletion lands outside the watched tail"
+        );
+    }
 
     /// The recording names an object by its key and never by its uuid, so the
     /// same run read twice gives the same text and the two legs can be
