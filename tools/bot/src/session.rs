@@ -957,73 +957,70 @@ mod tests {
                 send_msg(&sock, from, &mut seq, &handshake, true).await;
                 handshake_sent = true;
             }
-            if name == REGION_HANDSHAKE_REPLY {
-                if let Some(reply) = decode_checked::<RegionHandshakeReply>(
+            if name == REGION_HANDSHAKE_REPLY
+                && let Some(reply) = decode_checked::<RegionHandshakeReply>(
                     &mut failures,
                     &packet,
                     REGION_HANDSHAKE_REPLY,
-                ) {
-                    check_eq(
-                        &mut failures,
-                        "RegionHandshakeReply.Flags",
-                        flags,
-                        reply.region_info.flags,
-                    );
-                    check_eq(
-                        &mut failures,
-                        "RegionHandshakeReply.AgentID",
-                        Uuid::from_u128(1),
-                        reply.agent_data.agent_id,
-                    );
-                }
+                )
+            {
+                check_eq(
+                    &mut failures,
+                    "RegionHandshakeReply.Flags",
+                    flags,
+                    reply.region_info.flags,
+                );
+                check_eq(
+                    &mut failures,
+                    "RegionHandshakeReply.AgentID",
+                    Uuid::from_u128(1),
+                    reply.agent_data.agent_id,
+                );
             }
-            if name == "CompletePingCheck" {
-                if let Some(pong) =
+            if name == "CompletePingCheck"
+                && let Some(pong) =
                     decode_checked::<CompletePingCheck>(&mut failures, &packet, "CompletePingCheck")
-                {
-                    check_eq(
-                        &mut failures,
-                        "CompletePingCheck.PingID",
-                        3,
-                        pong.ping_id.ping_id,
-                    );
-                }
+            {
+                check_eq(
+                    &mut failures,
+                    "CompletePingCheck.PingID",
+                    3,
+                    pong.ping_id.ping_id,
+                );
             }
-            if name == "AgentThrottle" {
-                if let Some(throttle) =
+            if name == "AgentThrottle"
+                && let Some(throttle) =
                     decode_checked::<AgentThrottle>(&mut failures, &packet, "AgentThrottle")
-                {
-                    check_eq(
-                        &mut failures,
-                        "AgentThrottle.throttles",
-                        28,
-                        throttle.throttle.throttles.len(),
-                    );
-                    check_eq(
-                        &mut failures,
-                        "AgentThrottle.CircuitCode",
-                        42,
-                        throttle.agent_data.circuit_code,
-                    );
-                }
+            {
+                check_eq(
+                    &mut failures,
+                    "AgentThrottle.throttles",
+                    28,
+                    throttle.throttle.throttles.len(),
+                );
+                check_eq(
+                    &mut failures,
+                    "AgentThrottle.CircuitCode",
+                    42,
+                    throttle.agent_data.circuit_code,
+                );
             }
-            if name == "AgentHeightWidth" {
-                if let Some(window) =
+            if name == "AgentHeightWidth"
+                && let Some(window) =
                     decode_checked::<AgentHeightWidth>(&mut failures, &packet, "AgentHeightWidth")
-                {
-                    check_eq(
-                        &mut failures,
-                        "AgentHeightWidth.Height",
-                        WINDOW_HEIGHT,
-                        window.height_width_block.height,
-                    );
-                    check_eq(
-                        &mut failures,
-                        "AgentHeightWidth.Width",
-                        WINDOW_WIDTH,
-                        window.height_width_block.width,
-                    );
-                }
+            {
+                check_eq(
+                    &mut failures,
+                    "AgentHeightWidth.Height",
+                    WINDOW_HEIGHT,
+                    window.height_width_block.height,
+                );
+                check_eq(
+                    &mut failures,
+                    "AgentHeightWidth.Width",
+                    WINDOW_WIDTH,
+                    window.height_width_block.width,
+                );
             }
             if name == COMPLETE_AGENT_MOVEMENT {
                 if let Some(movement) = decode_checked::<CompleteAgentMovement>(
