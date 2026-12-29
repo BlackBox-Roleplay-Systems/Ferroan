@@ -193,6 +193,7 @@ pub mod remote_load;
 mod rez;
 mod row_cell;
 mod script_clock;
+pub mod script_compile_target;
 pub mod script_rez;
 pub mod script_store;
 pub mod server_teleport;
@@ -325,7 +326,7 @@ pub use frame::{
     OAR_OBJECTS_PER_TICK, OarObjectApplied, OarObjectInbox, OarObjectState, OarObjectsRefusal,
     ParcelSender, Pending, Presence, PresenceRow, SceneXmlFormat, SceneXmlLoadRefusal, Seat,
     StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainDecodeJob, TerrainFrame,
-    TerrainSaveJob, ViewerLink, landed_z, object_chat_packet,
+    TerrainSaveJob, ViewerAlert, ViewerLink, landed_z, object_chat_packet,
 };
 pub use frame_health::{FrameHealth, HealthReadout, HealthStamps};
 pub use god_mode::GodController;

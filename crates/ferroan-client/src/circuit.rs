@@ -110,7 +110,7 @@ use ferroan_protocol::msgs::{
     ChatFromViewer, CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, DeRezObject,
     DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
     EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
-    GroupProfileReply, GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest,
+    GetScriptRunning, GroupProfileReply, GroupProfileRequest, GroupTitlesReply, GroupTitlesRequest,
     ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
     MapNameRequest, ModifyLand, MoneyBalanceRequest, MoveInventoryItem, MultipleObjectUpdate,
     ObjectAdd, ObjectAttach, ObjectBuy, ObjectClickAction, ObjectDeGrab, ObjectDelink,
@@ -126,11 +126,12 @@ use ferroan_protocol::msgs::{
     RemoveInventoryObjects, RequestGodlikePowers, RequestMultipleObjects,
     RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo, RequestXfer,
     RezMultipleAttachmentsFromInv, RezObject, RezSingleAttachmentFromInv, ScriptAnswerYes,
-    ScriptDialogReply, SendXferPacket, SetAlwaysRun, SetStartLocationRequest, SoundTrigger,
-    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDGroupNameReply,
-    UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode, agent_group_data_update,
-    force_object_select, group_profile_reply, group_titles_reply, logout_reply,
-    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
+    ScriptDialogReply, ScriptReset, SendXferPacket, SetAlwaysRun, SetScriptRunning,
+    SetStartLocationRequest, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
+    TeleportLureRequest, UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode,
+    agent_group_data_update, force_object_select, group_profile_reply, group_titles_reply,
+    logout_reply, offline_notification, online_notification, packet_ack, start_ping_check,
+    uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -512,6 +513,19 @@ pub enum SceneCall {
     /// `TeleportLocationRequest` for this region. The frame owns the landing
     /// and adds `IsFlying` when the avatar flies.
     Teleport(TeleportRequest),
+    /// `TeleportLureRequest`, the arrival half of a lure (Q863). The `LureID`
+    /// is a fake parcel id the luring region packed with
+    /// `Util.BuildFakeParcelID(handle, x, y, z)`
+    /// (`Source/OpenSim.Framework/Util.cs` 2497-2507 at Pin10
+    /// `7dbaf74dd6`); the frame unpacks it with the pin's non-validating
+    /// five-argument read (`Util.cs` 2521-2528) and turns the handle and the
+    /// three coordinates into the region's own server-teleport spec, so this
+    /// post carries the two fields the packet's `Info` block has and nothing
+    /// else. One inbound slot and no answer: `LureModule.OnTeleportLureRequest`
+    /// (`Source/OpenSim.Region.CoreModules/Avatar/Lure/LureModule.cs` 192-201)
+    /// returns void and every refusal is a teleport packet the circuit sends
+    /// later.
+    TeleportLureRequest { lure_id: Uuid, flags: u32 },
     /// Hop completion with the returning `UpdateAgent`.
     Complete(crate::return_hop::ReturnPose),
     /// `ScenePresence.Flying` and the pose `CopyTo` sends, for a source hop.
@@ -972,6 +986,36 @@ pub enum SceneCall {
         item_id: Uuid,
         questions: i32,
     },
+    /// `GetScriptRunning` (243), the viewer's Running checkbox asking (Q846).
+    /// The actor is the circuit's agent: the packet carries no `AgentData` at
+    /// all, and the pin's `HandleGetScriptRunning` (`LLClientView.cs`
+    /// 11481–11485) hands the client view `c` to the event, which
+    /// `Scene.SubscribeToClientScriptEvents` wires to `Scene.GetScriptRunning`
+    /// (`Scene.cs` 3700) and that forwards the client view on to the engine
+    /// without reading an agent id (`Scene.Inventory.cs` 3576–3579) — unlike
+    /// the write and the reset, which both read one (`Scene.Inventory.cs`
+    /// 3563 and `Scene.PacketHandlers.cs` 487). One post, no answer down the
+    /// channel: the reply leaves from inside the frame, as the region's event
+    /// element where one is installed and as the viewer's own packet feed where
+    /// none is, and a script the engine does not hold gets nothing.
+    GetScriptRunning { object_id: Uuid, item_id: Uuid },
+    /// `SetScriptRunning` (245), the viewer's Running checkbox written (Q846).
+    /// The actor is the circuit's agent and not the packet's `AgentData`,
+    /// which the pin never reads: `HandleSetScriptRunning` (11487–11491) hands
+    /// the client view to the event and `Scene.SetScriptRunning`
+    /// (`Scene.Inventory.cs` 3561–3574) takes `controllingClient.AgentId`. One
+    /// post, no answer: a refusal is silent at the pin too.
+    SetScriptRunning {
+        object_id: Uuid,
+        item_id: Uuid,
+        running: bool,
+    },
+    /// `ScriptReset` (246), the script editor's reset (Q846). As
+    /// [`SceneCall::SetScriptRunning`], the actor is the circuit's agent and
+    /// the packet's `AgentData` is carried and not read
+    /// (`LLClientView.cs` 11493–11497 over `Scene.PacketHandlers.cs`
+    /// 480–491). One post, no answer.
+    ScriptReset { object_id: Uuid, item_id: Uuid },
     /// `RequestMultipleObjects`. The frame queues a full update per known id.
     Objects(Vec<u32>),
     /// `AgentDataUpdateRequest`. The frame answers with the agent's active
@@ -2555,6 +2599,16 @@ impl State {
                 // from the installed telehub state and it carries no
                 // `AgentData`, so there is no session to stamp.
                 AvatarPacket::TelehubInfo(packet) => encode_payload(packet.as_ref())?,
+                // `SendScriptRunningReply` (Q846) writes the packet with
+                // `OutPacket(scriptRunningReply, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 3706 at Pin10), the task outbox and
+                // reliable; the template marks Low 244 `Unencoded` and the
+                // pin's capture of it carries flag byte 64, `RELIABLE` with
+                // `ZEROCODED` off, so `encode_payload`'s two rules give plain
+                // exactly as they do for `TelehubInfo` above. The frame built
+                // this one and it carries no `AgentData`, so there is no
+                // session to stamp.
+                AvatarPacket::ScriptRunningReply(packet) => encode_payload(packet.as_ref())?,
                 // `SendEstateList` (Q617) ends with
                 // `OutPacket(packet, ThrottleOutPacketType.Task)`
                 // (`LLClientView.cs` 6562–6563), which is the task outbox and
@@ -4060,6 +4114,36 @@ impl State {
             if let Ok(request) = packet.decode::<TeleportLocationRequest>() {
                 self.local_teleport(sock, from, expect, &request).await?;
             }
+        } else if packet.id == TeleportLureRequest::ID {
+            // HandleTeleportLureRequest (LLClientView.cs 12280-12287) reads the
+            // two ids and the LureID off the `Info` block, raises
+            // OnTeleportLureRequest with the lure id and the teleport flags,
+            // and returns. It compares neither id, and the pin's one general
+            // comparison is conditional: `LLUDPServer.cs` 1327-1331 validates a
+            // packet only `if (packet.NeedValidateIDs)`, and
+            // `TeleportLureRequestPacket`'s constructor leaves that false
+            // (OpenMetaverse `_Packets_.cs` 10682, confirmed against the 1.2.9
+            // assembly the pin references). So the packet is not one the pin
+            // identity-checks, and this arm must not either: who the client is,
+            // the circuit's own endpoint and session already say, and the post
+            // names `expect.agent_id` whatever the packet's `Info` block holds.
+            // A wrong embedded id therefore still posts, for the circuit's own
+            // agent, which is the pin's outcome and not a gap here.
+            //
+            // `LureModule.OnTeleportLureRequest` (192-201) then parses the lure
+            // id and calls `Scene.RequestTeleportLocation`; both halves are the
+            // frame's, so the post carries the lure id and the flags and no
+            // more. The packet has no variable-length field, so `udp.datagram`
+            // is the only bound and no limit id of its own is needed.
+            if let Ok(request) = packet.decode::<TeleportLureRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::TeleportLureRequest {
+                        lure_id: request.info.lure_id,
+                        flags: request.info.teleport_flags,
+                    },
+                );
+            }
         } else if packet.id == ParcelPropertiesUpdate::ID {
             // HandleParcelPropertiesUpdate drops a session or agent mismatch
             // (LLClientView.cs 10905-10907); NeedValidateIDs already did, and
@@ -4540,6 +4624,58 @@ impl State {
                         task_id: answer.data.task_id,
                         item_id: answer.data.item_id,
                         questions: answer.data.questions,
+                    },
+                );
+            }
+        } else if packet.id == GetScriptRunning::ID {
+            // `LLClientView.HandleGetScriptRunning` (11481-11485 at Pin10)
+            // reads the two `Script` fields and nothing else. The packet
+            // carries no `AgentData`, so `valid_packet_ids` has no offsets for
+            // it and the gate passes; the actor is still the circuit's
+            // authenticated agent, which is what
+            // `Scene.GetScriptRunning` (`Scene.Inventory.cs` 3576-3579) takes
+            // off the client view the handler hands over.
+            if let Ok(request) = packet.decode::<GetScriptRunning>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::GetScriptRunning {
+                        object_id: request.script.object_id,
+                        item_id: request.script.item_id,
+                    },
+                );
+            }
+        } else if packet.id == SetScriptRunning::ID {
+            // `LLClientView.HandleSetScriptRunning` (11487-11491) reads the
+            // three `Script` fields and not the packet's `AgentData`: the pin
+            // hands the client view to the event and
+            // `Scene.SetScriptRunning` (`Scene.Inventory.cs` 3561-3574) takes
+            // `controllingClient.AgentId`, so the acting agent is the
+            // circuit's authenticated one. The packet is `NotTrusted` and
+            // carries `AgentID` at body offset 0 and `SessionID` at 16, so
+            // `valid_packet_ids` has already held both against this circuit
+            // before the chain runs.
+            if let Ok(request) = packet.decode::<SetScriptRunning>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::SetScriptRunning {
+                        object_id: request.script.object_id,
+                        item_id: request.script.item_id,
+                        running: request.script.running,
+                    },
+                );
+            }
+        } else if packet.id == ScriptReset::ID {
+            // `LLClientView.HandleScriptReset` (11493-11497) reads the two
+            // `Script` fields and not the packet's `AgentData`, for the reason
+            // above; `Scene.PacketHandlers.ProcessScriptReset` (480-491) then
+            // resolves the part, runs `CanResetScript` against the client
+            // view's agent and triggers the reset.
+            if let Ok(request) = packet.decode::<ScriptReset>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ScriptReset {
+                        object_id: request.script.object_id,
+                        item_id: request.script.item_id,
                     },
                 );
             }
@@ -10069,6 +10205,7 @@ mod tests {
                         draw_distance: LOGIN_DRAW_DISTANCE,
                     }))
                 }
+                SceneCall::TeleportLureRequest { .. } => Ok(SceneReply::Applied),
                 SceneCall::Teleport(request) => {
                     poses.insert(agent, request.position);
                     Ok(SceneReply::Moved(SceneMove {
@@ -10228,6 +10365,12 @@ mod tests {
                         .collect();
                     Ok(SceneReply::Places(places))
                 }
+                // Q846's three script-control calls are one post and no
+                // answer, so the stub gives the applied reply the region's own
+                // `queued` gives a post that took.
+                SceneCall::GetScriptRunning { .. }
+                | SceneCall::SetScriptRunning { .. }
+                | SceneCall::ScriptReset { .. } => Ok(SceneReply::Applied),
             };
             result.into()
         }));

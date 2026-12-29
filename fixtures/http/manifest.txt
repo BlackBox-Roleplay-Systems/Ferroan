@@ -96,3 +96,9 @@ xml-stream-ampersand-between-children
 xml-stream-entity-in-skipped-text
 xml-stream-character-reference-in-skipped-text
 xml-stream-close-bracket
+xml-stream-uppercase-hex-ref-before-root
+xml-stream-lowercase-hex-ref-in-skipped-text
+xml-stream-uppercase-hex-ref-in-element-text
+xml-stream-signed-hex-ref
+xml-stream-signed-decimal-ref
+xml-stream-hex-ref-leading-zeros

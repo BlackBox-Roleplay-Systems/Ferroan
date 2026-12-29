@@ -80,10 +80,10 @@ the packet's — the wire format already caps a packet at 255 blocks — but how
 much work the region holds at once. `startup.rs` spawns one task per region
 with the inventory server's URI and the frame's `inventory_op_inbox`.
 
-Thirteen tests in the module's own `mod tests` drive the worker over a mock
+Fourteen tests in the module's own `mod tests` drive the worker over a mock
 `/xinventory` service and compare it against the recording's `moves` array, and
-one of the thirteen compares the client itself against the pin's connector over
-the nine replies `fixtures/inventory-move-reply` injects, each served under the
+one of the fourteen compares the client itself against the pin's connector over
+the ten replies `fixtures/inventory-move-reply` injects, each served under the
 framing that reply recorded.
 The comparison is on one timeline the mock and the worker both write to — each
 request as the mock serves it, each row as the sink delivers it — so the
@@ -91,12 +91,12 @@ recording's own `bulkUpdate` sends sit in the positions the pin made them and
 are each asserted to follow the read-back that brought them, and not rebuilt by
 walking the request history. The rest: the mover's name in the move call and
 the pairs in packet order, the principal on every call, the one call and the
-read-backs a recorded packet makes, the eight roads (a block
+read-backs a recorded packet makes, the nine roads (a block
 the service has no row for, a refused move, an empty packet, a read-back that
 fails, a move request that fails, a malformed move reply, a move reply that is
-plain text with a bare `&`, and the same malformed reply served chunked) each
-answering what
-the pin would, and
+plain text with a bare `&`, the same malformed reply served chunked, and a move
+reply carrying an upper-case `&#X` in front of a refusal), each answering
+what the pin would, and
 `a_row_reaches_the_mover_before_the_next_read_back_is_answered`, which runs the
 real worker against the real frame with the second read-back held and requires
 the first row on the mover's queue before the hold is released.

@@ -249,6 +249,37 @@ fn is_xml_char(ch: char) -> bool {
         || ('\u{10000}'..='\u{10FFFF}').contains(&ch)
 }
 
+/// The digits of a numeric character reference, parsed only once they are known
+/// to be digits of the radix they claim.
+///
+/// The grammar allows one or more of them and nothing else between the `&#x` or
+/// `&#` and the `;`, so an empty body, a sign and a letter are each a refusal
+/// here rather than something left to the parse. The parse this replaces took a
+/// leading `+` on both branches — `u32::from_str_radix` on the hexadecimal one
+/// and `str::parse` on the decimal one — and neither tolerance is the
+/// grammar's: .NET raises "Invalid syntax for a hexadecimal numeric entity
+/// reference" for `&#x+41;` and "Invalid syntax for a decimal numeric entity
+/// reference" for `&#+41;`, both measured at .NET 10.0.15 over the pin's own
+/// reader settings. A body that is all digits still fails here when it does not
+/// fit a `char`, which is what the reader raises as an invalid value rather
+/// than as a syntax error, and both are one refusal to a caller that keeps or
+/// swallows the failure.
+fn numeric_reference(body: &str, hex: bool) -> Result<u32, Fail> {
+    let radix = if hex { 16 } else { 10 };
+    if body.is_empty()
+        || !body.bytes().all(|byte| {
+            if hex {
+                byte.is_ascii_hexdigit()
+            } else {
+                byte.is_ascii_digit()
+            }
+        })
+    {
+        return Err(Fail::Bad);
+    }
+    u32::from_str_radix(body, radix).map_err(|_| Fail::Bad)
+}
+
 /// One character of character data or of an attribute value.
 ///
 /// Tranquillity's reader enforces the XML 1.0 `Char` production in both places,
@@ -776,6 +807,40 @@ impl<'a> Cursor<'a> {
         Err(Fail::Bad)
     }
 
+    /// One entity or character reference, read at the `&` and closed by its `;`.
+    ///
+    /// The grammar is the reader's and not the widest reading of XML 1.0's
+    /// `CharRef` production. .NET answers a numeric reference two ways and only
+    /// two — `&#` with decimal digits, and `&#x` with hexadecimal ones — and an
+    /// upper-case `&#X` is not the second of them: the reader takes the `&#`,
+    /// looks for a decimal digit, finds the `X` and raises "Invalid syntax for a
+    /// decimal numeric entity reference", where `&#xZZ;` and `&#x;` raise the same
+    /// sentence with "hexadecimal" in it. Measured at .NET 10.0.15 over the pin's
+    /// own settings (`ParseXmlStreamResponseXmlReaderSettings`,
+    /// `ServerUtils.cs` 528-535) and recorded form by form in
+    /// [fixtures/http](../../../fixtures/http):
+    /// `xml-stream-uppercase-hex-ref-before-root` and
+    /// `xml-stream-uppercase-hex-ref-in-element-text` for the upper case in the
+    /// two places the pin reads a reference, `xml-stream-signed-hex-ref` and
+    /// `xml-stream-signed-decimal-ref` for the sign both radices refuse,
+    /// `xml-stream-lowercase-hex-ref-in-skipped-text` for the lower case the
+    /// finding keeps valid, and `xml-stream-hex-ref-leading-zeros` as the control
+    /// that says the tightening stops at the grammar — leading zeros are digits,
+    /// so that one resolves to `A` — beside the older
+    /// `xml-stream-character-reference-in-skipped-text`.
+    ///
+    /// The refusal belongs to the reference and not to any one read of
+    /// character data: the same bytes raise in an attribute value
+    /// ([`Cursor::read_attr`]) and in the element the pin reads
+    /// ([`Cursor::read_text`]), where `ScanXmlResponse`'s
+    /// `ReadElementContentAsString` (477) meets them. The repository's other
+    /// readers of a character reference accept an upper-case `&#X` where this one
+    /// now refuses it — `crates/ferroan-llsd/src/xml.rs`, the two under
+    /// `crates/ferroan-services/src/asset/` and
+    /// `crates/ferroan-region/src/experience_caps.rs` — except
+    /// `crates/ferroan-scene/src/oar/assets.rs`, which does not. None of the five
+    /// is a port of those two overloads, and what C# each stands against was not
+    /// read, so no divergence there is claimed.
     fn read_entity(&mut self) -> Result<char, Fail> {
         let start = self.rest();
         let Some(end) = start.find(';') else {
@@ -783,10 +848,10 @@ impl<'a> Cursor<'a> {
         };
         let body = &start[..end];
         self.byte += end + 1;
-        let ch = if let Some(hex) = body.strip_prefix("#x").or_else(|| body.strip_prefix("#X")) {
-            char::from_u32(u32::from_str_radix(hex, 16).map_err(|_| Fail::Bad)?).ok_or(Fail::Bad)?
+        let ch = if let Some(hex) = body.strip_prefix("#x") {
+            char::from_u32(numeric_reference(hex, true)?).ok_or(Fail::Bad)?
         } else if let Some(dec) = body.strip_prefix('#') {
-            char::from_u32(dec.parse().map_err(|_| Fail::Bad)?).ok_or(Fail::Bad)?
+            char::from_u32(numeric_reference(dec, false)?).ok_or(Fail::Bad)?
         } else {
             match body {
                 "amp" => '&',

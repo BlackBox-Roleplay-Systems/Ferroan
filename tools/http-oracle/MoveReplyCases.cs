@@ -53,6 +53,27 @@ static class MoveReplyCases
     const string Length = "length";
     const string Chunked = "chunked";
 
+    /// Q854's independent review of `3a747819a8`: the review's paragraph, and
+    /// the upper-case `&#X` in it, in front of the refusal `move-refused` below
+    /// already records. The reader's grammar has `&#x` and not `&#X`, so it takes
+    /// the `&#`, looks for a decimal digit, finds the `X` and raises inside
+    /// `ReadToFollowing` (`ServerUtils.cs` 541) — the same road a bare `&` takes,
+    /// and for the same reason rather than by a similar one. 847 rethrows it,
+    /// `MoveItems` catches nothing, and the scene leaves at 1691 before the
+    /// read-backs at 1694, so the refusal behind the paragraph is never read.
+    ///
+    /// The review served that paragraph in front of two `item` rows rather than a
+    /// refusal. The pin raises at 541 and so never reaches the rows, which is why
+    /// `xml-stream-uppercase-hex-ref-before-root` records the review's own bytes
+    /// at `fixtures/http` and this case does not repeat them: a body whose rows
+    /// are never read measures the paragraph only if nothing else in it can
+    /// throw. The pair here and `move-refused` differ in the one paragraph and in
+    /// nothing else, and that is what measures it — without the paragraph the
+    /// answer is `false`, with it the answer is a throw.
+    internal const string UppercaseHexRefReply =
+        "<p>Inventory unavailable &#X2014; retry later</p>"
+        + "<ServerResponse><RESULT>False</RESULT></ServerResponse>";
+
     public static void Run(string directory, string revision, bool generate)
     {
         // The connector's own global client pool, as MapCases.Run sets it up.
@@ -116,6 +137,18 @@ static class MoveReplyCases
             new("move-bare-ampersand", "Missing IDLIST & DESTLIST", "move",
                 new UUID("00000000-0000-4000-8000-0000000000b8"),
                 new UUID("00000000-0000-4000-8000-0000000000c8"), Length),
+            // Q854's independent review of `3a747819a8`, its one FIX: the same
+            // road taken by a reference whose syntax the reader does not have. An
+            // upper-case `&#X` is not `&#x` to it, so the review's paragraph in
+            // front of the refusal raises inside the scan and the connector
+            // rethrows, where `move-refused` above answers the same refusal
+            // false. The lower-case spelling is valid and is not a case here: it
+            // is recorded, as the review asks, at `fixtures/http`'s
+            // `xml-stream-lowercase-hex-ref-in-skipped-text`, which both overloads
+            // read past to the root.
+            new("move-uppercase-hex-ref", UppercaseHexRefReply, "move",
+                new UUID("00000000-0000-4000-8000-0000000000ba"),
+                new UUID("00000000-0000-4000-8000-0000000000ca"), Length),
             new("getitem-truncated", "<ServerResponse><RESULT>", "get",
                 new UUID("00000000-0000-4000-8000-0000000000b5"), Mover, Length),
             new("getitem-refused", "<ServerResponse><RESULT>False</RESULT></ServerResponse>", "get",

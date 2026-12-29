@@ -799,6 +799,36 @@ mod tests {
     /// reading of them.
     const BARE_AMPERSAND_REPLY: &str = "Missing IDLIST & DESTLIST";
 
+    /// The third body Q854's independent review of `3a747819a8` posted at a
+    /// healthy `MOVEITEMS`, and the one that reaches the reader's grammar
+    /// rather than its character data: the review's paragraph, carrying an
+    /// upper-case `&#X`, in front of the refusal `move-refused` records. The
+    /// reader has `&#x` and not `&#X`, so it takes the `&#`, looks for a
+    /// decimal digit, finds the `X` and raises inside `ReadToFollowing`
+    /// (`ServerUtils.cs` 541) — the road `BARE_AMPERSAND_REPLY` takes, and by
+    /// a rule of the grammar rather than by one of its strings. 847 rethrows
+    /// it, `MoveItems` catches nothing and the scene leaves at 1691.
+    ///
+    /// The review served the paragraph in front of two `item` rows, and the
+    /// pin throws on that body too — `fixtures/http`'s
+    /// `xml-stream-uppercase-hex-ref-before-root` records both overloads'
+    /// reading of the review's own bytes — but Ferroan refused it as well, and
+    /// for a reason that is not the reference: its scan sends a child element
+    /// that has child elements to `Cursor::read_text`, which refuses a `<`
+    /// that opens neither `</` nor a CDATA section nor a comment, where the pin
+    /// raises "ReadElementContentAs() methods cannot be called on an element
+    /// that has child elements" at `ServerUtils.cs` 477. Measured on the
+    /// unfixed tip, that body ended the job either way and this test passed
+    /// without the fix. The paragraph is therefore paired with the refusal
+    /// `move-refused` records, where it is the only thing in the body that can
+    /// throw and the two cases differ in the paragraph alone. `fixtures/http`'s
+    /// `xml-stream-lowercase-hex-ref-in-skipped-text` records the lower-case
+    /// `&#x2014;` the review names as still valid.
+    const UPPERCASE_HEX_REF_REPLY: &str = concat!(
+        "<p>Inventory unavailable &#X2014; retry later</p>",
+        "<ServerResponse><RESULT>False</RESULT></ServerResponse>"
+    );
+
     /// The percent-decoded form fields of a posted body. A uuid's hex and
     /// hyphens encode to themselves, so only the list term's brackets are
     /// decoded here — `build_query_string` writes `IDLIST[]=` for each item of
@@ -1553,6 +1583,65 @@ mod tests {
         // a service that had nothing to give.
         assert_eq!(lock(&mock.items).len(), 2, "both rows were served-able");
         *lock(&mock.move_body) = Some(BARE_AMPERSAND_REPLY.to_owned());
+        let client = mock_service(mock.clone()).await;
+        let updates = replay(&case, &mock, &client).await;
+        let bodies = mock.bodies();
+        assert_eq!(
+            bodies.len(),
+            1,
+            "the one request the pin also makes, and no read-back after it: {bodies:?}"
+        );
+        assert!(
+            bodies[0].starts_with("METHOD=MOVEITEMS"),
+            "and that request is the move: {}",
+            bodies[0]
+        );
+        assert!(
+            updates.is_empty(),
+            "no row is read back, so nothing is sent to the mover"
+        );
+        assert_eq!(
+            served(&mock),
+            ["METHOD=MOVEITEMS"],
+            "the job ended at 1691, before 1694"
+        );
+    }
+
+    /// Q854's independent review of `3a747819a8`, its one FIX: a character
+    /// reference whose syntax the reader does not have, served at a healthy move
+    /// with both rows in the store behind it. `UPPERCASE_HEX_REF_REPLY` is the
+    /// review's paragraph over the refusal `move-refused` records, and
+    /// `fixtures/inventory-move-reply`'s `move-uppercase-hex-ref` records what
+    /// the pin's own connector made of it — an `XmlException` out of
+    /// `ReadToFollowing` (`ServerUtils.cs` 541), rethrown at 847 — so the job
+    /// ends where the pin's does and neither row is read back.
+    ///
+    /// Before the fix the scan read the `&#X` past as a reference it resolved,
+    /// took the refusal behind the paragraph for the service's answer and went on
+    /// to the read-backs at 1694, so the mover was told of two rows for a move
+    /// the service had thrown on. The reference is refused now, and refused in
+    /// the reader and not in the scan alone: `fixtures/http`'s
+    /// `xml-stream-uppercase-hex-ref-in-element-text` records the same spelling
+    /// inside the element the pin reads, where `ReadElementContentAsString` (477)
+    /// meets it, and `xml-stream-lowercase-hex-ref-in-skipped-text` records the
+    /// lower-case `&#x2014;` the review names as still valid, which must keep
+    /// reading past.
+    #[tokio::test]
+    async fn an_uppercase_hex_character_reference_ends_the_job_before_any_read_back() {
+        assert_eq!(
+            injected_body(&pinned_move_replies(), "move-uppercase-hex-ref"),
+            UPPERCASE_HEX_REF_REPLY,
+            "the body below is the one the pin's own connector threw on; a drift \
+             would leave this test proving bytes no recording names"
+        );
+        let case = recorded_move("move-two-items");
+        let mock = MockMove::new();
+        serve_case(&mock, &case);
+        // Both rows are in the store, so a worker that went on to read them
+        // back would have delivered two: the assertions below are not passing on
+        // a service that had nothing to give.
+        assert_eq!(lock(&mock.items).len(), 2, "both rows were served-able");
+        *lock(&mock.move_body) = Some(UPPERCASE_HEX_REF_REPLY.to_owned());
         let client = mock_service(mock.clone()).await;
         let updates = replay(&case, &mock, &client).await;
         let bodies = mock.bodies();

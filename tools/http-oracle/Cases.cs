@@ -212,6 +212,42 @@ static class Cases
             "xml-stream-close-bracket",
             "<other>a]]>b</other><ServerResponse><RESULT>True</RESULT></ServerResponse>");
 
+        // Q854's independent review of `3a747819a8`, its one FIX: a character
+        // reference whose syntax the reader does not have. The first body is the
+        // reviewer's — a complete HTTP 200 answer carrying a paragraph in front
+        // of two healthy item rows, and an upper-case `&#X` in the paragraph. The
+        // reader takes the `&#`, looks for a decimal digit and finds the `X`, so
+        // it raises inside `ReadToFollowing` (541) exactly as a bare `&` does,
+        // and the two rows behind it are never reached. Lower-case `&#x2014;` is
+        // the control the finding names as still valid, and it is character data
+        // the reader resolves, so the scan reads past it to the root.
+        XmlStreamParse(
+            "xml-stream-uppercase-hex-ref-before-root",
+            "<p>Inventory unavailable &#X2014; retry later</p>"
+                + "<ServerResponse>"
+                + "<item><ID>00000000-0000-0000-0000-0000000000d1</ID><Name>one</Name></item>"
+                + "<item><ID>00000000-0000-0000-0000-0000000000d2</ID><Name>two</Name></item>"
+                + "</ServerResponse>");
+        XmlStreamParse(
+            "xml-stream-lowercase-hex-ref-in-skipped-text",
+            "ok &#x2014; <ServerResponse><RESULT>True</RESULT></ServerResponse>");
+        // The same reference inside the element the pin reads rather than past
+        // which it scans, so the rule is witnessed where `ScanXmlResponse`'s
+        // `ReadElementContentAsString` (477) meets it and not only in `skip_text`.
+        XmlStreamParse(
+            "xml-stream-uppercase-hex-ref-in-element-text",
+            "<ServerResponse><RESULT>a &#X41; b</RESULT></ServerResponse>");
+        // And the two other spellings of the same grammar rule, each on the
+        // branch of the reader that takes it: a sign is not a digit, in either
+        // radix, and the reader raises on both.
+        XmlStreamParse("xml-stream-signed-hex-ref", "<ServerResponse><RESULT>&#x+41;</RESULT></ServerResponse>");
+        XmlStreamParse("xml-stream-signed-decimal-ref", "<ServerResponse><RESULT>&#+41;</RESULT></ServerResponse>");
+        // The control that says where the tightening stops: leading zeros are
+        // digits, so this is a reference the reader resolves to `A` and not a
+        // refusal. A reader that refused every reference but the shortest would
+        // redden this one.
+        XmlStreamParse("xml-stream-hex-ref-leading-zeros", "<ServerResponse><RESULT>&#x0041;</RESULT></ServerResponse>");
+
         // The connector-level answer to the same bytes — what the pin's own
         // `XInventoryServicesConnector` returns or throws for each — is
         // recorded separately, under `fixtures/inventory-move-reply`, by
