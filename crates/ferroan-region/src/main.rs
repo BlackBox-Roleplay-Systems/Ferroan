@@ -16618,6 +16618,7 @@ mod tests {
             CircuitExpect {
                 agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
                 session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                generation: Uuid::nil(),
                 circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
                 region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
             }
