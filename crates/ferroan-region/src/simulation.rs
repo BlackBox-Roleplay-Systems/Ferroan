@@ -3616,15 +3616,33 @@ mod tests {
         answer["your_ip"] = Value::String("192.0.2.1".into());
         assert_eq!(answer.to_string(), CREATE_RESPONSE.trim());
         let mut accepted = receiver.recv().await.unwrap();
-        assert_eq!(
-            accepted.expect,
-            CircuitExpect {
-                agent_id: agent,
-                session_id: expected.session_id,
-                generation: Uuid::nil(),
-                circuit_code: expected.circuit_code,
-                region_id: region,
-            }
+        // Field by field, and the generation named on its own, because the
+        // captured request determines four of the five. The pin has no
+        // generation at all — its queue is keyed by the client object
+        // (`EstateExperienceDeltaRequest.remote_client`,
+        // `EstateManagementModule.cs` 1271–1277 at Pin10
+        // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) and 1359–1360 tests that
+        // object — so `accept` mints one per admission (`Uuid::new_v4()`, 1224)
+        // and the capture holds no value for it to equal. The replay further
+        // down reads its three fields the same way. Two wrong answers were
+        // available here and neither is taken: comparing the whole struct
+        // against a nil generation cannot pass, and copying the actual into the
+        // expected would pass and witness nothing. So the one claim the capture
+        // cannot supply is made on its own terms — the admission minted a
+        // generation — and the rest is left to the test that can reach it:
+        // `a_replayed_admission_keeps_the_session_and_moves_the_circuits_generation`
+        // below reads the seated row through the installed door and asserts
+        // both directions of the pair, which this test cannot do because
+        // `SimulationState::router` takes `self` by value (1123) and is called
+        // on `state` at 3571, above, which moves it.
+        assert_eq!(accepted.expect.agent_id, agent);
+        assert_eq!(accepted.expect.session_id, expected.session_id);
+        assert_eq!(accepted.expect.circuit_code, expected.circuit_code);
+        assert_eq!(accepted.expect.region_id, region);
+        assert!(
+            !accepted.expect.generation.is_nil(),
+            "the admission minted a generation for this circuit, which the \
+             capture cannot carry because the pin has no generation"
         );
         assert_eq!(accepted.secure_session_id, expected.secure_session_id);
         assert_eq!(accepted.start_pos, [128.0, 128.0, 0.0]);
