@@ -12346,11 +12346,14 @@ struct RegionSession {
     // queued it (1866-1868) and its delivery comes from `TransitionToWait`'s
     // drain (1542-1545), which calls `DoEvent` and samples nothing. So the
     // drive that leaves the head records here that the head's start is a
-    // drain's, and the head's own pick reads and clears it. A carry is
-    // retired, never left standing over an entry that is gone: the cap
-    // retires one whose head is a TIMER the drive's own timer request dooms,
-    // because the host removes that queued timer right after the drive as the
-    // pick's REPLACED branch would have (see the cap's comment).
+    // drain's, and the head's own pick reads and clears it. The cap
+    // retires a carry whose head is a TIMER the drive's own timer request
+    // dooms, because the host removes that queued timer right after the drive
+    // as the pick's REPLACED branch would have (see the cap's comment). A
+    // carry is not retired at every route a queued head can leave by: a state
+    // change empties the queues and can leave one standing over the entry it
+    // was about, and that route is traced and left open, as the crate entry
+    // and its decision row record.
     //
     // Written only where a handler was in flight at the drive's entry, which
     // is narrower than the pin's own rule and is known to be: the pin decides

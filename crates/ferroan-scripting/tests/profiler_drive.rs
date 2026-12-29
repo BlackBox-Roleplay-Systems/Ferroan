@@ -986,9 +986,10 @@ fn a_head_left_by_the_slice_cap_folds_nothing() {
 /// The witness is the fold at the first post, and the band is what makes it the
 /// cap's. A cancelled timer's event is removed rather than delivered, so unlike
 /// the test above there is no later drive completing the queued head to read;
-/// the drives' completions still place the touch's drive at the cap
-/// (`drives[cut]` holds the touch and nothing else), but the reading that tells
-/// the cap from the bands around it is the fold itself. Outside
+/// the drives' completions are consistent with the touch's drive ending at the
+/// cap — `drives[cut]` holds the touch and nothing else, which an in-drive end
+/// that ran the touch alone produces as well — so the reading that tells the cap
+/// from the bands around it is the fold itself. Outside
 /// `SLICE_LOOP_COUNT`'s band the handler ends inside the drive — the timer
 /// replaced within it, no carry ever recorded — or is still in flight at the
 /// cap, and in both the first post folds with no fix present, so the band the
@@ -1023,8 +1024,10 @@ fn a_cancelled_queued_timer_folds_the_next_event() {
 
     // The shape the reading below is only meaningful for, read off the drives'
     // own completions: the drive that completed the touch completed nothing
-    // else, so it ended at the slice cap with the head still queued — the shape
-    // a carry stands over, and the one the fix's retirement acts on.
+    // else — the shape a carry stands over and the fix's retirement acts on. An
+    // in-drive end that ran the touch alone reads the same, so the completions
+    // are consistent with the cap without proving it; the fold below is the
+    // reading that tells the cap from the bands around it.
     let drives = session.drives();
     let cut = drives
         .iter()
