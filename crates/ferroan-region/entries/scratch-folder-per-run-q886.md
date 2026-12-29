@@ -109,7 +109,7 @@ because every case that runs to its end closes its pool. The condition the failu
 path needs is an assertion that fails inside the case, so the experiment is one
 case with `stored_public` negated in the comparison the review names, which makes
 the recording's call and the fixture's reading of it disagree and reddens the
-assertion at `regions_lifecycle.rs:1171`.
+assertion that the recording's two readings of the estate agree.
 
 `strace -f -e trace=openat,close,unlinkat` over the test binary gives the
 ordering directly, and the two trees differ in it and nowhere else. Unfixed, the
