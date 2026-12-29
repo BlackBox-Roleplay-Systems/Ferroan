@@ -596,13 +596,16 @@ impl Scene {
     /// actor at 11220 — `m_host` for `llTargetOmega` (11207), the part the walk
     /// names for this rule (8068) and for `iwLinkTargetOmega`'s (11264) — so a
     /// script in a child that names itself is tested on the child's actor and
-    /// not the root's. Ferroan reads the two facts the pin's actor carries:
-    /// `PhysActor != null` is [`StoredScene::holds_actor`] and `IsPhysical` is
-    /// [`StoredScene::root_uses_physics`], the root's `PrimFlags.Physics` bit
-    /// `UsesPhysics` reads off the root and `ApplyPhysicsToParts` hands to every
-    /// member of the group (`SceneObjectGroup.cs` 510-514, 3163-3178). A region
-    /// with no worker holds no actor at all, so the choice falls to 11223 there
-    /// as it does in the pin's module-less region.
+    /// not the root's. Both facts come from [`StoredScene::actor_is_physical`],
+    /// which reads the actor the pin reads and not the flag beside it: the root's
+    /// `PrimFlags.Physics` bit goes true on a `PRIM_PHYSICS, TRUE` edit the
+    /// region refuses, because `DoPhysicsPropertyUpdate` returns at
+    /// `SceneObjectPart.cs` 2499-2500 with `physical_prim` off and never turns
+    /// the actor physical, and the refusal is tracked where the edit made it
+    /// (`track_actor_edits`, 3485). Reading the bit instead scaled a refused
+    /// spin by the gain the pin does not apply. A region with no worker holds no
+    /// actor at all, so the choice falls to 11223 there as it does in the pin's
+    /// module-less region.
     ///
     /// The body write is the setter's (1115-1119) and its three tests are the
     /// pin's: the actor is not null, it is physical, and **the part is the
@@ -638,6 +641,7 @@ impl Scene {
     /// addressed prim and not by the root. It holds what `part.AngularVelocity`
     /// now reads, which is the omega past the setter's NaN and infinity guard
     /// (`SceneObjectPart.cs` 1110-1113) and not the omega this computed.
+    ///
     pub(super) fn prim_omega_write(
         &self,
         local_id: u32,
@@ -654,9 +658,7 @@ impl Scene {
         else {
             return;
         };
-        let physical = physics.is_some()
-            && self.objects.holds_actor(local_id)
-            && self.objects.root_uses_physics(local_id).unwrap_or(false);
+        let physical = physics.is_some() && self.objects.actor_is_physical(local_id);
         let omega = crate::look_at::target_omega(axis, spinrate, gain, physical);
         let stored = if crate::look_at::is_nan_or_infinity(omega) {
             [0.0, 0.0, 0.0]

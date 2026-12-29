@@ -1836,3 +1836,98 @@ fn a_region_with_no_worker_takes_the_else_branch_and_writes_no_body() {
         [0.0, 0.0, 0.0],
     );
 }
+
+/// One `llSetPrimitiveParams` call carrying the flat rule list the review's
+/// probe sent: `PRIM_PHYSICS` and then `PRIM_OMEGA`, in that order, as one list.
+/// The walk slices the rules itself (`prim_params::set_walk`), so the two rules
+/// arrive as the six values LSL names them and not as two lists.
+fn physics_then_omega(host: u32, gain: f32) -> SceneCall {
+    SceneCall {
+        func: SCENE_SET_PRIMITIVE_PARAMS,
+        owner: SceneOwner::Local(u64::from(host)),
+        session: SessionId::Item(Uuid::nil()),
+        item: None,
+        args: SceneArgs {
+            texts: Vec::new(),
+            ints: Vec::new(),
+            floats: Vec::new(),
+            vectors: Vec::new(),
+            rotations: Vec::new(),
+            lists: vec![vec![
+                ListValue::Int(crate::prim_params::PRIM_PHYSICS),
+                ListValue::Int(1),
+                ListValue::Int(crate::prim_params::PRIM_OMEGA),
+                ListValue::Vector([0.0, 0.0, 1.0]),
+                ListValue::Float(2.0),
+                ListValue::Float(gain),
+            ]],
+        },
+    }
+}
+
+/// Q889's review FIX 1: a physics change the region refuses must not scale the
+/// spin.
+///
+/// `physical_prim` off is `Scene.PhysicalPrims` false, and
+/// `DoPhysicsPropertyUpdate` returns at `SceneObjectPart.cs` 2499-2500 **before**
+/// the actor turns physical, so the PRIM_PHYSICS rule leaves the flag set and the
+/// actor nonphysical. `PrimTargetOmega` then tests the **addressed** actor at
+/// `LSLSystemAPI.cs` 11220-11222 and takes the else branch at 11223: with the
+/// gain 0.5 not zero that is `axis * spinrate`, `<0,0,2>`, and not 11222's
+/// `axis * (spinrate * gain)`, `<0,0,1>`.
+///
+/// Both expectations are the pin's two lines and not figures this file computed:
+/// 2499-2500 refuses the actor change, and 11222-11223 decides the branch from
+/// the actor it finds. The rig's box starts nonphysical, so the placement ran
+/// with a static body whether or not the region's switch was already off —
+/// `StoredScene::physics_prims` reads the part's own flags and not that switch,
+/// which only [`StoredScene::set_physical_prims`]'s reader at
+/// `track_actor_edits` (3448) consults.
+#[test]
+fn a_refused_physics_change_takes_the_else_branch() {
+    let mut rig = velocity_mass_rig(vec![velocity_mass_group(false, [0.0, 0.0, 0.0, 1.0])]);
+    rig.scene.objects.set_physical_prims(false);
+    settle(&rig);
+    // The two facts the branch turns on, before the rule: no physics bit, and an
+    // actor the region would refuse to make physical.
+    assert!(
+        !rig.scene.objects.root_uses_physics(rig.root).unwrap_or(false),
+        "the rig's box already carries the physics bit, so this is not the \
+         refused change the review measured"
+    );
+    assert!(
+        rig.scene.objects.holds_actor(rig.root),
+        "the box holds no actor, so 11220's first test already fails and the \
+         refused change is not what this turns on"
+    );
+    assert_turned(
+        "the actor before the refused change",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+
+    let call = physics_then_omega(rig.root, 0.5);
+    assert_void(
+        "llSetPrimitiveParams with PRIM_PHYSICS and PRIM_OMEGA under physical_prim off",
+        &rig.ask(&call),
+    );
+
+    // The flag the rule stores, and the actor the region refused to change.
+    assert!(
+        rig.scene.objects.root_uses_physics(rig.root).unwrap_or(false),
+        "the rule did not store the physics flag, so the branch below was never \
+         in question"
+    );
+    assert_eq!(
+        rig.stored(rig.root).1,
+        [0.0, 0.0, 2.0],
+        "a refused physics change scaled the spin: 11222's `axis * (spinrate * \
+         gain)` answered `<0,0,1>`'s place, where the pin's 11223 answers `axis \
+         * spinrate`"
+    );
+    assert_turned(
+        "the actor a refused physics change left alone",
+        rig.motion(rig.root).1,
+        [0.0, 0.0, 0.0],
+    );
+}

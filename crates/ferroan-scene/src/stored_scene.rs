@@ -3549,6 +3549,61 @@ impl StoredScene {
         )
     }
 
+    /// The addressed part's actor as `PrimTargetOmega` tests it — `pa != null`
+    /// and `pa.IsPhysical` (`LSLSystemAPI.cs` 11220-11222), which picks
+    /// `axis * (spinrate * gain)` over `gain == 0 ? Zero : axis * spinrate` —
+    /// read over the group's flags **and** the state the region's own edits left
+    /// the actor in ([`Self::track_actor_edits`]).
+    ///
+    /// The flags alone do not answer it, and the case that decides it is a
+    /// refusal: with `physical_prim` off, `DoPhysicsPropertyUpdate` returns at
+    /// `SceneObjectPart.cs` 2499-2500 before the actor turns physical, so a
+    /// `PRIM_PHYSICS, TRUE` edit sets the root's `PrimFlags.Physics` bit and
+    /// leaves the actor nonphysical, and [`Self::root_uses_physics`] then
+    /// answers true for a part whose actor is not. The refusal is tracked where
+    /// the edit made it: `track_actor_edits`'s `current if disabled && use_physics`
+    /// arm (3485) carries the old `Actor::Nonphysical` under the new flags,
+    /// [`ActorOverrides::record`] files it in `held` (733), and
+    /// [`ActorOverrides::actor`] reads `held` back (707).
+    ///
+    /// [`Self::has_physical_actor`] asks the same question of the **root** and
+    /// is not this. It takes the attachment term from [`Self::is_attachment`] —
+    /// the registry property, which the drag and turn readers at
+    /// `SceneObjectGroup.cs` 4902-4904 and 5284-5286 use — while the actor's
+    /// existence and the override record both take it from
+    /// `IsAttachmentCheckFull`'s shape half (`SceneObjectPart.cs` 816-820), as
+    /// [`Self::holds_actor`] and [`Self::track_actor_edits`] do. An override
+    /// written against the byte and read through a reader taking the property
+    /// would answer an actor for a root the byte denies one. So existence comes
+    /// from [`Self::holds_actor`] and the state from the record.
+    ///
+    /// A child is the known gap. The record covers only the parts a flag edit
+    /// changed (`flag_edit_changes`, 3469), so a child of a linkset whose own
+    /// flags did not move carries no override and this answers what the root's
+    /// flags say, where the pin's per-part actor would still say nonphysical.
+    /// The root — the part a single-prim script's `PrimTargetOmega` addresses
+    /// and the part a `PRIM_PHYSICS` edit does change — is covered. A hidden or
+    /// unresolvable part answers false, the null actor's stand-in.
+    pub(crate) fn actor_is_physical(&self, local_id: u32) -> bool {
+        if !self.holds_actor(local_id) {
+            return false;
+        }
+        let Some(part) = self.script_part(local_id) else {
+            return false;
+        };
+        let Some(root_flags) = self.root_flags(local_id) else {
+            return false;
+        };
+        let overrides = self.actor_overrides();
+        // `holds_actor` has established that an actor exists, so the `!has_actor`
+        // half of `actor`'s gate (708) is answered here and the question left to
+        // the record is whether that actor is physical.
+        matches!(
+            overrides.actor(&part, true, root_flags),
+            Actor::Physical { .. }
+        )
+    }
+
     /// Link-order parts of every live group, for `CheckGroupsInView`.
     ///
     /// A hidden group is omitted. Restored groups have no sitters and no
@@ -5547,6 +5602,14 @@ impl StoredScene {
     /// reports its live root and a stored child its group's root, resolving
     /// exactly as [`Self::describe`] does. A hidden part is absent.
     fn root_flag_bit(&self, local_id: u32, bit: u32) -> Option<bool> {
+        self.root_flags(local_id).map(|flags| flags & bit != 0)
+    }
+
+    /// The whole `PrimFlags` of the addressed part's group root, resolved as
+    /// [`Self::root_flag_bit`] resolves its bit — the same three readers and
+    /// [`Self::actor_is_physical`], which needs the flags whole because
+    /// [`ActorOverrides::actor`] takes them rather than one of their bits.
+    fn root_flags(&self, local_id: u32) -> Option<u32> {
         if self.hidden(local_id) {
             return None;
         }
@@ -5557,7 +5620,7 @@ impl StoredScene {
                 // is its own root (Q71).
                 let root_id = runtime.link_of.get(&local_id).copied().unwrap_or(local_id);
                 let root = runtime.parts.get(&root_id)?;
-                return Some(root.part.flags & bit != 0);
+                return Some(root.part.flags);
             }
         }
         let &index = self.by_local_id.get(&local_id)?;
@@ -5577,7 +5640,7 @@ impl StoredScene {
         // runtime, then posed, then snapshot — as `part_scale` and
         // `group_parts` beside it do.
         let view = self.view(root.local_id)?;
-        Some(view.part.flags & bit != 0)
+        Some(view.part.flags)
     }
 
     /// The pose the addressed part and its group's root report to their own
