@@ -756,6 +756,13 @@ mod scene_object_owner;
 // dispatch arms below are the only edits it carries, as Q474's and Q533's rows
 // set.
 mod scene_ossl_health;
+// Q534's wind-parameter row: the three `os*` wind calls of P4.G18.5 — the
+// active model's name, the parameter write and the parameter read — whose
+// bodies, the weather's door and the host-owner resolver live in their own
+// module. New methods of this row land there and not in this file, which is
+// busy; the declaration above and the dispatch arms below are the only edits
+// it carries, as Q532's and Q474's rows set.
+mod scene_ossl_wind;
 mod scene_position;
 // Q503's own module, not a Q795 move, for the same reason `scene_camera_constants`
 // below is: the row adds no banner group to this file, so the face, material and
@@ -26322,6 +26329,23 @@ impl Scene {
             SCENE_OS_GET_HEAL_RATE => self.scene_os_get_heal_rate(call),
             SCENE_OS_SET_HEALTH => self.scene_os_set_health(call),
             SCENE_OS_SET_HEAL_RATE => self.scene_os_set_heal_rate(call),
+            // Q534's three wind calls (P4.G18.5): the active model's name
+            // `osWindActiveModelPluginName`, the parameter write
+            // `osSetWindParam` and the parameter read `osGetWindParam`. All
+            // three bodies are `frame/scene_ossl_wind.rs`, this row's own
+            // module, and no body of one lives here; each opens with the pin's
+            // own `OsslCheck` level — `TlNone` for the name and `TlVeryLow`
+            // for the two parameter calls — which `scene_ossl_check` resolves
+            // against the calling part's owner and item. The write is the
+            // row's one gated call with a second door: with the weather store
+            // on, `osSetWindParam` admits only the estate staff or a god
+            // (`WindVolumeRules.cs` 144-148) and refuses every other script
+            // silently, while the name and the read carry no door.
+            SCENE_OS_GET_WIND_PARAM => self.scene_os_get_wind_param(call),
+            SCENE_OS_SET_WIND_PARAM => self.scene_os_set_wind_param(call),
+            SCENE_OS_WIND_ACTIVE_MODEL_PLUGIN_NAME => {
+                self.scene_os_wind_active_model_plugin_name(call)
+            }
             // Q490's six prim media bindings (P4.G10.4): the set, the get and
             // the clear on the script's own part and on one link. The bodies
             // and the three helpers are `LSLSystemAPI.cs` 14878-15043 at
@@ -42356,6 +42380,12 @@ mod tests {
     mod ossl_health_replay;
     mod ossl_info_replay;
     mod ossl_terrain_replay;
+    // Q534's wind row's own tests: the three `os*` wind calls' gates at the
+    // three levels the pin names, the weather's door and the swallowed writes.
+    // The name is the row's and not the fixture's, which the replay module
+    // beside it carries, as Q532's `ossl_health` and `ossl_health_replay` set.
+    mod ossl_wind;
+    mod ossl_wind_replay;
     mod parcel_experience_entries;
     mod parcel_freeze_eject_replay;
     mod parcel_join;
