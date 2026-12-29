@@ -115,13 +115,14 @@
 //!   to different vectors first, so the velocity field cannot stand in for the
 //!   spin field on the omega half.
 //!
-//! The last thirteen are Q889's, the spin of a physical root reaching its body.
+//! The last fifteen are Q889's, the spin of a physical root reaching its body.
 //! They sit here rather than in a file of their own because the rig above is
 //! the whole of what they need: a placed body, a settled worker, and the one
-//! scene call the pin's `PrimTargetOmega` reaches from. The last seven are the
-//! review's fixes — five from its first round and two from its second — and they
-//! are the only ones here that read a body **after** a synchronization:
-//! [`VelocityMassRig::resync`] is that pass.
+//! scene call the pin's `PrimTargetOmega` reaches from. Nine of the fifteen
+//! answer a review's FIX: the two below are the first round's refused-physics
+//! and two-stop findings, the next five its owed-spin finding, and the last two
+//! the second round's. Those last seven are the only ones here that read a body
+//! **after** a synchronization: [`VelocityMassRig::resync`] is that pass.
 //!
 //! - `a_physical_root_spin_reaches_its_body_and_its_part`: the physical branch
 //!   (11220-11222) and the setter's actor write (1115-1119) on one call. A
@@ -146,6 +147,25 @@
 //!   pin's module-less region, which holds no `PhysActor` and so takes 11223.
 //!   That is the figure `fixtures/script-oracle/lookat.txt`'s `ph-om`
 //!   records, and the one `lookat_replay.rs` names as its single divergence.
+//! - `a_refused_physics_change_takes_the_else_branch`: the first round's FIX 1,
+//!   on a region whose `physical_prim` is off. `DoPhysicsPropertyUpdate` returns
+//!   at `SceneObjectPart.cs` 2499-2500 **before** the actor turns physical, so
+//!   the PRIM_PHYSICS rule stores the flag and leaves the actor nonphysical,
+//!   11220 tests that actor and takes 11223's else: `axis * spinrate`,
+//!   `<0,0,2>`, and not 11222's `axis * (spinrate * gain)`. A handler that
+//!   scaled the gain on the strength of the stored flag answers `<0,0,1>`, and
+//!   one that let the refused change reach the actor turns the box the pin
+//!   leaves still.
+//! - `a_gain_of_zero_stop_refreshes_the_cache_and_stops_the_body_on_the_second`:
+//!   the first round's FIX 3, and the two stops the pin needs. A rotational
+//!   impulse straight to the worker and one step leave the body turning under a
+//!   part whose cache is still the zero it was placed with, so the first
+//!   gain-of-zero stop compares equal at 1081, skips the setter, and takes its
+//!   record from 11225's read — the actor's live figure, which 1104 has just put
+//!   into the cache. The second stop's gate now compares a moving cache and
+//!   writes, and the body stands still. A handler that answered the requested
+//!   zero on the skipped call leaves the cache where it was, so the second stop
+//!   compares equal too and the body keeps turning.
 //! - `enabling_physics_and_spinning_in_one_call_lands_on_the_new_body`: FIX 2's
 //!   own case, the review's probe made real. The pin's flag rule turns the actor
 //!   physical inside the rule, so 1118 writes onto a dynamic body; Ferroan's
