@@ -1110,7 +1110,7 @@ impl SharedRuntime {
         depths.clear();
         self.lock_detects().clear();
         self.lock_damage().clear();
-        // Q841's let-go marks go with the sessions: a thread that has stopped
+        // Q841's let-go record goes with the sessions: a thread that has stopped
         // runs no timeslice and answers no call, so nothing reads them again,
         // and the frame's own drain takes `StatsError::Closed` on a post to one.
         // The posted-load counts go with them for the same reason, and ahead of
