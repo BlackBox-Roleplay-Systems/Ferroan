@@ -577,7 +577,12 @@ mod tests {
 
     use crate::caps::CapsRegistry;
     use ferroan_llsd::to_xml_builder;
-    use ferroan_protocol::{MsgId, msgs::AgentGroupDataUpdate};
+    use ferroan_protocol::MsgId;
+    use ferroan_protocol::msgs::{AgentGroupDataUpdate, GroupMembersReply, GroupMembersRequest};
+    use ferroan_protocol::packet;
+    use std::sync::OnceLock;
+
+    use super::super::Coding;
 
     /// The five cases `tools/group-event-oracle` records and the rows each one
     /// carries. The seed store is `fixtures/group-memberships/
@@ -927,5 +932,173 @@ mod tests {
         let (id, len) = MsgId::decode(&payload.bytes).unwrap();
         assert_eq!(id, AgentGroupDataUpdate::ID);
         AgentGroupDataUpdate::decode(&payload.bytes[len..]).unwrap()
+    }
+
+    /// The (367) recording `tools/group-members-oracle` took from the pinned
+    /// C#'s own send path: each case's incoming (366) in wire hex, the member
+    /// rows the stub module answered `GroupMembersRequest` with, the module
+    /// calls it made, and every (367) that went out — header included, and the
+    /// body zero-coded the way `LLUDPServer.ZeroEncode` codes it
+    /// (`Harness.Wire`, 451-464).
+    fn members_recording() -> &'static serde_json::Value {
+        static RECORDING: OnceLock<serde_json::Value> = OnceLock::new();
+        RECORDING.get_or_init(|| {
+            serde_json::from_str(include_str!(
+                "../../../fixtures/group-members/observations.json"
+            ))
+            .expect("fixtures/group-members/observations.json")
+        })
+    }
+
+    /// One recorded text field. The pin's `Member.OnlineStatus` and
+    /// `Member.Title` are C# strings and are null on its own path, and
+    /// [`SceneGroupMember`] carries a `String` because the null and the empty
+    /// reach the same bytes: [`string_to_bytes`] splits at the first NUL, so the
+    /// recording's `nul-title` case — a string of one NUL — lands on the empty
+    /// array too and all three answer the same 94-byte packet. The empty text is
+    /// that one spelling.
+    fn text(field: Option<&serde_json::Value>) -> String {
+        match field {
+            None | Some(serde_json::Value::Null) => String::new(),
+            Some(value) => value.as_str().expect("a recorded text field").to_owned(),
+        }
+    }
+
+    /// The member rows one recorded case answers, as the region's
+    /// [`group_members`](ferroan_region::group_bridge) bridge hands them on.
+    fn member_rows(case: &serde_json::Value) -> Vec<SceneGroupMember> {
+        case["members"]
+            .as_array()
+            .expect("members")
+            .iter()
+            .map(|row| SceneGroupMember {
+                agent_id: row["agent_id"]
+                    .as_str()
+                    .expect("agent_id")
+                    .parse()
+                    .expect("a recorded uuid"),
+                contribution: i32::try_from(row["contribution"].as_i64().expect("contribution"))
+                    .expect("a contribution the template's S32 holds"),
+                online_status: text(row.get("online_status")),
+                agent_powers: row["agent_powers"]
+                    .as_str()
+                    .expect("agent_powers")
+                    .parse()
+                    .expect("powers the template's U64 holds"),
+                title: text(row.get("title")),
+                is_owner: row["is_owner"].as_bool().expect("is_owner"),
+            })
+            .collect()
+    }
+
+    /// The (367) is the only thing a viewer sees of a member list, so every one
+    /// of the fifteen recorded cases is replayed through
+    /// [`State::send_group_members`] and the whole datagram compared with the
+    /// bytes the pin's send path wrote. Four claims are compared separately from
+    /// the bytes, because each is a claim the row makes in words and a byte
+    /// difference would not say which one broke: the number of packets, which is
+    /// the "blocks of 25" and is witnessed by `exactly-25`, `twenty-six` and
+    /// `fifty-one`; the block count the list cuts to; `GroupData.MemberCount`,
+    /// which is the **whole** list's length and not the block's (11967); and the
+    /// packet's own `Length`, which is the header plus the **uncoded** message
+    /// and so is not the datagram's size — zero-coding shrinks the datagram and
+    /// leaves the packet's length alone, which is why `one-member`'s recorded 113
+    /// is not its 89-byte wire form.
+    ///
+    /// The group and request ids are decoded out of each case's own recorded
+    /// (366) and not read off the recording's top-level ids, so a reply that
+    /// echoed the wrong one cannot pass. `no-module` and `no-members` answer no
+    /// packet at all, because 11952's `while (indx < memberCount)` never runs;
+    /// the two are told apart nowhere in the circuit, the module's absence being
+    /// the region's answer and reaching this function as an empty list.
+    #[tokio::test]
+    async fn every_recorded_packet_case_leaves_as_the_pins_datagram() {
+        let recording = members_recording();
+        let cases = recording["packet_cases"].as_array().expect("packet_cases");
+        assert_eq!(
+            cases.len(),
+            15,
+            "the recording is not the size this documents"
+        );
+        let agent: Uuid = recording["agent"]
+            .as_str()
+            .expect("agent")
+            .parse()
+            .expect("a recorded uuid");
+        for case in cases {
+            let name = case["case"].as_str().expect("case");
+            let wire = unhex(name, case["in"].as_str().expect("in"));
+            let request_packet = packet::parse_packet(&wire).unwrap_or_else(|error| {
+                panic!("case {name}: the recorded 366 does not parse: {error}")
+            });
+            assert_eq!(request_packet.id, GroupMembersRequest::ID, "case {name}");
+            let request = request_packet
+                .decode::<GroupMembersRequest>()
+                .unwrap_or_else(|error| panic!("case {name}: the 366 does not decode: {error}"));
+
+            let members = member_rows(case);
+            let total = i32::try_from(members.len()).unwrap_or(i32::MAX);
+            let mut state = state(agent);
+            state
+                .send_group_members(
+                    &expect(agent),
+                    request.group_data.group_id,
+                    request.group_data.request_id,
+                    members.clone(),
+                )
+                .unwrap();
+
+            let sent = case["sent"].as_array().expect("sent");
+            assert_eq!(
+                state.pending_task.len(),
+                sent.len(),
+                "case {name}: the packets that went out are not the number the pin sent"
+            );
+            assert_eq!(
+                sent.len(),
+                members.chunks(super::super::GROUP_MEMBERS_BLOCK).count(),
+                "case {name}: the list is not cut into blocks of 25 (11954-11956)"
+            );
+            for (queued, recorded) in state.pending_task.iter().zip(sent) {
+                let mut datagram = Vec::new();
+                packet::build_raw(
+                    &queued.bytes,
+                    queued.coding == Coding::Zero,
+                    0,
+                    queued.reliable,
+                    false,
+                    &[],
+                    &mut datagram,
+                );
+                let want = unhex(name, recorded["bytes"].as_str().expect("bytes"));
+                assert_eq!(
+                    datagram, want,
+                    "case {name}: the 367 is not the bytes the pin sent"
+                );
+                assert_eq!(
+                    recorded["name"].as_str(),
+                    Some("GroupMembersReply"),
+                    "case {name}: the pin did not send a 367"
+                );
+                assert_eq!(
+                    recorded["length"].as_u64(),
+                    Some((packet::HEADER_SIZE + queued.bytes.len()) as u64),
+                    "case {name}: the packet's own length is not the header plus the uncoded message"
+                );
+                let parsed = packet::parse_packet(&datagram).unwrap_or_else(|error| {
+                    panic!("case {name}: the datagram does not parse: {error}")
+                });
+                assert_eq!(parsed.id, GroupMembersReply::ID, "case {name}");
+                let reply = parsed
+                    .decode::<GroupMembersReply>()
+                    .unwrap_or_else(|error| {
+                        panic!("case {name}: the 367 does not decode: {error}")
+                    });
+                assert_eq!(
+                    reply.group_data.member_count, total,
+                    "case {name}: MemberCount is not the whole list's length (11967)"
+                );
+            }
+        }
     }
 }
