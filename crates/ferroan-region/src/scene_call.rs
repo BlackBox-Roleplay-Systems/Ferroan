@@ -594,6 +594,18 @@ pub(super) fn scene_call_with_address(
         SceneCall::ObjectDeGrab { local_id, surface } => {
             queued(frame.object_de_grab(agent, local_id, grab_surface_of(surface)))
         }
+        // Q859's three spin packets (P5.106): the circuit decodes the grabbed
+        // part's uuid and, for the update, the packet's own rotation. The frame
+        // holds the turn and the drag, so each is one post and no answer, as
+        // the pin's three handlers return void.
+        SceneCall::ObjectSpinStart { object_id } => {
+            queued(frame.object_spin_start(agent, object_id))
+        }
+        SceneCall::ObjectSpinUpdate {
+            object_id,
+            rotation,
+        } => queued(frame.object_spin_update(agent, object_id, rotation)),
+        SceneCall::ObjectSpinStop { object_id } => queued(frame.object_spin_stop(agent, object_id)),
         SceneCall::ObjectDuplicate {
             group_id,
             offset,

@@ -47,6 +47,7 @@ pub mod instant_message_door;
 pub mod inventory;
 pub mod inventory_ops_drive;
 pub mod item_delete;
+pub mod land_console;
 pub mod land_properties;
 // Q28f moved the library loader to `ferroan-services`, unchanged, so
 // `ferroan-robust` can load the same in-process tree the way Robust's login

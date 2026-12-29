@@ -1276,6 +1276,19 @@ struct RuntimeObjects {
     /// the fields hold their defaults (inactive, zero), and the entry
     /// retires as [`Self::move_state`]'s does.
     hover_state: HashMap<u32, HoverState>,
+    /// The pin's `SceneObjectGroup.lastTouchTime` (Q859): the millisecond
+    /// instant a grab last blocked the group's drag, keyed by the root's local
+    /// id. `ObjectGrabHandler` (`SceneObjectGroup.cs` 2970–2987) stamps it when
+    /// the part the hand landed on, or the root, holds an `anytouch` script
+    /// event, and `GrabMovement`'s non-physical branch (4923–4936) reads it as
+    /// the 250 ms window and clears it to 0 when a drag is admitted. Absent
+    /// means the field holds its own initialiser 0 (4850), which the window
+    /// reads as "a long time ago" once the region has run for 250 ms and as
+    /// "just now" for the first 250 ms of one — the pin's own arithmetic on a
+    /// boot clock, reproduced. No column carries it, so a restored group reads
+    /// 0 again. It retires with the root's runtime state as the three above
+    /// do, for the reason `look_at` above names.
+    last_touch: HashMap<u32, i64>,
     /// The pin's root part `m_buoyancy` (Q466a), by root local id: the value
     /// `llSetBuoyancy` stored on the root whatever prim the script ran on
     /// (`SceneObjectPart.cs` 1730-1758's setter, which every part writes the
@@ -1810,26 +1823,38 @@ impl EditBack {
         }
     }
 
+    /// Paints the gathered links back onto the parts. The group position every
+    /// part takes is the group's own and not the root's alone: the pin's
+    /// `GroupPosition` getter answers a child with its root's and writes that
+    /// into the child's field before returning it (`SceneObjectPart.cs`
+    /// 873-897), and `UpdateGroupPosition` then restuffs the new value into
+    /// every child SOP of the linkset (`SceneObjectGroup.cs` 976-984), "because
+    /// physics may not have linksets but just loose SOPs in world". Ferroan has
+    /// no getter for its readers to fall back on — the prims row binds each
+    /// part's own column, the sit-target offset subtracts the field
+    /// (`ScenePresence.cs` 3917-3920, whose `part.GroupPosition` is the
+    /// getter's answer) and every update block reads it — so the writer keeps
+    /// the field true, the way the incoming-create path's placed-position loop
+    /// already does. A root takes its link's position and a child takes the
+    /// root's, which is the value the pin's getter would have answered and its
+    /// writer persisted.
     fn paint(&mut self, links: &[LinkPart]) {
+        let Some(root) = links.first() else {
+            return;
+        };
         match self {
-            Self::Runtime { part, .. } => {
-                if let Some(link) = links.first() {
-                    paint_part(part, link, true);
-                }
-            }
+            Self::Runtime { part, .. } => paint_part(part, root, root.position),
             Self::Stored { parts, .. } | Self::Linkset { parts, .. } => {
                 for (part, link) in parts.iter_mut().zip(links) {
-                    paint_part(part, link, part.local_id == links[0].local_id);
+                    paint_part(part, link, root.position);
                 }
             }
         }
     }
 }
 
-fn paint_part(part: &mut ObjectPart, link: &LinkPart, root: bool) {
-    if root {
-        part.group_position = link.position;
-    }
+fn paint_part(part: &mut ObjectPart, link: &LinkPart, group_position: [f32; 3]) {
+    part.group_position = group_position;
     part.offset = link.offset;
     part.rotation = link.rotation;
     part.shape.scale = link.scale;
@@ -3422,6 +3447,56 @@ impl StoredScene {
         }
     }
 
+    /// Whether the part has a physics actor that is physical — the pin's
+    /// `pa is not null && pa.IsPhysical`, where `pa` is the **root's**
+    /// `PhysActor` and the test selects the drag's branch
+    /// (`SceneObjectGroup.cs` 4902-4904) and the turn's (5284-5286) alike.
+    ///
+    /// The root's flags alone do not answer it. A part that clamps no scale has
+    /// no actor at all — a region with collidable prims off, an attachment, a
+    /// flexible root, a phantom that is neither physical nor a volume detector
+    /// (`actor_clamps_scale`, 461-481) — and an actor whose state stopped
+    /// following its flags is tracked where the edit made it
+    /// ([`Self::track_actor_edits`]): held nonphysical while `physical_prim`
+    /// is off, or removed by a cleared physics flag. An unresolvable or hidden
+    /// part answers false, the null actor's stand-in.
+    ///
+    /// The attachment half reads [`Self::is_attachment`] and not the root's
+    /// state byte, because the pin's half of the same question does: whether an
+    /// actor exists is `SceneObjectPart.cs` 4974–4983, whose attachment term is
+    /// `ParentGroup.IsAttachment` — the property (`m_isAttachment`,
+    /// `SceneObjectGroup.cs` 319–331), the one [`Self::is_attachment`] ports —
+    /// and not `IsAttachmentCheckFull` (816–820), whose shape half this reads.
+    /// The two differ for a group that arrived: an arriving group never carries
+    /// the property, since the deserializer does not set it and `ObjectAdd`
+    /// never does (`arrival.rs` 181–184, which is why `attachment_shaped` reads
+    /// the byte alone), so an archived attachment-shaped root answers attached
+    /// to the byte and not attached to the registry. The pin gives that root an
+    /// actor — 4974's term is false, so the else at 4987 adds one — and takes
+    /// the physical branch at 4904, which steers and writes no pose. Reading the
+    /// byte here would answer no actor for the same root and let both callers
+    /// take the direct write the branch selection exists to refuse.
+    ///
+    /// [`Self::track_actor_edits`] still reads the byte for its own attachment
+    /// term, and the divergence is inert: that reader only suppresses an
+    /// override, `keeps_actor` false taking the `forget` and `continue` at
+    /// 3223–3226, and `Actor::actor`'s gate is `!has_actor || removed` (708), so
+    /// a suppressed override leaves the flags to decide rather than contradicting
+    /// them.
+    pub(crate) fn has_physical_actor(&self, local_id: u32) -> bool {
+        let Some(root) = self.script_part(local_id) else {
+            return false;
+        };
+        let attachment = self.is_attachment(root.local_id);
+        let had_actor =
+            actor_clamps_scale(&root, true, root.flags, attachment, self.collidable_prims);
+        let overrides = self.actor_overrides();
+        matches!(
+            overrides.actor(&root, had_actor, root.flags),
+            Actor::Physical { .. }
+        )
+    }
+
     /// Link-order parts of every live group, for `CheckGroupsInView`.
     ///
     /// A hidden group is omitted. Restored groups have no sitters and no
@@ -4938,6 +5013,26 @@ impl StoredScene {
         self.runtime().buoyancy.get(&root).copied().unwrap_or(0.0)
     }
 
+    /// The pin's `lastTouchTime` stamp (Q859): `ObjectGrabHandler`
+    /// (`SceneObjectGroup.cs` 2970-2987) writes `Util.GetTimeStampMS()` when the
+    /// grabbed part — or, for a root grab, the root alone — holds an `anytouch`
+    /// script event, and `GrabMovement`'s non-physical branch (4923-4936) writes
+    /// the same reading when it refuses a drag inside the window and 0 when it
+    /// admits one. The clock is the one `Scene::collision_now_ms` reads, which
+    /// `frame/scene_state.rs` records as carrying the pin's `GetTimeStampMS` for
+    /// the group windows.
+    pub(crate) fn set_last_touch(&self, root: u32, when_ms: i64) {
+        self.runtime().last_touch.insert(root, when_ms);
+    }
+
+    /// One root's stored `lastTouchTime` (Q859), 0 for a root no grab stamped —
+    /// the field's own initialiser at 4850, which the window reads as "just now"
+    /// only while the region has run for less than 250 ms. `GrabMovement`'s
+    /// non-physical branch reads it on every drag update.
+    pub(crate) fn last_touch(&self, root: u32) -> i64 {
+        self.runtime().last_touch.get(&root).copied().unwrap_or(0)
+    }
+
     /// `UpdateRotation` (5188-5199) through the `RotationOffset` setter
     /// (1011-1042): the raw target is gated against the stored rotation with
     /// C#'s component `!=` — a NaN target differs from anything, a positive
@@ -5965,6 +6060,7 @@ impl StoredScene {
             runtime.move_state.remove(id);
             runtime.hover_state.remove(id);
             runtime.buoyancy.remove(id);
+            runtime.last_touch.remove(id);
             // The stored pair is not retired here (Q464): the pin
             // keeps `m_force` and `m_torque` on the part (`SceneObjectPart.cs`
             // 404-405) and the group never assigns them, so after a link the
@@ -6062,6 +6158,7 @@ impl StoredScene {
         runtime.move_state.remove(&id);
         runtime.hover_state.remove(&id);
         runtime.buoyancy.remove(&id);
+        runtime.last_touch.remove(&id);
         // The stored pair is not retired here (Q464): a delinked
         // part keeps the vector its own scripts wrote, the way it keeps its
         // linkset store below (Q440) — `m_force` and `m_torque` are fields of
@@ -10662,6 +10759,7 @@ impl StoredScene {
                     runtime.move_state.remove(id);
                     runtime.hover_state.remove(id);
                     runtime.buoyancy.remove(id);
+                    runtime.last_touch.remove(id);
                     runtime.script_forces.remove(id);
                     runtime.linkset.remove(id);
                     runtime.link_of.remove(id);
@@ -10698,6 +10796,7 @@ impl StoredScene {
             runtime.move_state.remove(&root_local_id);
             runtime.hover_state.remove(&root_local_id);
             runtime.buoyancy.remove(&root_local_id);
+            runtime.last_touch.remove(&root_local_id);
             runtime.script_forces.remove(&root_local_id);
             runtime.linkset.remove(&root_local_id);
             self.actor_overrides().forget(root_local_id);
@@ -10758,6 +10857,7 @@ impl StoredScene {
             runtime.move_state.remove(&id);
             runtime.hover_state.remove(&id);
             runtime.buoyancy.remove(&id);
+            runtime.last_touch.remove(&id);
             runtime.script_forces.remove(&id);
             runtime.linkset.remove(&id);
             runtime.attachments.remove(&id);
