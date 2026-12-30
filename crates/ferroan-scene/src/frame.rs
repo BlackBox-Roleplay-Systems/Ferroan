@@ -921,6 +921,14 @@ mod scene_god_mode;
 // variant, the public method and the dispatch arm are the whole of its edit
 // here, as Q483's and Q490's rows did.
 mod scene_group_title;
+// Q885's viewer profile row (P5.47d): the frame half of
+// `UserProfileModule.RequestAvatarProperties`'s NPC arm (`UserProfileModule.cs`
+// 1647-1655) — the three `INPC` fields a viewer's (169) gets answered with for a
+// root bot, and the `FindPresence` (1957-1964) in front of them. New methods of
+// this row land there and not in this file, which is busy; the declaration, the
+// `Request` variant, the public method and the dispatch arm are the whole of its
+// edit here, as Q483's, Q490's and Q758's rows did.
+mod scene_avatar_properties;
 // Q464's forces row (P4.G8.1): the seven constant-force, torque and impulse
 // calls. New methods of this row land there and not in this file, which is
 // busy; the declaration and the seven dispatch arms are the whole of its edit
@@ -977,6 +985,15 @@ mod scene_avatar_collision;
 // the four dispatch arms are the whole of its edit here, as Q844a's and Q483's
 // rows did.
 mod scene_url_response;
+
+// Q841 (P4.20c)'s own module, not a Q795 move: the end of an object's scripts
+// — the drain the frame loop runs over the script ends the store recorded, the
+// two holds the frame thread owns that it releases first, and the post to the
+// script thread — lives in this file's own module, and this file carries the
+// declaration and the loop's two call sites in `run.rs`. The one place a group
+// leaves the scene, `StoredScene::remove_group`, and the second place, a
+// script item leaving a prim's contents, record the ends in `stored_scene`.
+mod script_ends;
 
 #[cfg(test)]
 use inbound::AttachmentList;
@@ -3359,6 +3376,19 @@ pub(crate) enum Request {
         inventory_access: bool,
         reply: oneshot::Sender<bool>,
     },
+    /// The viewer's (169) `AvatarPropertiesRequest` for one avatar (Q885, row
+    /// P5.47d): `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064)
+    /// reads the packet's `AgentData.AvatarID` and nothing else and raises
+    /// `OnRequestAvatarProperties`, which `UserProfileModule` answers with
+    /// `RequestAvatarProperties` (1629). `target` is that id. The answer is
+    /// [`crate::npc::NpcAvatarProfile`] for a root NPC this region holds — the
+    /// three `INPC` fields the arm reads at 1650-1652 — and `None` for every
+    /// other id, which is the pin's fall-through past 1655 to the profile
+    /// service and Ferroan's nothing on this route.
+    AvatarProperties {
+        target: Uuid,
+        reply: oneshot::Sender<Option<crate::npc::NpcAvatarProfile>>,
+    },
     /// The baked terrain row read back (Q624): what the install above left in
     /// `scene.baked` — the store's `bakedterrain` row when it had one, the
     /// startup map's copy otherwise. A read-back so the region-side install in
@@ -4715,8 +4745,13 @@ pub(crate) enum Request {
         agents: Vec<Uuid>,
         reply: oneshot::Sender<HashMap<Uuid, [f32; 3]>>,
     },
-    /// Seat a login pose for chat. The actor waits for the arrival.
-    /// An existing child agent keeps its pose. `owner` is the circuit generation.
+    /// Seat a login pose for chat. The actor waits for the arrival, and the
+    /// presence is a child until it does: `ScenePresence` sets `IsChildAgent`
+    /// true in its constructor (1185) and `MakeRootAgent` clears it (1484), so
+    /// the window between the two is the pin's and `llGetObjectMass` of the key
+    /// answers `0.01` (2397) inside it. An existing child agent keeps its pose,
+    /// which is this window as much as a view child's. `owner` is the circuit
+    /// generation.
     Pose {
         agent: Uuid,
         pose: Presence,
@@ -5567,6 +5602,26 @@ pub(crate) enum Request {
     StoredAttachments {
         agent: Uuid,
         rows: Vec<crate::attachments::StoredAttachment>,
+    },
+    /// Tests only: the velocity one presence's physics actor carries, written
+    /// onto the actor and onto the pose the frame stores (Q465a's review round).
+    /// The pin reads its actor's velocity on every read — `ScenePresence.Velocity`
+    /// (875-888 at Pin10) refreshes `m_velocity` from `PhysicsActor.Velocity`
+    /// whenever the actor is not null — and the oracle's rig installs a stand-in
+    /// actor carrying the velocity it wants *after* `MakeRootAgent` has made the
+    /// real one (`VelocityMass.cs` 497-503), so a worn rig's wearer is moving
+    /// from the moment its arrival completes. A frame built without a physics
+    /// worker has no actor to read a velocity from and no drain to write one
+    /// onto the pose, so a rig that needs a wearer moving writes both halves
+    /// ([`super::character`] is where the drain writes the pose's). The actor's
+    /// half is the one that survives: [`Body::step_physics`] integrates it every
+    /// tick and writes the result back onto the pose, so a rig that wrote only
+    /// the pose left a wearer the next tick put to rest. No answer: the write
+    /// lands before any read posted behind it.
+    #[cfg(test)]
+    StoredVelocity {
+        agent: Uuid,
+        velocity: [f32; 3],
     },
     /// `Scene.ReloadEstateData`'s one assignment (Q663):
     /// `RegionInfo.EstateSettings = es` (`Scene.cs` 6327 at Pin10
@@ -8420,6 +8475,25 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Tests only: the velocity this presence's physics actor carries, written
+    /// onto the actor and onto the stored pose (Q465a's review round). A worn
+    /// rig's wearer is moving from the moment its arrival completes, because the
+    /// oracle's rig installs a stand-in actor carrying the velocity it wants
+    /// after `MakeRootAgent` has made the real one (`VelocityMass.cs` 497-503)
+    /// and `ScenePresence.Velocity` (875-888) reads the actor's on every read.
+    /// A frame with no worker has no actor and no drain to write either half, so
+    /// the rig writes both: the tick integrates the actor's velocity and puts it
+    /// back onto the pose, and a pose alone is a number the first tick erases.
+    /// A missing presence is left alone. No answer.
+    #[cfg(test)]
+    pub(crate) fn stored_velocity(
+        &self,
+        agent: Uuid,
+        velocity: [f32; 3],
+    ) -> Result<(), TerrainError> {
+        self.request(Request::StoredVelocity { agent, velocity })
+    }
+
     /// One `RegionHandshakeReply`. A missing viewer is left alone. One
     /// inbound slot, no answer. `flags` updates the empty-cache bit on every
     /// reply. Only the first reply starts `SendInitialData`'s wait.
@@ -10080,8 +10154,12 @@ impl TerrainFrame {
     }
 
     /// Seat one login pose so chat can read it. The actor waits for the
-    /// arrival. The answer is the record the frame thread kept. An existing
-    /// child agent is left where it is. `owner` is the circuit generation.
+    /// arrival, and the presence the seat leaves behind is a child until the
+    /// arrival promotes it (`ScenePresence.cs` 1185 and 1484), so a read that
+    /// asks the pin's child-agent question — `llGetObjectMass` of the key at
+    /// 2397 among them — answers the child's inside that window. The answer is
+    /// the record the frame thread kept. An existing child agent is left where
+    /// it is. `owner` is the circuit generation.
     pub fn post_login(
         &self,
         agent: Uuid,
@@ -11016,6 +11094,35 @@ impl TerrainFrame {
     ) -> Result<Pending<crate::npc::BotProfileRead>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::GetBotProfile { bot, reply })?;
+        Ok(answer)
+    }
+
+    /// `UserProfileModule.RequestAvatarProperties`'s NPC arm
+    /// (`UserProfileModule.cs` 1647-1655, Q885): the three `INPC` fields a
+    /// viewer's (169) is answered with for a root bot, or `None` for an id that
+    /// is not one. The body is `frame/scene_avatar_properties.rs` and carries the
+    /// pin's `FindPresence` (1957-1964) and its two tests.
+    ///
+    /// This is a *different* read from [`Self::get_bot_profile`] above and the two
+    /// must not be confused. That door is `BotManager.GetBotProfile`
+    /// (`BotManager.cs` 1565-1588), a region-internal call that reads the
+    /// session's record with the NPC's two fields over it and answers four fields
+    /// including an email and a profile URL no packet carries. This one is the
+    /// pin's viewer-facing handler and reads the presence's controlling client —
+    /// `NPCAvatar`'s `profileAbout`, `Born` and `profileImage` — and nothing else.
+    /// The two agree on `profileAbout` and `profileImage` while a record exists,
+    /// and this one has the birth instant that door has no field for.
+    ///
+    /// The requesting viewer is not an argument: the handler reads nothing off
+    /// `remoteClient` but the two sends, and those go to the circuit that posted
+    /// the request, which is the only place that knows it. This does not take an
+    /// inbound slot.
+    pub fn avatar_properties(
+        &self,
+        target: Uuid,
+    ) -> Result<Pending<Option<crate::npc::NpcAvatarProfile>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AvatarProperties { target, reply })?;
         Ok(answer)
     }
 
@@ -13130,7 +13237,14 @@ fn answer(
                 // `CompleteMovement` — which P5.41's `CreateNPC` calls, with the
                 // in-memory circuit — is what makes it root. So the seat holds
                 // the actor exactly as a login pose does (`Request::Pose`), and
-                // an NPC walk is the Phase 3 character's (P5.42).
+                // an NPC walk is the Phase 3 character's (P5.42). The flag goes
+                // with the hold: `CreateAndAddChildScenePresence` runs the
+                // constructor's `IsChildAgent = true` (`ScenePresence.cs` 1185)
+                // and this door stops before the `MakeRootAgent` write at 1484,
+                // so an NPC seated here is a child to the pin for as long as it
+                // is held. Q465a's review round made `Request::Pose` write the
+                // constructor's flag and left this door behind it.
+                avatar.body.set_child(true);
                 avatar.body.set_actor(false);
                 let stored = avatar.pose;
                 scene.presences.insert(agent, avatar);
@@ -13322,7 +13436,21 @@ fn answer(
             if let Some(rows) = scene.pending_attachments.remove(&agent) {
                 avatar.appearance_attachments.load(&rows);
             }
-            arrive_at_rest(avatar);
+            // `AddToPhysicalScene` (`ScenePresence.cs` 5550-5552) hands
+            // `AddAvatar` the appearance's box and `JoltCharacter`'s
+            // constructor (108) computes the actor's mass over it, so the
+            // arrival reads the wearer's stored height here, as `child_notice`
+            // and the sit paths do. An agent with no viewer takes the zero the
+            // pin's 1.9 default (5540-5542) turns into the default box, and a
+            // re-arrival reads the height its viewer carries, as the pin
+            // re-reads `Appearance.AvatarHeight` on every
+            // `AddToPhysicalScene`. Q465a's review round, FIX 1.
+            let stored_height = scene
+                .viewers
+                .get(&agent)
+                .map(|viewer| viewer.link.look.height)
+                .unwrap_or(0.0);
+            arrive_at_rest(avatar, stored_height);
             // `CompleteMovement` turns a non-crossing arrival to the look it
             // sends in `AgentMovementComplete` (`RotateToLookAt`).
             avatar
@@ -13452,6 +13580,13 @@ fn answer(
             let active = config.enabled && inventory_access;
             scene.attachments = crate::attachments::AttachmentsModule::installed(&config, active);
             let _ = reply.send(active);
+        }
+        Request::AvatarProperties { target, reply } => {
+            // `UserProfileModule.RequestAvatarProperties`'s NPC arm
+            // (`UserProfileModule.cs` 1647-1655) (Q885), with the
+            // `FindPresence` (1957-1964) in front of it. `None` is every id the
+            // arm does not answer here.
+            let _ = reply.send(scene.npc_avatar_profile(target));
         }
         Request::BakedTerrain { reply } => {
             let _ = reply.send(scene.baked.clone());
@@ -14473,9 +14608,13 @@ fn answer(
         Request::MakeChild { agent, reply } => {
             if let Some(avatar) = presences.get_mut(&agent) {
                 avatar.body.set_child(true);
-                avatar.body.set_actor(false);
+                // `MakeChildAgent` (`ScenePresence.cs` 1789-1791) takes the
+                // actor with `RemoveFromPhysicalScene`, which keeps a positive
+                // mass as `m_lastKnownMass` (1826-1828) and so leaves `GetMass`
+                // (6281-6291) answering that number from here on.
+                avatar.remove_actor();
                 // `MakeChildAgent` zeroes the parcel id and the hide
-                // (`ScenePresence.cs` 1787–1790).
+                // (`ScenePresence.cs` 1797-1800).
                 avatar.parcel = None;
                 avatar.parcel_hide = false;
             }
@@ -14832,9 +14971,13 @@ fn answer(
                 && avatar.body.child_agent()
                 && avatar.owner == owner
             {
-                // A view child this generation seated stays. Chat must not
-                // replace it with a login hold, or the neighbour enable
-                // treats it as a root. Another generation's pose replaces it.
+                // A view child this generation seated stays, and so does a
+                // login hold this generation has not arrived: the flag the pin's
+                // constructor writes at 1185 is the one this reads, and it is set
+                // from the pose until `arrive_at_rest` or `hold_for_arrival`
+                // clears it. Chat must not replace either with a login hold, or
+                // the neighbour enable treats it as a root. Another generation's
+                // pose replaces it.
                 let _ = reply.send(avatar.pose);
             } else {
                 let mut pose = pose;
@@ -14847,6 +14990,19 @@ fn answer(
                 // Chat can read this pose immediately. The actor waits until
                 // the arrival packet samples it, or a tick would change the
                 // position that packet and GridUser still report.
+                //
+                // The flag is the constructor's and not this hold's:
+                // `ScenePresence` sets `IsChildAgent = true` at 1185 and
+                // `MakeRootAgent` clears it at 1484, the write `CompleteMovement`
+                // reaches at 2375. A presence the frame holds between the two is
+                // a child to the pin, and `llGetObjectMass` of its key answers
+                // `0.01` (2397) for as long as it is one — Q465a's review round,
+                // which found this handler leaving the flag at `Body::new`'s
+                // `false` (`motion.rs` 473) and so answering the default mass to
+                // a script already in the region. `Request::ViewChild` below
+                // already writes both, and `arrive_at_rest` and
+                // `hold_for_arrival` clear the flag on the way up.
+                avatar.body.set_child(true);
                 avatar.body.set_actor(false);
                 avatar.owner = owner;
                 let pose = avatar.pose;
@@ -15906,6 +16062,23 @@ fn answer(
             // departure, which takes the viewer and the presence beside it.
             scene.pending_attachments.insert(agent, rows);
         }
+        #[cfg(test)]
+        Request::StoredVelocity { agent, velocity } => {
+            // Both halves of the stand-in the oracle's rig installs, which is
+            // what `ScenePresence.Velocity`'s getter (875-888) leaves behind
+            // once it has run: the actor's own velocity, which `step_physics`
+            // integrates on every tick and writes back onto the pose, and the
+            // pose's cache, which is `m_velocity` and what
+            // `Scene::wearer_velocity` answers for a standing wearer. The cache
+            // alone does not survive a tick — the actor is at rest, so the
+            // integrator rests the wearer and erases it — and the actor alone
+            // leaves a read posted before the next tick answering zero. A
+            // missing presence is left alone, as every other door here is.
+            if let Some(avatar) = presences.get_mut(&agent) {
+                avatar.pose.velocity = velocity;
+                avatar.body.set_step_velocity(velocity);
+            }
+        }
         Request::SwapEstate {
             estate,
             base,
@@ -16498,11 +16671,22 @@ fn reprioritize_interest(
 /// A new physics actor on arrival: `MakeRootAgent` adds one at rest
 /// for a teleport. The record stays; the command does not. The tick may run
 /// after this returns.
-fn arrive_at_rest(avatar: &mut Avatar) {
+///
+/// [`Avatar::add_actor`] is `AddToPhysicalScene` (`ScenePresence.cs`
+/// 5527-5561), which `MakeRootAgent` calls at 1628 and 1633, so the mass the
+/// presence answers from here on is the actor's and not a create-time constant.
+/// `stored_height` is the wearer's `AvatarAppearance.AvatarHeight` (the Z of
+/// `AvatarSize`, carried by [`crate::avatars::AvatarLook::height`]): the pin
+/// hands `Appearance.AvatarBoxSize` to `AddAvatar` at 5550-5552 and
+/// `JoltCharacter`'s constructor (108) computes the actor's mass over that
+/// box, so a wearer with a non-default height gets a non-default mass on
+/// arrival. A zero height takes the pin's 1.9 default (5540-5542). Q465a's
+/// review round.
+fn arrive_at_rest(avatar: &mut Avatar, stored_height: f32) {
     avatar.pose.velocity = [0.0, 0.0, 0.0];
     avatar.body.halt_command();
     avatar.body.set_child(false);
-    avatar.body.new_actor();
+    avatar.add_actor(stored_height);
 }
 
 /// A hop completion: root and at rest, as `arrive_at_rest`, but the actor
@@ -16510,11 +16694,16 @@ fn arrive_at_rest(avatar: &mut Avatar) {
 /// pose does. The circuit reports this position to GridUser and Presence
 /// before it sends `AgentMovementComplete`. A tick in between would move
 /// the avatar, and the packet would not carry the landing GridUser got.
+///
+/// The hold takes an actor away, so it is `RemoveFromPhysicalScene`
+/// (`ScenePresence.cs` 1821-1836) and not a flag write: a positive mass stays
+/// behind as `m_lastKnownMass` (1828) and `GetMass` (6281-6291) answers that
+/// number while the hold is open. Q465a's review round.
 fn hold_for_arrival(avatar: &mut Avatar) {
     avatar.pose.velocity = [0.0, 0.0, 0.0];
     avatar.body.halt_command();
     avatar.body.set_child(false);
-    avatar.body.set_actor(false);
+    avatar.remove_actor();
 }
 
 fn fresh(position: [f32; 3], culling_on: bool) -> Presence {
@@ -19144,7 +19333,12 @@ impl Scene {
         // velocity test to the pin's fallback `(0.99, 0.042, 0)` (2360–2367)
         // and `RotateToLookAt` (2298–2315) turns it to a small yaw.
         if let Some(avatar) = self.presences.get_mut(&agent_id) {
-            arrive_at_rest(avatar);
+            // The NPC's stored height is the appearance the create took
+            // (`NPCModule.cs` 211's copy, stored in the seat's look above):
+            // `AddToPhysicalScene` reads `Appearance.AvatarHeight` the same way
+            // for an NPC as for a viewer, so the actor's mass is computed over
+            // that height's box. Q465a's review round, FIX 1.
+            arrive_at_rest(avatar, input.appearance.height);
             avatar
                 .body
                 .turn_to(look_rotation(NPC_LOOK_AT), &mut avatar.pose);
@@ -27999,10 +28193,18 @@ impl Scene {
     /// `DeleteSceneObject(group, silent, removeScripts: true)` (`Scene.cs`
     /// 2934-2940) ends it through `RemoveScriptInstances` →
     /// `RemoveScriptInstance` (`SceneObjectPartInventory.cs` 782-800) →
-    /// `XMREngine.OnRemoveScript` (1550-1602), which disposes the instance and
-    /// its state. It unregisters no presence on the way, so the stale
-    /// registration's deferral [`crate::controls`] states is the pin's own and
-    /// not a Ferroan one.
+    /// the engine's `OnRemoveScript`, which ends the instance. The removal does
+    /// not release every hold itself: the pin's Phlox engine releases the
+    /// holder's taken controls there, `ReleaseCoreHoldsOnRemove` naming them
+    /// first among "what the core keeps for a script by its item id and the
+    /// region's removal does not release itself" (`PhloxEngine.cs` 909-927). The
+    /// pin's YEngine body (`XMREngine.OnRemoveScript` 1550-1602) releases
+    /// nothing, and Phlox is the reading carried — Ferroan's own thread runs the
+    /// pinned SLua engine that Phlox drives (D151), and `docs/found/Q448.md`
+    /// records the same pair for another disagreement. So the registration does
+    /// not stand: `Scene::scene_script_end` walks every root presence holding
+    /// one, and the stale-registration deferral [`crate::controls`] states is
+    /// the YEngine body's and not this door's.
     ///
     /// Ferroan keeps the record per item on the scene instead, so the same end
     /// needs an end of its own here. Without it a region that deletes, takes or
@@ -28017,8 +28219,8 @@ impl Scene {
     /// (`SceneObjectPartInventory.cs` 1472-1514 at Pin10 `7dbaf74dd6`), which
     /// drops the item's own script instance at 1482 and raises
     /// `TriggerRemoveScript` for an LSL row at 1497 — into the engine's
-    /// `XMREngine.OnRemoveScript` dispose (1550-1602), so the record ends with
-    /// the item and not with the group. Ferroan's five doors that take one item
+    /// `OnRemoveScript`, which ends the instance, so the record ends with the
+    /// item and not with the group. Ferroan's five doors that take one item
     /// out of a surviving prim each retire what they removed:
     /// `osRemoveLinkInventory` (`LSLSystemAPI.cs` 12184), `llRemoveInventory`
     /// (5689), `iwRemoveLinkInventory` (6061, Q558), the buy worker's contents
@@ -37079,12 +37281,15 @@ impl Scene {
     /// so is [`Body::is_child`]'s `child || !actor` — the test
     /// [`Self::root_look`] applies to this same question, and its own doc names
     /// the pin's `!ownerSP.IsChildAgent`. The bare [`Body::child_agent`] flag is
-    /// the culled-child bit alone: a presence that has posted its login pose
-    /// (`Request::Pose`, which sets the actor false and leaves the flag at its
-    /// `Avatar::new` default) and not yet arrived reads root through it, where
-    /// the pin reads a child, and the call would then answer the all-zeros key
-    /// with no shout instead of the shout at 12204. `docs/found/Q515.md`
-    /// records that.
+    /// the culled-child bit alone, and it used to read root for a presence that
+    /// had posted its login pose and not yet arrived, where the pin reads a
+    /// child: `docs/found/Q515.md` records the call that then answered the
+    /// all-zeros key with no shout instead of the shout at 12204. Q465a's review
+    /// round closed that gap — `Request::Pose` writes the flag the constructor
+    /// writes at 1185 — so the two agree over the whole window between the pose
+    /// and the arrival, and differ only over the hold `hold_for_arrival` opens,
+    /// which clears the flag and takes the actor together and leaves the pin
+    /// reading root.
     fn presence_is_root(&self, agent: Uuid) -> bool {
         self.presences
             .get(&agent)
@@ -42598,6 +42803,7 @@ mod tests {
     mod attachment_save;
     mod attachments;
     mod avatar_collision;
+    mod avatar_properties;
     mod ban_enforcement;
     mod ban_enforcement_replay;
     mod bot_actions_replay;
@@ -42757,6 +42963,9 @@ mod tests {
     mod scene_grab_replay;
     mod script_accounting_replay;
     mod script_control;
+    mod script_end_post_replay;
+    mod script_end_releases;
+    mod script_end_store_arms;
     mod script_profiler_replay;
     mod script_rez_queue;
     // Q509a's three name-taking script calls (P4.G12.12b): `llResetOtherScript`,
@@ -43275,14 +43484,20 @@ mod tests {
         let pose = stored.blocking_wait().unwrap();
         assert_eq!(pose.draw_distance, 16.0);
         assert_eq!(scene.presences[&agent].body.view().draw_distance, 16.0);
-        // `MakeRootAgent` has run, so `Update` no longer returns for a child.
-        // The movement check still waits for the `SendInitialData` stamp.
-        scene
-            .presences
-            .get_mut(&agent)
-            .unwrap()
-            .body
-            .set_actor(true);
+        // The arrival runs through the door that runs it, not through the two
+        // fields it writes. `arrive_at_rest` (15562) is what `Request::Arrive`
+        // calls at 12546: `MakeRootAgent` clearing the constructor's
+        // `IsChildAgent` (`ScenePresence.cs` 1185, cleared at 1484) and
+        // `AddToPhysicalScene` adding the actor (1628, 1633) — the stage the
+        // pin's own rig reaches at `SceneHelpers.cs` 558. Both halves are
+        // load-bearing here. `consider_culling` returns for `Body::is_child`,
+        // the flag **or** a missing actor (`motion.rs` 652), so a presence
+        // still at the pose door withholds the update below as well, and the
+        // assertion would pass for a reason its message does not name.
+        // `the_login_hold_is_a_child_agent_until_the_arrival_promotes_it` in
+        // `frame/tests/velocity_mass_replay.rs` is the test that reads the flag
+        // across the door.
+        arrive_at_rest(scene.presences.get_mut(&agent).unwrap(), 0.0);
         consider_culling(&mut scene);
         assert!(
             feed.take_update().is_none(),
@@ -44095,10 +44310,13 @@ mod tests {
                 .collect();
             for (agent, is_child) in seats {
                 let _ = login(&frame, agent, pose_at([23.5, 141.0, 23.0]));
-                if is_child {
-                    frame.set_child(agent, true).unwrap();
-                    wait_frames(&frame, 2);
-                }
+                // Every seat takes the mark the pin's rig stages, root and child
+                // alike. `post_login` is the stage before `CompleteMovement`
+                // (`SceneHelpers.cs` 546-560), where the constructor's
+                // `IsChildAgent` at `ScenePresence.cs` 1185 still stands, so the
+                // two roots below have to be cleared as the child is set.
+                frame.set_child(agent, is_child).unwrap();
+                wait_frames(&frame, 2);
             }
             let collected = Arc::new(Mutex::new(Vec::new()));
             frame
@@ -54081,12 +54299,16 @@ mod tests {
 
         let avatar = scene.presences.get(&npc).expect("the NPC is seated");
         assert_eq!(avatar.presence, crate::npc::PresenceType::Npc);
-        // Not a neighbour view child, and not yet root: the actor is held until
-        // arrival samples it, as a login pose is, because the pin's
-        // `AddNewAgent` creates the presence and `CompleteMovement` — P5.41 —
-        // makes it root. A seat that started the actor would report the NPC as
-        // arrived before its create finished.
-        assert!(!avatar.body.child_agent());
+        // A child to the pin, and not yet root. `AddNewAgent` seats the presence
+        // through `CreateAndAddChildScenePresence` (`Scene.cs` 3436), whose
+        // `new ScenePresence(...)` (`SceneGraph.cs` 719, beside the pin's own
+        // "ScenePresence always defaults to child agent" at 733) runs the
+        // constructor's `IsChildAgent = true` (1185), and `CompleteMovement` —
+        // P5.41 — is what clears it through `MakeRootAgent` (1484). This door
+        // stops before that, so the flag stands as it does over a login hold and
+        // the actor is held until arrival samples it. A seat that started the
+        // actor would report the NPC as arrived before its create finished.
+        assert!(avatar.body.child_agent());
         assert!(avatar.body.is_child());
         // No viewer entry, so no local id, no session and no circuit.
         assert!(!scene.viewers.contains_key(&npc));
@@ -68967,11 +69189,11 @@ mod tests {
             no_physics(),
             None,
         ));
-        {
-            let avatar = scene.presences.get_mut(&agent).unwrap();
-            avatar.body.set_actor(true);
-            avatar.body.set_child(false);
-        }
+        // `send_parcel_at` returns for `Body::is_child` (21158), so the pose
+        // door's constructor child has to go before the send. It goes through
+        // `arrive_at_rest` (15562), the door `Request::Arrive` calls at 12546,
+        // and not through the two fields it writes.
+        arrive_at_rest(scene.presences.get_mut(&agent).unwrap(), 0.0);
         scene.send_parcel_at(agent);
         let xml = String::from_utf8(sent.lock().unwrap()[0].clone()).unwrap();
         assert!(
@@ -78570,7 +78792,15 @@ mod tests {
         ));
         let replaced = scene.presences.get(&child).unwrap();
         assert_eq!(replaced.pose.position, [1.0, 1.0, 1.0]);
-        assert!(!replaced.body.child_agent());
+        // The replacement is still flagged a child, and the flag cannot be what
+        // witnesses the replacement: the pin's constructor sets
+        // `IsChildAgent = true` at `ScenePresence.cs` 1185 and only
+        // `CompleteMovement`'s `MakeRootAgent` clears it at 1484, so a login
+        // pose the frame has not seen an arrival for is a child exactly as a
+        // view child is. What the replacement leaves is the pose the new
+        // generation sent and the generation that owns it, and those two reads
+        // below and above are the whole of the claim.
+        assert!(replaced.body.child_agent());
         assert_eq!(replaced.owner, Uuid::from_u128(8));
     }
 
@@ -84840,6 +85070,14 @@ mod tests {
         .unwrap();
         let feed = attach(&frame, viewer).1;
         login(&frame, viewer, pose_at([128.0, 128.0, 25.0]));
+        // The viewer is the root these cases sit and sweep around. `post_login`
+        // is the stage before `CompleteMovement` (`SceneHelpers.cs` 546-560),
+        // where the constructor's `IsChildAgent` at `ScenePresence.cs` 1185
+        // still stands and `MakeRootAgent` has not cleared it at 1484, so the
+        // flag is written here as the pin's rig writes it. The post queues
+        // behind the pose's own reply and ahead of every later post, so a case
+        // that sits or sweeps next sees the root.
+        frame.set_child(viewer, false).unwrap();
         frame
             .install_backup(crate::persist::BackupPolicy {
                 use_backup: false,
@@ -96784,6 +97022,13 @@ mod tests {
         );
         let (_id, _feed, _) = attach(&frame, owner);
         login(&frame, owner, pose_at([10.0, 2.0, 32.0]));
+        // The owner is the root these cases sit on. `post_login` is the stage
+        // before `CompleteMovement` (`SceneHelpers.cs` 546-560): the
+        // constructor's `IsChildAgent` at `ScenePresence.cs` 1185 stands
+        // until `MakeRootAgent` clears it at 1484, so the flag is written
+        // here as the pin's rig writes it, and it queues behind the pose's
+        // own reply and ahead of the sit.
+        frame.set_child(owner, false).unwrap();
         let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
         let sink = Arc::clone(&sent);
         frame
@@ -96863,6 +97108,13 @@ mod tests {
         );
         let (_id, _feed, _) = attach(&frame, owner);
         login(&frame, owner, pose_at([10.0, 2.0, 32.0]));
+        // The owner is the root these cases sit on. `post_login` is the stage
+        // before `CompleteMovement` (`SceneHelpers.cs` 546-560): the
+        // constructor's `IsChildAgent` at `ScenePresence.cs` 1185 stands
+        // until `MakeRootAgent` clears it at 1484, so the flag is written
+        // here as the pin's rig writes it, and it queues behind the pose's
+        // own reply and ahead of the sit.
+        frame.set_child(owner, false).unwrap();
         let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
         let sink = Arc::clone(&sent);
         frame
@@ -97035,6 +97287,13 @@ mod tests {
         );
         let (_id, _feed, _) = attach(&frame, owner);
         login(&frame, owner, pose_at([128.0, 130.0, 25.0]));
+        // The owner is the root these cases sit on. `post_login` is the stage
+        // before `CompleteMovement` (`SceneHelpers.cs` 546-560): the
+        // constructor's `IsChildAgent` at `ScenePresence.cs` 1185 stands
+        // until `MakeRootAgent` clears it at 1484, so the flag is written
+        // here as the pin's rig writes it, and it queues behind the pose's
+        // own reply and ahead of the sit.
+        frame.set_child(owner, false).unwrap();
         frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
         frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
         wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);

@@ -351,6 +351,38 @@ pub(super) async fn dispatch_circuits(
             if let SceneCall::GenericMessage { method, args } = call {
                 return generic_message(profiles.clone(), agent, &method, &args);
             }
+            // Q885: the (169) `AvatarPropertiesRequest`, whose NPC arm the frame
+            // answers below. The call reaches the fall-through only while the
+            // profiles module is registered, because at the pin the module's
+            // registration is what puts its handler on the client at all.
+            // `UserProfileModule.Initialise` (275-315) leaves `Enabled` false
+            // and returns with no `[UserProfiles]` section (281-286) and with a
+            // section whose `ProfileServiceURL` is empty or absent (290-295);
+            // `RegionLoaded` (363-380) returns at 365-366 while it is false and
+            // subscribes `OnNewClient` at 378 only when it is not; and
+            // `OnNewClient` registers `RequestAvatarProperties` at 428. A region
+            // with neither therefore has no subscriber, so
+            // `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064)
+            // invokes an empty delegate and the viewer hears nothing whatever
+            // the bot is. `registered()` is that same two-test state and the
+            // one Q860's four generic messages gate on above.
+            //
+            // The pin does answer something when the section is *absent*, and
+            // it is not this: `BasicProfileModule.Initialise` returns while the
+            // section is present (`BasicProfileModule.cs` 54-61), `AddRegion`
+            // subscribes the same scene event at 74 when it is not, and that
+            // module's `RequestAvatarProperties` (124-172) reads the user account
+            // at 144 and sends a basic reply — the account's name as its
+            // membership and its creation date as `M/d/yyyy` under the invariant
+            // culture (146-153, 163-164), empty about text (156), a zero image
+            // (158) and "No profile data" (155) — then an interests reply whose
+            // five fields are all empty (170-171). Ferroan has no such module,
+            // so an absent section sends nothing here and the difference is
+            // recorded as a divergence and a proposed split in `docs/found/Q885.md`
+            // rather than ported.
+            if matches!(call, SceneCall::AvatarProperties { .. }) && !profiles.registered() {
+                return SceneAnswer::Ready(Ok(SceneReply::Missing));
+            }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
             }

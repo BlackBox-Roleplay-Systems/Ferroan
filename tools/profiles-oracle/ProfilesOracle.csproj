@@ -27,9 +27,17 @@
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Services.UserProfilesService/OpenSim.Services.UserProfilesService.csproj" />
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.Base/OpenSim.Server.Base.csproj" />
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework.Servers.HttpServer/OpenSim.Framework.Servers.HttpServer.csproj" />
-    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.Handlers/Base/ServerConnector.cs" Link="ServerConnector.cs" />
-    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.Handlers/Base/ControlPlaneAccess.cs" Link="ControlPlaneAccess.cs" />
-    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.Handlers/Profiles/UserProfilesConnector.cs" Link="UserProfilesConnector.cs" />
-    <Compile Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Server.Handlers/Profiles/UserProfilesHandlers.cs" Link="UserProfilesHandlers.cs" />
+    <!-- Q885: the viewer's (169) is answered by `UserProfileModule.RequestAvatarProperties`,
+         whose NPC arm reads the bot's own fields off the `INPC` its presence controls, and
+         `NPCAvatar.profileAbout`'s setter is the 255-code-unit cut the arm's text goes
+         through. Both are pin assemblies, so the arm runs rather than being read out.
+         Both reference `OpenSim.Server.Handlers`, and the four `Compile` entries this
+         project used to carry from that assembly — `ServerConnector.cs`,
+         `ControlPlaneAccess.cs`, `UserProfilesConnector.cs` and `UserProfilesHandlers.cs`
+         — are gone with it: the assembly carries the same four public types at the same
+         pin, and compiling them beside the reference is a CS0436 that this project's
+         `TreatWarningsAsErrors` turns into a build failure. -->
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.CoreModules/OpenSim.Region.CoreModules.csproj" />
+    <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Region.OptionalModules/OpenSim.Region.OptionalModules.csproj" />
   </ItemGroup>
 </Project>
