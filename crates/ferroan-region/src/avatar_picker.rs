@@ -24,8 +24,8 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to Rust for Ferroan from:
-//   Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs (HandleAvatarPickerRequest, 240-247; AddAdditionalUsers, 262-264; GetUserData, 276-323; the cache field, 65; the subscription, 190-196)
-//   Source/OpenSim.Region.CoreModules/Framework/UserManagement/HGUserManagementModule.cs (AddAdditionalUsers override, 64-105)
+//   Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs (HandleAvatarPickerRequest, 240-247; AddAdditionalUsers, 262-264; GetUserData, 276-323; the cache field, 65; the subscription, 133, and its handler, 190-195)
+//   Source/OpenSim.Region.CoreModules/Framework/UserManagement/HGUserManagementModule.cs (AddAdditionalUsers override, 64-156)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
@@ -38,7 +38,7 @@
 //! 240-247 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) is three lines:
 //! log the query, `GetUserData(query, 500, 1)`, `client.SendAvatarPickerReply`.
 //! The whole of the region's work is the second, and this file is that one
-//! method — the module subscribed at `OnNewClient` (190-196, the `+=` at 194) and
+//! method — the module subscribed at `OnNewClient` (190-195, the `+=` at 194) and
 //! holds no other part of the door. The circuit decodes the packet, reads
 //! `AgentData.AgentID`, `AgentData.QueryID` and the `Data.Name` field and nothing
 //! else (`LLClientView.cs` 9527-9537), carries the query over as
@@ -155,10 +155,12 @@ pub(super) const MAX_PICKER_ROWS: usize = 500;
 /// The third pass (321) is `AddAdditionalUsers`, whose base is an empty method
 /// (262-264). The one override in the tree is
 /// `HGUserManagementModule.AddAdditionalUsers` (`HGUserManagementModule.cs`
-/// 64-105), which reads an `@` in the query as `first.last@foo.com` and scans the
-/// cache a third time for it; Ferroan has no port of that module and no
-/// hypergrid picker, so this is the empty base and the divergence is recorded
-/// here rather than carried.
+/// 64-156), which reads an `@` in the query as `first.last@foo.com`, scans the
+/// cache a third time for it — once on the domain alone (80-86) and once on both
+/// halves (95-105) — and, when neither matches and the first half holds a `.`,
+/// asks the other world through a `UserAgentServiceConnector` (108-154); Ferroan
+/// has no port of that module, no hypergrid picker and no such connector, so this
+/// is the empty base and the divergence is recorded here rather than carried.
 ///
 /// The bound is applied once, over the assembled list and not inside either
 /// pass, so the readout's observed value is the rows the two passes wanted

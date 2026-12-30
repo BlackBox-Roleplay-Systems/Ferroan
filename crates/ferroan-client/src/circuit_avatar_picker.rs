@@ -30,7 +30,7 @@
 //       8567 over m_asyncPacketProcess at 555)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs (MAXPAYLOAD 239)
 //   Source/OpenSim.Region.CoreModules/Framework/UserManagement/UserManagementModule.cs
-//     (EventManager_OnNewClient 190-196, HandleAvatarPickerRequest 240-247)
+//     (EventManager_OnNewClient 190-195, HandleAvatarPickerRequest 240-247)
 //   OpenMetaverse.Types/UtilsConversions.cs (BytesToString 1894-1902,
 //     StringToBytes 1976-1988) in libopenmetaverse
 //     @ a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b

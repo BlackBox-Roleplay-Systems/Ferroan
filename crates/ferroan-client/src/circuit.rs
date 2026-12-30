@@ -5988,7 +5988,7 @@ impl State {
         } else if packet.id == AvatarPickerRequest::ID {
             // Q920: the (26) people search, beside the (237) name lookup above
             // because `UserManagementModule.EventManager_OnNewClient` subscribes
-            // to both on the same client (`UserManagementModule.cs` 190-196 at
+            // to both on the same client (`UserManagementModule.cs` 190-195 at
             // Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` — the avatar
             // picker at 194) and the packet is registered async on the pin's one
             // engine (`LLClientView.cs` 8567).
