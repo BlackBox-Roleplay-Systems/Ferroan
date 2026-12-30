@@ -44,8 +44,23 @@
 //! off the plane the block itself carried, which is the only case information the
 //! file holds: no plane computed, a flat support, a tilted walkable support, a
 //! support the pin's `MaxSlopeAngle` refuses, or the pin's forced landing, whose
-//! zero normal names no surface at all and so carries no slope. Nothing is
-//! inferred from the position, because the position is what is being measured.
+//! zero normal names no surface at all and so carries no slope.
+//!
+//! Q909's first FIX added one reading beside the plane, and it is the one that
+//! closes the fault this module's own classifier had. The plane reports a tilt, and a
+//! tilt outside both bands used to settle the case on its own - so a support on the
+//! flat platform carrying a worse normal than its neighbour's left the class, and the
+//! class is what makes the comparison skip a pair, and a failure went green. A case
+//! is now read off the plane **and** off where the course's geometry puts the point:
+//! the ground the course stands on is one face rezzed at `pitch: 0.0`, its elevation
+//! is the one the recording's own arrival reports, and a support at that elevation and
+//! a tilt outside both bands is flat ground with a difference on it and not an edge
+//! (`GROUND_FACE_METRES`, [`Sample::resolve`]).
+//!
+//! Nothing else is inferred from the position. The position is what the walking and
+//! feet rows measure, no verdict on it is read off the case a sample took, and the
+//! geometry the case is read against is the course's own layout and not anything
+//! either server did.
 //!
 //! # What the recording cannot witness
 //!
@@ -121,7 +136,7 @@ const GROUND_DEGREES: f32 = 3.0;
 const RAMP_FACE_DEGREES: f32 = 1.0;
 
 /// That the two bands are disjoint is a fact about two constants and not about any
-/// one run, so the compiler holds it here and not only in a test. `Sample::face`
+/// one run, so the compiler holds it here and not only in a test. `reported_face`
 /// reads them in order and stops at the first that holds, so a band widened into the
 /// other would not be ambiguous so much as silent: the support would take the first
 /// class and never reach [`Face::Edge`], and the readout that names the edges would
@@ -196,6 +211,54 @@ const COURSE_STEP_METRES: f32 = 0.25;
 /// terrain, and a threshold anywhere between the two would separate them.
 const STEP_RISE_METRES: f32 = COURSE_STEP_METRES / 2.0;
 
+/// How far, in metres, a support's elevation can sit from the ground the course
+/// stands on and still be read as resting on it.
+///
+/// Q909's first FIX, and the witness that took the sole evidence of an edge away
+/// from the reported tilt. [`PLATFORM`] is rezzed with its top at the terrain
+/// surface under the arrival (`tools/bot/src/scenario/physics_course.rs` 493 and
+/// 503, which measure `above` from `origin.z - ARRIVAL_ABOVE_GROUND`), so the
+/// ground every sample of a run stands on is one face rezzed at `pitch: 0.0` - and
+/// a face the course rezzes flat cannot carry a tilt outside [`GROUND_DEGREES`] and
+/// [`RAMP_PITCH_DEGREES`] - [`RAMP_FACE_DEGREES`]. A support at that elevation and
+/// a tilt outside both bands is therefore not a contact with an edge of a face: it
+/// is a difference on a flat one, which is what the table's plane row measures, and
+/// the sample is [`Face::Ground`] and judged rather than exempted.
+///
+/// The elevation the ground stands at is read off the recording's own arrival, whose
+/// support the region reports before any piece of the course exists, and the band
+/// around it is the vertical error a placement carries and not a rise. Fifty
+/// millimetres is [`Z_TOL`] at `physics_course.rs` 189, the tolerance the course's
+/// own rezz waits allow, and it is a fifth of [`COURSE_STEP_METRES`], so no support
+/// on another face the course rezzes can fall inside it.
+///
+/// Both bands are measured on the six saved legs of the run the review replayed, in
+/// this file's own f32 arithmetic and not in doubles, which lands up to 2e-6 m away
+/// and a tenth of the smaller figure below. The platform's top reads back as
+/// 25.0000 m in every one of them, and the arrival's own support sits below it by
+/// 0.151 mm on the three C# legs, 6.235 mm on Ferroan legs 1 and 2 and 7.019 mm on
+/// Ferroan leg 3: that is the placement error the band has to cover, and its largest
+/// figure is 7.019 mm. The nearest genuine off-pitch contact in those six legs sits
+/// 165.4 mm above its own arrival, at Ferroan leg 3's sample 7, and the next nearest
+/// is 194.2 mm - those are the contacts the band must not reach. Fifty sits 7.1
+/// times above the placement error and 3.3 times below the nearest of them, and the
+/// assertion below keeps it under [`STEP_RISE_METRES`] so it can never reach the
+/// climbable step's own top at 125 mm.
+const GROUND_FACE_METRES: f32 = 0.05;
+
+/// That the ground's band cannot reach the course's own step is a fact about two
+/// constants and not about any one run, so the compiler holds it here: a band wide
+/// enough to touch [`STEP_RISE_METRES`] would read a support on the climbable step
+/// as a support on the ground and take the step's own edge contacts out of the class
+/// that prints them.
+const _: () = {
+    assert!(
+        GROUND_FACE_METRES < STEP_RISE_METRES,
+        "the ground's band must stay under half the course's climbable step, or a support on \
+the step is read as a support on the ground"
+    );
+};
+
 /// The line of the dispatch that answers Q153d's second gap, cited by every
 /// arrival finding because the table has no row of its own to cite.
 const ARRIVAL_LINE: &str = "the dispatch: the arrival pose is compared exactly, \
@@ -208,30 +271,46 @@ struct Sample {
     at_ms: u64,
     position: [f32; 3],
     plane: Plane,
+    /// The surface class this sample is judged under, which is
+    /// [`reported_face`] read against where the course's geometry puts the
+    /// point and not against the reported tilt alone. Q909's first FIX, and it is
+    /// stored and not computed on the spot because the reading needs the recording's
+    /// own ground elevation, which a sample does not carry: computing it per call
+    /// would hand twelve call sites a second way to get the class wrong.
+    ///
+    /// Every measure reads this field and none reads [`reported_face`], so
+    /// the class a sample is in is one fact in the program and not one per measure.
+    face: Face,
+    /// Whether [`reported_face`] said [`Face::Edge`] and the geometry took it
+    /// back: the support sits within [`GROUND_FACE_METRES`] of the ground the course
+    /// stands on, which is a face rezzed at `pitch: 0.0` and so cannot carry a tilt
+    /// outside both bands. `false` for every sample that was never a candidate, and
+    /// for a candidate the geometry left standing as an edge.
+    edge_refuted: bool,
 }
 
 impl Sample {
-    /// The surface class this sample's own plane reports.
-    fn face(&self) -> Face {
-        // Before the tilt is read: a zero normal is not a surface, and reading it
-        // as one puts it with the wall and gives it an angle.
-        if is_forced_landing(&self.plane) {
-            return Face::Forced;
+    /// The class this sample takes once the course's geometry has been read against
+    /// what its plane reports, and whether that reading took an edge back.
+    ///
+    /// `ground` is the elevation the recording's own arrival reports, which is the
+    /// ground the course stands on, or `None` when the arrival carries no support to
+    /// read it off. A candidate edge is taken back only when that elevation is known:
+    /// with no ground to be measured against, the tilt is the only evidence there is
+    /// and the sample stays what its plane says it is, which is the reading this FIX
+    /// found too easy to reach and not a wrong one.
+    fn resolve(&self, ground: Option<f32>) -> (Face, bool) {
+        let reported = reported_face(&self.plane);
+        if reported != Face::Edge {
+            return (reported, false);
         }
-        let Some(tilt) = self.plane.tilt_degrees() else {
-            return Face::None;
+        let (Some(ground), Some(elevation)) = (ground, self.support_elevation()) else {
+            return (Face::Edge, false);
         };
-        if self.plane.walkable() == Some(false) {
-            Face::Wall
-        } else if (tilt - RAMP_PITCH_DEGREES).abs() <= RAMP_FACE_DEGREES {
-            Face::Ramp
-        } else if tilt <= GROUND_DEGREES {
-            Face::Ground
+        if (elevation - ground).abs() <= GROUND_FACE_METRES {
+            (Face::Ground, true)
         } else {
-            // Neither band holds the tilt: a contact with an edge of a face and not
-            // with the face itself. Q909's sixth item, and the class that says so
-            // instead of putting the sample in whichever family it was nearer.
-            Face::Edge
+            (Face::Edge, false)
         }
     }
 
@@ -277,14 +356,30 @@ enum Face {
     /// A walkable support within [`GROUND_DEGREES`] of up: flat ground, the top of
     /// a step and the top of a landing are all this class, and the table's own rows
     /// tell them apart by the transition and not by the face.
+    ///
+    /// Q909's first FIX gave the class a second way in, and it is the one that
+    /// closes the fault: a support whose tilt is outside both bands and whose
+    /// elevation is within [`GROUND_FACE_METRES`] of the ground the course stands on
+    /// is in this class too, because the course rezzes that ground flat and a tilt
+    /// outside both bands on it is a difference on a flat face and not a contact
+    /// with an edge of one. [`Sample::resolve`] is the reading, and the two
+    /// band-derived names above still hold for every sample that did not need it.
     Ground,
     /// A walkable support within [`RAMP_FACE_DEGREES`] of the ramp's
     /// [`RAMP_PITCH_DEGREES`], and no other.
     Ramp,
-    /// A walkable support at a tilt neither band holds: a contact with an edge of a
-    /// face rather than with the face. The table's own plane row excludes these with
-    /// its "away from edges", so the class is printed with its number and is never
-    /// passed, never failed and never read as a step.
+    /// A walkable support at a tilt neither band holds, and which the course's
+    /// geometry leaves there: its elevation is off the ground the course stands on by
+    /// more than [`GROUND_FACE_METRES`], or that elevation cannot be read off the
+    /// recording at all. A contact with an edge of a face rather than with the face.
+    ///
+    /// Q909's first FIX moved the tilt out of the verdict and into the candidate:
+    /// before it, a support outside both bands was in this class and nothing asked
+    /// where the point lay, so a worse normal on the flat platform - the review's own
+    /// reproduction, a 4 degree tilt at a support elevation of 25.0000 m, 0.17 m from
+    /// the arrival the course was laid out from - turned a failure green under the
+    /// exemption the table's "away from edges" asks for. The class is printed with
+    /// its number and is never passed, never failed and never read as a step.
     Edge,
     /// A support the pin's `MaxSlopeAngle` refuses: the wall.
     Wall,
@@ -329,6 +424,42 @@ fn is_forced_landing(plane: &Plane) -> bool {
     }
 }
 
+/// The surface class one plane reports on its own, from its tilt and nothing else.
+///
+/// This is the classifier Q834 built and Q909's sixth item gave its last class a
+/// name, and Q909's first FIX left every band in it exactly as they were: it moved
+/// the *decision* away from the tilt and not the tilt out of the evidence. A support
+/// outside both bands leaves this function as [`Face::Edge`], which is a candidate and
+/// not a verdict - [`Sample::resolve`] asks where the course's geometry puts the point
+/// before the class a run is judged under is settled, and [`Sample::face`] is the one
+/// that is settled.
+///
+/// A free function and not a method because the row parser fills the field in before
+/// there is a sample to call a method on, and because the ground it is read against
+/// belongs to the recording and not to the row.
+fn reported_face(plane: &Plane) -> Face {
+    // Before the tilt is read: a zero normal is not a surface, and reading it
+    // as one puts it with the wall and gives it an angle.
+    if is_forced_landing(plane) {
+        return Face::Forced;
+    }
+    let Some(tilt) = plane.tilt_degrees() else {
+        return Face::None;
+    };
+    if plane.walkable() == Some(false) {
+        Face::Wall
+    } else if (tilt - RAMP_PITCH_DEGREES).abs() <= RAMP_FACE_DEGREES {
+        Face::Ramp
+    } else if tilt <= GROUND_DEGREES {
+        Face::Ground
+    } else {
+        // Neither band holds the tilt: a contact with an edge of a face and not
+        // with the face itself. Q909's sixth item, and the class that says so
+        // instead of putting the sample in whichever family it was nearer.
+        Face::Edge
+    }
+}
+
 /// One side's recording: the file the watching circuit wrote.
 ///
 /// `samples` is the list every judgment in this module reads, and it is not always
@@ -354,6 +485,18 @@ struct Recording {
     /// counted before the repeats were dropped.
     opening_run: usize,
     samples: Vec<Sample>,
+    /// The support elevation of this recording's own first row, or `None` when that
+    /// row carries no support to read one off.
+    ///
+    /// Q909's first FIX, and the one number this reader takes from a recording to
+    /// decide a class with. The course is laid out from the arrival the region gave
+    /// the walker (`tools/bot/src/scenario/physics_course.rs` 473 and 501), its
+    /// platform's top sits at the terrain surface under that arrival (493), and the
+    /// file's first row is the arrival block the watching circuit was armed to
+    /// catch (389), so the elevation this row reports is the ground the whole course
+    /// stands on - read off the run and not off a constant, and per recording, because
+    /// the two sides' arrivals differ by the very millimetres this field has to absorb.
+    ground: Option<f32>,
 }
 
 impl Recording {
@@ -1265,7 +1408,7 @@ fn planes(report: &mut Report, a: &Recording, b: &Recording, alignment: &Alignme
         // which sample held which state depended on which file was named first.
         // `phases` says where the two sides were in different phases, so nothing
         // is lost by not reading them against each other here.
-        if left.face() != right.face() {
+        if left.face != right.face {
             continue;
         }
         let sample = alignment.label(index, side_b);
@@ -1278,7 +1421,7 @@ fn planes(report: &mut Report, a: &Recording, b: &Recording, alignment: &Alignme
         // is still **green**: `run` gates the exit code on `failures` alone and a
         // print never adds one, so the coverage section is where a reader looks and
         // not the exit code.
-        if left.face() == Face::Edge {
+        if left.face == Face::Edge {
             report.push(
                 Verdict::Print,
                 "collision plane",
@@ -1435,7 +1578,7 @@ fn presence_word(sample: &Sample) -> &'static str {
     if sample.plane.is_none() {
         "no plane computed"
     } else {
-        sample.face().name()
+        sample.face.name()
     }
 }
 
@@ -1500,13 +1643,13 @@ raised by the server and the other was not, and the two are not the same kind of
                 if forced_a {
                     "a forced landing"
                 } else {
-                    left.face().name()
+                    left.face.name()
                 },
                 side_b,
                 if forced_b {
                     "a forced landing"
                 } else {
-                    right.face().name()
+                    right.face.name()
                 },
             ),
         ),
@@ -1532,7 +1675,7 @@ fn direction_word(normal: [f32; 3]) -> &'static str {
 
 /// A plane's tilt as the report prints it, or the word for a plane that carries none.
 ///
-/// Total on purpose. [`Sample::face`] reaches [`Face::Edge`] only through a plane
+/// Total on purpose. [`reported_face`] reaches [`Face::Edge`] only through a plane
 /// that reported a tilt, so the `None` arm is unreachable from a caller that has
 /// already read the class - and a comparator that panics on an unreachable is worse
 /// than one that prints the word, because the whole point of the edge line is to
@@ -1559,11 +1702,11 @@ fn positions(report: &mut Report, a: &Recording, b: &Recording, alignment: &Alig
             continue;
         };
         let right = &b.samples[partner];
-        let face_a = left.face();
+        let face_a = left.face;
         // The gate `planes` applies, for the same reason and in the same words: a
         // pose is read against the other side's pose only where the two sides were
         // in the same phase, and never an airborne sample against a landed one.
-        if face_a != right.face() {
+        if face_a != right.face {
             continue;
         }
         let sample = alignment.label(index, side_b);
@@ -1736,7 +1879,7 @@ fn phases(report: &mut Report, a: &Recording, b: &Recording, alignment: &Alignme
             continue;
         };
         paired += 1;
-        let (face_a, face_b) = (left.face(), b.samples[partner].face());
+        let (face_a, face_b) = (left.face, b.samples[partner].face);
         if face_a == face_b {
             continue;
         }
@@ -1823,7 +1966,7 @@ fn contacts(
                 "side {which} opens the recording on {} at sample 1 ({} ms); against no \
 row of the table, which is Q830's first gap: the contact moment while standing and on a ramp \
 has no envelope, so it is printed and never judged",
-                opening.face().name(),
+                opening.face.name(),
                 opening.at_ms
             ),
         );
@@ -1920,7 +2063,7 @@ fn coverage(report: &mut Report, a: &Recording, b: &Recording) {
             recording
                 .samples
                 .iter()
-                .filter(|sample| sample.face() == face)
+                .filter(|sample| sample.face == face)
                 .count()
         };
         let (left, right) = (on(a), on(b));
@@ -1947,19 +2090,19 @@ unjudged here and not passed",
             );
         }
     }
-    // Q909's sixth item, on the readout rather than the judgement. Every support at
-    // a tilt neither band holds is an edge, and each one is named beside its number
-    // on both sides: the count above says how many there were and this says what
-    // they were, which is the list a cause hunt starts from. Q834 needed the same
-    // readout for the ramp class, which its classifier filled with every walkable
-    // support above 7.5 degrees and so held five on one leg at tilts the course
-    // rezzes no face at (`docs/found/Q834.md` 55); the bands now define the classes,
-    // so no support can be in the ramp class at another pitch and the readout moved
-    // to the class that actually holds them.
+    // Q909's sixth item, on the readout rather than the judgement. Every support the
+    // tilt puts outside both bands and the geometry leaves there is an edge, and each
+    // one is named beside its number on both sides: the count above says how many
+    // there were and this says what they were, which is the list a cause hunt starts
+    // from. Q834 needed the same readout for the ramp class, which its classifier
+    // filled with every walkable support above 7.5 degrees and so held five on one leg
+    // at tilts the course rezzes no face at (`docs/found/Q834.md` 55); the bands now
+    // define the classes, so no support can be in the ramp class at another pitch and
+    // the readout moved to the class that actually holds them.
     let mut edges = Vec::new();
     for (which, recording) in [("a", a), ("b", b)] {
         for (index, sample) in recording.samples.iter().enumerate() {
-            if sample.face() != Face::Edge {
+            if sample.face != Face::Edge {
                 continue;
             }
             edges.push(format!(
@@ -1978,6 +2121,49 @@ unjudged here and not passed",
 is an edge, not judged, against no row of the table and passed by none",
                 edges.len(),
                 edges.join(", ")
+            ),
+        );
+    }
+    // Q909's first FIX, on the same readout and in the opposite direction: a support
+    // the tilt put outside both bands and the course's geometry put back on the ground
+    // it stands on. It is named because it is now judged, and a reader who meets a
+    // flat-ground line at a tilt the course rezzes no face at has to be told which of
+    // the two readings settled it and what the support elevation was measured against -
+    // the same reason the edges above are named beside their numbers and not only
+    // counted, and the same reason the exemption Q153d proposed is printed rather than
+    // passed (`docs/found/Q153d.md` 155).
+    let mut refuted = Vec::new();
+    for (which, recording) in [("a", a), ("b", b)] {
+        let Some(ground) = recording.ground else {
+            continue;
+        };
+        for (index, sample) in recording.samples.iter().enumerate() {
+            let Some(elevation) = sample.support_elevation() else {
+                continue;
+            };
+            if !sample.edge_refuted {
+                continue;
+            }
+            let off = (elevation - ground).abs();
+            refuted.push(format!(
+                "side {which} sample {} at {} on a support {elevation:.4} m, {off:.4} m from the \
+{ground:.4} m the ground stands at on this side",
+                index + 1,
+                tilt_word(sample.plane.tilt_degrees())
+            ));
+        }
+    }
+    if !refuted.is_empty() {
+        report.push(
+            Verdict::Print,
+            "coverage",
+            format!(
+                "{} support(s) carry a tilt outside both bands and sit within {GROUND_FACE_METRES:.3} \
+m of the ground their own recording's arrival reports - {} - so the course rezzes that ground flat \
+and the tilt is a difference on a flat face: each is flat ground, judged by the plane row, and \
+none is exempted as an edge",
+                refuted.len(),
+                refuted.join(", ")
             ),
         );
     }
@@ -2554,7 +2740,9 @@ against {row}"
 
 /// What each sample's own bytes say about it, computed once per recording.
 struct Readings {
-    /// The surface class of each sample, in order.
+    /// The surface class of each sample, in order: the class the sample is judged
+    /// under, and not the one its plane reports on its tilt alone, which is the
+    /// reading Q909's first FIX moved away from the tilt ([`Sample::face`]).
     faces: Vec<Face>,
     /// The support elevation under each position, or `None` where the plane names
     /// no walkable surface.
@@ -2564,7 +2752,7 @@ struct Readings {
 impl Readings {
     fn of(samples: &[Sample]) -> Readings {
         Readings {
-            faces: samples.iter().map(Sample::face).collect(),
+            faces: samples.iter().map(|sample| sample.face).collect(),
             elevations: samples.iter().map(Sample::support_elevation).collect(),
         }
     }
@@ -2671,7 +2859,7 @@ fn verdict_word(walkable: bool) -> &'static str {
 /// angle between two of them is not zero and not 180 but undefined, and the
 /// `180.0` this used to return invented a difference where the block said
 /// nothing. The one shape a recording actually carries with a zero normal - the
-/// pin's forced landing - is separated out by [`Sample::face`] before an angle is
+/// pin's forced landing - is separated out by [`reported_face`] before an angle is
 /// asked for, and what is left is reported as having no direction.
 fn normal_degrees(first: [f32; 3], second: [f32; 3]) -> Option<f32> {
     let length = |normal: [f32; 3]| {
@@ -2763,7 +2951,19 @@ fn read_recording(path: &Path) -> Result<Recording, String> {
     let rows = samples.len();
     let opening_run = leading_run(&samples);
     let repeated = distinct(&mut samples);
+    // Q909's first FIX, and the only pass in this reader that needs the whole file:
+    // the ground the course stands on is the support elevation of the opening row, and
+    // a class is read against it. The opening row survives `distinct` whatever it
+    // carries - a run of identical rows keeps its first - so this is the file's own
+    // arrival and not a row the compaction moved.
+    let ground = samples.first().and_then(Sample::support_elevation);
+    for sample in &mut samples {
+        let (face, edge_refuted) = sample.resolve(ground);
+        sample.face = face;
+        sample.edge_refuted = edge_refuted;
+    }
     Ok(Recording {
+        ground,
         path: path.display().to_string(),
         side,
         region,
@@ -2907,10 +3107,17 @@ fn read_row(path: &Path, line: usize, text: &str) -> Result<Sample, String> {
     // Wrapped like every other refusal this row parser makes: a recording can
     // hold 4096 samples and a bare "non-finite component at byte 12" names
     // neither the file nor the sample that carried it.
+    let plane = recorded_plane(raw).map_err(|error| malformed(path, line, &error))?;
     Ok(Sample {
         at_ms,
         position,
-        plane: recorded_plane(raw).map_err(|error| malformed(path, line, &error))?,
+        // The class this plane reports on its own. `read_recording` reads it against
+        // the ground the course stands on once the whole file is parsed, because that
+        // ground is a property of the recording and not of the row, and no measure
+        // reads this half directly.
+        face: reported_face(&plane),
+        edge_refuted: false,
+        plane,
     })
 }
 
@@ -3036,6 +3243,60 @@ mod tests {
     /// the edge exemption". Q909's sixth item is that exemption, and this byte is
     /// the one that witnesses it.
     const OFF_PITCH_FACE: &str = "4acf243fe2bddf3c72c4433fb824d742";
+    /// The five rows the C# server wrote on leg 1 of the run the review replayed,
+    /// verbatim, and the file the review's first FIX was reproduced on. The avatar
+    /// arrives at 128.0011 128.0011 26.0498 and walks 1.7540 m down the platform
+    /// without leaving the face it arrived on: the two samples the walker made read
+    /// back as 25.000000 m each and the arrival's own as 24.999849 m, 0.151 mm below
+    /// them.
+    ///
+    /// Sample 2 is the point the review named, "well inside the platform and before
+    /// the first obstacle" - 0.1707 m down the walk line from its own arrival, and
+    /// 1.83 m before the step's near face at 2.0 m (`physics_course.rs` 301 and 281).
+    /// Its plane is the captured `3bcd6bb12ebd19b00000803f0000c841`, whose normal is
+    /// within 4e-9 of straight up and whose support elevation reads back as
+    /// 25.000000 m, its depth term 1.0499992370605469 m under a position of
+    /// 26.049999237060547 m.
+    const COURSE_LEG1_ROWS: &str = "405 128.0011 128.0011 26.0498 018c1fbc1fb4243c95f97f3f304dc841
+405 128.0011 128.0011 26.0498 018c1fbc1fb4243c95f97f3f304dc841
+405 128.0011 128.0011 26.0498 018c1fbc1fb4243c95f97f3f304dc841
+4258 128.1716 128.0084 26.0500 3bcd6bb12ebd19b00000803f0000c841
+5070 129.7535 128.0757 26.0500 3ccd6bb129bd19b00000803f0000c841
+";
+    /// A plane the review fabricated over that leg's sample 2, at 4.000000 degrees:
+    /// "A 4° tilt at exactly the same point produced zero failures and an edge
+    /// exemption." Derived, not captured, and the derivation is stated because the
+    /// review held two things fixed while changing the third - "I held the avatar
+    /// position and support elevation of 25.0000 m fixed".
+    ///
+    /// The normal is `[sin 4 degrees, 0, cos 4 degrees]` about the walk line, each
+    /// word rounded to f32 as a recording carries it; the depth is the normal's own
+    /// Z times the 1.05 m between the position's 26.0500 and the held 25.0000; and
+    /// the height term is `normal . position - depth`, which is `33.87990188598633`
+    /// and not 25.0 because a tilted plane's height term is measured along its own
+    /// normal and not along Z. Read back the way [`recorded_plane`] reads it, at the
+    /// row's own position, the tilt is 4.000000 degrees - outside [`GROUND_DEGREES`]
+    /// and below [`RAMP_PITCH_DEGREES`] - [`RAMP_FACE_DEGREES`], so the reported
+    /// tilt alone called it [`Face::Edge`] - and the support elevation is
+    /// `25.000001907348633`, the held 25.0000 m after the depth term's own f32
+    /// rounding, and 0.153 mm above the 24.999849 m this leg's arrival reports.
+    ///
+    /// The four words read little-endian are `0x3d8edc7b` = `0.06975647062063217`
+    /// (sin 4 degrees), `0x00000000` = 0, `0x3f7f605c` = `0.9975640773773193`
+    /// (cos 4 degrees) and `0x42078505` = `33.87990188598633`.
+    const FABRICATED_FOUR_DEGREES: &str = "7bdc8e3d000000005c607f3f05850742";
+    /// The same plane at the review's other tilt, 2.000000 degrees: "A 2° tilt
+    /// produced one failure." The same derivation, with `sin 2 degrees` =
+    /// `0.03489949554204941` and a height term of `29.457895278930664`, reading back
+    /// a support elevation of 25.000000 m.
+    ///
+    /// Two degrees is inside [`GROUND_DEGREES`] and four is outside it, so the
+    /// review's two tilts straddle the band: the lesser one was always judged and
+    /// always failed on the table's one degree, and the greater one bought an
+    /// exemption. That is the whole of the defect - a worse normal on the same flat
+    /// platform turned a failure green - and [`fabricated_tilt_is_judged_as_flat_ground`]
+    /// below holds both halves of it.
+    const FABRICATED_TWO_DEGREES: &str = "c6f20e3d0000000014d87f3fc5a9eb41";
     /// A vertical face: a normal along the walk line, 130.0 m down it, and the
     /// pin's `MaxSlopeAngle` refusing a 90 degree tilt.
     const WALL_FACE: &str = "0000803f000000000000000000000242";
@@ -3521,12 +3782,22 @@ carried, in hex, unnormalised\n\
     /// `docs/found/Q153d.md` 141 records over six samples and closes "Not fixed;
     /// the proposed row is the edge exemption".
     ///
-    /// The two bands now define the classes, so the sample is an edge and every
-    /// measure that could have judged it prints instead. The number stays on the
-    /// line, which is what made Q834's finding readable off a run and not only off
-    /// the file, and no verdict rests on the sample in either direction: a 40 degree
-    /// contact that agrees to the byte is not a pass, and one that differs is not a
-    /// failure, because the table's own rows are scoped away from edges.
+    /// The two bands define the classes and the course's geometry confirms them, so
+    /// the sample is an edge and every measure that could have judged it prints
+    /// instead. The number stays on the line, which is what made Q834's finding
+    /// readable off a run and not only off the file, and no verdict rests on the
+    /// sample in either direction: a 40 degree contact that agrees to the byte is not
+    /// a pass, and one that differs is not a failure, because the table's own rows
+    /// are scoped away from edges.
+    ///
+    /// Q909's first FIX left this sample where it was, and the test now says why.
+    /// Its support elevation reads back as 26.151076 m against the 24.999851 m this
+    /// leg's own arrival reports - 1.1512 m above it, and twenty-three times
+    /// [`GROUND_FACE_METRES`] - so no face the course rezzes at `pitch: 0.0` holds it
+    /// and the tilt is the whole of the evidence for an edge. What the FIX took away
+    /// is the tilt's authority to be the *only* evidence: a support the course's own
+    /// ground carries is flat ground at any tilt, and
+    /// [`fabricated_tilt_no_longer_buys_an_exemption`] below is that case.
     #[test]
     fn a_tilt_the_course_did_not_rez_is_an_edge_and_is_judged_by_nothing() {
         let dir = ferroan_testkit::TempDir::new("ferroan-q834-off-pitch");
@@ -3586,6 +3857,179 @@ carried, in hex, unnormalised\n\
                 );
             }
         }
+        dir.assert_removed();
+    }
+
+    /// [`COURSE_LEG1_ROWS`] with sample 2's plane bytes replaced by `plane` and
+    /// nothing else touched: the review's own edit, "I changed one plane in C# leg 1,
+    /// at X 128.1716, Y 128.0084 ... I held the avatar position and support elevation
+    /// of 25.0000 m fixed."
+    ///
+    /// The position column stays the captured row's, which is what makes the two
+    /// tests below a comparison of the plane alone and not of a pose the course did
+    /// not make. The stamp, the other four rows and the header are the file's.
+    fn fabricated(plane: &str) -> String {
+        let mut rows: Vec<String> = COURSE_LEG1_ROWS.lines().map(str::to_string).collect();
+        let sample = rows
+            .iter()
+            .position(|row| row.contains("128.1716 128.0084"))
+            .unwrap_or_else(|| {
+                panic!("the captured leg carries no sample at the point the review named")
+            });
+        let head: Vec<String> = rows[sample]
+            .split_whitespace()
+            .take(4)
+            .map(str::to_string)
+            .collect();
+        rows[sample] = head
+            .into_iter()
+            .chain([plane.to_string()])
+            .collect::<Vec<_>>()
+            .join(" ");
+        rows.join("\n") + "\n"
+    }
+
+    /// **A tilt inside the ground band is judged, and the review's lesser tilt
+    /// produced one failure.**
+    ///
+    /// "A 2° tilt produced one failure." Two degrees is inside [`GROUND_DEGREES`], so
+    /// this sample was [`Face::Ground`] before Q909's first FIX and is one after it:
+    /// the geometry has nothing to take back, the reported tilt is already inside the
+    /// band, and the failure is the table's own - "the normal within 1 degree on an
+    /// isolated flat face, away from edges". One failure and not two, because the
+    /// fabricated plane's depth sits 0.639 mm from the captured one and
+    /// [`DEPTH_METRES`] is 1 mm.
+    ///
+    /// This is a guard on the FIX and not on the defect. The tilt that was always
+    /// judged has to stay judged at the same count, or the exemption the FIX closes
+    /// could have been bought by widening the band instead of taking the witness away
+    /// from the tilt - and a band wide enough to reach the 165.4 mm the nearest
+    /// genuine off-pitch contact in the saved run sits above its own arrival would
+    /// refute that contact too, and with it the only list a cause hunt has to start
+    /// from.
+    #[test]
+    fn a_fabricated_tilt_inside_the_band_is_still_judged() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q909-fabricated-two-degrees");
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording("csharp", &fabricated(FABRICATED_TWO_DEGREES)),
+            &recording("csharp", COURSE_LEG1_ROWS),
+        );
+        let context = || transcript(&report);
+        assert_eq!(
+            report.failures,
+            1,
+            "the review measured one failure at 2 degrees and this pair produced {}:\n{}",
+            report.failures,
+            context()
+        );
+        let planes = selected(&report, "FAIL", "collision plane");
+        assert_eq!(
+            planes.len(),
+            1,
+            "the one failure is not on the plane row:\n{}",
+            context()
+        );
+        assert!(
+            planes[0].contains("normal is 2.")
+                && planes[0]
+                    .contains("the normal within 1 degree on an isolated flat face"),
+            "the failure does not cite the table's one degree:\n{}",
+            context()
+        );
+        // Nothing was taken back here: the reported tilt was already inside the band,
+        // so the geometry witness had no candidate to read and the coverage section
+        // carries no refutation. A line in this test would mean the band moved.
+        assert!(
+            !context().contains("carry a tilt outside both bands"),
+            "the ground witness spoke on a sample whose tilt was inside the band:\n{}",
+            context()
+        );
+        dir.assert_removed();
+    }
+
+    /// **A worse tilt on the same flat platform no longer turns a failure green.**
+    ///
+    /// The review's first FIX, in its own words: "A 4° tilt at exactly the same point
+    /// produced zero failures and an edge exemption", against "A 2° tilt produced one
+    /// failure" at the same position and the same held support elevation of 25.0000 m.
+    /// Four degrees is outside [`GROUND_DEGREES`], so the reported tilt alone called
+    /// the sample [`Face::Edge`], [`planes`] skipped the pair because the two classes
+    /// differed, and the worse normal bought the lesser verdict.
+    ///
+    /// The witness that closes it is the course's own geometry and not the tilt: the
+    /// fabricated plane's support elevation reads back as `25.000001907348633`, and
+    /// [`PLATFORM`]'s top is rezzed at the terrain surface under the arrival this
+    /// leg's own first row reports, 24.999849 m. A support there carrying a tilt
+    /// outside both bands is a difference on a flat face, so the sample is
+    /// [`Face::Ground`] on both sides, the pair is judged, and the table's one degree
+    /// and its 1 mm both fail it - twice on the plane row and once on the feet row,
+    /// which reads the same depth difference under "at most 1 mm of depth against an
+    /// isolated flat face, away from edges".
+    ///
+    /// The review asked for this case to be retained: "Use independent evidence of an
+    /// edge and retain this flat-platform case as a regression against the 1° rule."
+    #[test]
+    fn fabricated_tilt_no_longer_buys_an_exemption() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q909-fabricated-four-degrees");
+        let (report, _) = both_orders(
+            dir.path(),
+            &recording("csharp", &fabricated(FABRICATED_FOUR_DEGREES)),
+            &recording("csharp", COURSE_LEG1_ROWS),
+        );
+        let context = || transcript(&report);
+        // The exemption is gone: the pair is read and not skipped, so no measure
+        // prints it as an edge and the coverage section counts no edge on either side.
+        for measure in ["collision plane", "position", "contact moment"] {
+            assert!(
+                !selected(&report, "PRINT", measure)
+                    .iter()
+                    .any(|line| line.contains("sample 2") && line.contains("edge, not judged")),
+                "the {measure} half still exempts sample 2 as an edge:\n{}",
+                context()
+            );
+        }
+        assert!(
+            selected(&report, "PRINT", "coverage")
+                .iter()
+                .any(|line| line.contains("an edge: 0 sample(s) on side a and 0 on side b")),
+            "the coverage section still counts an edge:\n{}",
+            context()
+        );
+        // And the witness says so beside the sample's own numbers, with both
+        // elevations named: a refutation the report does not print is a class moved
+        // in silence. The two figures are the ones the f32 arithmetic gives -
+        // 25.000001907348633 against 24.999849319458008, which print to four places
+        // as 25.0000 and 24.9998 and leave a gap of 0.0002 m inside a band of 0.050.
+        assert!(
+            selected(&report, "PRINT", "coverage")
+                .iter()
+                .any(|line| line.contains("side a sample 2")
+                    && line.contains("4.000 degrees")
+                    && line.contains("on a support 25.0000 m")
+                    && line.contains("0.0002 m from the 24.9998 m the ground stands at")),
+            "the refuted support is not named with its tilt and both elevations:\n{}",
+            context()
+        );
+        // Three failures where the review measured zero. The plane row's one degree
+        // fails the 4.000 degrees between the two normals, its 1 mm fails the
+        // 2.560 mm between the two depths, and the feet row reads that same depth
+        // difference under "at most 1 mm of depth against an isolated flat face, away
+        // from edges" and fails it a third time.
+        assert_eq!(
+            report.failures, 3,
+            "the fabricated tilt was not judged at three failures:\n{}",
+            context()
+        );
+        assert_eq!(
+            (
+                selected(&report, "FAIL", "collision plane").len(),
+                selected(&report, "FAIL", "position").len(),
+            ),
+            (2, 1),
+            "the three failures are not the plane row's two and the feet row's one:\n{}",
+            context()
+        );
         dir.assert_removed();
     }
 
