@@ -635,8 +635,20 @@ async fn built_local(session: &mut Session, built: &mut Built, at: Vec3, id: &st
 /// children **only when the block holds more than one entry**; with one entry the
 /// parent stays zero and the child list stays empty, `Scene.LinkObjects` then
 /// looks for a root prim 0, finds none, logs `[LINK]: Can't find linkset root prim
-/// 0` (`Scene.Inventory.cs` 3694-3700) and returns sending nothing at all. A
-/// one-entry block therefore links nothing and is answered with nothing.
+/// 0` (`Scene.Inventory.cs` 3696-3700) and returns sending nothing at all. A
+/// one-entry block therefore links nothing.
+///
+/// **A two-entry block links, and its reply is a message this crate does not
+/// decode.** `Scene.LinkObjects` hands it to `SceneObjectPart.SendPropertiesToClient`
+/// (2094-2097), which enqueues an entity update at `LLClientView.SendObjectPropertiesReply`
+/// (6202-6205) and writes it from `ProcessEntityPropertyRequests` (6221) under
+/// `ObjectPropertyUpdateHeader` or `ObjectFamilyUpdateHeader` (6207-6219), and
+/// `SceneGraph.LinkObjects` says that is the only thing a link sends, "since no
+/// other actions occur on link to invoke this elsewhere" (1995-1996). Neither
+/// header is in [`answers`], so the wait behind this step cannot see the link's
+/// reply and a PASS it records is some other prim update in the same window.
+/// What witnesses the link is the region's own log: not one `[LINK]` line, where
+/// the one-entry block left one.
 fn link_of(agent: Agent, root: u32, child: u32) -> ObjectLink {
     ObjectLink {
         agent_data: object_link::AgentData {
