@@ -647,6 +647,22 @@ pub(super) enum Inbound {
     /// hand-off, which no row has wired yet; the tests drive the real
     /// `ActorSets::dispatch` output through this post.
     CollisionSound(ferroan_physics::Delivery),
+    /// `SceneObjectPart.SendCollisionEvent` (2937-2961) for one struck part and
+    /// one collider list (Q928, P4.20d3d): the detect array `CreateColliderArgs`
+    /// builds for the struck part and for its root, posted to the scripts of
+    /// both through the route `ferroan-scripting`'s `SendCollisionEvent` rule
+    /// runs. One inbound slot, no answer, as the delivery above.
+    ///
+    /// Nothing posts it yet: the row that does is Q932, which keeps
+    /// `PhysicsCollision`'s five lists (2982-3129) between frames and makes the
+    /// three calls per delivery with them. The production producer is
+    /// [`super::TerrainFrame::collision_events`], and the tests drive it
+    /// directly.
+    CollisionEvents {
+        event: ObjectEvent,
+        prim: u32,
+        colliders: Vec<u32>,
+    },
     /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). The
     /// script rows that call it are P4.S10 and P4.S20 (`llLoopSound`,
     /// `osLoopSound`).
@@ -1673,6 +1689,11 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
         Inbound::CollisionSound(delivery) => scene.apply_collision_delivery(&delivery),
+        Inbound::CollisionEvents {
+            event,
+            prim,
+            colliders,
+        } => scene.send_collision_event(event, prim, &colliders),
         Inbound::LoopSound(sound) => scene.loop_sound(&sound),
         Inbound::SendSound(sound) => scene.send_sound(&sound),
         Inbound::AdjustSoundGain(change) => scene.adjust_sound_gain(&change),

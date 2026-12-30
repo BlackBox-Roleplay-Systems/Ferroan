@@ -109,6 +109,7 @@ use ferroan_scripting::{
     LinkMessagePost,
     ListValue,
     NoWorld,
+    ObjectEvent,
     OsslError,
     OsslGate,
     POST_DATASERVER_BYTES,
@@ -993,6 +994,15 @@ mod scene_temp_objects;
 // declaration and the caller `apply_collision_delivery` below are the whole
 // of its edit here, in the shape Q837's and Q758's rows set.
 mod scene_avatar_collision;
+// Q928 (P4.20d3d): the detect array one collision event carries and the route
+// it travels - `CreateColliderArgs`, the two `CreateDetObject` builders,
+// `DetectParams.Populate`, `PhloxEngine.FilteredColliders` and
+// `SendCollisionEvent`'s two arrays - out of this file for the reason
+// Q842b3's row gave above: the bodies are ports and this file is not. The
+// declaration, the public door `TerrainFrame::collision_events` below and the
+// `Inbound::CollisionEvents` arm are the whole of its edit here. What raises
+// the events from a physics update's contacts is Q932.
+mod scene_collision_detect;
 // Q844b's URL-response row (P4.33b, P4.F3.10): the four bodies that answer and
 // read an inbound request — `llHTTPResponse`, `llGetHTTPHeader`,
 // `llSetContentType` and `osSetContentType` — with the mime table and the
@@ -10067,6 +10077,43 @@ impl TerrainFrame {
     /// and this door exists for a caller the frame does not own.
     pub fn collision_sound(&self, delivery: ferroan_physics::Delivery) -> Result<(), TerrainError> {
         self.push(Inbound::CollisionSound(delivery))
+    }
+
+    /// `SceneObjectPart.SendCollisionEvent` (`SceneObjectPart.cs` 2937-2961)
+    /// on the frame's side (Q928, P4.20d3d): one of the three collision events
+    /// for one struck part and the collider set it struck, through the detect
+    /// array `CreateColliderArgs` builds for each of the two parts the method
+    /// names.
+    ///
+    /// One inbound slot, no answer: the pin's method replies to nothing, so a
+    /// refused post is lost. `colliders` is the local-id list the caller keeps
+    /// between frames — the pin's `startedColliders`, `endedColliders` and
+    /// `m_lastColliders` — in the order it was built, with terrain's 0 already
+    /// removed or not as the caller leaves it (2908 skips it). The list is the
+    /// caller's bound to charge: a physics delivery carries at most
+    /// `ferroan_physics::collision::TOP_COLLIDER_CAP` of them, and an array
+    /// the walk builds past `script.object-post-detect` is refused by
+    /// [`ferroan_scripting::ScriptThread::post_object_collision`] and logged
+    /// here, which costs the walk and no post.
+    ///
+    /// Nothing calls it yet: the row that does is Q932, which keeps
+    /// `PhysicsCollision`'s five lists (2982-3129) between frames and makes the
+    /// three calls per delivery with them, and this door exists for that caller
+    /// and for a test the frame does not own, in the shape
+    /// [`TerrainFrame::trigger_sound_limited`] and
+    /// [`TerrainFrame::collision_sound`] do. The avatar's own door —
+    /// `ScenePresence.RaiseCollisionScriptEvents` (7220-7368) — is Q932's too.
+    pub fn collision_events(
+        &self,
+        event: ObjectEvent,
+        prim: u32,
+        colliders: Vec<u32>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::CollisionEvents {
+            event,
+            prim,
+            colliders,
+        })
     }
 
     /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). One
@@ -38555,8 +38602,10 @@ impl Scene {
     /// [`crate::omv_uuid_parsed`] is the pin's grammar split from its nil
     /// collapse (Q452's stance), so the nil filter answers it separately here.
     /// The packed pair lands on the calling part through
-    /// [`crate::collision_filter::pack`]; the door that consults it and the
-    /// seam the recording drives it through are recorded in
+    /// [`crate::collision_filter::pack`]; the door that consults it in
+    /// production is Q928's detect array
+    /// ([`crate::frame::scene_collision_detect`]), and the test-only seam the
+    /// Q469 recording drives it through is recorded in
     /// [D-Q469-the-collision-door-is-test-only](../../../docs/decisions/D-Q469-the-collision-door-is-test-only.md),
     /// and the comparison the consult runs is
     /// [D-Q469-the-collision-filter-compares-folded-lower-case](../../../docs/decisions/D-Q469-the-collision-filter-compares-folded-lower-case.md).
@@ -43438,6 +43487,7 @@ mod tests {
     mod changed_flags;
     mod changed_replay;
     mod character;
+    mod collision_detect;
     mod collision_sound_behaviors;
     mod collision_sound_replay;
     mod colour_replay;
