@@ -257,7 +257,7 @@ fn the_region_names_the_owner_of_the_pose_it_resolved() {
         )
         .expect("the region frame opens")
     };
-    let jolt = capture_pose_owner_lines(|| {
+    let jolt = capture_lines(|| {
         let _frame = opened(
             Config::parse(
                 "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
@@ -273,7 +273,7 @@ fn the_region_names_the_owner_of_the_pose_it_resolved() {
         !jolt.contains("[POSE OWNER] stand-in"),
         "one start names one owner; captured:\n{jolt}"
     );
-    let stand_in = capture_pose_owner_lines(|| {
+    let stand_in = capture_lines(|| {
         let _frame = opened(
             Config::parse(
                 "[Startup]\nphysics = ubODE\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
@@ -286,7 +286,7 @@ fn the_region_names_the_owner_of_the_pose_it_resolved() {
         "a value that is not exactly Jolt leaves the stand-in and must say so; \
          captured:\n{stand_in}"
     );
-    let rig = capture_pose_owner_lines(|| {
+    let rig = capture_lines(|| {
         let _frame = crate::frame::TerrainFrame::start_without_map().expect("the rig frame opens");
     });
     assert!(
@@ -296,10 +296,12 @@ fn the_region_names_the_owner_of_the_pose_it_resolved() {
     );
 }
 
-/// Everything a subscriber formats while `body` runs. The same shape as
+/// Everything a subscriber formats at INFO while `body` runs. The same shape as
 /// `detach.rs`'s and `attachment_save.rs`'s capture: one per test module, because
-/// a thread's default subscriber is that module's and not the binary's.
-fn capture_pose_owner_lines(body: impl FnOnce()) -> String {
+/// a thread's default subscriber is that module's and not the binary's. Named for
+/// what it captures and not for its first caller: Q909's fourth item reads the
+/// per-step physics record out of it, and that record is written at INFO too.
+fn capture_lines(body: impl FnOnce()) -> String {
     use std::io::Write;
     use std::sync::{Arc, Mutex};
 
@@ -3471,5 +3473,235 @@ async fn the_jolt_line_is_what_the_harness_reads() {
     assert!(
         !absent.contains(JOLT_SELECTION_LINE),
         "an ini with no physics key logged the witness: {absent}"
+    );
+}
+
+/// Q909's fourth item, first half: the record's one key and its one reader.
+/// [`crate::frame::character::step_log_from`] is the only reader of
+/// `[Startup] PhysicsStepLog`, and the four cases below are the four shapes the
+/// live harness can hand it. The last is [`PoseOwner::resolve`]'s gate and for
+/// the same reason: the production config already carries `[Startup]` keys of
+/// its own, so a door that read this key without knowing where the config came
+/// from would switch a region's readout on for every frame a rig opens.
+#[test]
+fn the_step_log_key_is_read_from_the_regions_ini_and_only_it() {
+    use crate::frame::character::{STEP_LOG_KEY, step_log_from};
+
+    assert_eq!(STEP_LOG_KEY, "PhysicsStepLog", "the key's own name");
+
+    let asked = Config::parse("[Startup]\n    PhysicsStepLog = true\n").expect("the ini parses");
+    assert!(
+        step_log_from(true, &asked),
+        "the exact value turns the record on"
+    );
+
+    // The space is the ini's and not the key's. `Config` hands the value back
+    // as written, so the reader trims it; a value the harness indented is the
+    // same value, and an indented `true` that stayed off would leave the pair of
+    // logs comparing nothing without saying why.
+    let indented =
+        Config::parse("[Startup]\n    PhysicsStepLog =   true   \n").expect("the ini parses");
+    assert!(step_log_from(true, &indented), "the value is trimmed");
+
+    // D110's near-miss rule: anything that is not exactly `true` leaves the
+    // record off, and says so once. The case that would be worst to get wrong is
+    // a casing near-miss, because `TRUE` reads as an answer to a human.
+    for value in ["TRUE", "True", "yes", "1", "on", ""] {
+        let ini = format!("[Startup]\n    PhysicsStepLog = {value}\n");
+        let config = Config::parse(&ini).expect("the ini parses");
+        assert!(
+            !step_log_from(true, &config),
+            "'{value}' is not 'true', so the record stays off"
+        );
+    }
+
+    // The key belongs to `[Startup]` and to no other section: a `[Jolt]` copy is
+    // a different key as far as this reader is concerned, and the harness writes
+    // only the one.
+    let elsewhere = Config::parse("[Jolt]\n    PhysicsStepLog = true\n").expect("the ini parses");
+    assert!(
+        !step_log_from(true, &elsewhere),
+        "the key was read out of a section that is not [Startup]"
+    );
+
+    let not_the_regions_ini =
+        Config::parse("[Startup]\n    PhysicsStepLog = true\n").expect("the ini parses");
+    assert!(
+        !step_log_from(false, &not_the_regions_ini),
+        "a config that is not the region's ini does not throw the switch"
+    );
+}
+
+/// Q909's fourth item, second half: the switch reaches a region's scene through
+/// the region's ini and through no other door. The witness is the warning
+/// `step_log_from` writes for a near-miss value, which is the one thing either
+/// door emits when the record is *not* on - so a rig that logged it would mean
+/// `scene_open.rs` had called the reader without the gate.
+#[test]
+fn the_record_is_wired_through_the_regions_ini_door_and_no_other() {
+    let near_miss = "[Startup]\n    physics = Jolt\n    PhysicsStepLog = maybe\n";
+
+    let region = capture_lines(|| {
+        let _frame = crate::frame::TerrainFrame::with_region_ini(
+            None,
+            None,
+            std::sync::Arc::default(),
+            None,
+            crate::stored_scene::PhysicsScaleLimits::default(),
+            true,
+            true,
+            String::new(),
+            Config::parse(near_miss).expect("the region ini"),
+        )
+        .expect("the region frame opens");
+    });
+    assert!(
+        region.contains("PhysicsStepLog is 'maybe'"),
+        "the region's ini asked for a near-miss value and nothing said so; \
+         captured:\n{region}"
+    );
+
+    let rig = capture_lines(|| {
+        let _frame = crate::frame::TerrainFrame::with_object_settings(
+            None,
+            None,
+            std::sync::Arc::default(),
+            None,
+            crate::stored_scene::PhysicsScaleLimits::default(),
+            true,
+            true,
+            String::new(),
+            Config::parse(near_miss).expect("a rig's config"),
+        )
+        .expect("a rig's frame opens");
+    });
+    assert!(
+        !rig.contains("PhysicsStepLog"),
+        "a rig's door logged a region readout, whatever its config says; \
+         captured:\n{rig}"
+    );
+}
+
+/// Q909's fourth item, third half: the two lines' bytes. This is the record
+/// item 5 reads, so its format is the test's subject and not an implementation
+/// detail: every number below is one this test set, and each is read back off
+/// the line a reader of the live run's log would read.
+///
+/// The spawn line is the witness Q153d's finding 5 could not get from either
+/// side - `docs/found/Q153d.md` 74 records that neither server logged the step
+/// height its character was given - and `step_height=0.4500` is the descriptor's
+/// own field, `marker_descriptor`'s `DEFAULT_STEP_HEIGHT`, not a constant this
+/// test repeats. The two `step=` numbers are the counting rule: `place` spends
+/// one drain with no state, which spends no number, and the drain below is the
+/// first that carries one.
+#[test]
+fn the_step_and_spawn_lines_carry_the_numbers_that_were_just_written() {
+    let agent = Uuid::from_u128(909);
+    let mut scene = character_scene(agent, [128.0, 64.0, 9.0]);
+    scene.physics_step_log = true;
+    let mut local_id = 0;
+
+    let lines = capture_lines(|| {
+        local_id = place(&mut scene, agent, 7);
+        // A supported, sliding character on terrain at a steep ground state, and
+        // an asked velocity that is not the moved one: two of the line's four
+        // groups would then be identical under a copy-paste.
+        let mut answered = state(local_id, [128.0, 64.0, 9.0], [1.0, -2.0, 0.5], true);
+        answered.asked_velocity = [3.0, -4.0, 0.25];
+        answered.sliding = true;
+        answered.ground_is_terrain = true;
+        answered.ground_state = 1;
+        answered.ground_normal = [0.0, 1.0, 0.0];
+        apply(
+            &mut scene,
+            &CharacterAnswer {
+                created: Vec::new(),
+                refused: Vec::new(),
+                states: vec![answered],
+                planes: Vec::new(),
+            },
+            APPLY_NOW_MS,
+        );
+    });
+    let id = local_id.to_string();
+
+    let spawn = lines
+        .lines()
+        .find(|line| line.contains("[PHYSICS STEP] ferroan spawn"))
+        .unwrap_or_else(|| panic!("no spawn line; captured:\n{lines}"));
+    assert!(
+        spawn.contains(&format!("step=0 id={id}")),
+        "the spawn carries this region's drain count before any drain and the \
+         local id the reconcile gave, which is the id the descriptor's user data \
+         carries: {spawn}"
+    );
+    assert!(
+        spawn.contains("centre=128.0000 64.0000 9.0000"),
+        "a frame with no heightmap lifts nothing, so the centre is the asked \
+         position: {spawn}"
+    );
+    assert!(
+        spawn.contains("step_height=0.4500"),
+        "the step height the descriptor carries: {spawn}"
+    );
+
+    let step = lines
+        .lines()
+        .find(|line| line.contains("[PHYSICS STEP] ferroan step="))
+        .unwrap_or_else(|| panic!("no step line; captured:\n{lines}"));
+    assert!(
+        step.contains(&format!("step=1 id={id}")),
+        "the drain that carried a state spent the first number, and the id is \
+         the same one the spawn carried, because both come from the seat's local \
+         id: {step}"
+    );
+    assert!(
+        step.contains("pos=128.0000 64.0000 9.0000"),
+        "the clamped pose the wire carries, not the state's raw position: {step}"
+    );
+    assert!(
+        step.contains("moved=1.0000 -2.0000 0.5000"),
+        "the state's linear velocity, which is Jolt's moved velocity: {step}"
+    );
+    assert!(
+        step.contains("want=3.0000 -4.0000 0.2500"),
+        "the state's asked velocity, which is the push's own and not the moved \
+         one: {step}"
+    );
+    assert!(
+        step.contains("ground=steep sup=true slide=true terr=true"),
+        "the support class by name, then the three flags: {step}"
+    );
+    assert!(
+        step.contains("normal=0.000000 1.000000 0.000000"),
+        "the ground normal at the precision the pair of logs is read at: {step}"
+    );
+
+    // The same two drains with the switch off, which is every run but the
+    // physics course: no line at all, because the record is a diagnostic and
+    // not a behaviour.
+    let mut quiet = character_scene(agent, [128.0, 64.0, 9.0]);
+    let silent = capture_lines(|| {
+        let placed = place(&mut quiet, agent, 7);
+        apply(
+            &mut quiet,
+            &CharacterAnswer {
+                created: Vec::new(),
+                refused: Vec::new(),
+                states: vec![state(placed, [128.0, 64.0, 9.0], [0.0; 3], true)],
+                planes: Vec::new(),
+            },
+            APPLY_NOW_MS,
+        );
+    });
+    assert!(
+        !silent.contains("[PHYSICS STEP]"),
+        "a region whose ini did not ask for the record wrote one anyway; \
+         captured:\n{silent}"
+    );
+    assert_eq!(
+        quiet.physics_steps, 1,
+        "the count runs whether or not the record is on, so the number a \
+         switched-on run starts at is this region's own drain count"
     );
 }

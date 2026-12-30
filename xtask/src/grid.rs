@@ -288,6 +288,15 @@ struct RegionIni<'a> {
     /// True when this region is the Ferroan one, which reads the pass-through
     /// key and carries no `[Jolt]` section.
     ferroan: bool,
+    /// Write `[Startup] PhysicsStepLog = true` (Q909, row P3.15j). The live
+    /// harness's own switch for the per-step physics record, and the one key
+    /// both servers read: Ferroan's diagnostic resolves it at
+    /// `crates/ferroan-scene/src/frame/character.rs` `step_log_from` and the
+    /// capture patch's `[PHYSICS STEP]` line reads it out of the same section, so
+    /// one run turns the record on for both sides and the two logs pair. Only the
+    /// physics course carries it, because only the course compares the two
+    /// servers step by step, and no other run's ini keeps the byte it costs.
+    step_log: bool,
     password: &'a str,
     /// `[Network] ConsoleUser`/`ConsolePass` for the Ferroan region's remote
     /// console (Q482c). The C# regions never carry it.
@@ -318,6 +327,18 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
     } else {
         region.physics.csharp_startup_lines()
     };
+    // Q909's switch, on its own line beside the selection's. `[Startup]` is the
+    // one section both servers already read by name - the pin's own
+    // `UpdateTempCleaningEveryNSeconds` at `Scene.cs` 1159 is a `[Startup]` key,
+    // and Ferroan's `[Startup] physics` is the other - so the key belongs here
+    // rather than in a section of its own, and an absent key is the record's
+    // default off. The C# side reads it through the capture patch, which asks
+    // this section by name and takes nothing else from it.
+    let step_log_line = if region.step_log {
+        "\n    PhysicsStepLog = true"
+    } else {
+        ""
+    };
     // Q482c: the Ferroan home region's remote console, which the bot's
     // `teleport home` trigger speaks. The C# regions never carry it.
     let console_line = match region.console_pass {
@@ -335,7 +356,7 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
     PrivatePort = "{private_proxy}"
 
 [Startup]
-    regionload_regionsdir = "{dir}"{physics_line}
+    regionload_regionsdir = "{dir}"{physics_line}{step_log_line}
     ConsoleHistoryFileEnabled = false
 
 [Network]
@@ -362,6 +383,7 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
         owner = region.estate_owner,
         password = region.password,
         console_line = console_line,
+        step_log_line = step_log_line,
     );
     // Q153b: the key Pin10's loader names for a build you made yourself, and
     // only for a C# region, where the overlaid library is not one the module
@@ -4544,6 +4566,12 @@ fn start_region_with(
         capture: capture_text.as_deref(),
         physics: spec.physics,
         ferroan: spec.ferroan,
+        // Q909's switch rides the scenario and not a flag: `physics_course` is
+        // already this start's own marker, Q830's, and the course is the one run
+        // whose two servers are compared step by step. Both regions of a grid
+        // carry it, the Ferroan home and the C# neighbour alike, which is what
+        // makes the pair of logs one record read from two sides.
+        step_log: spec.physics_course,
     };
     let mut ini = region_server_ini(&region)?;
     if spec.objects_culling {
@@ -5655,6 +5683,7 @@ mod tests {
             capture,
             physics: Physics::Shipped,
             ferroan: false,
+            step_log: false,
         }
     }
 
@@ -5810,6 +5839,50 @@ mod tests {
         let ini = region_server_ini(&shipped).unwrap();
         assert!(!ini.contains("physics ="));
         assert!(!ini.contains("meshing"));
+    }
+
+    #[test]
+    fn the_step_log_key_reaches_both_servers_and_only_the_physics_course() {
+        // Q909's fourth item. The record is one key both sides read out of the
+        // same section, so the assertion that matters is that the key is inside
+        // `[Startup]` and byte-identical on a C# region and a Ferroan one: a
+        // key only one server reads would leave the pair of logs comparing
+        // nothing. The absent key is the default off, which is what every other
+        // run's ini keeps.
+        let mut quiet = sample_region(Some("capture-udp.cap"));
+        quiet.physics = Physics::Jolt;
+        let ini = region_server_ini(&quiet).unwrap();
+        assert!(!ini.contains("PhysicsStepLog"));
+
+        let mut loud = sample_region(Some("capture-udp.cap"));
+        loud.physics = Physics::Jolt;
+        loud.step_log = true;
+        let csharp = region_server_ini(&loud).unwrap();
+        loud.ferroan = true;
+        let ferroan = region_server_ini(&loud).unwrap();
+
+        let line = "    PhysicsStepLog = true";
+        assert!(csharp.contains(line), "a C# region lost the key");
+        assert!(ferroan.contains(line), "a Ferroan region lost the key");
+        for ini in [&csharp, &ferroan] {
+            let start = ini.find("[Startup]").expect("the [Startup] section");
+            let network = ini.find("[Network]").expect("the [Network] section");
+            let key = ini.find("PhysicsStepLog").expect("the key");
+            assert!(start < key && key < network, "the key left [Startup]");
+            // One occurrence, not two: a duplicated section would be a second
+            // `[Startup]` and the ini's last value would win on one side only.
+            assert_eq!(ini.matches("PhysicsStepLog").count(), 1);
+        }
+        // The section the two sides agree on carries the same bytes for this
+        // key, which is the whole point of choosing `[Startup]`.
+        assert_eq!(
+            csharp
+                .split('\n')
+                .find(|l| l.trim() == "PhysicsStepLog = true"),
+            ferroan
+                .split('\n')
+                .find(|l| l.trim() == "PhysicsStepLog = true")
+        );
     }
 
     #[test]
