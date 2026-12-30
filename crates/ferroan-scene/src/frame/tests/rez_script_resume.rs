@@ -48,6 +48,17 @@
 //! store's walk hands back is asserted before the act so a walk that named the
 //! addressed part instead of the holder fails there and not only in the event.
 //!
+//! The third test is the gate at 2024 and is the shape the review found: a
+//! sibling no engine holds — no session and no posted load — is declined, so its
+//! word survives the rez and the quiet window hears nothing, and the same sibling
+//! hears the event once a start has given it a session and the next rez walks it.
+//! The declined half is the witness. The walk used to post unconditionally and
+//! clear every item it walked, and `PostChanged` delivers only to a session
+//! already held, so the word was spent on an event that never arrived; the gate
+//! reads `HasOrIsLoading` off the pair the script thread publishes, because a
+//! command from the frame would put its reply behind a drive that may be waiting
+//! for the frame.
+//!
 //! The disabled-region guard at 606 is the last test, and it is the store's
 //! answer again: with scripts off the walk returns above the parts, so the owed
 //! word survives the rez untouched. That test starts no sibling and posts
@@ -581,6 +592,129 @@ fn a_child_part_owed_script_is_cleared_against_the_part_holding_it() {
     assert!(
         !extra.iter().any(|s| s == OWNER_CHANGED),
         "the second rez posted an owner change to a child script no longer owed: {extra:?}"
+    );
+}
+
+/// An owed sibling **no engine holds** keeps its word: the pin's 2024 declines
+/// the resume for it, so neither the post at 2028 nor the clear at 2030 runs, and
+/// the next rez into the same group carries the event the first walk left.
+///
+/// This is the shape the review found the walk spending. `PostChanged` delivers
+/// only to a session already held, so an item the script thread holds nothing for
+/// drops the event and the walk's unconditional clear took the word with it — the
+/// sibling's owner change was lost, not deferred. The gate is
+/// [`ferroan_scripting::SharedRuntime::has_or_is_loading`], the pin's `HasOrIsLoading`
+/// (`PhloxEngine.cs` 2112-2113) read from the pair the thread publishes, and the
+/// two halves below bracket it: this test's sibling is declined while it has
+/// neither a mark nor a posted load, and the same sibling is told once the start
+/// has given it a session.
+#[test]
+fn an_owed_sibling_no_engine_holds_keeps_its_word_until_one_does() {
+    let frame = frame_with_owed_sibling();
+    let thread = thread_of(&frame);
+    let part_id = Uuid::from_u128(PART);
+    let sibling = Uuid::from_u128(SIBLING);
+    let local_id = local_of(&frame, part_id);
+
+    // The arrangement, before the act: the word is on the row, the store's walk
+    // names the item, and the thread publishes no session and no posted load for
+    // it — the last is the gate's own precondition, read here so a walk that
+    // declined for some other reason cannot pass this test.
+    assert!(
+        owed_word(&frame, local_id, sibling),
+        "the sibling was admitted without the pin's 254 word"
+    );
+    assert_eq!(
+        owed(&frame, local_id),
+        vec![(local_id, sibling)],
+        "the store's walk names the sibling and nothing else"
+    );
+    assert!(
+        !thread.shared_runtime().has_or_is_loading(sibling),
+        "the script thread already holds a session or a load for the sibling, so \
+         2024 would accept the resume and this test would read the other half"
+    );
+
+    // 2739, through the door the region's worker makes.
+    let answer = rez_new_script(&frame, "q897 resume unheld sibling");
+    assert!(
+        answer.seed.is_some(),
+        "the act stored nothing, so the walk at 2739 never ran: {answer:?}"
+    );
+
+    // 2024 declined, so neither act ran. The word stands and nothing was posted:
+    // the quiet window collects no owner change, which is the event's absence and
+    // not a late arrival, because the walk never queued one.
+    assert!(
+        owed_word(&frame, local_id, sibling),
+        "the walk cleared the word of an item no engine holds, and the owner \
+         change it dropped with it can never be posted"
+    );
+    assert_eq!(
+        owed(&frame, local_id),
+        vec![(local_id, sibling)],
+        "the store's walk no longer names the sibling 2024 should have left"
+    );
+    let (tx, rx) = mpsc::channel();
+    let extra = quiet(&thread, &rx);
+    assert!(
+        !extra.iter().any(|s| s == OWNER_CHANGED),
+        "the declined walk posted an owner change to an item no engine holds: {extra:?}"
+    );
+
+    // The start gives the sibling its session, which is what `IsLoaded` answers,
+    // and the next rez into the same group posts the event the first walk left.
+    let outcome = frame
+        .start_region_script(
+            RegionScriptItem {
+                item_id: sibling,
+                part_id,
+                asset_id: Uuid::nil(),
+            },
+            SIBLING_SOURCE,
+            true,
+            Box::new(move |note| {
+                let _ = tx.send(note);
+            }),
+            shipped_layout(),
+        )
+        .expect("the frame carries the start")
+        .blocking_wait()
+        .expect("the frame answers the start");
+    assert!(
+        matches!(outcome, RegionScriptOutcome::Started { .. }),
+        "the sibling is running, so its start is not held: {outcome:?}"
+    );
+    let before = settle(
+        &thread,
+        &rx,
+        |said| said.iter().any(|s| s == "sibling entered"),
+        "the sibling's state_entry",
+    );
+    assert!(
+        !before.iter().any(|s| s == OWNER_CHANGED),
+        "the sibling's start said the owner change itself: {before:?}"
+    );
+
+    let second = rez_new_script(&frame, "q897 resume unheld sibling two");
+    assert!(
+        second.seed.is_some(),
+        "the second act stored nothing either: {second:?}"
+    );
+    let after = settle(
+        &thread,
+        &rx,
+        |said| said.iter().any(|s| s == OWNER_CHANGED),
+        "the sibling's owner-change event on the second walk",
+    );
+    assert_eq!(
+        after.iter().filter(|s| *s == OWNER_CHANGED).count(),
+        1,
+        "the second walk posted the owner change twice: {after:?}"
+    );
+    assert!(
+        !owed_word(&frame, local_id, sibling),
+        "the second walk posted the event and left the word standing"
     );
 }
 

@@ -4105,10 +4105,13 @@ impl StoredScene {
     /// only for an item whose engine accepted the resume — `if
     /// (!engine.ResumeScript(item.ItemID)) continue;` (2024) skips the clear, so
     /// an item the engine does not hold keeps its pending change and is posted the
-    /// next time it is resumed — and Ferroan's caller clears every item it walked,
-    /// because the engine's answer is a lock read on the pin's thread and a
-    /// command on this one. `frame/scene_rez_new_script.rs`'s
-    /// `resume_group_scripts` records that divergence and its reason.
+    /// next time it is resumed. Ferroan's caller gates the same way (Q897 FIX 2),
+    /// reading `HasOrIsLoading` off the pair the script thread publishes in
+    /// `ferroan-scripting`'s `SharedRuntime` rather than commanding the thread
+    /// for it, because a command from the frame would put the frame's reply behind
+    /// a drive that may itself be waiting for the frame.
+    /// `frame/scene_rez_new_script.rs`'s `resume_group_scripts` records the gate,
+    /// its two residuals and their reasons.
     ///
     /// The LSL filter is `inv_type == INV_TYPE_LSL`, the reading
     /// [`Self::clear_script_perms`] takes of the pin's `m_scripts` for the same

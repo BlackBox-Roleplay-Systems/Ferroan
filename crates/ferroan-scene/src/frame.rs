@@ -3141,6 +3141,22 @@ pub enum ViewerAlert {
     Dialog(String, bool),
 }
 
+/// Where a start's parcel answer comes from (Q897 FIX 1). [`Self::Given`] is
+/// the caller's, for the three doors that read the parcel before the load and
+/// pass it down; [`Self::ReadHere`] is the frame's, read where the frame handles
+/// the start, because a caller's answer travels to the frame as a queued
+/// request and a land change landing between the read and the start would be
+/// spent on a decision the frame had already made.
+pub(crate) enum ParcelDecision {
+    /// The caller read the parcel and hands the answer over.
+    Given(bool),
+    /// The frame reads `PhloxEngine.ScriptMayRunHere` for the part under the
+    /// item, after it re-reads the item and before it drives the start — the
+    /// pin's own point, `EvaluateParcelRule` at the load's completion
+    /// (`PhloxExecutionScheduler.cs` 594), ahead of the first timeslice.
+    ReadHere,
+}
+
 pub(crate) enum Request {
     /// One account lookup's answer, posted by the region's account worker with
     /// the job it took (Q484b). The frame fans the `ByKey` answer out to the
@@ -5182,17 +5198,6 @@ pub(crate) enum Request {
         probe: ScriptEnginesWanted,
         reply: oneshot::Sender<()>,
     },
-    /// `PhloxEngine.ScriptMayRunHere` for one part (Q897, P5.103a): whether the
-    /// land under the part's group may run a script the group owns. The region's
-    /// new-script worker asks it after it fetched the text and before it posts the
-    /// start, because the pin's scheduler evaluates the parcel of every start
-    /// (`PhloxExecutionScheduler.cs` 594) and the answer is a pause and not a
-    /// refusal (`PauseForParcel`, 2778-2800). The parcel map and the stored scene
-    /// are the frame's (D39), so the read is a request like the walk's others.
-    ScriptMayRunHere {
-        part: Uuid,
-        reply: oneshot::Sender<bool>,
-    },
     /// Install the sink a `ScriptRunningReply` element is queued through, beside
     /// [`Request::GiveOut`] (Q846). The region installs it before logins, as it
     /// installs the other two event sinks.
@@ -5583,15 +5588,17 @@ pub(crate) enum Request {
     /// asset bytes, already fetched. `arrival` is what the load posts: the
     /// region start's [`crate::region_start::REGION_START_ARRIVAL`]-shaped
     /// facts, or the rez's post-on-rez shape
-    /// ([`crate::TerrainFrame::start_rez_script`]). `parcel_allows` is the
-    /// parcel's answer: false pauses the script with its events queued, as
+    /// ([`crate::TerrainFrame::start_rez_script`]). `parcel` is where the
+    /// parcel's answer comes from and what it is: [`ParcelDecision::ReadHere`]
+    /// has the frame read it here, and [`ParcelDecision::Given`] is the caller's
+    /// own. A false answer pauses the script with its events queued, as
     /// `PauseForParcel` does at the pin. `sink` takes every drive's says.
     /// The reply is the outcome.
     StartRegionScript {
         item: RegionScriptItem,
         source: Vec<u8>,
         arrival: StartArrival,
-        parcel_allows: bool,
+        parcel: ParcelDecision,
         sink: RegionSink,
         layout: EngineLayout,
         reply: oneshot::Sender<RegionScriptOutcome>,
@@ -11987,7 +11994,7 @@ impl TerrainFrame {
             item,
             source: source.to_vec(),
             arrival: REGION_START_ARRIVAL,
-            parcel_allows,
+            parcel: ParcelDecision::Given(parcel_allows),
             sink,
             layout,
             reply,
@@ -12040,7 +12047,7 @@ impl TerrainFrame {
             item,
             source: source.to_vec(),
             arrival: rez_arrival(start_parameter),
-            parcel_allows,
+            parcel: ParcelDecision::Given(parcel_allows),
             sink,
             layout,
             reply,
@@ -12095,7 +12102,7 @@ impl TerrainFrame {
             item,
             source: source.to_vec(),
             arrival: remote_load_arrival(start_parameter),
-            parcel_allows,
+            parcel: ParcelDecision::Given(parcel_allows),
             sink,
             layout,
             reply,
@@ -15693,9 +15700,6 @@ fn answer(
             scene.script_engines_wanted = Some(probe);
             let _ = reply.send(());
         }
-        Request::ScriptMayRunHere { part, reply } => {
-            let _ = reply.send(scene.script_may_run_here(part));
-        }
         Request::ScriptOut { send, reply } => {
             scene.script_out = Some(send);
             let _ = reply.send(());
@@ -16042,7 +16046,7 @@ fn answer(
             item,
             source,
             arrival,
-            parcel_allows,
+            parcel,
             sink,
             layout,
             reply,
@@ -16139,6 +16143,18 @@ fn answer(
                                 part.uuid,
                                 root.map_or(Uuid::nil(), |root| root.uuid),
                             );
+                            // Q897 FIX 1, the pin's own point: `EvaluateParcelRule`
+                            // runs at the load's completion
+                            // (`PhloxExecutionScheduler.cs` 594), ahead of the
+                            // first timeslice, so the parcel is read here and not
+                            // wherever the caller stood. A caller's answer arrives
+                            // as a second queued request behind this one, and a
+                            // land change landing in that gap would otherwise be
+                            // spent on a decision the frame had already made.
+                            let parcel_allows = match parcel {
+                                ParcelDecision::Given(answer) => answer,
+                                ParcelDecision::ReadHere => scene.script_may_run_here(item.part_id),
+                            };
                             let sent = decide_async(
                                 thread,
                                 item,

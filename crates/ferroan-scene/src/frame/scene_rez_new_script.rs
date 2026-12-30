@@ -68,10 +68,9 @@
 //! Q897's (P5.103a) new-script arm: the viewer's `RezScript` (304) put into an
 //! object's Contents, in its own file per the row's busy-file rule as Q856's
 //! task-inventory door is. `frame.rs` carries only the `mod` line, the two
-//! `TerrainFrame` fields, the bound, the `Request::RezNewScript` and
-//! `Request::ScriptMayRunHere` variants and their dispatch arms; the fork, the
-//! gate, the write, the viewer update and the five doors the region's worker
-//! reaches live here.
+//! `TerrainFrame` fields, the bound, the `Request::RezNewScript` variant and its
+//! dispatch arm; the fork, the gate, the write, the viewer update and this
+//! arm's four doors live here.
 //!
 //! The act is one packet and two arms, and [`Scene::apply_rez_new_script`]
 //! carries the first. `Scene.RezScript` (`Scene.Inventory.cs` 2575-2585) forks
@@ -217,7 +216,7 @@ impl TerrainFrame {
     /// (`PhloxExecutionScheduler.cs` 619-638). [`NEW_SCRIPT_ARRIVAL`] is that
     /// shape, and the start parameter is 0 as the pin passes.
     ///
-    /// `source`, `parcel_allows`, `sink` and `layout` answer exactly as
+    /// `source`, `sink` and `layout` answer exactly as
     /// [`Self::start_region_script`]'s do, including the re-read: the frame
     /// answers [`RegionScriptOutcome::Stopped`] for a part, item or
     /// `ScriptRunning` flag the live layers no longer hold — which is the add's
@@ -229,11 +228,23 @@ impl TerrainFrame {
     /// The item must already be stored. The re-read walks
     /// `scene.objects.live_item(item.part_id, item.item_id)`, so this is called
     /// after [`Self::rez_new_script_apply`] has landed the row and never before.
+    ///
+    /// **The parcel is not a parameter** (Q897 FIX 1). The other three start
+    /// doors take the caller's answer, and this one reads it inside the frame's
+    /// handler — after the re-read and before the session is driven, which is
+    /// the pin's own point, `EvaluateParcelRule` at the load's completion
+    /// (`PhloxExecutionScheduler.cs` 594). A caller's answer would have to
+    /// travel here as a first request and arrive at the handler as a second,
+    /// and a land reset landing in that gap was spent on a decision already
+    /// taken: the script started paused over land that now allowed it. The
+    /// frame holds the parcel map (D39) and reads it where the start is
+    /// handled, so there is no gap. A false answer still lands the item and
+    /// holds its events queued — [`RegionScriptOutcome::Paused`] and
+    /// `PauseForParcel` (`PhloxExecutionScheduler.cs` 2778-2800).
     pub fn start_new_script(
         &self,
         item: RegionScriptItem,
         source: &[u8],
-        parcel_allows: bool,
         sink: RegionSink,
         layout: EngineLayout,
     ) -> Result<Pending<RegionScriptOutcome>, TerrainError> {
@@ -246,32 +257,11 @@ impl TerrainFrame {
             item,
             source: source.to_vec(),
             arrival: NEW_SCRIPT_ARRIVAL,
-            parcel_allows,
+            parcel: ParcelDecision::ReadHere,
             sink,
             layout,
             reply,
         })?;
-        Ok(answer)
-    }
-
-    /// `PhloxEngine.ScriptMayRunHere` for one part (Q897, P5.103a), read by the
-    /// region's new-script worker after it fetched the text and before it posts
-    /// the start, because the pin's scheduler evaluates the parcel of every start
-    /// and of every owner change (`PhloxExecutionScheduler.cs` 594, 404) and
-    /// answers a pause and never a refusal.
-    ///
-    /// The answer is what [`Self::start_new_script`] takes as its `parcel_allows`:
-    /// `false` lands the item and holds its events queued, which is
-    /// [`RegionScriptOutcome::Paused`] and `PauseForParcel`
-    /// (`PhloxExecutionScheduler.cs` 2778-2800), and `true` runs it. A stopped
-    /// frame answers [`TerrainError::Stopped`]. The read and the start are two
-    /// round trips and not one, because the pin's two halves are two: the parcel
-    /// rule is the engine's, read at the load's arrival, and the frame thread
-    /// holds the parcel map (D39) while the region's worker holds the fetched
-    /// text.
-    pub fn script_may_run_here(&self, part: Uuid) -> Result<Pending<bool>, TerrainError> {
-        let (reply, answer) = pending();
-        self.request(Request::ScriptMayRunHere { part, reply })?;
         Ok(answer)
     }
 }
@@ -402,30 +392,37 @@ impl Scene {
     /// this frame's counterpart of that is no script thread, so `None` returns as
     /// 2003 does.
     ///
-    /// The engine loop (2014-2032) has one engine here and one act per item: post
-    /// `changed(CHANGED_OWNER)` for an item whose owner moved, then clear the flag
-    /// (2028-2030). `ScriptThread::post_changed` is the never-wait post, and an
-    /// item this thread holds no session for is dropped by it exactly where the
-    /// pin's `PostScriptEvent` answers false — the reading `notecard_fanout`
-    /// (`frame.rs` 32297-32298) already takes of `HasOrIsLoading`, and the reason
-    /// this walk needs no answer from the thread to know what it posted.
+    /// The engine loop (2014-2032) has one engine here and one act per item, and
+    /// both acts are gated: `engine.ResumeScript(item.ItemID)` (2024) answers
+    /// `HasOrIsLoading` (`PhloxEngine.cs` 2112-2113), and an item it declines is
+    /// passed over before the post at 2028 and before the clear at 2030. The gate
+    /// is [`ferroan_scripting::SharedRuntime::has_or_is_loading`], the pair the
+    /// script thread publishes and not a command (Q897 FIX 2). The pin takes the
+    /// read on the scene's own thread, where it is a lock read and costs nothing;
+    /// Ferroan's sessions belong to the script thread, so the same read as a
+    /// command would put this frame's reply behind a drive that may itself be
+    /// waiting for the frame — the reset's listen release, the permission end and
+    /// every LSL scene call are frame round trips, which is why
+    /// `ScriptThread::ask_region_lifecycle` exists and why no production code on
+    /// this side calls the blocking `region_lifecycle`. Waiting here would
+    /// deadlock the region, so the walk reads what the thread publishes and posts
+    /// only for an item the thread can take the event. Deferring the clear to the
+    /// thread's answer is still not the alternative — two rezs into one group
+    /// before either answer came back would each walk the same item and post the
+    /// same event twice, which the pin's single-threaded walk cannot do — and the
+    /// published pair is what lets the gate run without deferring it.
     ///
-    /// **One divergence, recorded in `docs/found/Q897.md`.** The pin gates the post
-    /// *and* the clear on `engine.ResumeScript(item.ItemID)` (2024), which answers
-    /// `HasOrIsLoading` (`PhloxEngine.cs` 2112-2113) — a lock read the pin takes on
-    /// the scene's own thread. Ferroan's sessions belong to the script thread, so
-    /// the same read is a command, and a command from the frame puts the frame's
-    /// reply behind a drive that may itself be waiting for the frame: the reset's
-    /// listen release, the permission end and every LSL scene call are frame round
-    /// trips, which is why `ScriptThread::ask_region_lifecycle` exists and why no
-    /// production code on this side calls the blocking `region_lifecycle`. Waiting
-    /// here would deadlock the region, so the walk posts unconditionally and clears
-    /// every item it walked. The cost is narrow and one-way: an LSL item this
-    /// thread holds no session for keeps the pin's flag until its next resume and
-    /// loses Ferroan's. Deferring the clear to the thread's answer is not the
-    /// alternative — two rezs into one group before either answer came back would
-    /// each walk the same item and post the same event twice, which the pin's
-    /// single-threaded walk cannot do.
+    /// **Two residuals, recorded in `docs/found/Q897.md`.** The pair answers
+    /// `IsLoading` for a load posted and not taken up, and `post_changed`
+    /// delivers only to a session already held, so an item mid-load is cleared
+    /// where its event would still be dropped. That is the pin's own answer for
+    /// the same instant — `HasOrIsLoading` is true there — so the divergence is
+    /// `post_changed`'s and not the gate's, and closing it needs the thread to
+    /// publish its held set beside the marks. The other is a refusal: an `Err`
+    /// from `post_changed` leaves the flag standing where the pin ignores the
+    /// post's answer and clears, because Ferroan's post crosses a bounded channel
+    /// that can be closed or full and the pin's does not, so clearing there would
+    /// lose the event with no way to retry it.
     ///
     /// `RequestResume` (2275), the other half of the pin's `ResumeScript`, has no
     /// Ferroan counterpart and is not faked: Ferroan holds no rez-suspend, and the
@@ -456,20 +453,44 @@ impl Scene {
         if pending.is_empty() {
             return;
         }
+        // The thread's published pair, read once for the walk. `None` is a frame
+        // with a script thread and no published state, which cannot answer
+        // `HasOrIsLoading` at all; every item is then declined and every flag
+        // stands, rather than cleared behind an event no session was told to
+        // expect.
+        let runtime = self.script_runtime.clone();
         let walked = pending.len();
+        let mut told = 0;
         for (part_local_id, item_id) in pending {
+            // `if(!engine.ResumeScript(item.ItemID)) continue;` (2024-2026), whose
+            // answer is `HasOrIsLoading` (`PhloxEngine.cs` 2112-2113). The pin
+            // reads it on the scene's own thread, where it is a lock read; the
+            // frame reads the pair the thread publishes instead (Q897 FIX 2),
+            // because a command would put this frame's reply behind a drive that
+            // may itself be waiting for this frame. An item the thread holds no
+            // session for and has no load posted for is declined here exactly
+            // where the pin declines it: no event is posted and the flag stands,
+            // so the next rez into the group carries it again.
+            let resumable = match &runtime {
+                Some(runtime) => runtime.has_or_is_loading(item_id),
+                None => false,
+            };
+            if !resumable {
+                continue;
+            }
             // `engine.PostScriptEvent(item.ItemID, "changed", new Object[] {
-            // (int)Changed.OWNER })` (2028). The pin ignores the answer and so does
-            // this: the only error is the command queue's, and the event is lost
-            // either way.
+            // (int)Changed.OWNER })` (2028). An `Err` is the command channel's
+            // refusal — closed or full — and the event never reached the thread,
+            // so the flag stands for the next walk. The pin ignores the answer
+            // and this one does not; the divergence and its reason are above.
             if let Err(error) = thread.post_changed(item_id, CHANGED_OWNER) {
                 log::warn!(
                     "ferroan-scene: the group's owner-change event for item {item_id} did not reach the script thread: {error}"
                 );
+                continue;
             }
-            // `item.OwnerChanged = false;` (2030). The pin runs it only for an item
-            // whose engine answered true, and the divergence above is why this runs
-            // for every item the walk reached; `None` is a part the region dropped
+            // `item.OwnerChanged = false;` (2030), run only for an item whose
+            // engine accepted the resume; `None` is a part the region dropped
             // between the read and the write, which the pin's snapshot cannot be.
             //
             // The clear names the part that **holds** the item and not the one this
@@ -480,10 +501,13 @@ impl Scene {
             let _ = self
                 .objects
                 .clear_item_owner_changed(part_local_id, item_id);
+            told += 1;
         }
         log::debug!(
-            "ferroan-scene: a new script into part {local_id} resumed {} of its scripts and posted the owner change to each",
-            walked
+            "ferroan-scene: a new script into part {local_id} walked {} of its scripts, posted the owner change to {} whose engine accepted the resume and left {} pending",
+            walked,
+            told,
+            walked - told
         );
     }
 
@@ -564,8 +588,10 @@ impl Scene {
     /// owns. The engine asks it of every start and of every owner change
     /// (`PhloxExecutionScheduler.cs` 594, 404), and a false answer pauses with
     /// the events queued rather than refusing (`PauseForParcel`, 2778-2800), so
-    /// this is the live parcel decision behind [`TerrainFrame::start_new_script`]'s
-    /// `parcel_allows` and not a gate of its own.
+    /// this is the live parcel decision behind [`TerrainFrame::start_new_script`]
+    /// and not a gate of its own: the frame's `Request::StartRegionScript` handler
+    /// calls it here (Q897 FIX 1), where the start is handled, and no caller hands
+    /// an answer in.
     ///
     /// The arms are the engine's, in its order (1510-1526). No part, so no
     /// `ParentGroup`, answers true. An attachment answers true (1513-1514), read

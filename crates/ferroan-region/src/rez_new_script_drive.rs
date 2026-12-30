@@ -223,20 +223,18 @@ async fn start_new_script(
         // the asset and not the item.
         Ok(None) => RegionScriptOutcome::MissingAsset,
         Ok(Some(data)) => {
-            // `EvaluateParcelRule(req.ItemID)` at the load's arrival
-            // (`PhloxExecutionScheduler.cs` 594), read after the fetch as the
-            // pin's own order puts it and before the start. The answer is a pause
-            // and not a refusal: `false` lands the item with its events queued
-            // (`PauseForParcel`, 2778-2800) and the outcome is
-            // `RegionScriptOutcome::Paused`. A frame that does not answer leaves
-            // the script unpaused, which is the scheduler's own `part == null`
-            // and `m_Engine == null` early returns (2762-2763) — nothing was
-            // evaluated, so nothing was paused — and the start answers for itself.
-            let parcel_allows = match frame.script_may_run_here(seed.part_id) {
-                Ok(pending) => pending.wait().await.unwrap_or(true),
-                Err(_) => true,
-            };
-            match frame.start_new_script(seed, &data, parcel_allows, sink, engines.clone()) {
+            // The parcel is **not** read here (Q897 FIX 1). The pin evaluates the
+            // rule at the load's completion (`PhloxExecutionScheduler.cs` 594),
+            // and a worker that read it and then posted the start left a gap: the
+            // read was one queued frame request and the start another, so a land
+            // reset landing between them was spent on a decision already taken and
+            // the script started paused over land that now allowed it. The frame
+            // reads it in its own handler, after it re-reads the item and before
+            // it drives the session — the pin's point — and the answer still
+            // arrives as a pause and not a refusal: `false` lands the item with
+            // its events queued (`PauseForParcel`, 2778-2800) and the outcome is
+            // `RegionScriptOutcome::Paused`.
+            match frame.start_new_script(seed, &data, sink, engines.clone()) {
                 Ok(pending) => pending
                     .wait()
                     .await
