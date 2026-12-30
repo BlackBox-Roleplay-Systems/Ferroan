@@ -936,6 +936,13 @@ mod scene_avatar_properties;
 // busy; the declaration and the seven dispatch arms are the whole of its edit
 // here, as Q466's and Q483's rows did.
 mod scene_forces;
+// Q865's `ViewerEffect` row (P5.112): the frame half of
+// `Scene.ProcessViewerEffect` (`Scene.PacketHandlers.cs` 493-529) over
+// `SceneGraph.ForEachScenePresence` (1472-1488) — which presences one forwarded
+// packet serves. New methods of this row land there and not in this file, which
+// is busy; the declaration, the `Inbound` variant, the public method and the
+// dispatch arm are the whole of its edit here, as Q483's and Q758's rows did.
+mod scene_viewer_effect;
 // Q844a's URL-source row (P4.33a): the region's source of URL bridges, the one
 // the frame boxes per session at a start and hands to the script thread as that
 // start's URL slot. Q445's shape and not Q445's mechanism — the bridge is a
@@ -2859,9 +2866,13 @@ pub struct ViewerLink {
     /// C# has no client before that, so it sends the viewer no minimap dots.
     pub circuit_open: Arc<AtomicBool>,
     pub look: Arc<AvatarLook>,
-    /// `TeleportFlags` from the accepted login. Zero asks for terrain and the
+    /// Q865: the shared cell holding the teleport flags of the newest accepted
+    /// admission on this session. The circuit record hands this cell to the link
+    /// at attach, and a later admission of the same session writes it under the
+    /// lifecycle lock after `reuse_child`'s session check. The promotion reads the
+    /// cell where it reads the link's flags today. Zero asks for terrain and the
     /// overlay again at `SendInitialData` (`ScenePresence.cs` 4338).
-    pub teleport_flags: u32,
+    pub teleport_flags: Arc<AtomicU32>,
     /// `CanDeleteObject` inputs for this viewer. The region sets `groups` at
     /// attach, and `friend_roots` stays unset in production, as in Pin8: the
     /// friend path is dead through TB96. The viewer's god mark is not one of
@@ -11716,6 +11727,18 @@ impl TerrainFrame {
         self.push(Inbound::Animations { agent, changes })
     }
 
+    /// One forwarded `ViewerEffect` (Q865): the sender's effect blocks, which
+    /// the frame's `process_viewer_effect` then decides who sees. One inbound
+    /// slot, no answer — the pin's handler returns void and every recipient is
+    /// told through their own feed.
+    pub fn viewer_effect(
+        &self,
+        agent: Uuid,
+        effects: Vec<crate::viewer_effect::Block>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ViewerEffect { agent, effects })
+    }
+
     /// One forwarded `SetAlwaysRun`. A missing avatar is left alone. One
     /// inbound slot, no answer.
     pub fn set_always_run(&self, agent: Uuid, always_run: bool) -> Result<(), TerrainError> {
@@ -13462,6 +13485,38 @@ fn answer(
                     .health
                     .note_login(crate::frame_health::FrameHealth::now());
             }
+            // Q865: the two things `MakeRootAgent` branches on, both read before
+            // the entry below, which would otherwise make every arrival a new
+            // presence and every child a root.
+            //
+            // `promoted` is 1441's `if (!IsChildAgent) return false;`. A hop
+            // completion holds the actor for the arrival sample
+            // (`hold_for_arrival`), and `Body::is_child` reads that hold as the
+            // child the pin keeps a return until `CompleteMovement` makes it
+            // root, so a returning traveller is promoted here and nowhere else.
+            // A presence this arm creates is not promoted either, but not by
+            // 1441: the pin's constructor makes a child agent (1185), so the
+            // guard lets a fresh one through and refuses only a presence that
+            // is already root. Here the read sits above the insert, so a created
+            // record reads as no promotion whatever its flags, and `Body::new`
+            // puts the camera at the pose it was seated with — the camera below
+            // needs no write for it.
+            //
+            // `teleport_flags` is what `Scene.cs` 4549 records on the presence
+            // the region already holds when the arriving connection is
+            // authorized. Ferroan's counterpart is `Request::Attach`, which
+            // replaces the whole `Viewer` record and so the flags with it. A
+            // presence with no viewer reads as `TeleportFlags.Default`
+            // (`Constants.cs` 112), which is what 4549 leaves on an untouched
+            // one, and takes the crossing branch below.
+            let promoted = presences
+                .get(&agent)
+                .is_some_and(|avatar| avatar.body.is_child());
+            let teleport_flags = scene
+                .viewers
+                .get(&agent)
+                .map(|viewer| viewer.link.teleport_flags.load(Ordering::Acquire))
+                .unwrap_or(0);
             let avatar = presences
                 .entry(agent)
                 .or_insert_with(|| Avatar::new(agent, pose, fly_slow));
@@ -13514,6 +13569,25 @@ fn answer(
             avatar
                 .body
                 .turn_to(look_rotation(look_at), &mut avatar.pose);
+            // Q865: `MakeRootAgent`'s branch on the flags, after
+            // `AbsolutePosition = pos` (1615) has run and with `pos` the landing
+            // position the record now holds. A teleport that is not
+            // `TeleportFlags.Default` resets the camera to it (1633-1636), which
+            // is what puts a returning child that landed next to another viewer
+            // inside 533's ten metres instead of leaving it measured from the
+            // point it started; a `Default` crossing takes the other branch
+            // (1621-1630), hands over the arrival momentum and leaves the camera
+            // alone. The reset is the centre only, as `CameraPosition` is one
+            // auto-property at the pin.
+            //
+            // `Request::Complete` — the hop's `CopyFrom` — writes no camera and
+            // does not reset one: `CopyFrom` (5307) does not call
+            // `MakeRootAgent`, and a return stays a child agent there exactly as
+            // `IsChildAgent` keeps it, which is why `promoted` above is still
+            // true by the time this arm runs.
+            if promoted && teleport_flags != 0 {
+                avatar.body.set_camera_center(avatar.pose.position);
+            }
             let mut pose = avatar.pose;
             // The answer is `AbsolutePosition`: the pin logs it while
             // `PhysicsActor` is still null and so logs `StartPos`, hands that
@@ -24684,7 +24758,7 @@ impl Scene {
         let again = self
             .viewers
             .get(&agent)
-            .is_some_and(|viewer| viewer.link.teleport_flags == 0);
+            .is_some_and(|viewer| viewer.link.teleport_flags.load(Ordering::Acquire) == 0);
         if again && self.is_root(&agent) {
             self.send_parcel_at(agent);
         }
@@ -43133,6 +43207,9 @@ mod tests {
     mod velocity_mass_replay;
     mod velocity_mass_worker;
     mod viewer_cache_fixture;
+    // Q865's `ViewerEffect` row: the walk `Scene.ProcessViewerEffect` sets off,
+    // over real presences, on a frame of its own.
+    mod viewer_effect;
     mod viewer_time_replay;
     mod wind_replay;
     mod xfer_wiring;
@@ -43494,7 +43571,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(true)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: look_of(&agent.as_u128().to_string()),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: crate::GodController::default(),
         };
@@ -43541,7 +43618,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(true)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: look_of_height(&agent.as_u128().to_string(), height),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: crate::GodController::default(),
         };
@@ -50281,7 +50358,7 @@ mod tests {
             seeds_sent: Arc::clone(&seeds),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: look_of(&agent.as_u128().to_string()),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god,
         };
@@ -54863,7 +54940,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(true)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: look_of(&root.as_u128().to_string()),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: crate::GodController::default(),
         };
@@ -66678,7 +66755,13 @@ mod tests {
                 // name and carries no key at all, so there is nothing here to
                 // report and the map test reads that packet off the feed by
                 // variant.
-                | AvatarPacket::ScriptTeleportRequest(_) => None,
+                | AvatarPacket::ScriptTeleportRequest(_)
+                // `SendViewerEffect` (Q865, `LLClientView.cs` 3367-3378) reaches
+                // only the viewers the frame's walk served, never on an
+                // arrival, and its two `AgentData` assignments are commented
+                // out, so there is no id to report; the Q865 test reads that
+                // packet off the feed by variant.
+                | AvatarPacket::ViewerEffect(_) => None,
             })
             .collect()
     }
@@ -68882,7 +68965,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             circuit_open: Arc::clone(&circuit_open),
             look: look_of(&agent.as_u128().to_string()),
-            teleport_flags,
+            teleport_flags: Arc::new(AtomicU32::new(teleport_flags)),
             rights: DeleteRights::default(),
             god: if god {
                 crate::GodController::new(crate::god_mode::GOD_LEVEL, false, true)
@@ -68934,6 +69017,113 @@ mod tests {
                 assert!(!feed.take_land_pass());
             }
         }
+    }
+
+    /// The flags one admission carries reach the reader `SendInitialData` gates
+    /// on, and this is the join between the two halves (Q865). `Scene.cs` 4549
+    /// writes them on the presence the scene already holds and
+    /// `SendInitialData`'s `if (m_teleportFlags <= 0)` (4348) reads them back
+    /// off it; the write is the region's store into the shared cell the link
+    /// holds and the read is the `again` above. 4348 sits inside the `Util.FireAndForget` delegate
+    /// the method opens at 4305, behind its three gates (`NeedInitialData < 2`
+    /// at 4279, the `SentSeeds` test at 4283, `++NeedInitialData < 6` at 4287),
+    /// and not inside the `if(!IsChildAgent)` block at 4307, which closes at
+    /// 4341: the two are siblings, 4343 re-reading the caps flags at the same
+    /// indent. The gates decide when that read runs and not what it reads, which
+    /// is why this check calls `send_initial_data` directly instead of waiting
+    /// them out. Each half has its own check — the carry in
+    /// `ferroan-region`'s `a_same_session_teleport_carries_its_flags_to_the_landing_camera`,
+    /// the read in `send_initial_data_requests_land_only_when_teleport_flags_are_zero`
+    /// just above — and what neither shows alone is that they are the same
+    /// number: a viewer that opened on nil flags is served the land pass
+    /// `send_initial_data` arms, and the same viewer once an admission brings
+    /// `ViaLocation` (`Constants.cs` 122) is served none. `request_land_pass`
+    /// has one caller in the crate and it sits behind that `again`, so the pass
+    /// cannot arrive from anywhere else and the assertion reads the flag rather
+    /// than the write's side effect.
+    #[test]
+    fn a_carried_admission_moves_the_land_pass_send_initial_data_asks_for() {
+        let mut scene = bare_scene();
+        let agent = Uuid::from_u128(1);
+        let (feed, _) = open_viewer_flags(&mut scene, agent, true, 0);
+        scene
+            .viewers
+            .get(&agent)
+            .unwrap()
+            .link
+            .seeds_sent
+            .store(true, Ordering::Release);
+        scene.send_initial_data(agent);
+        assert!(feed.take_land_pass(), "nil flags are 4348's branch");
+        // Q865: the region's same-session admission writes the shared cell directly.
+        // The cell is the one place where that admission has passed, and the
+        // promotion reads it where it reads the link's flags today.
+        scene.viewers[&agent]
+            .link
+            .teleport_flags
+            .store(1 << 4, Ordering::Release);
+        assert_eq!(
+            scene.viewers[&agent]
+                .link
+                .teleport_flags
+                .load(Ordering::Acquire),
+            1 << 4,
+            "the carry stopped short of the cell"
+        );
+        scene.send_initial_data(agent);
+        assert!(
+            !feed.take_land_pass(),
+            "an admission bringing ViaLocation is not 4348's branch"
+        );
+    }
+
+    /// 2532's test reads the same link and, for the pair the entry first named,
+    /// does not move (Q865). `is_real_login` reading `viewer.link.teleport_flags`
+    /// in `frame/scene_attachments.rs` mirrors `IsRealLogin`
+    /// (`ScenePresence.cs` 1694-1697): it asks for `ViaLogin` (1 << 7,
+    /// `Constants.cs` 128) with `ViaHGLogin` (1 << 30, 152) clear, so nil and
+    /// `ViaLocation` (1 << 4, 122) are **both** not a real login and a carry
+    /// between them leaves this read's answer where it was. `ViaLogin` is the
+    /// flag that moves it. The middle two assertions are the correction the
+    /// review's finding owed rather than a test of the carry: the carry reaches
+    /// this reader, and on that pair it changes nothing here. The walk's next
+    /// gate is the attachments module's own `Enabled` (401-402), so what this
+    /// reads is that 2532's test stopped answering `NotRealLogin` and not what
+    /// it rez'd.
+    #[test]
+    fn a_carried_admission_moves_the_real_login_test_only_on_vialogin() {
+        let mut scene = bare_scene();
+        let agent = Uuid::from_u128(1);
+        let (_feed, _) = open_viewer_flags(&mut scene, agent, true, 0);
+        assert!(matches!(
+            scene.rez_attachments(agent),
+            crate::attachments::AttachmentWalk::NotRealLogin
+        ));
+        // Q865: the region's same-session admission writes the shared cell directly.
+        for flags in [1 << 4, (1 << 4) | (1 << 30)] {
+            scene.viewers[&agent]
+                .link
+                .teleport_flags
+                .store(flags, Ordering::Release);
+            assert!(
+                matches!(
+                    scene.rez_attachments(agent),
+                    crate::attachments::AttachmentWalk::NotRealLogin
+                ),
+                "flags {flags:#010x} are not a real login at 1694-1697"
+            );
+        }
+        scene.viewers[&agent]
+            .link
+            .teleport_flags
+            .store(1 << 7, Ordering::Release);
+        assert!(
+            !matches!(
+                scene.rez_attachments(agent),
+                crate::attachments::AttachmentWalk::NotRealLogin
+            ),
+            "ViaLogin is a real login, so 2532's test passes and the walk goes on"
+        );
     }
 
     /// A scene with the wind module built from `text` as the region ini.
@@ -82895,7 +83085,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             circuit_open: Arc::new(AtomicBool::new(false)),
             look: look_of("closed"),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights::default(),
             god: crate::GodController::default(),
         };
@@ -102496,7 +102686,7 @@ mod tests {
             seeds_sent: Arc::new(AtomicBool::new(false)),
             circuit_open: Arc::new(AtomicBool::new(true)),
             look: look_of(&agent.as_u128().to_string()),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: DeleteRights {
                 groups,
                 ..DeleteRights::default()

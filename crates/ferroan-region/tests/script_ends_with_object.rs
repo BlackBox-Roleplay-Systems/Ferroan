@@ -91,7 +91,7 @@
 //! drain, which is the production path from the viewer's message to the last
 //! event the script thread runs.
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -393,7 +393,7 @@ fn seat(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
                     height: 1.9,
                     hover: 0.0,
                 }),
-                teleport_flags: 1 << 7,
+                teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
                 rights: DeleteRights::default(),
                 god: GodController::default(),
             },
