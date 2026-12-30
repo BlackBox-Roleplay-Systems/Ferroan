@@ -600,6 +600,10 @@ pub const PHYSICS_METRICS_REGIONS: &str = "physics.metrics-regions";
 pub const PHYSICS_PROBE_TOKEN_BYTES: &str = "physics.probe-token-bytes";
 pub const PHYSICS_PRIM_CELLS: &str = "physics.prim-cells";
 pub const PHYSICS_OBSERVATION_WALL: &str = "physics.observation-wall";
+/// The wall time a physics test that witnesses a hang allows before it calls
+/// the run a hang, reports the hit and ends it. The operation it guards cannot
+/// be interrupted from Rust, so the wait needs a deadline of its own.
+pub const PHYSICS_HANG_WITNESS_WALL: &str = "physics.hang-witness-wall";
 pub const REGION_ENVIRONMENT_ALTITUDES: &str = "region.environment-altitudes";
 pub const REGION_ENVIRONMENT_BYTES: &str = "region.environment-bytes";
 /// The keyframes in one of the five track lists, counted as they are pushed.

@@ -115,9 +115,11 @@
 //!   procs table for the whole process and each is installed under a `Once` with
 //!   a `'static` address, so re-installing is a no-op and not a hazard. The
 //!   per-scene state travels in each listener's `user_data`, not in the table.
-//! - `crates/ferroan-physics/src/native.rs` 371–374, `static SYSTEMS: Mutex<()>`
-//!   — serialises `JPH_PhysicsSystem_Create` and `_Destroy` against joltc's
-//!   unsynchronised system map. Load-bearing for a restart, because the physics
+//! - `crates/ferroan-physics/src/native.rs`, `static SYSTEMS: Mutex<()>`
+//!   — serialises `JPH_PhysicsSystem_Create`, `_Destroy` and any `Update2` that
+//!   can run a step listener, against joltc's unsynchronised system map: that
+//!   map's listener dispatch reads through `UnorderedMap::operator[]`, which
+//!   inserts a missing key. Load-bearing for a restart, because the physics
 //!   thread is detached rather than joined (see the leak below).
 //! - `crates/ferroan-scripting/src/zlib_deflate.rs` 249, `static TABLES` — the
 //!   deflate Huffman tables, built once and immutable after.
