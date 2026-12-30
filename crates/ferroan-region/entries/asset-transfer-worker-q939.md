@@ -70,9 +70,9 @@ which bounds the queue only while a worker holds it open. Shutdown aborts
 the task in `startup.rs`'s two paths (3385–3391 and 3881–3886), and the
 [`transfer.inflight`](../../../docs/limits/transfer.inflight.md) figure is
 not released here: `release_transfer`
-(`crates/ferroan-scene/src/frame/scene_asset_transfer.rs` 679) runs on the
-frame thread, from `admit_transfer`'s three refusals (618, 638 and 649) and
-from `transfer_fetched` (773), so a worker that dies with a job in flight
+(`crates/ferroan-scene/src/frame/scene_asset_transfer.rs` 705) runs on the
+frame thread, from `admit_transfer`'s three refusals (644, 664 and 675) and
+from `transfer_fetched` (802), so a worker that dies with a job in flight
 leaves the viewer's figure charged until departure, where
 `crates/ferroan-scene/src/frame.rs` 15577 removes the tally.
 
