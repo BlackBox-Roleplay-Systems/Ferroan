@@ -888,7 +888,11 @@ pub fn parse_recording(bytes: &[u8]) -> Result<Vec<Observed>, String> {
 }
 
 /// A note a recording may carry: bounded by bytes and cut on a character
-/// boundary, so a multibyte answer cannot panic the table that prints it.
+/// boundary, so a multibyte answer cannot panic the table that prints it. The
+/// walk back to a boundary is what does that -- `NOTE_BYTES` need not land on one,
+/// and the third field of a recording line is whatever bytes the file holds --
+/// and `a_note_whose_bound_lands_inside_a_character_is_cut_back_to_the_one_before`
+/// puts the bound inside a character to hold it.
 pub fn cut_note(note: &str) -> String {
     let mut end = note.len().min(NOTE_BYTES);
     while end > 0 && !note.is_char_boundary(end) {
@@ -1691,6 +1695,40 @@ mod tests {
         assert!(cut.ends_with('…'), "{cut}");
         // A short note keeps its whole text and gains no ellipsis.
         assert_eq!(cut_note("plain"), "plain");
+    }
+
+    /// The bound does not always land on a character boundary, and the cut has to
+    /// walk back to the one before it rather than slice through the middle of a
+    /// character. The note above cannot show that: 200 two-byte characters put
+    /// every even offset -- 240 included -- on a boundary, so the walk back is
+    /// never entered and deleting it keeps the suite green. This one puts the
+    /// bound inside a two-byte character on purpose, which is the shape a
+    /// recording's third field can carry, since the field is whatever bytes the
+    /// file holds up to the line end.
+    #[test]
+    fn a_note_whose_bound_lands_inside_a_character_is_cut_back_to_the_one_before() {
+        let mut note = "a".repeat(NOTE_BYTES - 1);
+        note.push('é');
+        assert_eq!(note.len(), NOTE_BYTES + 1, "the note straddles the bound");
+        assert!(
+            !note.is_char_boundary(NOTE_BYTES),
+            "the bound is inside the character, which is the point"
+        );
+
+        let cut = cut_note(&note);
+        // The cut keeps the 239 bytes before the bound and gains the ellipsis, so
+        // no part of the split character reaches the table.
+        assert_eq!(cut, format!("{}…", "a".repeat(NOTE_BYTES - 1)));
+        assert_eq!(cut.len(), NOTE_BYTES - 1 + '…'.len_utf8());
+
+        // The same note one byte shorter straddles nothing, and the same note one
+        // byte longer still cuts at the same boundary: the walk back lands on the
+        // character before the bound whichever side of it the file ends on.
+        let shorter = note[..NOTE_BYTES - 1].to_owned();
+        assert_eq!(cut_note(&shorter), shorter);
+        let mut longer = note.clone();
+        longer.push('x');
+        assert_eq!(cut_note(&longer), cut);
     }
 
     /// The untried list is the other half of the split the manager ruled on, and
