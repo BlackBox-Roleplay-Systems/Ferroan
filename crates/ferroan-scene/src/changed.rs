@@ -19,11 +19,15 @@
 //! This module names the five flags the appearance and media writes raise. The
 //! six an earlier row already raised keep the private constant beside their own
 //! raiser — moving those would churn files this row does not own, and
-//! `CHANGED_OWNER` is declared twice on purpose, once per raiser. `INVENTORY` is
+//! `CHANGED_OWNER` is declared once per raiser on purpose. `INVENTORY` is
 //! declared twice since Q897, and its second copy is a module constant rather
 //! than an associated one: two associated constants of one inherent `impl Scene`
-//! collide however far apart the modules declaring them are, and `CHANGED_OWNER`
-//! escapes that only because one of its two declarations is not associated. The
+//! collide however far apart the modules declaring them are. `CHANGED_OWNER`
+//! escapes that because only one of its three declarations is associated. Q897
+//! added the third raiser, `frame/scene_rez_new_script.rs`, so the flag now
+//! stands in three files: `frame/scene_object_owner.rs` and
+//! `frame/scene_rez_new_script.rs` hold it as module constants and
+//! `frame/scene_script_attach.rs` as the associated one. The
 //! list below carries all fifteen with both halves so the two are read as one
 //! vocabulary:
 //!
@@ -44,8 +48,9 @@
 //!   pin's `llAllowInventoryDrop` sets the flag and fires nothing
 //!   (`LSLSystemAPI.cs` 5692–5699), and the region's inventory adds carry no
 //!   allowed-drop decision to read. `docs/found/Q848.md` records the gap.
-//! - `OWNER` 128 — `frame/scene_object_owner.rs` and
-//!   `frame/scene_script_attach.rs`, each beside its own raiser.
+//! - `OWNER` 128 — `frame/scene_object_owner.rs`,
+//!   `frame/scene_script_attach.rs` and `frame/scene_rez_new_script.rs`, each
+//!   beside its own raiser.
 //! - `REGION` 256 and `TELEPORT` 512 — Q236 (P4.1f), from
 //!   `PhloxExecutionScheduler.ArrivalChange` on the crossing channel; neither
 //!   rides `Scene::post_part_changed`.
