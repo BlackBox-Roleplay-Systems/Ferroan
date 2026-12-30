@@ -262,7 +262,10 @@ impl Scene {
     /// colliders — and the post's own bound is `script.object-post-detect`,
     /// which [`ferroan_scripting::ScriptThread::post_object_collision`]
     /// refuses a longer array under. No new bound is owed here, so no new
-    /// limit id is.
+    /// limit id is. The two run in that order and not the other: 25 colliders
+    /// cannot reach a 64-record cap, so the capacity the walk below reserves is
+    /// inside a bound this row already charges, and a cap of its own here would
+    /// be a third bound with no id to report under.
     pub(super) fn create_collider_args(
         &self,
         dest: &ObjectPart,
@@ -529,12 +532,23 @@ impl Scene {
     /// script reads. The walk is bounded by the collider list the caller
     /// passed, as in [`Self::create_collider_args`].
     ///
-    /// A part the store does not resolve and a route with no script rows to
-    /// carry stand the post down: the pin's `this` is never null beside a
-    /// delivery it resolved, and a part with no LSL rows holds no session for
-    /// the thread to post to. A refused post is logged and dropped, as the
-    /// touch route's refusal is, and never blocks the frame: the post is the
-    /// queue's own `try_send`.
+    /// A part the store does not resolve stands the post down: the pin's `this`
+    /// is never null beside a delivery it resolved, and `PhysicsCollision`'s
+    /// guard at 2983 drops a deleted or in-transit group ahead of the method.
+    ///
+    /// A struck part with **no** LSL rows does not stand the post down.
+    /// 2942's `(ScriptEvents & ev) != 0` is then clear, the pin skips the whole
+    /// branch - `PassCollisions` at 2948 and its `return` at 2949 included -
+    /// and falls through to 2952, where a scripted root **is** notified; the
+    /// caller's own gate at 2989, `ScriptEvents | ParentGroup.RootPart.ScriptEvents`,
+    /// is the same fall-through read once. The route therefore carries the
+    /// empty list and the thread's own gate answers it: with no items the
+    /// destination is not handled and `to_root` is true whatever
+    /// `pass_collisions` says, so the root hears the collision of a child that
+    /// holds no script. `frame/tests/collision_detect.rs` holds that case.
+    ///
+    /// A refused post is logged and dropped, as the touch route's refusal is,
+    /// and never blocks the frame: the post is the queue's own `try_send`.
     pub(super) fn send_collision_event(&self, event: ObjectEvent, dest: u32, colliders: &[u32]) {
         // 2939: an empty collider list posts nothing, and the frame does not
         // build an array for it.
@@ -543,8 +557,9 @@ impl Scene {
         }
         let Some((part, root)) = self.objects.parts_of(dest) else {
             // The struck part resolved a moment ago and the store no longer
-            // holds it: a removed or hidden group, which the pin's
-            // `Scene == null || IsDeleted` guard drops ahead of this method.
+            // holds it. The pin's own guard at `PhysicsCollision` 2983 -
+            // `Scene == null || ParentGroup.IsDeleted || ParentGroup.inTransit` -
+            // drops a deleted or in-transit group ahead of this method.
             return;
         };
         let Some(thread) = self.script_clock.thread.as_ref() else {
@@ -552,9 +567,16 @@ impl Scene {
             // the pin's engine posts to no interpreter either.
             return;
         };
-        let Some(items) = self.objects.script_item_ids(part.local_id) else {
-            return;
-        };
+        // 2942's `(ScriptEvents & ev) != 0` for the struck part, which is the
+        // subscription mask the thread reads and not this: a struck part with no
+        // LSL rows carries an empty list here and still falls through to 2952,
+        // where the pin asks the root's own mask. `PhysicsCollision`'s
+        // `combinedEvents = ScriptEvents | ParentGroup.RootPart.ScriptEvents` at
+        // 2989 is the caller's version of the same fall-through.
+        let items = self
+            .objects
+            .script_item_ids(part.local_id)
+            .unwrap_or_default();
         // `this` of 2937: the struck part, whose link number both arrays carry.
         let stamp = part.link_num;
         let dest_detect =

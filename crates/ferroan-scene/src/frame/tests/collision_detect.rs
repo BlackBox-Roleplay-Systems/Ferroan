@@ -19,11 +19,11 @@
 //! the collider's, or a velocity that read zero where physics left a value,
 //! fails by name and not by a count.
 //!
-//! Three of the four cases below are cases `fixtures/script-oracle/status.txt`'s
-//! `passcollide` section witnessed at the pin, and the fourth has no case there,
-//! as its own bullet names. Every `pc-` case named below is one of that
+//! Three of the five cases below are cases `fixtures/script-oracle/status.txt`'s
+//! `passcollide` section witnessed at the pin, and two have no case there, as
+//! their own bullets name. Every `pc-` case named below is one of that
 //! section's eight, and the file is the Q469 Status oracle's recording and not a
-//! new one. All four are driven here through the door that builds the array
+//! new one. All five are driven here through the door that builds the array
 //! rather than the test-only one that is handed it
 //! (`TerrainFrame::script_collision`):
 //!
@@ -36,6 +36,11 @@
 //!   the recording's `passcollide` section carries no case for — the C# lines
 //!   and the route's own tests at `ferroan-scripting`'s `touchcollision` are
 //!   the witness);
+//! - a struck part that holds no script **row** at all — no LSL inventory row,
+//!   and not merely a script that takes no hand — passes the collision up the
+//!   same way, the root's notification then turning on the caller's own gate at
+//!   2989, `ScriptEvents | ParentGroup.RootPart.ScriptEvents`, which the
+//!   recording carries no case for either;
 //! - the two notifications carry the arrays built for each part, so a root
 //!   whose own filter drops a collider says one record where the struck part
 //!   says two (2943, 2956 and `PhloxEngine.cs` 1257-1276, the recording's
@@ -156,6 +161,19 @@ fn cd_config() -> Config {
 /// type. The linkset admits first and its two parts root-first, as the store
 /// admits them.
 fn cd_frame() -> TerrainFrame {
+    cd_frame_with_child_item(Some(Uuid::from_u128(CD_CHILD_ITEM)))
+}
+
+/// [`cd_frame`], with the struck child's own LSL row optional.
+///
+/// `None` builds a part the store holds with **no** script row at all, which is
+/// not the same as a part whose script takes no hand: the former answers
+/// `StoredScene::script_item_ids` with `Some` empty and the latter with a list
+/// of ids no started session subscribes (`stored_scene.rs`'s own doc on that
+/// read, "some empty when the part holds no script row"). The route's item list
+/// comes from the stored rows and not from what was started, so the two are
+/// distinct inputs to the thread's gate and each needs its own case.
+fn cd_frame_with_child_item(child_item: Option<Uuid>) -> TerrainFrame {
     let groups = Arc::new(vec![
         ObjectGroup {
             from_item_id: Uuid::nil(),
@@ -177,7 +195,7 @@ fn cd_frame() -> TerrainFrame {
                     CD_CHILD_OFFSET,
                     2,
                     [0.0; 3],
-                    Some(Uuid::from_u128(CD_CHILD_ITEM)),
+                    child_item,
                 ),
             ],
         },
@@ -589,6 +607,60 @@ fn the_root_takes_a_collision_the_struck_part_has_no_handler_for() {
     assert!(
         child.says.is_empty(),
         "the struck part's scripts subscribe no collision event, so the pin's gate posts nothing to it"
+    );
+}
+
+/// A struck part that holds **no script row at all** - not one whose script
+/// takes no hand, as the case above is, but one with no LSL inventory row -
+/// still passes the collision up to a scripted root, and the root's records
+/// carry the same link number.
+///
+/// The pin reaches the root by two reads that agree. 2942's
+/// `(ScriptEvents & ev) != 0` is clear for a part with no scripts, so the
+/// destination's branch - `PassCollisions` at 2948 and its `return` at 2949
+/// included - is skipped and 2952's root test runs; and the caller's gate at
+/// 2989, `ScriptEvents | ParentGroup.RootPart.ScriptEvents`, is the same
+/// fall-through read once before the method is entered at all. A route whose
+/// item list is empty answers the thread's gate the same way: with no items the
+/// destination is not handled and `to_root` is true whatever `pass_collisions`
+/// says.
+///
+/// What the case does **not** witness is a divergence this row carried and the
+/// review of it caught: the frame once stood the whole post down when the
+/// struck part had no script rows to carry, which reads as a plausible reading
+/// of 2942 and would have dropped the root's notification.
+/// `StoredScene::script_item_ids` answers `Some` empty for such a part and
+/// `None` only for a hidden or unknown one - the two conditions
+/// `StoredScene::parts_of` has already rejected by the time this method reads
+/// it - so the guard could not fire and the root was never in fact dropped.
+/// The guard is gone and this case holds the behaviour it appeared to threaten.
+#[test]
+fn a_struck_part_with_no_script_row_still_passes_up_to_a_scripted_root() {
+    let frame = cd_frame_with_child_item(None);
+    cd_thread(&frame);
+    let (_root_id, child_id, box_id, crate_id) = cd_ids(&frame);
+
+    let root_rx = cd_start(
+        &frame,
+        Uuid::from_u128(CD_ROOT_UUID),
+        Uuid::from_u128(CD_ROOT_ITEM),
+        &cd_script("root", "", false),
+    );
+    let root_notes = cd_settle(&root_rx, "the root side");
+
+    frame
+        .collision_events(
+            ObjectEvent::CollisionStart,
+            child_id,
+            vec![box_id, crate_id],
+        )
+        .expect("the door was accepted");
+
+    let root = cd_drain(&root_rx, 3, "the root side", root_notes);
+    assert_eq!(
+        root.says,
+        vec![cd_count("root", 2), cd_box("root", 0), cd_crate("root", 1),],
+        "the root took the collision of a child that holds no script, with the child's link number on both records"
     );
 }
 
