@@ -15704,7 +15704,7 @@ fn answer(
         }
         Request::SelectedCosts { list, ids, reply } => {
             // Q919: `ResourceCostSelected`'s two lists, the pin's else-if at
-            // 1869 and 1891 keeping them apart.
+            // 1870 and 1894 keeping them apart.
             let costs = match list {
                 SelectedList::Roots => scene.selected_root_costs(physics, &ids),
                 SelectedList::Prims => scene.selected_part_costs(physics, &ids),

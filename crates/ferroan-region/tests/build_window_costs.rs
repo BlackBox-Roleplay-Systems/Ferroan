@@ -11,7 +11,7 @@
 //! rebuilds it from the C# and requires the same bytes, so the test asserts the
 //! revision, reads the file, and restates nothing from it. The four names are
 //! granted by [`caps_policy::cap_grants`] over an ini carrying the shipped
-//! `[Mesh] AllowMeshUpload = true` (`RegionServerDefaults.ini` 1139-1146),
+//! `[Mesh] AllowMeshUpload = true` (`RegionServerDefaults.ini` 1139-1143),
 //! composed onto one cap chain the way `startup` composes them, registered
 //! against an agent at a seed path, and the seed answers each name with the URL a
 //! viewer then posts to. The frame under the three cost caps is built from the
@@ -136,7 +136,7 @@ async fn bind() -> (String, TcpListener) {
 }
 
 /// The region ini the grants are built from, with the shipped `[Mesh]` key
-/// (`RegionServerDefaults.ini` 1139-1146) and nothing else. `cap_grants` reads no
+/// (`RegionServerDefaults.ini` 1139-1143) and nothing else. `cap_grants` reads no
 /// other section for these four names.
 fn config() -> Config {
     Config::parse(
@@ -169,8 +169,8 @@ fn number(value: &Value) -> f32 {
 fn recorded_frame(build: &Value) -> Arc<TerrainFrame> {
     let mut groups: Vec<ObjectGroup> = Vec::new();
     let mut by_name: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut local_id = 1u32;
-    for prim in build["prims"].as_array().expect("prims") {
+    let prims = build["prims"].as_array().expect("prims");
+    for (local_id, prim) in (1u32..).zip(prims.iter()) {
         let mut part = blank_part();
         part.uuid = Uuid::parse_str(prim["uuid"].as_str().expect("uuid")).expect("a uuid");
         part.link_num = prim["link_num"].as_i64().expect("link_num") as i32;
@@ -190,7 +190,6 @@ fn recorded_frame(build: &Value) -> Arc<TerrainFrame> {
         if !prim["is_root"].as_bool().expect("is_root") {
             part.parent_id = local_id - 1;
         }
-        local_id += 1;
 
         match prim["group"].as_str() {
             Some(name) => {
@@ -493,9 +492,10 @@ async fn the_mesh_flag_answers_the_one_word_over_the_listener() {
 /// alone. The fourth row is the one the recording's own rig could not follow to the
 /// end: the oracle catches Nini's throw and then reads the module's fields, so
 /// `mesh_upload_flag_registered` is `true` there for a name the pin never served.
-/// At the pin nothing catches that throw — `RegionModulesControllerPlugin.cs` 401,
-/// `OpenSimBase.cs` 457 and `LoadRegionsPlugin.cs` 131 each call `Initialise` bare
-/// — so the region's startup ends there and no seed exists to grant into.
+/// At the pin nothing catches that throw — `RegionModulesControllerPlugin.cs` 401
+/// calls `Initialise` bare, `OpenSimBase.cs` 457 calls `AddRegionToModules` with
+/// none, and `LoadRegionsPlugin.cs` 131 calls `CreateRegion` with none — so the
+/// region's startup ends there and no seed exists to grant into.
 #[test]
 fn the_grants_follow_the_recorded_configurations() {
     let build = fixture()["build_costs"].clone();
@@ -812,7 +812,7 @@ fn the_encoder_shapes_are_the_ones_the_writer_reproduces() {
         .as_str()
         .expect("the mark's hex");
     assert!(
-        mark_hex.len() % 2 == 0,
+        mark_hex.len().is_multiple_of(2),
         "bom: {mark_hex:?} is not a whole number of bytes"
     );
     let mark: Vec<u8> = mark_hex

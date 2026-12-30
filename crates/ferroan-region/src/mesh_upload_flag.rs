@@ -27,7 +27,7 @@
 //   Source/OpenSim.Region.ClientStack.LindenCaps/MeshUploadFlagModule.cs
 //   (Enabled 49 and 55-58, Initialise 60-71, AddRegion 73-80, RegisterCaps
 //   109-119, MeshUploadFlag 122-135)
-//   Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini (1139-1146)
+//   Source/OpenSim.Server.RegionServer/AppData/RegionServerDefaults.ini (1139-1143)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -58,8 +58,9 @@
 //! Nini answers only the case-insensitive words `true` and `false` and throws
 //! `ArgumentException` on anything else, and nothing catches that throw on the
 //! way out: the same chain [`crate::object_media::enabled`] records, where
-//! `RegionModulesControllerPlugin.cs` 401, `OpenSimBase.cs` 457 and
-//! `LoadRegionsPlugin.cs` 131 each call with no `try`. So `[Mesh]
+//! `RegionModulesControllerPlugin.cs` 401 calls `Initialise` with no `try`,
+//! `OpenSimBase.cs` 457 calls `AddRegionToModules` with none, and
+//! `LoadRegionsPlugin.cs` 131 calls `CreateRegion` with none. So `[Mesh]
 //! AllowMeshUpload = yes` ends that region's startup at the pin, and Ferroan
 //! refuses the same start with a structured config error rather than reading it
 //! as false. The default differs from the media module's in one place worth
@@ -233,9 +234,9 @@ mod tests {
 
     /// A value that is neither word throws `ArgumentException` out of Nini and
     /// nothing catches it on the way out — `RegionModulesControllerPlugin.cs`
-    /// 401, `OpenSimBase.cs` 457 and `LoadRegionsPlugin.cs` 131 each call
-    /// `Initialise` with no `try` — so at the pin the region's startup ends
-    /// there. Ferroan refuses the same start with a structured error rather than
+    /// 401 calls `Initialise` with no `try`, `OpenSimBase.cs` 457 calls
+    /// `AddRegionToModules` with none, and `LoadRegionsPlugin.cs` 131 calls
+    /// `CreateRegion` with none — so at the pin the region's startup ends there. Ferroan refuses the same start with a structured error rather than
     /// reading `yes` as false, which would grant a name the pin never reached.
     #[test]
     fn a_value_nini_will_not_read_stops_the_start() {

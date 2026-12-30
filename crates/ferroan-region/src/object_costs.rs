@@ -150,9 +150,9 @@ const POST: &str = "POST";
 /// and the case `GetObjectCost` exists for, since the build window asks per
 /// selected part — is inside the bound with room for a second; past it the
 /// refusal reports the id rather than walking a list no viewer's selection
-/// makes. The reply is proportional to the count: the largest entry
-/// `GetObjectCost` writes is a little over 200 bytes, so the bound also holds a
-/// reply near 3 MiB.
+/// makes. The reply is proportional to the count and the recording measures
+/// both ends of it: `GetObjectCost`'s entries are 286 bytes each, so the bound
+/// holds a reply to 4.5 MiB (`docs/limits/region.build-cost-ids.md`).
 const MAX_IDS: usize = 16_384;
 /// `<integer />`, `osUTF8Const.XMLintegerEmpty`: what a zero `int` or `byte`
 /// writes instead of a zero.
@@ -537,7 +537,7 @@ mod tests {
     ///
     /// [`TerrainFrame::with_objects`] starts the engine and places the part, so
     /// its actor answers **one** convex hull for the box and `PhysicsCost` takes
-    /// that count as it is (`BunchOfCaps.cs` 1891-1896): a placed part costs its
+    /// that count as it is (`SceneObjectPart.cs` 1893-1895): a placed part costs its
     /// hull count and not the 0.1 default, which is the no-actor branch and is
     /// covered branch by branch in the scene crate. The three numbers a
     /// selection sums for this part are therefore 1, 1 and 0.5.
@@ -769,15 +769,13 @@ mod tests {
         assert_eq!(answer.status, StatusCode::OK);
         assert_eq!(
             body(&answer),
-            format!(
-                "<llsd><map><key>00000000-0000-0000-0000-000000000000</key><map>\
-                 <key>linked_set_resource_cost</key><integer />\
-                 <key>resource_cost</key><integer />\
-                 <key>physics_cost</key><integer />\
-                 <key>linked_set_physics_cost</key><integer />\
-                 <key>resource_limiting_type</key><string>legacy</string>\
-                 </map></map></llsd>"
-            )
+            "<llsd><map><key>00000000-0000-0000-0000-000000000000</key><map>\
+             <key>linked_set_resource_cost</key><integer />\
+             <key>resource_cost</key><integer />\
+             <key>physics_cost</key><integer />\
+             <key>linked_set_physics_cost</key><integer />\
+             <key>resource_limiting_type</key><string>legacy</string>\
+             </map></map></llsd>"
         );
     }
 
@@ -873,9 +871,10 @@ mod tests {
     }
 
     /// `ResourceCostSelected` over one held part through `selected_roots`
-    /// (1869-1889): the group's `GetSelectedCosts` (2757-2774) sums the three
+    /// (1870-1893): the group's `GetSelectedCosts` (2757-2774) sums the three
     /// getters over the group's parts. The placed box answers **1** for physics —
-    /// its actor's one hull taken as it is, 1891-1896 — the constant 1 for
+    /// its actor's one hull taken as it is, `SceneObjectPart.cs` 1893-1895 — the
+    /// constant 1 for
     /// streaming and 0.5 for simulation, the part carrying no Physics flag.
     #[tokio::test]
     async fn resource_cost_selected_sums_the_three_getters() {
@@ -920,12 +919,12 @@ mod tests {
         }
     }
 
-    /// `selected_prims` (1894-1912) reads the part and not its group, so a
+    /// `selected_prims` (1894-1913) reads the part and not its group, so a
     /// selection naming both parts of one linkset sums each part's three getters
     /// **once**: 2, 2 and 1 for two boxes. The same two ids under
     /// `selected_roots` walk the group once per id and answer 4, 4 and 2, which
-    /// is the difference the pin's own comment at 1873-1875 calls wrong. The
-    /// comment at 1893-1895 says neither viewer uses this list.
+    /// is the difference the pin's own comment at 1874-1876 calls wrong. The
+    /// comment at 1898-1900 says neither viewer uses this list.
     #[tokio::test]
     async fn selected_prims_prices_each_part_beside_its_own() {
         let (first, second) = (id(1), id(2));
