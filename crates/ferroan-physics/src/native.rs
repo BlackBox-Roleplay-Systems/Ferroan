@@ -345,7 +345,8 @@ impl Drop for PhysicsSystem {
         // Lifetime: the pointer is not used again after this call. No other
         // value holds it.
         // Threading: `system_lock` is held, so the unsynchronised system map is
-        // not written by another create or destroy.
+        // not written by another create, another destroy or another thread's
+        // listener step.
         // Bounds: the call takes that one pointer. It does not index a layer
         // or a body.
         unsafe {
@@ -377,7 +378,18 @@ fn ensure_foundation() -> Result<(), NativeError> {
     }
 }
 
-/// Serialises `JPH_PhysicsSystem_Create` and `JPH_PhysicsSystem_Destroy`.
+/// The one lock over joltc's process-wide system map.
+///
+/// joltc keeps every physics world of the process in one
+/// `s_PhysicsSystems` map with no lock of its own. Three things are in that
+/// map, and all three must hold this lock: `JPH_PhysicsSystem_Create`,
+/// `JPH_PhysicsSystem_Destroy`, and any `JPH_PhysicsSystem_Update2` that can
+/// run a step listener, because joltc's `ManagedPhysicsStepListener::OnStep`
+/// resolves the stepping system through `UnorderedMap::operator[]`, which
+/// inserts a missing key and can rehash or grow the table. A map operation that
+/// finds no empty bucket probes forever, so a world create on one thread can
+/// hang behind a listener step on another. The lock is not reentrant: a step
+/// listener's callback must not take it.
 fn system_lock() -> MutexGuard<'static, ()> {
     static SYSTEMS: Mutex<()> = Mutex::new(());
     SYSTEMS.lock().unwrap_or_else(PoisonError::into_inner)
@@ -3709,7 +3721,8 @@ impl RegionScene {
         self.begin_sensor_sweep(delta_time);
         // SAFETY: `system`, `temp` and `jobs` are the pointers `new` stored.
         // `collision_steps` is 6 or the `CollisionStepsAt` result, at least 1.
-        // The physics thread holds the lock, so create and destroy do not run.
+        // The physics thread holds the lock, so no other thread is in joltc's
+        // system map: no create, no destroy and no other system's listener step.
         // The contact procs read this scene's `ContactSink::Law` through the
         // listener user data and do not re-enter this lock.
         let error = unsafe {
@@ -15209,6 +15222,16 @@ impl FlagWorld {
     /// `on_slice` runs before each slice, on this thread or a Jolt worker.
     /// It must be [`Send`]: the worker is a different thread. Body access is
     /// the [`StepAccess`] argument, which cannot leave the call.
+    ///
+    /// This call holds [`system_lock`] for the whole update, so `on_slice` must
+    /// not take that lock or any lock a create, a destroy or another update
+    /// holds while it does. It does: joltc's step-listener dispatch reads the
+    /// process-wide system map, and that read is not a read.
+    ///
+    /// The caller must not hold that lock either. The lock is not reentrant, so
+    /// a nested acquisition does not refuse but stops the thread. This call's
+    /// one production caller is `StepOwner::drive_scene`, which the heartbeat
+    /// runs ahead of the scene's own locked step and not inside it.
     pub(crate) fn step_with_listener<F>(
         &mut self,
         dt: f32,
@@ -15250,14 +15273,29 @@ impl FlagWorld {
             kind: STEP_LISTENER_SLICE,
             payload: &mut hook as *mut SliceHook<'_> as *mut std::os::raw::c_void,
         };
+        // joltc's `ManagedPhysicsStepListener::OnStep` resolves the stepping
+        // system through `s_PhysicsSystems[...]`, and `UnorderedMap::operator[]`
+        // is not a lookup: it inserts a key that is missing and, at full load,
+        // rehashes or grows the table. Jolt runs `OnStep` as a job inside
+        // `Update2`, so that map is written while this update runs. [`system_lock`]
+        // therefore covers a listener step as it covers create and destroy, the
+        // same rule [`RegionScene::update`] already follows. `ListenerGuard` is
+        // inside the scope below, so the listener is off before the lock is
+        // released and no `OnStep` is in flight when the next thread takes it.
+        let _worlds = system_lock();
         // SAFETY:
         // Ownership: the listener is created here and `ListenerGuard` destroys
         // it, including when `on_slice` unwinds. The procs live for the process.
         // Lifetime: `hook`, `on_slice` and `user` stay on this stack until
         // `Update2` returns. The listener stores only the user pointer.
-        // Threading: `Update2` may call the listener on a job-pool worker.
-        // `on_slice` is `Send`. The callback must not take the locking body
-        // interface. `StepAccess` is not `Send` and its lifetime is the call.
+        // Threading: `system_lock` is held for the whole update, so no other
+        // thread is in joltc's system map and the map stays single-threaded.
+        // `Update2` may still call the listener on a job-pool worker. `on_slice`
+        // is `Send` and must not take `system_lock`, which this thread holds and
+        // which is not reentrant; nor may the caller, because a second
+        // acquisition on one thread stops it for good rather than refusing. The
+        // callback must not take the locking body interface. `StepAccess` is not
+        // `Send` and its lifetime is the call.
         // Bounds: `slices` is at least 1. `dt` is finite and positive.
         unsafe {
             let listener =
@@ -73531,6 +73569,283 @@ mod tests {
         assert_eq!(
             drop.active_at_end, 0,
             "crash-drop ends with the car asleep on the ground"
+        );
+    }
+
+    /// Opens one world with one active dynamic box in it, a body a slice
+    /// listener can read and write so the step does work and the listener is
+    /// not skipped.
+    fn stress_world() -> Result<(FlagWorld, u32), NativeError> {
+        let height = 2.0_f32;
+        let box_body = BoxBody {
+            half: [0.5; 3],
+            position: [0.0, 0.0, height],
+            motion: 2,
+            layer: LAYER_DYNAMIC,
+            sensor: false,
+            damping: 0.0,
+            velocity: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            angular: [0.0; 3],
+        };
+        let mut world = FlagWorld::open(16, GRAVITY_Z, &crate::JoltConfig::default())?;
+        let id = world.add_box(&box_body);
+        if id == INVALID_BODY {
+            return Err(NativeError::System);
+        }
+        world.activate(id);
+        Ok((world, id))
+    }
+
+    /// Q903: a slice listener step must exclude the world-list mutations.
+    ///
+    /// joltc's `ManagedPhysicsStepListener::OnStep` reads the stepping system
+    /// out of the process-wide `s_PhysicsSystems` map through
+    /// `UnorderedMap::operator[]`, which inserts a key that is missing and so
+    /// can rehash or grow the table. That happens inside `Update2`, on this
+    /// thread or a Jolt worker. [`system_lock`] serialises create and destroy
+    /// and [`RegionScene::update`] already holds it across its own listener
+    /// step; this pins the same rule on [`FlagWorld::step_with_listener`]. A
+    /// create that completes while the listener is in flight means two threads
+    /// were in that map at once.
+    #[test]
+    fn a_slice_listener_step_excludes_a_world_create() {
+        let _hold = hold_jolt();
+        let in_step = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let overlapped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        let stepper = {
+            let (in_step, ran) = (Arc::clone(&in_step), Arc::clone(&ran));
+            std::thread::spawn(move || -> Result<(), NativeError> {
+                let _owner = crate::thread::OwnerGuard::enter();
+                let (mut world, _) = stress_world()?;
+                // The window is long enough that a create which is not excluded
+                // lands inside it: the create costs about a millisecond.
+                let stepped = world.step_with_listener(1.0 / 45.0, 1, |_, _| {
+                    ran.store(true, std::sync::atomic::Ordering::SeqCst);
+                    in_step.store(true, std::sync::atomic::Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    in_step.store(false, std::sync::atomic::Ordering::SeqCst);
+                });
+                if !stepped {
+                    return Err(NativeError::System);
+                }
+                Ok(())
+            })
+        };
+
+        let observer = {
+            let (in_step, ran, overlapped) = (
+                Arc::clone(&in_step),
+                Arc::clone(&ran),
+                Arc::clone(&overlapped),
+            );
+            std::thread::spawn(move || -> Result<(), NativeError> {
+                let _owner = crate::thread::OwnerGuard::enter();
+                let order = std::sync::atomic::Ordering::SeqCst;
+                for _ in 0..4000 {
+                    if ran.load(order) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                if !ran.load(order) {
+                    // The stepper reports this itself; nothing to conclude here.
+                    return Ok(());
+                }
+                // The create is the whole witness this thread has, so its
+                // outcome is checked and not dropped: a create that is refused
+                // takes no part in the map, `in_step` is then read with nothing
+                // having raced it, `overlapped` stays false and the run reports
+                // green while pinning nothing. Propagated out of the thread for
+                // the same reason `stress_world` propagates `FlagWorld::open`.
+                let system = PhysicsSystem::new()?;
+                if in_step.load(order) {
+                    overlapped.store(true, order);
+                }
+                drop(system);
+                Ok(())
+            })
+        };
+
+        stepper.join().expect("stepper").expect("world and step");
+        observer.join().expect("observer").expect("world create");
+        assert!(
+            ran.load(std::sync::atomic::Ordering::SeqCst),
+            "the listener ran"
+        );
+        assert!(
+            !overlapped.load(std::sync::atomic::Ordering::SeqCst),
+            "a physics world was created while a slice listener was in flight"
+        );
+    }
+
+    /// Q903: worlds created and destroyed from many threads while others step
+    /// through the slice listener.
+    ///
+    /// A stepping thread raises `stepping` when its listener callback is entered
+    /// and lowers it when the callback returns. Jolt runs that callback as a job
+    /// inside `Update2`, adds the job to the update's barrier and waits for the
+    /// barrier before `Update` returns, so with [`system_lock`] held across the
+    /// update the flag is raised and lowered by a thread that holds the lock the
+    /// whole way. A churning thread creates and destroys worlds and then takes
+    /// the lock itself and reads the flag inside it: a read that sees it raised
+    /// is a step in flight while this thread holds the map's one lock, two
+    /// threads in joltc's map at once, the race that leaves the table holding no
+    /// empty bucket, after which a create probes forever.
+    ///
+    /// The read has to be inside the lock. A read after a create or a destroy
+    /// returns cannot see a step that has ended, but it can see one that has not
+    /// started, because the stepper is woken by that release and raises the flag
+    /// before the read lands, so the shape reports a race that is not there.
+    ///
+    /// `WORLD_STRESS_LIMIT` bounds the run, because a thread spinning in that
+    /// probe cannot be interrupted: the watchdog reports the hit and ends the
+    /// process on a timeout, and only stops the churning threads when the run
+    /// unwinds first, so a failure the test itself carries is not buried under a
+    /// reported hang. The report is the limit `physics.hang-witness-wall`, the
+    /// one the nesting witness in `thread.rs` reports under as well, so the two
+    /// watchdogs of the same shape leave the same readout. Run this test on its
+    /// own.
+    #[test]
+    fn many_threads_create_and_destroy_worlds_while_listeners_step() {
+        /// Stepping threads. Each opens a world, steps it through the listener
+        /// and drops it, so create and listener step alternate on one thread.
+        const STEADERS: usize = 4;
+        /// Churning threads. Each only creates and destroys worlds. Two are
+        /// enough to fill every callback window, and fewer of them means the
+        /// stepping threads spend less of the run queued behind the lock.
+        const CHURNERS: usize = 2;
+        /// Rounds per stepping thread, of two slices each. The callback windows
+        /// are `STEADERS` times `ROUNDS` times two, far more overlap than the
+        /// witness needs, and each one short enough to keep the contended lock
+        /// cheap.
+        const ROUNDS: usize = 8;
+        /// How long a listener callback stays inside the update.
+        const WINDOW: std::time::Duration = std::time::Duration::from_millis(2);
+        /// The run's own limit. Far above the healthy wall clock.
+        const WORLD_STRESS_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+        let _hold = hold_jolt();
+        let stepping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hits = Arc::new(AtomicU64::new(0));
+        // Stepping threads that have finished. The churning threads run until
+        // this reaches STEADERS, so no step window is left uncovered and no
+        // round count has to be guessed against this machine's speed.
+        let finished = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        // Set by the watchdog when the sender goes away without signalling, so
+        // the churning threads do not outlive a run that is already unwinding.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let order = std::sync::atomic::Ordering::SeqCst;
+        let mut handles = Vec::new();
+
+        for _ in 0..STEADERS {
+            let stepping = Arc::clone(&stepping);
+            let finished = Arc::clone(&finished);
+            handles.push(std::thread::spawn(move || -> Result<(), NativeError> {
+                let _owner = crate::thread::OwnerGuard::enter();
+                let outcome = (|| -> Result<(), NativeError> {
+                    for _ in 0..ROUNDS {
+                        let (mut world, id) = stress_world()?;
+                        let stepped = world.step_with_listener(1.0 / 45.0, 2, |_, access| {
+                            stepping.store(true, order);
+                            let _ = access.pose(id);
+                            let _ = access.set_linear_velocity(id, [0.0, 0.0, 0.0]);
+                            std::thread::sleep(WINDOW);
+                            stepping.store(false, order);
+                        });
+                        if !stepped {
+                            return Err(NativeError::System);
+                        }
+                    }
+                    Ok(())
+                })();
+                // Counted on the failure path too, so a stepper that refused
+                // does not leave the churning threads running to the limit.
+                finished.fetch_add(1, order);
+                outcome
+            }));
+        }
+
+        for _ in 0..CHURNERS {
+            let (stepping, hits, finished, stop) = (
+                Arc::clone(&stepping),
+                Arc::clone(&hits),
+                Arc::clone(&finished),
+                Arc::clone(&stop),
+            );
+            handles.push(std::thread::spawn(move || -> Result<(), NativeError> {
+                let _owner = crate::thread::OwnerGuard::enter();
+                while !stop.load(order) && finished.load(order) < STEADERS {
+                    // The two map operations a world goes through.
+                    let world = FlagWorld::open(16, GRAVITY_Z, &crate::JoltConfig::default())?;
+                    drop(world);
+                    // Then hold the lock and read inside it. A step that ended
+                    // lowered the flag before it let go, and a step that has not
+                    // started cannot start while this thread holds the lock, so
+                    // the read is either before every step or inside one.
+                    {
+                        let _held = system_lock();
+                        if stepping.load(order) {
+                            hits.fetch_add(1, order);
+                        }
+                    }
+                }
+                Ok(())
+            }));
+        }
+
+        let start = std::time::Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let watchdog = std::thread::spawn(move || {
+            match rx.recv_timeout(WORLD_STRESS_LIMIT) {
+                Ok(()) => {}
+                // The sender went away without signalling, so the run is
+                // already unwinding and this is not a hang. Calling it one and
+                // ending the process would bury the failure this test exists to
+                // show, so the thread only stops the churning threads: they
+                // would otherwise go on creating and destroying native worlds
+                // behind whichever test the harness runs next.
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                // Nothing was sent and the limit passed. A thread is inside a
+                // create or a destroy that is not going to return, and no Rust
+                // code can interrupt it, so the run ends here.
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    ferroan_diag::refuse(
+                        ferroan_diag::PHYSICS_HANG_WITNESS_WALL,
+                        ferroan_diag::Kind::Hard,
+                        WORLD_STRESS_LIMIT.as_secs(),
+                        start.elapsed().as_secs(),
+                        "physics.world-stress",
+                    );
+                    eprintln!(
+                        "Q903: no world-list thread finished within {WORLD_STRESS_LIMIT:?}; \
+                         a create is spinning in joltc's system map"
+                    );
+                    std::process::exit(2);
+                }
+            }
+        });
+        for handle in handles {
+            handle
+                .join()
+                .expect("worker")
+                .expect("world create and step");
+        }
+        tx.send(()).expect("watchdog");
+        drop(tx);
+        watchdog.join().expect("watchdog");
+        assert!(
+            !stepping.load(order),
+            "every listener callback lowered the flag it raised"
+        );
+        let hits = hits.load(order);
+        assert_eq!(
+            hits, 0,
+            "a world operation completed while a slice listener was in flight"
         );
     }
 }

@@ -1339,6 +1339,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             SceneCall::GetScriptRunning { .. }
             | SceneCall::SetScriptRunning { .. }
             | SceneCall::ScriptReset { .. } => Ok(SceneReply::Applied),
+            // Q885's (169) is the frame's and this stub holds poses and no
+            // presences, so it answers the way a region whose scene holds no such
+            // bot answers: nothing, and no packet.
+            SceneCall::AvatarProperties { .. } => Ok(SceneReply::Missing),
         };
         result.into()
     })
@@ -25009,10 +25013,12 @@ async fn the_dialog_family_leaves_with_the_coding_its_own_arm_forces() {
 
 /// Q753: the four group chat session dialogs ride the same
 /// `ImprovedInstantMessage` packet the inventory-transfer dialogs ride, and the
-/// circuit's dialog switch posts each as one [`SceneCall::GroupChat`]. The
-/// region module decides what the packet means; this test pins the post and its
-/// four fields, so the wiring is not witnessed only by a test that builds the
-/// packet the module takes.
+/// circuit's dialog switch posts each as one [`SceneCall::GroupChat`]. Q754
+/// widened the packet from four fields to ten, so the fan-out's recipient gets
+/// the name, the text and the four block fields the pin's handler reads, and
+/// this test now pins all ten; the region module decides what they mean, and
+/// the wiring is not witnessed only by a test that builds the packet the module
+/// takes.
 ///
 /// The pin builds its `GridInstantMessage` at `LLClientView.cs` 9135-9146:
 /// `im.fromAgentID` is the packet's own `AgentData.AgentID` (9136) — the id
@@ -25024,6 +25030,11 @@ async fn the_dialog_family_leaves_with_the_coding_its_own_arm_forces() {
 /// the group below is a uuid that is neither the sender's agent id nor the
 /// circuit's session id and the three field assertions cannot pass for each
 /// other.
+///
+/// The two values that decode rather than copy are set so a wrong decode is
+/// visible: `fromAgentName` carries a second name past its NUL, which
+/// `Util.FieldToString` (9132) drops, and `Offline` is 2 rather than 1, which
+/// `!= 0` (9143) turns into the pin's 1.
 ///
 /// The refused dialogs are sent first and the four admitted ones last, so a
 /// refusal that killed the circuit — rather than one the switch fell through
@@ -25063,6 +25074,13 @@ async fn a_group_chat_session_dialog_posts_the_scene_call() {
         packet.message_block.dialog = dialog;
         packet.message_block.from_agent_name = b"Viewer\0Resident\0\0".to_vec();
         packet.message_block.message = b"hello\0".to_vec();
+        // The six Q754's fan-out carries to the recipient (9132, 9133, 9140,
+        // 9143, 9144, 9145). The name and the text are the two the inventory
+        // response above already sets; these four are new here.
+        packet.message_block.from_group = true;
+        packet.message_block.offline = 2;
+        packet.message_block.position = glam::Vec3::new(96.0, 128.0, 20.0);
+        packet.message_block.binary_bucket = b"Chatter Group One\0".to_vec();
         let bytes = wire(&packet, sequence, &[]);
         sequence += 1;
         bytes
@@ -25108,6 +25126,37 @@ async fn a_group_chat_session_dialog_posts_the_scene_call() {
         assert_eq!(
             got.session, session,
             "dialog {want}: im.imSessionID is MessageBlock.ID"
+        );
+        // The six Q754's fan-out carries to the recipient, read off the same
+        // block by the same switch as the inventory response above.
+        assert_eq!(
+            got.from_agent_name, "Viewer",
+            "dialog {want}: im.fromAgentName is Util.FieldToString(9132), which \
+             cuts at the first NUL and so reads only the first name in the field"
+        );
+        assert_eq!(
+            got.message, "hello",
+            "dialog {want}: im.message is BytesToString(MessageBlock.Message) \
+             (9133), one trailing NUL stripped"
+        );
+        assert!(
+            got.from_group,
+            "dialog {want}: im.fromGroup is MessageBlock.FromGroup (9140)"
+        );
+        assert_eq!(
+            got.offline, 1,
+            "dialog {want}: im.offline is MessageBlock.Offline != 0 (9143), so \
+             the viewer's 2 arrives as the pin's 1 and not as 2"
+        );
+        assert_eq!(
+            got.position,
+            [96.0, 128.0, 20.0],
+            "dialog {want}: im.Position is MessageBlock.Position (9144)"
+        );
+        assert_eq!(
+            got.bucket, b"Chatter Group One\0",
+            "dialog {want}: im.binaryBucket is MessageBlock.BinaryBucket (9145), \
+             carried byte for byte"
         );
     }
 }
