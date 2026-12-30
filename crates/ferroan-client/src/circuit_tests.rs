@@ -1317,6 +1317,13 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // connector for, so it answers with nothing — the shape a region whose
             // presence module is off answers with.
             SceneCall::RequestOnlineNotification(_) => Ok(SceneReply::Missing),
+            // Q914's three friendship doors post onto the same engine as the one
+            // above and this stub has no friends connector, so they answer with
+            // nothing — the shape a region whose `[FriendsService]` names no URI
+            // answers with.
+            SceneCall::FriendshipOffer(_)
+            | SceneCall::FriendshipAccept { .. }
+            | SceneCall::FriendshipDecline { .. } => Ok(SceneReply::Missing),
             SceneCall::Read => Ok(poses
                 .get(&agent)
                 .copied()
@@ -27015,4 +27022,266 @@ async fn a_stalled_serve_loop_drops_the_answer_past_the_channel_and_reports_that
         kept, 16,
         "the sixteen answers the channel already held are intact"
     );
+}
+
+/// Q914's three doors on this side of the wire: what the circuit posts for a
+/// real 19 whose dialog is 38, a real 297 and a real 298, and the (322) the
+/// accept's answer becomes.
+///
+/// `crates/ferroan-region/tests/friendships.rs` drives the region from the
+/// `SceneCall` down and starts each case from a datagram it builds and decodes
+/// itself, so neither half witnesses the other's: the region test never reaches
+/// `State::handle`, and this one has no friends service and no frame. Together
+/// they cover decode, dispatch, the call, the answer and the packet, and the
+/// seam between them is the `SceneCall` both name.
+///
+/// The datagrams are built here and not read from a fixture, because no oracle
+/// records these three packets yet — Q914's closing evidence is the part of the
+/// brief this row has not done, and `docs/found/Q914.md` names it. What is
+/// witnessed is therefore the circuit's own read of a packet its own encoder
+/// wrote, which is the half that can be wrong without a fixture: the dialog
+/// comparison, the field the 297 and the 298 arms read, the `Offline != 0`
+/// normalisation and the extractor's three answers.
+fn friendship_call_description(call: &SceneCall) -> String {
+    match call {
+        SceneCall::FriendshipOffer(packet) => format!(
+            "offer {} -> {} text={:?} group={} offline={} bucket={} position={:?}",
+            packet.from_agent,
+            packet.to_agent,
+            packet.message,
+            packet.from_group,
+            packet.offline,
+            packet.bucket.len(),
+            packet.position,
+        ),
+        SceneCall::FriendshipAccept { friend } => format!("accept {friend}"),
+        SceneCall::FriendshipDecline { friend } => format!("decline {friend}"),
+        _ => "(a post this case does not answer)".to_string(),
+    }
+}
+
+/// The three datagrams above, each through `State::handle` with the real engine
+/// and a scene that records what was posted and answers with `notices`.
+#[tokio::test]
+async fn the_three_friendship_packets_post_what_the_arms_declare() {
+    use ferroan_protocol::msgs::{
+        AcceptFriendship, DeclineFriendship, ImprovedInstantMessage, accept_friendship,
+        decline_friendship, improved_instant_message,
+    };
+
+    let expect = CircuitExpect {
+        agent_id: Uuid::parse_str("00000000-0000-4000-8000-000000000911").unwrap(),
+        session_id: Uuid::parse_str("00000000-0000-4000-8000-000000000912").unwrap(),
+        generation: Uuid::nil(),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let offerer = expect.agent_id;
+    let friend = Uuid::parse_str("00000000-0000-4000-8000-000000000914").unwrap();
+
+    // --- the three packets, each built the way a viewer builds it ---
+    let offer = ImprovedInstantMessage {
+        agent_data: improved_instant_message::AgentData {
+            agent_id: offerer,
+            session_id: expect.session_id,
+        },
+        message_block: improved_instant_message::MessageBlock {
+            from_group: true,
+            to_agent_id: friend,
+            parent_estate_id: 1,
+            region_id: expect.region_id,
+            position: glam::Vec3::new(96.0, 96.0, 20.0),
+            // 3, which is the case the normalisation is about: `Offline != 0`
+            // hands the constructor a `bool` and it writes 1, so a byte above 1
+            // must arrive as 1 and not as 3.
+            offline: 3,
+            dialog: crate::friends::DIALOG_FRIENDSHIP_OFFERED,
+            id: Uuid::nil(),
+            timestamp: 0,
+            from_agent_name: b"Oliver Viewer".to_vec(),
+            message: b"Will you be my friend?".to_vec(),
+            binary_bucket: vec![7; 4],
+        },
+        estate_block: Default::default(),
+        omitted_trailing_blocks: 0,
+    };
+    let accept = AcceptFriendship {
+        agent_data: accept_friendship::AgentData {
+            agent_id: offerer,
+            session_id: expect.session_id,
+        },
+        transaction_block: accept_friendship::TransactionBlock {
+            transaction_id: friend,
+        },
+        folder_data: vec![
+            accept_friendship::FolderData {
+                folder_id: Uuid::from_u128(914_0001),
+            },
+            accept_friendship::FolderData {
+                folder_id: Uuid::from_u128(914_0002),
+            },
+        ],
+        omitted_trailing_blocks: 0,
+    };
+    let decline = DeclineFriendship {
+        agent_data: decline_friendship::AgentData {
+            agent_id: offerer,
+            session_id: expect.session_id,
+        },
+        transaction_block: decline_friendship::TransactionBlock {
+            transaction_id: friend,
+        },
+    };
+    let mut offer_datagram = Vec::new();
+    build_packet(&offer, 1, true, false, &[], &mut offer_datagram).unwrap();
+    let mut accept_datagram = Vec::new();
+    build_packet(&accept, 2, true, false, &[], &mut accept_datagram).unwrap();
+    let mut decline_datagram = Vec::new();
+    build_packet(&decline, 3, true, false, &[], &mut decline_datagram).unwrap();
+
+    let mut posted_all = Vec::new();
+    let mut sent_all = Vec::new();
+    for (name, datagram, notices) in [
+        (
+            "offer",
+            offer_datagram,
+            Some(ScenePresenceNotifications {
+                online: Vec::new(),
+                offline: Vec::new(),
+            }),
+        ),
+        (
+            "accept",
+            accept_datagram,
+            Some(ScenePresenceNotifications {
+                online: vec![friend],
+                offline: Vec::new(),
+            }),
+        ),
+        (
+            "decline",
+            decline_datagram,
+            Some(ScenePresenceNotifications {
+                online: Vec::new(),
+                offline: Vec::new(),
+            }),
+        ),
+    ] {
+        let (posted, sent) = drive_one(datagram, &expect, notices).await;
+        assert_eq!(
+            posted.len(),
+            1,
+            "{name}: exactly one post, and not two: {posted:?}"
+        );
+        posted_all.push(posted[0].clone());
+        sent_all.extend(sent);
+    }
+    assert_eq!(
+        posted_all,
+        vec![
+            format!(
+                "offer {offerer} -> {friend} text=\"Will you be my friend?\" group=true offline=1 bucket=4 position=[96.0, 96.0, 20.0]"
+            ),
+            format!("accept {friend}"),
+            format!("decline {friend}"),
+        ],
+        "the three arms post what the pin's handlers raise"
+    );
+    // The accept's answer is the (322) and nothing else: the offer's and the
+    // decline's lists are empty, so the two `Count > 0` guards hold both sends
+    // back and exactly one notification datagram left this circuit.
+    let notifications: Vec<Vec<u8>> = sent_all
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == OnlineNotification::ID)
+        .cloned()
+        .collect();
+    assert_eq!(
+        notifications.len(),
+        1,
+        "one (322), from the accept alone: {:?}",
+        sent_all.len()
+    );
+    let parsed = parse_packet(&notifications[0]).unwrap();
+    let decoded = parsed.decode::<OnlineNotification>().unwrap();
+    assert_eq!(
+        decoded
+            .agent_block
+            .iter()
+            .map(|block| block.agent_id)
+            .collect::<Vec<_>>(),
+        vec![friend],
+        "the (322) names the friend `AddFriendship` stores at 757"
+    );
+}
+
+/// One datagram, one engine, one scene.
+async fn drive_one(
+    datagram: Vec<u8>,
+    expect: &CircuitExpect,
+    notices: Option<ScenePresenceNotifications>,
+) -> (Vec<String>, Vec<Vec<u8>>) {
+    let posted: Arc<Mutex<Vec<String>>> = Arc::default();
+    let recorder = Arc::clone(&posted);
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    state
+        .throttle
+        .set_throttles(&ferroan_bot::throttle::initial_throttle_bytes(), 1.0);
+    let scene: LoginScene = Arc::new(move |_agent, call| {
+        recorder
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(friendship_call_description(&call));
+        match notices.clone() {
+            Some(notices) => Ok(SceneReply::PresenceNotifications(notices)).into(),
+            None => Err(SceneRefused).into(),
+        }
+    });
+    state.login_scene = Some(Arc::clone(&scene));
+    let (engine, mut rx) = spawn_async_engine(scene, expect.agent_id);
+    state.async_engine = Some(engine);
+    let inflight = state
+        .async_engine
+        .as_ref()
+        .expect("the worker installed the engine")
+        .presence
+        .clone();
+
+    let io = FakeIo::default();
+    handle_packet(&mut state, &io, expect, &datagram).await;
+    let mut answered = false;
+    for _ in 0..256 {
+        let queued = posted
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len();
+        if queued >= 1 && inflight.load(Ordering::Acquire) == 0 {
+            if let Ok(AsyncAnswer::Presence(GenericAnswer::PresenceNotifications(notices))) =
+                rx.try_recv()
+            {
+                state.apply_generic_answer(notices).unwrap();
+                answered = true;
+            }
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        answered,
+        "the region answered and the circuit took the answer"
+    );
+    assert_eq!(
+        inflight.load(Ordering::Acquire),
+        0,
+        "the work this packet admitted settled"
+    );
+    state.advance_throttle(Duration::from_secs(600));
+    release_throttled(&mut state, &io).await;
+    (
+        posted
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone(),
+        io.sent.lock().unwrap().clone(),
+    )
 }

@@ -57,6 +57,12 @@ pub(super) struct DispatchCtx {
     /// refused and reported under `region.attachment-walks` while one runs, and
     /// ended at the avatar's departure.
     pub(super) attachment_walks: Arc<ferroan_region::attachment_walk::AttachmentWalks>,
+    /// The region's friends module (Q914), which `dispatch_circuits` builds and
+    /// the login-scene closure's three arms answer from. `serve_agent` holds the
+    /// same `Arc` to fill the friend list at arrival and spend its refcount at
+    /// departure, the two ends of the pin's `OnNewClient` (352-373) and
+    /// `OnClientClosed` (408-424).
+    pub(super) friendships: Arc<ferroan_region::friends::Friendships>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -196,14 +202,21 @@ pub(super) async fn dispatch_circuits(
     // `GetFriendshipRequesterName` (`FriendsModule.cs` 728-732) and
     // `LLClientView.Name` (451), which the same reach already serves the frame
     // at `startup.rs` 2067; both are one configured URI and a clone.
-    let friendships = ferroan_region::friends::Friendships::new(
+    let friendships = Arc::new(ferroan_region::friends::Friendships::new(
         config.friends.clone(),
         Arc::new(std::sync::Mutex::new(
             ferroan_region::friends::FriendsCache::default(),
         )),
         ferroan_region::grid::LaneAccountNames::new(&config.user_account_server_uri),
         config.id,
-    );
+    ));
+    // The login-scene closure below is `move` and `DispatchCtx` is built further
+    // down, so the module the three doors run is one `Arc` in two places and not
+    // one value moved twice. `serve_agent` holds the other, and it is what fills
+    // the cache at arrival and spends the refcount at departure: the pin's
+    // `OnNewClient` (352-373) and `OnClientClosed` (408-424) are one module's two
+    // ends and so are these.
+    let friendships_for_doors = Arc::clone(&friendships);
     // Q758: the caps registry the membership rows leave as an
     // `AgentGroupDataUpdate` event while the viewing agent's event queue is
     // open (`LLClientView.cs` 4221-4225), the 389 being the path a region with
@@ -334,6 +347,7 @@ pub(super) async fn dispatch_circuits(
                 );
             }
         }
+        let friendships = friendships_for_doors;
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(
@@ -815,6 +829,7 @@ pub(super) async fn dispatch_circuits(
         owners,
         staff,
         attachment_walks,
+        friendships,
     };
     tracing::debug!(
         alias = ctx.owners.alias_enabled(),
@@ -1197,6 +1212,18 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         // Scene.CacheUserName. CreateAgent's service URLs are not kept, so
         // every arrival is a resident of this grid, as an empty HomeURI is.
         circuit.cache_arrival_name(expect.agent_id, &agent.first_name, &agent.last_name);
+        // FriendsModule.OnNewClient (352-373), whose last instruction is
+        // `CacheFriends(client)` (371) and whose comment at 365-370 says it must
+        // not be async: code after it can outrun the fill and read a still empty
+        // list, which is what makes the offer's duplicate test at 679-687 able to
+        // fire at all. The pin blocks the scene's event thread for the length of
+        // the call and so does this; a friends service that cannot be answered
+        // answers the empty array at `FriendsServicesConnector.cs` 145-151 and
+        // the login goes on. `FriendsModule` subscribes `OnInstantMessage` at 354
+        // before it and returns at 356-357 for an `INPC`, so a non-client agent is
+        // not cached here either; `cache_friends` runs for every arrival and the
+        // door's own `registered()` test is the gate the pin's module loader is.
+        ctx.friendships.cache_friends(expect.agent_id).await;
         circuit.attach_chat(
             expect.agent_id,
             format!("{} {}", agent.first_name, agent.last_name),
@@ -1467,6 +1494,13 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     // pin cannot reach: its `RezAttachments` runs to completion on the scene's
     // thread inside `CompleteMovement`, before any departure.
     attachment_walks.end(agent.expect.agent_id).await;
+    // FriendsModule.OnClientClosed (408-424)'s dictionary half, at the same
+    // moment: the serve is over and the presence has left the frame, so the
+    // refcount `CacheFriends` raised comes down and the list goes with the last
+    // client holding it. `m_OnlineFriendsCache`'s removal at 419 and the
+    // `StatusChange(agentID, false)` at 411-415 belong with the online notices,
+    // which Q914's first part does not port.
+    ctx.friendships.client_closed(agent.expect.agent_id);
     // The serve is over: the presence leaves the frame, so nothing reads a
     // ghost and a later login of this agent posts a fresh pose and filter.
     // A same-agent replacement waits for this generation to finish cleanup

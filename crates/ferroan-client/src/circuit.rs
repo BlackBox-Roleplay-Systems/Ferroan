@@ -12168,6 +12168,12 @@ mod tests {
                     let position = *poses.entry(agent).or_insert(pose.position);
                     Ok(SceneReply::Pose(LoginPose { position, ..pose }))
                 }
+                // Q914's three friendship doors. This stub has no friends
+                // connector, so they answer with nothing, the shape a region
+                // whose `[FriendsService]` names no URI answers with.
+                SceneCall::FriendshipOffer(_)
+                | SceneCall::FriendshipAccept { .. }
+                | SceneCall::FriendshipDecline { .. } => Ok(SceneReply::Missing),
                 SceneCall::Read => match poses.get(&agent).copied() {
                     Some(position) => Ok(SceneReply::Pose(LoginPose {
                         position,

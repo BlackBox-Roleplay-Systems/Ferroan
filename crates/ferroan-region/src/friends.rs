@@ -79,9 +79,14 @@
 //! keeps the reason: a door that read the list before it arrived would answer
 //! from an empty one. [`FriendsCache`] is that dictionary. The lock the pin
 //! holds across `GetFriendsFromService` (1123) cannot be held across an `await`
-//! here, so the fetch happens between two holds; the window that opens is one
-//! in which a second door for the same agent can fetch the same list, and both
-//! write the same rows back.
+//! here, so the fetch happens between two holds. The window that opens is not
+//! the one a reader might expect: a second call for an agent the cache does not
+//! yet hold finds the entry the first call inserted, raises the refcount and
+//! answers `false` without fetching, so it reads a still empty list where the
+//! pin's second caller blocks on the lock and then sees the filled one. That is
+//! `CacheFriends`' own contract (383-406) and what a child agent's arrival does,
+//! and [`FriendsCache::begin`] keeps it; what closes the window is the fill at
+//! arrival, not anything a door can do.
 //!
 //! # What is not here
 //!
@@ -123,14 +128,14 @@ use uuid::Uuid;
 use crate::config::{RegionConfigError, check_uri, value};
 use crate::grid::{service_fields, service_form_text};
 
-/// The three dialogs live on the circuit's side, as the group chat session's
-/// four do (`crate::group_chat`), because the circuit is what reads a dialog off
-/// a packet: `ferroan_client::friends::DIALOG_FRIENDSHIP_OFFERED` (38),
-/// `_ACCEPTED` (39) and `_DECLINED` (40), each measured by reflecting the
-/// deployed `OpenMetaverse.InstantMessageDialog` rather than read from a name.
-/// That enum stops at 42 (`StopTyping`), so **there is no
-/// `FriendshipTerminated`** — which is why `LocalFriendshipTerminated` (1010-1024)
-/// sends the friend a `TerminateFriendship` packet and not a message.
+// The three dialogs live on the circuit's side, as the group chat session's four
+// do (`crate::group_chat`), because the circuit is what reads a dialog off a
+// packet: `ferroan_client::friends::DIALOG_FRIENDSHIP_OFFERED` (38),
+// `_ACCEPTED` (39) and `_DECLINED` (40), each measured by reflecting the
+// deployed `OpenMetaverse.InstantMessageDialog` rather than read from a name.
+// That enum stops at 42 (`StopTyping`), so **there is no `FriendshipTerminated`**
+// — which is why `LocalFriendshipTerminated` (1010-1024) sends the friend a
+// `TerminateFriendship` packet and not a message.
 
 /// `FriendRights.CanSeeOnline`: 1, measured on the same assembly
 /// (`OpenMetaverse.FriendRights`, an `Int32` enum of four). The other three are
@@ -269,9 +274,15 @@ impl FriendsClient {
     /// [`crate::config::setup_module_enabled`] reads; the pin's two modules are
     /// gated by two different keys with two different defaults.
     ///
-    /// `[FriendsService] FriendsServerURI` (61-84). No section, an empty URI and
-    /// a URI the syntax rules refuse all leave the connector off; only a URI
-    /// that parses and has a host opens one.
+    /// `[FriendsService] FriendsServerURI` (61-84), and the two shapes are not
+    /// one. **No section, and an empty URI, leave the connector off** — which is
+    /// Ferroan's answer to the pin's two throws at 63-67 and 69-75, and the
+    /// narrowing this file documents. **A URI that is present and will not parse
+    /// is a config error** and stops the region, through `check_uri` and
+    /// `reqwest::Url::parse` as [`crate::profiles::ProfilesClient`] does for the
+    /// same key shape; that is the pin's own outcome, since `InitModule` (166-192)
+    /// turns the connector's throw into a `Connector load error` and the region
+    /// does not start.
     pub fn from_config(config: &Config) -> Result<Self, RegionConfigError> {
         if !config
             .get("Modules", "FriendsModule")
@@ -463,8 +474,13 @@ struct UserFriendData {
 /// an HTTP call. This holds the lock only over the dictionary: the fetch runs
 /// between two holds, because a `std::sync::Mutex` guard cannot cross an
 /// `await` and a tokio task that blocked one would stall the region's runtime.
-/// The window it opens is a second door for the same agent fetching the same
-/// list, and both writes carry the rows the service answered.
+/// The window it opens is a second caller for an agent the dictionary does not
+/// yet hold: the first inserts and fetches, the second finds the entry, raises
+/// the refcount and answers `false` without fetching, and reads a still empty
+/// list where the pin's second caller waits on the lock and then sees the filled
+/// one. [`FriendsCache::begin`] keeps that shape because it is `CacheFriends`'
+/// own (383-406) and a child agent's arrival needs it; the fill at arrival in
+/// `serve_agent` is what keeps the window shut in practice.
 #[derive(Default)]
 pub struct FriendsCache {
     users: HashMap<Uuid, UserFriendData>,
@@ -689,11 +705,11 @@ impl Friendships {
     /// The order is the pin's and every step of it is observable:
     ///
     /// 1. 679-687 — the offerer's own list is read and a row for `to` ends it
-    ///     with an alert. `GetFriendsFromCache` answers the empty array for an
-    ///     agent the cache does not hold (1086), so an offer from a viewer whose
-    ///     list was never cached is not stopped here; that is the pin's shape
-    ///     too, and [`Friendships::cache_friends`] at login is what keeps it
-    ///     rare.
+    ///    with an alert. `GetFriendsFromCache` answers the empty array for an
+    ///    agent the cache does not hold (1086), so an offer from a viewer whose
+    ///    list was never cached is not stopped here; that is the pin's shape
+    ///    too, and [`Friendships::cache_friends`] at login is what keeps it
+    ///    rare.
     /// 2. 691 — `StoreBackwards(friendID, principalID)`, which is
     ///    `StoreFriend(friendID, principalID, 0)` (1140-1143): the relation is
     ///    written backwards first, with no rights, "in case the other is not
@@ -713,7 +729,7 @@ impl Friendships {
         if !self.client.registered() {
             return Outcome::NoService;
         }
-        let stamp = self.stamp();
+        let stamp = self.stamp(frame).await;
         // 679-687.
         if self
             .cache
@@ -830,7 +846,7 @@ impl Friendships {
         if !self.client.registered() {
             return (Outcome::NoService, none);
         }
-        let stamp = self.stamp();
+        let stamp = self.stamp(frame).await;
         // 742: StoreFriendships(agentID, friendID) — both directions, each with
         // CanSeeOnline.
         self.store_friendships(agent, friend).await;
@@ -896,7 +912,7 @@ impl Friendships {
         if !self.client.registered() {
             return (Outcome::NoService, none);
         }
-        let stamp = self.stamp();
+        let stamp = self.stamp(frame).await;
         // 779: DeleteFriendship(agentID, friendID).
         self.delete_friendship(agent, friend).await;
         // 787: LocalFriendshipDenied(agentID, client.Name, friendID).
@@ -987,8 +1003,35 @@ impl Friendships {
     /// built and not once at startup: the estate's parent is a setting an
     /// estate owner can change and the timestamp is the constructor's own
     /// `Util.UnixTimeSinceEpoch()` (101-102).
-    fn stamp(&self) -> Stamp {
-        Stamp::now(self.region_id, self.parent_estate_id)
+    ///
+    /// The parent is asked of the frame per message through
+    /// [`TerrainFrame::region_info_state`], the read [`crate::group_chat::FrameEstate`]
+    /// makes for the same field on the same constructor, because the region holds
+    /// the model and the module does not. A frame that does not answer is the one
+    /// case the pin has none of — its request channel is closed only while the
+    /// region is stopping — and the group chat line is dropped there; a
+    /// friendship message is not, because dropping it would leave a stored
+    /// relation and no notice, so the value [`Friendships::new`] took stands in
+    /// and the miss is logged.
+    async fn stamp(&self, frame: &TerrainFrame) -> Stamp {
+        let parent = match frame.region_info_state() {
+            Ok(pending) => match pending.wait().await {
+                Ok((model, _)) => model.estate.parent_estate_id,
+                Err(error) => {
+                    tracing::debug!(
+                        "ferroan-region: a friendship message took the startup estate parent, the frame did not answer: {error}"
+                    );
+                    self.parent_estate_id
+                }
+            },
+            Err(error) => {
+                tracing::debug!(
+                    "ferroan-region: a friendship message took the startup estate parent, the frame did not answer: {error}"
+                );
+                self.parent_estate_id
+            }
+        };
+        Stamp::now(self.region_id, parent)
     }
 
     /// `LocalFriendshipOffered`'s gate (961-963) and the send at 966: the
@@ -1084,7 +1127,7 @@ impl Friendships {
 /// [`SceneReply::Applied`] is the answer and not a refusal: a refused post tells
 /// the circuit the frame did not take the request, and the frame took it.
 pub fn friendship_offer(
-    module: Friendships,
+    module: Arc<Friendships>,
     frame: Arc<TerrainFrame>,
     offer: Packet,
 ) -> SceneAnswer {
@@ -1106,7 +1149,7 @@ pub fn friendship_offer(
 /// the client's `m_asyncPacketProcess` engine and not on the packet thread, and
 /// the engine a Ferroan circuit gives its bridges is where it runs here.
 pub fn friendship_accept(
-    module: Friendships,
+    module: Arc<Friendships>,
     frame: Arc<TerrainFrame>,
     agent: Uuid,
     friend: Uuid,
@@ -1126,7 +1169,7 @@ pub fn friendship_accept(
 /// The notifications are empty, so the circuit's two `Count > 0` guards hold
 /// both sends back exactly as they do for Q862's empty lists.
 pub fn friendship_decline(
-    module: Friendships,
+    module: Arc<Friendships>,
     frame: Arc<TerrainFrame>,
     agent: Uuid,
     friend: Uuid,

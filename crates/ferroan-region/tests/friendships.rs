@@ -220,7 +220,7 @@ impl Service {
 }
 
 /// A friends connector over `service`, and the module built from it.
-fn module(service: &Service) -> Friendships {
+fn module(service: &Service) -> Arc<Friendships> {
     let mut config = Config::default();
     config.set("FriendsService", "FriendsServerURI", &service.uri);
     let client = FriendsClient::from_config(&config).unwrap();
@@ -228,12 +228,12 @@ fn module(service: &Service) -> Friendships {
         client.registered(),
         "the connector opened from the test's section"
     );
-    Friendships::new(
+    Arc::new(Friendships::new(
         client,
         Arc::new(std::sync::Mutex::new(FriendsCache::default())),
         ferroan_region::grid::LaneAccountNames::new("http://127.0.0.1:1/"),
         REGION,
-    )
+    ))
 }
 
 /// The (322) the caller's circuit is answered with, or a panic naming the answer.
