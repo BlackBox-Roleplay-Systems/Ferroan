@@ -141,16 +141,15 @@ pub(super) async fn dispatch_circuits(
     // event queues, and neither is the frame's. The gate is
     // `[Groups] MessagingModule` (83-127), which the shipped region leaves
     // unset, so `active()` answers false and the arm below posts nothing. The
-    // caps handle is copied out here because the terrain block below moves it.
-    let group_chat = ferroan_region::group_chat::GroupChat::new(
-        config.group_chat.clone(),
-        groups.clone(),
-        caps.clone(),
-    );
+    // module itself is built inside the terrain block: Q754 gave it three seams,
+    // the presence connector and two off the frame — the delivery 584 makes and
+    // the estate parent 97 stamps per line — and only the first needs no region
+    // with a frame at all.
     // The places a session packet may hold in flight, one region's worth. The
-    // module's two connector calls are async here and the circuit posts the
-    // packet fire-and-forget, so its work rides a spawned task and this is
-    // what bounds those tasks (`group_chat_post`).
+    // module's connector calls are async here and the circuit posts the packet
+    // fire-and-forget, so its work rides a spawned task and this is what bounds
+    // those tasks (`group_chat_post`). Q754's fan-out adds calls inside one task,
+    // not tasks, so the bound is unchanged.
     let group_chat_posts = Arc::new(Semaphore::new(MAX_GROUP_CHAT_POSTS));
     // UserProfileModule (P5.107, Q860): the four generic messages the module
     // registers — the (42) classifieds, the (176) notes, the (178) picks and the
@@ -197,6 +196,35 @@ pub(super) async fn dispatch_circuits(
     circuit.set_caps_registry(caps.clone());
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
+        // Q754: the value `GridInstantMessage`'s scene constructor stamps at 98
+        // and that neither the circuit nor the module carries, because the
+        // circuit holds the viewer's packet and not the region's `RegionInfo`.
+        // The region id is the configured one: `main.rs` 283-295 proves the
+        // stored row is looked up by it and so carries it, which is what the
+        // frame's own `im_region_id` resolves to. The estate parent 97 stamps is
+        // deliberately not read here. The pin reads it per message — 9135 builds
+        // one message per line — so the module asks the frame per line through
+        // `FrameEstate`, and an estate whose parent changes is followed on the
+        // next line. Reading it once at region start, as an earlier pass of this
+        // row did, left a changed parent to the next start;
+        // `docs/found/Q754.md` records the divergence and its closing.
+        let group_chat = ferroan_region::group_chat::GroupChat::new(
+            config.group_chat.clone(),
+            groups.clone(),
+            caps.clone(),
+            Arc::new(ferroan_region::group_chat::RegionPresence::new(
+                presence.clone(),
+            )),
+            Arc::new(ferroan_region::group_chat::FrameDelivery::new(Arc::clone(
+                &frame,
+            ))),
+            Arc::new(ferroan_region::group_chat::FrameEstate::new(Arc::clone(
+                &frame,
+            ))),
+            ferroan_region::group_chat::Identity {
+                region_id: config.id,
+            },
+        );
         // The (260) write's gate and capacity, copied out before `staff` and
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();
@@ -1027,10 +1055,14 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                 // from the presence's construction, posted between the attach
                 // and the arrival the circuit raises inside `serve_login`
                 // below. The frame answers requests in the order they arrive,
-                // so the arrival finds them; a refusal leaves the arriving
-                // presence with the constructor's empty attachment half, as a
-                // failed `getavatar` does. An attach that failed posts nothing,
-                // because there is no viewer for the rows to wait beside.
+                // so the arrival finds them. `None` is the failed `getavatar`
+                // `load` answers with (Q571g), and it rides the same post: the
+                // arrival marks the presence as never having read the rows, so
+                // the next appearance save keeps the resident's stored ones
+                // instead of writing an empty set over them. A refusal leaves
+                // the arriving presence with the constructor's empty attachment
+                // half. An attach that failed posts nothing, because there is no
+                // viewer for the rows to wait beside.
                 if let Err(error) = frame.stored_attachments(expect.agent_id, stored_attachments) {
                     tracing::warn!(
                         "ferroan-region: the stored attachments were not posted: {error}"

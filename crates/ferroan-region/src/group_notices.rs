@@ -201,9 +201,14 @@ pub(super) fn group_notice_request(
         // The post answers nothing and this task is not the frame loop, so
         // nothing here waits on the frame; a post that fails is a region fault
         // and is read out, not turned into a refusal the viewer cannot act on.
+        // The guard is `None`, as `instant_message_door.rs` passes it: Q754's
+        // delivery permit charges a fan-out that walks the members, and a (60)
+        // builds one message for one requester, which is the pin's single
+        // `localClient.SendInstantMessage(msg)` at 1664 and not the loop's at 526.
         if let Err(error) = frame.send_instant_message(
             agent,
             Box::new(ferroan_scene::instant_message::viewer_message(&message)),
+            None,
         ) {
             tracing::warn!("ferroan-region: group notice message post failed: {error}");
         }
