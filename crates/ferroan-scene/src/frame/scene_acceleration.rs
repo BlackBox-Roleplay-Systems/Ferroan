@@ -89,8 +89,8 @@
 //!
 //! The pin's body is `llGetAccel()` (`LSLSystemAPI.cs` 2128-2133 at Pin10
 //! `7dbaf74dd6`), and the three lines below are that body **copied**, not
-//! paraphrased, which is what makes the header's notices this file's and not
-//! a citation alone:
+//! paraphrased, which is what makes the header's notices this file's and not a
+//! citation alone:
 //!
 //! ```csharp
 //! SceneObjectGroup group = m_host?.ParentGroup;
@@ -115,35 +115,55 @@
 //! from `actor.Acceleration` **only while `actor != null && actor.IsPhysical`**
 //! (1128-1132), answering the cache otherwise (1133). The actor underneath is
 //! `JoltPrim.Acceleration`, `_isPhysical ? _acceleration : Vector3.Zero`
-//! (`JoltPrim.cs` 1989-1991), from a setter that discards its argument, so the
-//! cache is written by nothing but that one refresh: it starts at the field's
-//! own zero (382, no initialiser) and the pin never loads the persisted
-//! `AccelerationX/Y/Z` column back into it.
+//! (`JoltPrim.cs` 1989-1991), from a setter that discards its argument.
+//!
+//! The cache is a field with **three** writers and no initialiser (382), and
+//! Q934's review round found this module knowing one of them. The restore writes
+//! it: all three backends assign the persisted `AccelerationX/Y/Z` column
+//! through the property's setter (`MySQLSimulationData.cs` 1120-1124,
+//! `PGSQLSimulationData.cs` 1339-1342, `SQLiteSimulationData.cs` 1789-1793), so a
+//! restored root that has never been physical carries its column and not zero.
+//! The getter's refresh (1131) then overwrites whatever the restore loaded the
+//! first time a physical actor is read, and `Stop()` (5948-5954) assigns
+//! `Vector3.Zero` from `DoPhysicsPropertyUpdate` 2517 and `UpdatePrimFlags`
+//! 4977 — the two transitions out of a physical actor. Ferroan carries the
+//! refresh and the stop in a `RuntimeObjects` overlay keyed by local id
+//! ([`StoredScene::record_acceleration`] and
+//! [`StoredScene::track_actor_edits`]), because an admitted part's snapshot is
+//! immutable here and the snapshot is also what the restore's column lives in.
+//! The overlay holds only what moved after the load and is absent otherwise, so
+//! a restored value stands until something changes it, and no serializer writes
+//! it — a save stores the column again, which
+//! [docs/found/Q934.md](../../../docs/found/Q934.md) records as the divergence
+//! it is.
 //!
 //! [`Scene::acceleration`] below is the same pair over the same two sources and
-//! in the same order, with the two corrections [`Scene::motion`] in
-//! `scene_velocity_mass.rs` already carries for the velocity and spin reads:
-//! the actor's **existence** is the addressed part's own,
-//! [`StoredScene::holds_actor`], while `IsPhysical` is the **group root's**
-//! stored `PrimFlags.Physics` bit, [`StoredScene::root_uses_physics`], because
-//! `ApplyPhysics` hands every member of a linkset the root's effective flags
-//! (`SceneObjectGroup.cs` 3163-3178 over `GetEffectiveObjectFlags` at
-//! `SceneObjectPart.cs` 2645-2651) and derives `isPhysical` from them (2350).
+//! in the same order, and it selects between them the way the pin does: the
+//! source is [`StoredScene::has_physical_actor`], the scene's tracked
+//! `pa is not null && pa.IsPhysical` (`SceneObjectPart.cs` 1129), and **not** the
+//! pair [`Scene::motion`] in `scene_velocity_mass.rs` uses for the velocity and
+//! spin reads — the root's `PrimFlags.Physics` bit plus the part's actor
+//! presence. The pair answers true for a part the region's `PhysicalPrims`
+//! switch refuses, because `DoPhysicsPropertyUpdate` returns at 2499 on
+//! `!Scene.PhysicalPrims && UsePhysics` before the actor turns physical: the
+//! flag is set, the actor is not, and the placement still put a body under the
+//! part whose drained figure is gravity's. The pin answers its cache there and so
+//! must this read, and the tracked state is the one that knows. `motion`'s pair
+//! stays as it is — Q465's row, and its own divergence is recorded there.
 //!
 //! What differs from `motion` is the cache's content, and the difference is the
 //! reason this read is not the sibling's. A static part's scripted spin survives
 //! a velocity read because `llTargetOmega` writes the part's own field and the
 //! setter's actor write is skipped while the actor is not physical
 //! (`LSLSystemAPI.cs` 11223-11224, `SceneObjectPart.cs` 1089-1094 and 1116) —
-//! so preferring the body would answer zero over a spin the script set. Nothing
-//! writes an acceleration at runtime on either side: the pin's setter is not
-//! script-reachable and its actor's discards, and Ferroan's `ObjectPart`
-//! carries no `ScriptFieldEdit` variant for the field (Q465b's entry names the
-//! missing writer). So the cached arm answers the stored `ObjectPart`
-//! `acceleration`, which the three backends load from `AccelerationX/Y/Z`
-//! (`objects.rs` 1220, 2142 and 2911) and nothing else touches, and a part that
-//! has never been physical answers the zero that field is created with — the
-//! same answer the pin's unloaded `m_acceleration` gives.
+//! so preferring the body would answer zero over a spin the script set. The same
+//! argument makes the cached arm a cache and not a column read: no script
+//! reaches the pin's `Acceleration` setter, and Ferroan's `ObjectPart` carries no
+//! `ScriptFieldEdit` variant for the field (Q465b's entry names the missing
+//! writer), so the only things that move the field after a load are the refresh
+//! and the stop above. A part that has never been physical answers the zero its
+//! field is born with, which is the state the recording's `nonphysical` section
+//! is in and the one state where the two sides agree.
 //!
 //! The worker's two silences are kept apart as [`Scene::motion`] keeps them, and
 //! [`worker_silence`] here is the shape `scene_velocity_mass.rs`'s namesake
@@ -164,8 +184,9 @@
 //! third finding is that Q465b's first half sampled it once per fixed step
 //! instead, which hid an impulse applied earlier in a multi-step heartbeat, and
 //! this handler reads the figure that finding repaired. A part that is not
-//! physical, a welded child, or a body that has never drained answers the zero
-//! the cache is born with.
+//! physical, a welded child, or a body that has never drained answers the cache —
+//! the zero a part that has never been physical is born with, and whatever a
+//! refresh or a stop left there for one that has.
 
 use super::*;
 
@@ -212,17 +233,18 @@ impl Scene {
     }
 
     /// One part's acceleration as `SceneObjectPart.Acceleration`'s getter
-    /// (1126-1134, Pin10) answers it: the drained readout while a physical
-    /// worker holds the part, and the stored cache otherwise.
+    /// (1126-1134, Pin10) answers it: the drained readout while a physical actor
+    /// holds the part — which is also the one moment the getter's own refresh
+    /// (1131) writes the part's cache from it — and the cache otherwise.
     ///
-    /// The two-source rule and its two corrections are [`Scene::motion`]'s and
-    /// are argued there at length; what this read adds is the cache's content,
-    /// which the module doc above states. The `physical` pair is the pin's
-    /// `actor != null && actor.IsPhysical` (1129) with `IsPhysical` read off the
-    /// group root, as `ApplyPhysics` hands every member of a linkset the root's
-    /// effective flags — so a child whose own stored bit is clear inside a
-    /// physical root still reads its root's body here, and a child of a
-    /// non-physical root reads the cache.
+    /// The two-source rule is [`Scene::motion`]'s and the module doc above argues
+    /// where this read parts company from it: the selector is
+    /// [`StoredScene::has_physical_actor`], the pin's `actor != null &&
+    /// actor.IsPhysical` (1129) over the scene's tracked actor state, and the
+    /// cache is [`StoredScene::acceleration_cache`], the `RuntimeObjects` overlay
+    /// over the restore's column. That reader is also the review's NIT: it names
+    /// the field, where [`StoredScene::script_part`] clones the whole part —
+    /// inventory and all — to reach three floats.
     ///
     /// [`Scene::motion`]: self::motion
     fn acceleration(
@@ -230,16 +252,18 @@ impl Scene {
         physics: Option<&Physics>,
         local: u32,
     ) -> Result<[f32; 3], ferroan_physics::NativeError> {
-        let stored = self.objects.script_part(local);
-        let physical = self.objects.root_uses_physics(local).unwrap_or(false)
-            && self.objects.holds_actor(local);
-        if physical
+        // `actor != null && actor.IsPhysical` (1129), and the refresh at 1131 that
+        // makes the cache the body's figure rather than the column's.
+        if self.objects.has_physical_actor(local)
             && let Some(physics) = physics
             && let Some(state) = physics.scene_prim_state(local)?
         {
+            self.objects.record_acceleration(local, state.acceleration);
             return Ok(state.acceleration);
         }
-        Ok(stored.as_ref().map_or([0.0; 3], |part| part.acceleration))
+        // 1133: `return m_acceleration;` — the column the restore loaded, the
+        // last refresh's figure, or the zero a `Stop()` left behind.
+        Ok(self.objects.acceleration_cache(local).unwrap_or([0.0; 3]))
     }
 }
 

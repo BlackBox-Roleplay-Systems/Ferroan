@@ -23,7 +23,10 @@
 //!   the worker at all, and answers the drained figure and not the zero the
 //!   stored cache is born with. A handler that read only `script_part` — the
 //!   shape Q465b's review names at `docs/found/Q465b.md` 19 — answers `[0, 0, 0]`
-//!   over a box six heartbeats into free fall and reddens on the band.
+//!   over a box six heartbeats into free fall and reddens on the band. Its last
+//!   two assertions are the getter's refresh at `SceneObjectPart.cs` 1131: the
+//!   restore's column is left where the load put it, and the runtime cache carries
+//!   the drained figure instead.
 //! - `a_body_that_is_not_physical_answers_the_value_the_store_carries`: the
 //!   pin's `actor == null || !actor.IsPhysical` arm (1129, 1133) over a part
 //!   whose stored field a restore loaded from `AccelerationX/Y/Z`
@@ -48,6 +51,20 @@
 //!   `group == null` arm, on both of [`Scene::scene_owner_local`]'s and
 //!   [`StoredScene::describe`]'s `None`s, which between them are Ferroan's
 //!   `m_host?.ParentGroup`.
+//! - `a_refused_physics_change_leaves_the_read_on_the_cache`: the source the
+//!   getter selects on, `pa is not null && pa.IsPhysical` (1129), on a part whose
+//!   `Physics` flag the region's `PhysicalPrims` switch refuses — `DoPhysicsPropertyUpdate`
+//!   returns at 2499 before the actor turns physical, so the flag is set and the
+//!   actor is not, while the placement has already put a body under the part
+//!   whose drained figure is gravity's. A handler selecting on the root's flag
+//!   and the part's actor presence — the pair `scene_velocity_mass.rs` uses —
+//!   answers the falling body over the cache and reddens here.
+//! - `switching_physics_off_answers_the_zero_stop_leaves_behind`: `Stop()`
+//!   (5948-5954), reached from `DoPhysicsPropertyUpdate` 2517 and
+//!   `UpdatePrimFlags` 4977, assigning `Vector3.Zero` to the cache on the way out
+//!   of a physical actor, and the getter's refresh (1131) having filled it before
+//!   that. A handler that answered the restore's column reddens on the second
+//!   half, and one that did not carry the refresh reddens on the first.
 //! - `a_read_with_no_worker_answers_the_stored_cache`: the `actor == null` arm
 //!   arriving through the call's absent worker rather than through the part's
 //!   flags, on a part that **is** physical. Both routes are asked and asserted
@@ -150,14 +167,27 @@ impl AccelReadRig {
         self.state(local).acceleration
     }
 
-    /// One part's stored acceleration: the cache the handler's other route
-    /// answers, read here so a test can name what it stood the part with.
+    /// One part's stored acceleration: the restore's own column, which the
+    /// handler's cache route answers only until something moves it. Read here so
+    /// a test can name what it stood the part with and prove the snapshot did not
+    /// move under it.
     fn stored_accel(&self, local: u32) -> [f32; 3] {
         self.scene
             .objects
             .script_part(local)
             .unwrap_or_else(|| panic!("no live part carries local {local}"))
             .acceleration
+    }
+
+    /// One part's **runtime** cache: [`StoredScene::acceleration_cache`], the
+    /// overlay the getter's refresh (1131) and `Stop()` (5948-5954) write and the
+    /// non-physical route answers. It stands in for `m_acceleration` itself,
+    /// which on this side has no home the admitted snapshot can be written to.
+    fn cached_accel(&self, local: u32) -> [f32; 3] {
+        self.scene
+            .objects
+            .acceleration_cache(local)
+            .unwrap_or_else(|| panic!("no live part carries local {local}"))
     }
 
     /// One heartbeat, as every other physics replay in this folder runs one.
@@ -293,12 +323,15 @@ fn accel_read_group(physical: bool) -> crate::ObjectGroup {
 /// `Physics` flag**, the two stored accelerations stood a wide margin apart so
 /// the child gate has a value to be told from.
 ///
-/// The flag is clear on both because [`Scene::acceleration`] reads `IsPhysical`
-/// off the group root (`root_uses_physics`), so a physical root would send both
-/// parts to their bodies and the child's cache would never be the answer under
-/// test — the note above `a_child_answers_zero_and_its_root_answers_the_stored_value_beside_it`
-/// is why. A child's own bit would be inert here whatever it said; leaving it
-/// clear keeps the rig reading as what it is.
+/// The flag is clear on both because [`Scene::acceleration`] asks
+/// [`StoredScene::has_physical_actor`], which reads the queried part's own
+/// `Physics` bit: with it set on the root, the root would answer the body it
+/// falls to and not `root_stored`, and the child's cache would never be the
+/// answer under test — the note above
+/// `a_child_answers_zero_and_its_root_answers_the_stored_value_beside_it` is why.
+/// A child's own bit is inert here whatever it said, because the
+/// `group.RootPart != m_host` gate refuses a child before the read is reached;
+/// leaving it clear keeps the rig reading as what it is.
 fn accel_read_linkset(root_stored: [f32; 3], child_stored: [f32; 3]) -> crate::ObjectGroup {
     let mut group = accel_read_group(false);
     group.parts[0].acceleration = root_stored;
@@ -318,6 +351,16 @@ fn accel_read_linkset(root_stored: [f32; 3], child_stored: [f32; 3]) -> crate::O
 /// The worker's own answer for a physical root six heartbeats into free fall,
 /// and what the call answers for it: the two are the same figure, the figure is
 /// inside the pin's band, and it is not the zero the stored cache is born with.
+///
+/// The last two assertions are Q934's review's second finding. The getter at
+/// `SceneObjectPart.cs` 1128-1132 refreshes `m_acceleration` from the actor on
+/// every physical read, so a read is not free: the figure the call answers is
+/// also the figure the part's cache now carries, and the next read that finds no
+/// physical actor answers it rather than the column's. Ferroan keeps that cache
+/// in a `RuntimeObjects` overlay because an admitted part's snapshot is immutable
+/// here, so the two halves are asserted separately — the column at
+/// [`AccelReadRig::stored_accel`] where the load put it, and the overlay at
+/// [`AccelReadRig::cached_accel`] carrying the drained figure.
 #[test]
 fn a_physical_root_answers_the_readout_the_worker_drained() {
     let mut rig = accel_read_rig(vec![accel_read_group(true)]);
@@ -354,9 +397,25 @@ fn a_physical_root_answers_the_readout_the_worker_drained() {
     assert_eq!(
         rig.stored_accel(host),
         [0.0; 3],
-        "the stored cache moved during the fall: nothing writes an acceleration at \
-         runtime on either side, so a handler answering the cache would answer this \
-         and not the body"
+        "the restore's own column moved during the fall: an admitted part's \
+         snapshot is immutable on this side, so the refresh the getter makes at \
+         `SceneObjectPart.cs` 1131 lands in the runtime overlay and not here, and \
+         a save still stores this column"
+    );
+    assert_eq!(
+        rig.cached_accel(host),
+        drained,
+        "the runtime cache carries {:?} where the worker drained {:?}: the refresh \
+         at `SceneObjectPart.cs` 1131 is not being carried, and the next read that \
+         finds no physical actor — a `Stop()` at 2517 or 4977, a refused physics \
+         change — would answer the column's {} over the fall's figure",
+        rig.cached_accel(host),
+        drained,
+        rig.stored_accel(host)
+            .iter()
+            .map(f32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
     );
 }
 
@@ -408,8 +467,10 @@ fn a_body_that_is_not_physical_answers_the_value_the_store_carries() {
 /// reason: its `AddChild` stand-in carries no `PhysActor`, so the cache behind
 /// the dropped gate is the zero the field is born with. A gate needs a part whose
 /// ungated answer differs from its gated one, and the only such value a Ferroan
-/// child can carry is the stored field, which the three backends load from
-/// `AccelerationX/Y/Z` and nothing else writes.
+/// child can carry is the stored field: the three backends load it from
+/// `AccelerationX/Y/Z`, and the two writers Q934's review round found — the
+/// getter's refresh at 1131 and `Stop()` at 5948-5954 — both reach a part
+/// through a read this gate refuses first, so neither can move a child's cache.
 #[test]
 fn a_child_answers_zero_and_its_root_answers_the_stored_value_beside_it() {
     let mut rig = accel_read_rig(vec![accel_read_linkset(
@@ -450,15 +511,17 @@ fn a_child_answers_zero_and_its_root_answers_the_stored_value_beside_it() {
 ///
 /// The stored value the part is stood with is what makes the second half a
 /// witness, and it is stood for the same reason the child rig's is: the wear
-/// takes the part out of [`StoredScene::holds_actor`] on its own (`IsAttachment-
-/// CheckFull`, which [`StoredScene::holds_actor`]'s doc names among the parts
-/// that hold no actor), so a handler that dropped the gate falls through to the
-/// cache and answers whatever the cache carries. With the cache at the zero it
-/// is born with — which is what the pin's own `GetAccelInAnAttachmentIsZero`
-/// (287-293) leaves behind, its stand-in wearing a part whose `m_acceleration`
-/// was never refreshed — the two routes agree and the mutation is invisible.
-/// [`ACCEL_READ_STORED`] is the pin's stand-in value moved to the cache, where
-/// Ferroan's restore can put it.
+/// takes the part out of [`StoredScene::has_physical_actor`] on its own, because
+/// the registry's `is_attachment` is the argument `actor_clamps_scale` takes as
+/// `attachment` and an attachment clamps no scale, so a handler that
+/// dropped the gate falls through to the cache and answers whatever the cache
+/// carries — which since Q934's review is the drained figure the first half's
+/// read refreshed it to, and before that was [`ACCEL_READ_STORED`]. With the
+/// cache at the zero it is born with — which is what the pin's own
+/// `GetAccelInAnAttachmentIsZero` (287-293) leaves behind, its stand-in wearing a
+/// part whose `m_acceleration` was never refreshed — the two routes agree and the
+/// mutation is invisible. [`ACCEL_READ_STORED`] is the pin's stand-in value moved
+/// to the cache, where Ferroan's restore can put it.
 #[test]
 fn an_attachment_answers_zero_from_the_heartbeat_that_makes_it_so() {
     let mut group = accel_read_group(true);
@@ -542,6 +605,155 @@ fn a_host_the_store_holds_no_part_for_answers_zero() {
         rig.acceleration(host),
         "the rig's own root stopped answering its body, so the two zeros above \
          would have proved nothing"
+    );
+}
+
+/// The region's `PhysicalPrims` off under a root whose physics flag a script
+/// then turns on: the flag is set and the actor is **not**, and the read stays
+/// on the cache.
+///
+/// This is `docs/found/Q934.md`'s first finding of the review round. The pin's
+/// `UpdatePrimFlags` adds the flag at `SceneObjectPart.cs` 4952 and then reaches
+/// the actor work at 4970-5000, where `DoPhysicsPropertyUpdate` returns at 2499
+/// on `!Scene.PhysicalPrims && UsePhysics` — so the existing actor keeps
+/// `IsPhysical` false and the getter's `actor != null && actor.IsPhysical` (1129)
+/// fails on its second conjunct, answering the cache at 1133. The rig witnesses
+/// both halves of that: [`StoredScene::has_physical_actor`] — the scene's own
+/// tracked actor state, which is the pin's `pa is not null && pa.IsPhysical` —
+/// answers false while the root's `PrimFlags.Physics` bit is set, and the call
+/// answers the stored value and not the figure the worker drained for a body the
+/// placement still made.
+///
+/// A handler that selects its source off the root's flag and the part's actor
+/// presence — the pair this test replaced — answers the worker here, because the
+/// placement put a body under the part whatever the region's switch said, and
+/// the figure a resting-to-falling body drains is gravity's and not the restore's.
+#[test]
+fn a_refused_physics_change_leaves_the_read_on_the_cache() {
+    let mut group = accel_read_group(false);
+    group.parts[0].acceleration = ACCEL_READ_STORED;
+    let mut rig = accel_read_rig(vec![group]);
+    rig.beat();
+    let host = rig.root;
+    assert_eq!(
+        rig.stored_accel(host),
+        ACCEL_READ_STORED,
+        "the restore's value did not reach the part the refused edit leaves \
+         standing, so the rig is not the one this test names"
+    );
+    // `Scene.PhysicalPrims` from `[Startup] physical_prim`, then the script's
+    // own `llSetStatus(STATUS_PHYSICS, TRUE)` — `ScriptSetPhysicsStatus`
+    // (`SceneObjectGroup.cs` 3601-3605), which is the `ScriptStatusFlags` edit
+    // and not the viewer's flag packet.
+    rig.scene.objects.set_physical_prims(false);
+    rig.scene.objects.apply_flag_edit(
+        &crate::prim_flags::PrimFlagEdit::ScriptStatusFlags {
+            local_id: host,
+            use_physics: true,
+            phantom: false,
+        },
+    );
+    // The placement the region's own next frame runs, and one heartbeat: the
+    // review's figures were taken after both.
+    sync_prim_bodies(&rig.physics, &mut rig.scene, true);
+    rig.beat();
+    assert_eq!(
+        rig.scene.objects.root_uses_physics(host),
+        Some(true),
+        "the flag edit did not reach the root, so the edit this test drives is \
+         not the one `UpdatePrimFlags` 4952 makes"
+    );
+    assert!(
+        !rig.scene.objects.has_physical_actor(host),
+        "the scene still tracks a physical actor for the root after the refused \
+         edit, so nothing here witnesses the refusal and the answer below proves \
+         nothing"
+    );
+    let answer = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(host)));
+    assert_eq!(
+        answer, ACCEL_READ_STORED,
+        "a root whose physics the region refused answered {answer:?} where the \
+         pin answers its cache {ACCEL_READ_STORED:?}: `DoPhysicsPropertyUpdate` \
+         returns at `SceneObjectPart.cs` 2499 before the actor turns physical, \
+         the getter's `actor.IsPhysical` at 1129 is false, and 1133 answers \
+         `m_acceleration` — the worker drained a figure for this part and the \
+         handler must not take it"
+    );
+}
+
+/// Switching physics off on a root that was moving: the pin answers the zero
+/// `Stop()` left behind and not the value the restore loaded.
+///
+/// This is `docs/found/Q934.md`'s second finding of the review round, and the
+/// first half of it is the read above. The pin's getter refreshes
+/// `m_acceleration` from a physical actor at `SceneObjectPart.cs` 1131 before it
+/// answers, so the cache is no longer the restore's value by the time physics is
+/// switched off; `DoPhysicsPropertyUpdate` 2517 and `UpdatePrimFlags` 4977 both
+/// run `Stop()`, which assigns `Acceleration = Vector3.Zero` at 5952 through the
+/// setter at 1136-1140; and the next read answers that zero at 1133. A nonzero
+/// restored value is valid input — the three backends assign the
+/// `AccelerationX/Y/Z` column through that setter
+/// (`MySQLSimulationData.cs` 1120-1124, `PGSQLSimulationData.cs` 1339-1342,
+/// `SQLiteSimulationData.cs` 1789-1793).
+///
+/// The last two assertions are the ones that keep the fix from landing in the
+/// wrong place: the cache the two reads carry is a `RuntimeObjects` overlay and
+/// not the admitted snapshot, which is immutable here, so the overlay answers the
+/// stop's zero and the snapshot still answers the restore's value.
+#[test]
+fn switching_physics_off_answers_the_zero_stop_leaves_behind() {
+    let mut group = accel_read_group(true);
+    group.parts[0].acceleration = ACCEL_READ_STORED;
+    let mut rig = accel_read_rig(vec![group]);
+    for _ in 0..ACCEL_READ_FALL_HEARTBEATS {
+        rig.beat();
+    }
+    let host = rig.root;
+    let moving = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(host)));
+    assert_eq!(
+        moving,
+        rig.acceleration(host),
+        "the first read is not the body's, so there is nothing for the cache to \
+         be refreshed from and the second half witnesses nothing"
+    );
+    assert_ne!(
+        moving, ACCEL_READ_STORED,
+        "the two sources answered the same figure, so this test cannot tell a \
+         refreshed cache from the one the restore loaded"
+    );
+    // `llSetStatus(STATUS_PHYSICS, FALSE)`, the same door the review's second
+    // half turns physics off through.
+    rig.scene.objects.apply_flag_edit(
+        &crate::prim_flags::PrimFlagEdit::ScriptStatusFlags {
+            local_id: host,
+            use_physics: false,
+            phantom: false,
+        },
+    );
+    let stopped = assert_vector("llGetAccel", &rig.ask(&rig.get_accel(host)));
+    assert_eq!(
+        stopped, [0.0; 3],
+        "a root whose physics was switched off answered {stopped:?} where the pin \
+         answers zero: `Stop()` (`SceneObjectPart.cs` 5948-5954) assigns \
+         `Acceleration = Vector3.Zero` and it runs from `DoPhysicsPropertyUpdate` \
+         2517 and `UpdatePrimFlags` 4977, so the getter answers the zeroed \
+         `m_acceleration` at 1133 and not the {ACCEL_READ_STORED:?} the restore \
+         loaded and the {moving:?} the moving actor refreshed it to",
+    );
+    assert_eq!(
+        rig.cached_accel(host),
+        [0.0; 3],
+        "the runtime cache carries {:?} where `Stop()` wrote zero: the transition \
+         out of a physical actor is not zeroing it, and the pin answers \
+         `m_acceleration` at 1133 on the next read",
+        rig.cached_accel(host)
+    );
+    assert_eq!(
+        rig.stored_accel(host),
+        ACCEL_READ_STORED,
+        "the admitted snapshot moved: the cache the two reads carry is an overlay \
+         of it, and a handler or a stop transition that wrote the snapshot \
+         would change what every other reader of the part sees"
     );
 }
 
