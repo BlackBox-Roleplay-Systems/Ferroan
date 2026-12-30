@@ -763,16 +763,73 @@ mod tests {
         serving.abort();
     }
 
+    /// The pin's redirect ceiling and the request count its own runtime made at
+    /// one, both read out of
+    /// [`fixtures/profiles/redirects.json`](../../../fixtures/profiles/redirects.json)
+    /// and not retyped here. The recording is `tools/profiles-oracle redirects`
+    /// driving `WebUtil.PostToService` at Pin10 on .NET 10.0.15: its
+    /// `handler.max_automatic_redirects` is the `MaxAutomaticRedirections`
+    /// `WebUtil.cs` 213-214 sets on the shared handler the asset requester's
+    /// client is taken from (1592) — the handler
+    /// [`docs/limits/asset.redirect-hops.md`](../../../docs/limits/asset.redirect-hops.md)
+    /// cites and [`landmark_asset_http`] composes — and its `chains` rows are the
+    /// endless chains that same runtime ran: ten hops followed, the eleventh
+    /// refused, `source_failures: 0` and a redirect status in the returned
+    /// message, which is the shape `reqwest::Error::is_redirect` names.
+    ///
+    /// Both figures come from the recording rather than from [`ASSET_REDIRECTS`]
+    /// because a case that reads its own expectation out of the constant under
+    /// test stays green at any value that constant is moved to. The recording is
+    /// the ceiling's witness here and the constant is what is measured against
+    /// it, so raising or lowering one reddens this case instead of carrying its
+    /// figure along.
+    fn recorded_redirect_chain() -> (usize, usize) {
+        let recording: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/profiles/redirects.json"))
+                .expect("the recording");
+        let figure = |value: &serde_json::Value| -> usize {
+            value
+                .as_u64()
+                .expect("a recorded figure")
+                .try_into()
+                .expect("a recorded figure that fits a usize")
+        };
+        let ceiling = figure(&recording["handler"]["max_automatic_redirects"]);
+        let chains = recording["chains"].as_array().expect("the recorded chains");
+        assert!(!chains.is_empty(), "the recording holds no endless chain");
+        let requests = figure(&chains[0]["requests_to_source"]);
+        for chain in chains {
+            assert_eq!(
+                figure(&chain["requests_to_source"]),
+                requests,
+                "the recording's endless chains disagree on what its ceiling costs"
+            );
+            assert_eq!(
+                chain["source_failures"].as_u64(),
+                Some(0),
+                "a recorded chain that failed before reaching the ceiling"
+            );
+        }
+        assert_eq!(
+            requests,
+            ceiling + 1,
+            "the recording's own two figures disagree: {requests} requests at a \
+             ceiling of {ceiling}"
+        );
+        (ceiling, requests)
+    }
+
     /// An endless chain stops at the pin's tenth hop and says so
     /// (`asset.redirect-hops`).
     ///
     /// The ceiling is the pin's and not Ferroan's: `MaxAutomaticRedirections = 10`
-    /// (`WebUtil.cs` 214 at Pin10) on the shared handler the requester's client is
-    /// taken from (1592), and Q860 measured the same shape on the profile door —
-    /// ten hops followed and the eleventh refused
-    /// (`fixtures/profiles/redirects.json`). Eleven requests are therefore the
-    /// figure, and this case is what keeps the ceiling from being raised or
-    /// lowered without a readout to show for it.
+    /// (`WebUtil.cs` 213-214 at Pin10) on the shared handler the requester's
+    /// client is taken from (1592), and Q860 measured the same shape on the
+    /// profile door — an endless chain cost the pin's runtime eleven requests,
+    /// ten followed and the eleventh refused. Both figures are read out of
+    /// [`fixtures/profiles/redirects.json`](../../../fixtures/profiles/redirects.json)
+    /// by [`recorded_redirect_chain`] and not out of [`ASSET_REDIRECTS`], which
+    /// is the constant under test; see that function for why.
     ///
     /// The answer is [`LandmarkAssetOutcome::Failed`] and not
     /// [`LandmarkAssetOutcome::Missing`]: no asset was absent, the read failed, and
@@ -798,11 +855,17 @@ mod tests {
             "a chain past the ceiling is a read that failed and not an asset that \
              is absent"
         );
+        let (ceiling, requests) = recorded_redirect_chain();
+        assert_eq!(
+            ASSET_REDIRECTS, ceiling,
+            "the ceiling [`landmark_asset_http`] composes is the one the pin's \
+             handler ran, as the recording measures it"
+        );
         let asked = paths.lock().unwrap().len();
         assert_eq!(
-            asked,
-            ASSET_REDIRECTS + 1,
-            "ten hops followed and the eleventh refused, the pin's own ceiling"
+            asked, requests,
+            "the recording's own figure for an endless chain: every hop the \
+             ceiling allows followed and the next one refused"
         );
         assert!(
             asked > 1,
