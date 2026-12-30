@@ -5304,8 +5304,8 @@ mod tests {
     /// The pin leaves the steps in between out entirely. `SimulateSubsteps`
     /// (`JoltScene.cs` 3288 at Pin10) hands `Span<CharacterState>.Empty` to every
     /// backend step but the last and requests the character buffer only when
-    /// `k == n - 1`, then drains once at 3300 — while `_stepCount`, the number
-    /// the record writes, is incremented once per heartbeat at `k == 0` (3296).
+    /// `k == n - 1`, then drains once at 3300 — while `_stepCount`, the number the
+    /// record used to write, is incremented once per heartbeat at `k == 0` (3293).
     /// Ferroan advanced the whole count in one [`crate::native::RegionScene::advance`]
     /// and drained once after it, for the same result: the review measured C# leg 1
     /// reporting 45 Hz at `region.log` 163 while consecutive walker records at 296

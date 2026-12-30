@@ -1186,7 +1186,7 @@ pub struct SceneCharacterState {
 /// `SimulateSubsteps` (`JoltScene.cs` 3288 at Pin10) passes `_charBuf` when
 /// `k == n - 1` and `Span<CharacterState>.Empty` for every step before it — and
 /// drains once at 3300, so a heartbeat that ran four steps reported one of them
-/// while `_stepCount` (incremented once per heartbeat at `k == 0`, 3296) said
+/// while `_stepCount` (incremented once per heartbeat at `k == 0`, 3293) said
 /// the region had stepped. Ferroan advanced the whole count in one
 /// [`RegionScene::advance`] call and drained once after it, for the same result.
 /// This is the readout the steps in between get: the same

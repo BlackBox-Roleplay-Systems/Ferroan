@@ -855,11 +855,12 @@ pub(crate) fn step_log_from(region_ini: bool, config: &Config) -> bool {
 /// `step` is this region's count of backend physics steps and not a clock:
 /// [`apply`] advances it by the steps a heartbeat ran, so on a region that
 /// substeps the number rises at the step rate and not at the frame rate. The C#
-/// side numbers its own last line from `JoltScene._stepCount`, which counts
-/// heartbeats, and the lines it writes for the steps before that one number them
-/// from a count of its own backend steps. Neither count starts at the other's
-/// start, so a reader pairs the two logs by the order of the lines within a run
-/// and not by equality of the numbers.
+/// side counts the same quantity in `JoltScene.m_stepLogSteps`, one per
+/// `backend.Step` on both paths that step, and numbers every line it writes from
+/// it - the drain's and the mid-step ones alike - while `JoltScene._stepCount`,
+/// which counts heartbeats, is left to the diagnostics that read it as such.
+/// Neither count starts at the other's start, so a reader pairs the two logs by
+/// the order of the lines within a run and not by equality of the numbers.
 /// `pos` is the pose the wire carries — clamped by `KeepInRegion` exactly as
 /// [`apply`] clamps it — and not the worker's raw drained position, because the
 /// raw one is never what a viewer sees and the comparator reads the clamped one.
