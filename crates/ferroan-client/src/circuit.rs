@@ -13656,9 +13656,16 @@ mod tests {
     /// so the only thing a viewer gets back for it is the region's side effect,
     /// the (37) instant message the module composes and hands to
     /// `OutgoingInstantMessage` (1656-1665) on the door the region owns. What
-    /// this test witnesses is the notice id arriving whole, and that the circuit
-    /// queues nothing of its own while the post runs: the only datagram left on
-    /// the socket after the scene has the call is the logout reply.
+    /// this test compares is the recorded call and the logout reply: the notice
+    /// id arrives whole, and the post comes back. The name's "queues no packet"
+    /// half is no socket claim, and nothing here witnesses one. The circuit has
+    /// nothing to queue for a (60) because `request_group_notice`'s reply
+    /// mapper is `|_| None` (`circuit_groups.rs`), and `wait_for` discards any
+    /// datagram whose id is not the one it waits for, so a stray packet on this
+    /// socket would leave the test green. The witness the claim would need is a
+    /// bounded drain asserting that no datagram arrives before the logout reply,
+    /// as `an_agent_data_update_request_without_the_module_is_unanswered` above
+    /// gives it; no test here writes one.
     #[tokio::test]
     async fn a_group_notice_request_reaches_the_scene_and_queues_no_packet() {
         use ferroan_protocol::msgs::GroupNoticeRequest;
