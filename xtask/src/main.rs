@@ -811,6 +811,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask parcel-join generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask parcel-props-cap generate|verify
+       cargo xtask materials-cap generate|verify   (the older-materials cap, Q923)
        cargo xtask parcel-media generate|verify
        cargo xtask prim-count generate|verify
        cargo xtask parcel-ownership generate|verify
@@ -1089,6 +1090,17 @@ fn main() -> ExitCode {
         }
         ["parcel-props-cap", "verify"] => {
             access_oracle::run("parcel-props-cap", "ParcelPropsCapOracle", false)
+        }
+        // Q923 (P2.5d): the older-materials capability. `run` gives the fixture
+        // layout `fixtures/materials-cap/{cases.json,digest.txt,revision.txt}`
+        // the region's door test reads, and the pin's module needs no scene for
+        // either verb it answers, so the oracle builds the module and its cap
+        // registration and drives the handler the pin registered.
+        ["materials-cap", "generate"] => {
+            access_oracle::run("materials-cap", "MaterialsCapOracle", true)
+        }
+        ["materials-cap", "verify"] => {
+            access_oracle::run("materials-cap", "MaterialsCapOracle", false)
         }
         ["parcel-media", "generate"] => {
             access_oracle::run("parcel-media", "ParcelMediaOracle", true)

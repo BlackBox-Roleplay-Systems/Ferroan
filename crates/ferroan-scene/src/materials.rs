@@ -25,8 +25,8 @@
 
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/SOPMaterial.cs
-//     (FaceMaterial 103-333: the twelve float, five byte and two UUID field
-//       initialisers 106-134, the copy constructor 139-163, the OSDMap
+//     (FaceMaterial 103-334: the eight byte, ten float and three UUID field
+//       declarations 106-134, the copy constructor 139-163, the OSDMap
 //       constructor 165-193, genID 195-200, GetHashCode 202-223, Equals
 //       225-252, toOSD 254-285 and toLLSDxml 287-333)
 //   Source/OpenSim.Region.OptionalModules/Materials/MaterialsModule.cs
@@ -71,14 +71,15 @@
 //!   identity and two equal materials share one asset. `MakeAsset` (735-744)
 //!   names the asset with that same UUID.
 //!
-//! [`FaceMaterial::get_hash_code`] is deliberately **not** ported. The pin's
-//! `GetHashCode` (202-223) is an `unsafe` walk over the first twelve bytes of
-//! the struct's raw layout XORed with the two UUID hashes; it exists only to
-//! key the module's private `m_changed` dictionary, its value is not observable
-//! on any wire, and AGENTS.md section 2 forbids unsafe code outside the two
-//! native crates. [`MaterialsStore`] keys `changed` by material id instead,
-//! which is the same set of materials in the same order and answers the same
-//! question the dictionary asks.
+//! Rust has no `FaceMaterial::get_hash_code`: the method is deliberately not
+//! ported. The pin's `GetHashCode` (202-223) is an `unsafe` walk over twelve
+//! `int` words of the struct's raw layout from `DiffuseAlphaMode` on, XORed
+//! with the two UUID hashes; it exists only to key the module's private
+//! `m_changed` dictionary, its value is not observable on any wire, and
+//! AGENTS.md section 2 forbids unsafe code outside the two native crates.
+//! [`crate::materials_store::MaterialsStore`] keys `changed` by material id
+//! instead, which is the same set of materials in the same order and answers
+//! the same question the dictionary asks.
 
 use std::io::{Read, Write};
 
@@ -87,41 +88,46 @@ use flate2::{Compression, write::ZlibEncoder};
 use md5::{Digest, Md5};
 use uuid::Uuid;
 
-/// `const float scale = 10000f` of `toOSD` (256) and of `toLLSDxml` (289), and
-/// its inverse `const float scale = 0.0001f` of the OSDMap constructor (168).
+/// The `float scale = 10000f` of `toOSD` (257) and the `const float scale =
+/// 10000f` of `toLLSDxml` (289), and its inverse `const float scale = 0.0001f`
+/// of the OSDMap constructor (169).
 ///
 /// The wire carries the offsets, the repeats and the rotation multiplied by
 /// this, so a face's normal repeat of `1.0` travels as `10000`.
 const WIRE_SCALE: f32 = 10000.0;
 const LOAD_SCALE: f32 = 0.0001;
 
-/// `GetPutEmptyResponseBytes` (68), the fixed reply both the PUT cap (732) and
-/// the GET cap's null cache branch (778) answer with.
-///
-/// Its payload is a twelve-byte zlib stream — `78 da 8b 66 00 82 58 00 02 85
-/// 00 b9` — which inflates to `5b 00 00 00 00 5d`: a zero-length LLSD binary
-/// array with no `<?llsd/binary?>` header. The constant is spelled out rather
-/// than compressed at run time because the pin ships it as text and a viewer
-/// that has seen it once sees the same 74 bytes every time.
+/// `GetPutEmptyResponseBytes` (68), the fixed reply the PUT cap answers with at
+/// 732. The GET cap's `CacheGet ?? GetPutEmptyResponseBytes` (780) reads like a
+/// second reader and is not one: 756-779 assigns `CacheGet` on every path that
+/// reaches 780, so the `??` never fires and what a first GET on an empty store
+/// answers is the document 773-778 computes. That document is these same bytes —
+/// the payload is a twelve-byte zlib stream, `78 da 8b 66 00 82 58 00 02 85 00
+/// b9`, which inflates to `5b 00 00 00 00 5d`: a zero-length LLSD binary array
+/// with no `<?llsd/binary?>` header — and `empty-array` in
+/// `fixtures/materials-cap/cases.json` records the pin compressing one, so the
+/// agreement is measured and not read off the constant. The constant itself is
+/// quoted from the pin and not derived, because the pin ships it as text and a
+/// viewer that has seen it once sees the same 74 bytes every time.
 pub const EMPTY_MATERIALS_RESPONSE: &[u8] =
     b"<llsd><map><key>Zipped</key><binary>eNqLZgCCWAAChQC5</binary></map></llsd>";
 
-/// One face's legacy material: `FaceMaterial` (`SOPMaterial.cs` 103-333).
+/// One face's legacy material: `FaceMaterial` (`SOPMaterial.cs` 103-334).
 ///
 /// The field names and their defaults are the pin's own. `specular_light_color_a`
 /// is carried because the pin carries it, and is **dead**: no method reads or
 /// writes it (106-134 declares it, 139-163's copy constructor omits it, 165-193
 /// does not assign it, and both encodings write a literal `255` as `SpecColor`'s
-/// fourth element). It stays at its initialiser, 255, for the life of the record.
-// `Eq` is not derived: the twelve floats are `f32`, and a record that holds
+/// fourth element, 277 and 317). It stays at its initialiser, 255, for the life of the record.
+// `Eq` is not derived: the ten floats are `f32`, and a record that holds
 // one cannot be an `Eq`. The pin's `Equals` (225-252) compares the same fields
 // and ignores `ID`, the dead alpha and the two hash fields; this compares all
 // twenty-one, which is a stricter rule than the pin's and is used only by the
 // tests and by the store's own equality checks, never as a dictionary key.
 #[derive(Clone, PartialEq, Debug)]
 pub struct FaceMaterial {
-    /// `DiffuseAlphaMode`, default 1 (106). The pin's no-op test (830, 415,
-    /// 651) is this being 1 with both map ids nil, which is "an ordinary
+    /// `DiffuseAlphaMode`, default 1 (106). The pin's no-op test (831, 414,
+    /// 654) is this being 1 with both map ids nil, which is "an ordinary
     /// diffuse face" and never becomes an asset.
     pub diffuse_alpha_mode: u8,
     /// `AlphaMaskCutoff`, default 0 (107).
@@ -202,10 +208,11 @@ impl FaceMaterial {
     ///
     /// It omits `SpecularLightColorA`, which keeps 255, and it omits `ID`, so
     /// **a copy always answers the nil UUID** and every caller that means to
-    /// keep the identity re-assigns it (`GetMaterialCopy`'s callers in
-    /// `LSL_Api.cs` 11529 and 11585 do). It also omits the two private hash
-    /// fields. [`MaterialsStore::get_copy`] is the one place this is offered,
-    /// because the pin's own `GetMaterialCopy` (822-827) is `new FaceMaterial(fm)`.
+    /// keep the identity re-assigns it (`GetMaterialCopy`'s three callers in
+    /// `LSL_Api.cs` 11529, 11586 and 11653 do). It also omits the two private
+    /// hash fields. [`crate::materials_store::MaterialsStore::get_copy`] is the
+    /// one place this is offered, because the pin's own `GetMaterialCopy`
+    /// (822-827) is `new FaceMaterial(fm)`.
     pub fn from_copy(other: &FaceMaterial) -> FaceMaterial {
         FaceMaterial {
             diffuse_alpha_mode: other.diffuse_alpha_mode,
@@ -240,19 +247,28 @@ impl FaceMaterial {
     /// An absent key does **not** fail. `OSDMap`'s indexer answers a fresh
     /// `OSD` of type `Unknown` for a key the map does not hold, and every
     /// `As*` accessor has a non-throwing default branch, so a short document
-    /// reads as the zeros below rather than as an error. Two consequences the
-    /// pin lives with and this reproduces:
+    /// reads as the zeros below rather than as an error. `OSD`, `OSDMap` and
+    /// `Color4` come from the `UtopiaSkye.OpenMetaverse.StructuredData` and
+    /// `.Types` 1.2.9 packages `Directory.Build.props` 30-35 references, and
+    /// neither package is in the pin's tree. Two consequences follow, and they
+    /// are witnessed differently:
     ///
     /// * a missing `SpecColor` reads `Color4.Black`, so the three colour bytes
     ///   become **0** and not their 255 defaults, while `specular_light_color_a`
-    ///   keeps 255 because the constructor never assigns it;
-    /// * `Scale` is `0.0001f` against `toOSD`'s `10000f`, but `toOSD` truncated
+    ///   keeps 255 because the constructor never assigns it. **This one is a
+    ///   reading of the package and not a measurement**: no recorded asset
+    ///   omits `SpecColor`, because `toLLSDxml` always writes it (313-318), so
+    ///   this crate's own test is the only witness and `docs/found/Q923.md`
+    ///   names it as one;
+    /// * `scale` is `0.0001f` against `toOSD`'s `10000f`, but `toOSD` truncated
     ///   on the way out, so the round trip is lossy and a material that went
-    ///   out as `-1.2` comes back as `-1.19999...`.
+    ///   out as `-1.2` comes back as `-1.19999...`. The recording measures
+    ///   this: `two` and `negative` carry `round_trip_is_lossy` true, and
+    ///   `stored_osd`'s `NormOffsetX` of `-11998` against `osd`'s `-12000`.
     ///
     /// The only failure is a document that is not a map at all, and the caller
-    /// decides what that means: `GetStoredMaterialInFace` (404-410) catches it
-    /// and leaves the face alone, while `RenderMaterialsPutCap` (653) reads
+    /// decides what that means: `GetStoredMaterialInFace` (402-410) catches it
+    /// and returns false, while `RenderMaterialsPutCap` (615, 646-650) reads
     /// `as OSDMap` and takes the null as "the viewer is removing this material".
     pub fn from_osd_map(mat: &Map) -> FaceMaterial {
         let mut face = FaceMaterial::default();
@@ -269,7 +285,7 @@ impl FaceMaterial {
         face.specular_repeat_y = scaled(mat, "SpecRepeatY");
         face.specular_rotation = scaled(mat, "SpecRotation");
 
-        // `mat["SpecColor"].AsColor4()` (181): an array of four reals, or
+        // `mat["SpecColor"].AsColor4()` (184): an array of four reals, or
         // `Color4.Black`. A length other than four is Black, so the three
         // bytes this stores are 0 and not the 255 defaults.
         let colour = match mat.get("SpecColor") {
@@ -292,9 +308,9 @@ impl FaceMaterial {
         face
     }
 
-    /// The no-op test, at its three sites: `AddNewMaterial` (830),
-    /// `GetStoredMaterialInFace` (415) and `GetLegacyStoredMaterialsInPart`
-    /// (311). A material that is an ordinary diffuse face — alpha mode 1 with
+    /// The no-op test, at its three sites: `AddNewMaterial` (831),
+    /// `GetStoredMaterialInFace` (414) and `GetLegacyStoredMaterialsInPart`
+    /// (316). A material that is an ordinary diffuse face — alpha mode 1 with
     /// neither map — is not stored and its face's `MaterialID` goes back to the
     /// nil UUID, so a default [`FaceMaterial`] never becomes an asset.
     pub fn is_noop(&self) -> bool {
@@ -309,14 +325,14 @@ impl FaceMaterial {
     /// in order and [`Uuid::as_bytes`] answers exactly what the pin writes into
     /// the asset table and into a `Zipped` element's raw UUID. The digest is
     /// over the **builder** form of the XML, `<integer />` and `<uuid />` and
-    /// all; hashing the [`to_xml`](ferroan_llsd::to_xml) form instead would id
+    /// all; hashing the [`to_xml`] form instead would id
     /// every material differently and no asset would ever be found.
     ///
-    /// `AddNewMaterial` (836) calls this **outside** the store's lock and it
-    /// mutates the caller's record, so a caller that keeps the record sees its
-    /// id appear. On a content-hash collision the incoming record is discarded
-    /// and only the refcount rises (838-849); the stored record keeps its
-    /// identity.
+    /// `AddNewMaterial` (837) calls this **outside** the store's lock (839) and
+    /// it mutates the caller's record, so a caller that keeps the record sees
+    /// its id appear. On a content-hash collision the incoming record is
+    /// discarded and only the refcount rises (841-842); the stored record keeps
+    /// its identity.
     pub fn gen_id(&mut self) {
         let digest = Md5::digest(self.to_llsd_xml());
         // `Md5::digest` answers exactly sixteen bytes for every input, so the
@@ -328,10 +344,11 @@ impl FaceMaterial {
 
     /// `toOSD()` (254-285): the map the two caps send, in the pin's key order.
     ///
-    /// `SpecColor`'s fourth element is the literal `255` (279), not
-    /// `SpecularLightColorA`, which is dead. The twelve floats go out
-    /// multiplied by [`WIRE_SCALE`] and **truncated**, which is the first of the
-    /// two encodings' disagreements.
+    /// `SpecColor`'s fourth element is the literal `255` (277), not
+    /// `SpecularLightColorA`, which is dead. The ten floats go out
+    /// multiplied by [`WIRE_SCALE`] and **truncated** (260-271), which is the
+    /// first of the two encodings' disagreements. The two caps call it at 511
+    /// and 767 and nothing else does.
     pub fn to_osd(&self) -> Llsd {
         Llsd::Map(to_osd_value(self))
     }
@@ -355,34 +372,35 @@ impl FaceMaterial {
     /// The asset's own UUID is the material's, its name is the literal
     /// `osmaterial`, its type is `AssetType.OSMaterial` (`-2`, read as the
     /// signed byte `-2` and on the wire as `-258`), its creator id is all
-    /// zeros and `Local` is false at both call sites (196, 205).
+    /// zeros and `Local` is false at both call sites (192, 203).
     pub fn to_asset_bytes(&self) -> Vec<u8> {
         self.to_llsd_xml()
     }
 }
 
-/// One float of the wire map: `LOAD_SCALE * (float)value.AsReal()` (169-180),
-/// with an absent or wrongly typed key reading `0`.
+/// One float of the wire map: `LOAD_SCALE * (float)value.AsReal()` (171-182,
+/// the scale at 169), with an absent or wrongly typed key reading `0`.
 fn scaled(mat: &Map, key: &str) -> f32 {
     mat.get(key).map_or(0.0, |v| LOAD_SCALE * v.as_f32())
 }
 
-/// `(byte)value.AsReal()` (182-184), the CLI's truncate-then-mask: the
-/// fractional part goes and the result keeps its low eight bits, so `300`
+/// `(byte)Colour.R` and its two peers (185-187), the CLI's truncate-then-mask:
+/// the fractional part goes and the result keeps its low eight bits, so `300`
 /// answers `44` as it does in C# and not the `255` a saturating cast would.
 fn byte_of(value: f32) -> u8 {
     (value as i32) as u8
 }
 
-/// `(byte)value.AsUInteger()` (186-189). `AsUInteger` of an integer is its
+/// `(Byte)mat[key].AsUInteger()` (189-192). `AsUInteger` of an integer is its
 /// bits, of a real a truncation, of a string a parsed whole number and of
 /// anything else `0`, which is [`Llsd::as_u32`]; the `(byte)` then masks.
 fn byte_of_uint(value: Option<&Llsd>) -> u8 {
     value.map_or(0, Llsd::as_u32) as u8
 }
 
-/// The twelve float keys of [`WIRE_KEYS`], written by `toOSD` (254-285) with
-/// the truncating cast, and by `toLLSDxml` (287-333) with the rounding one.
+/// The ten float keys [`to_osd_value`] and [`to_asset_value`] write, scaled by
+/// `toOSD`'s `10000f` (257) with the truncating cast (260-271) and by
+/// `toLLSDxml`'s with the rounding one (289, 300-311).
 ///
 /// `round` is the whole of the difference between the two: `(int)(scale * x)`
 /// against `(int)(scale * x + 0.5f)`. Both truncate toward zero, so on a
@@ -447,8 +465,8 @@ fn to_osd_value(face: &FaceMaterial) -> Map {
         "SpecRotation".to_owned(),
         Llsd::Integer(wire_int(face.specular_rotation, false)),
     );
-    // `carray.Add(SpecularLightColorR)` and its three peers (275-278): a byte
-    // is an `OSDInteger`, and the fourth element is the literal 255 (279)
+    // `carray.Add(SpecularLightColorR)` and its three peers (274-277): a byte
+    // is an `OSDInteger`, and the fourth element is the literal 255 (277)
     // whatever `SpecularLightColorA` holds.
     map.insert(
         "SpecColor".to_owned(),
@@ -480,10 +498,13 @@ fn to_osd_value(face: &FaceMaterial) -> Map {
 
 /// The seventeen keys with `toLLSDxml`'s rounding floats, for the asset bytes.
 ///
-/// Same key list and same order as [`to_osd_value`]; `LLSDxmlEncode2.AddElem`
-/// writes each of the twelve as an `int`, and the five bytes as bytes, which
-/// [`ferroan_llsd::to_xml_builder`] renders through the same `<integer>`
-/// element either way.
+/// Same key list and same order as [`to_osd_value`]. `LLSDxmlEncode2` is in the
+/// `UtopiaSkye.OpenMetaverse.StructuredData` 1.2.9 package and not in the pin's
+/// tree, so whether it renders a `byte` element (314-317, 320-323) differently
+/// from an `int` one (300-311) is not read here; it is measured. Every value
+/// this map holds is an [`Llsd::Integer`], which [`ferroan_llsd::to_xml_builder`]
+/// renders through one `<integer>` element, and the recording's `stored_asset`
+/// for all three faces is the bytes this produces.
 fn to_asset_value(face: &FaceMaterial) -> Map {
     let mut map = Map::new();
     map.insert("NormMap".to_owned(), Llsd::Uuid(face.normal_map_id));
@@ -562,7 +583,8 @@ pub enum ZippedError {
     /// The element's bytes are not a zlib stream.
     #[error("the zipped payload is not zlib: {0}")]
     Zlib(#[from] std::io::Error),
-    /// The stream inflated past [`inflate_cap`]. A 100-byte `Zipped` element can
+    /// The stream inflated past [`crate::materials_store::MAX_ZIPPED_BYTES`]. A
+    /// 100-byte `Zipped` element can
     /// carry a gigabyte, so the cap is on the inflated size and not on the
     /// compressed one, and it is reported before the LLSD parse sees a byte.
     #[error("the zipped payload inflates past {0} bytes")]
@@ -575,19 +597,26 @@ pub enum ZippedError {
 /// `ZCompressOSD(inOsd, useHeader)` (796-803) and `ZDecompressBytesToOsd`
 /// (805-813), the two halves of the cap's envelope.
 ///
-/// `useHeader` is false at all three call sites (511, 542, 775), so the LLSD
-/// binary carries **no** `<?llsd/binary?>` magic and no newline:
-/// [`ferroan_llsd::to_binary`] is the headerless form and
-/// [`ferroan_llsd::from_binary`] tolerates a missing header the same way the
-/// pin's reader does, whose failure path is commented out.
+/// `useHeader` is false at both live call sites (544, 775); a third at 728 is
+/// commented out. So the LLSD binary carries **no** `<?llsd/binary?>` magic and
+/// no newline: [`ferroan_llsd::to_binary`] is the headerless form, and
+/// [`ferroan_llsd::from_binary`] reads one. The recording measures both halves:
+/// every `zip` row carries `use_header` false and a `binary` with no magic, and
+/// [`z_decompress_to_osd`] parses it.
 ///
 /// `ZLibStream(sink, CompressionLevel.SmallestSize, true)` is zlib with the
 /// best compression and `leaveOpen`, which is a `0x78 0xda` header and
-/// [`Compression::best()`] in `flate2`; the two agree byte for byte on the
-/// pin's own constant, whose twelve bytes this module quotes at
-/// [`EMPTY_MATERIALS_RESPONSE`]. The decompressor is a plain
-/// `ZLibStream(CompressionMode.Decompress)` — zlib, not raw deflate and not
-/// gzip.
+/// [`Compression::best()`] in `flate2`. The two agree byte for byte on the
+/// empty array — the twelve bytes of [`EMPTY_MATERIALS_RESPONSE`] — and
+/// **disagree on every larger document**, by three bytes of stream on the one-row
+/// reply and fifteen on each of the two larger ones the recording holds — four and
+/// twenty bytes of XML once the stream is base64 (382 against 378, 494 against
+/// 474, 522 against 502), the envelope being the same 41 bytes throughout — while
+/// the inflated document between them is the same bytes. A viewer inflates
+/// before it reads, so the stream is not reproduced and the test that measures
+/// this asserts the disagreement rather than hiding it. The decompressor is a
+/// plain `ZLibStream(CompressionMode.Decompress)` — zlib, not raw deflate and
+/// not gzip.
 ///
 /// `cap` is the largest inflated size this process will build for one element.
 /// It is Ferroan's bound and the pin has none; the caller passes the limit it
@@ -606,7 +635,10 @@ pub fn z_decompress_to_osd(bytes: &[u8], cap: usize) -> Result<Llsd, ZippedError
     // Read one byte past the cap rather than filling to it, so a stream exactly
     // at the cap is accepted and a stream one byte over is refused instead of
     // being truncated into a document that parses as something else.
-    decoder.by_ref().take(cap as u64 + 1).read_to_end(&mut plain)?;
+    decoder
+        .by_ref()
+        .take(cap as u64 + 1)
+        .read_to_end(&mut plain)?;
     if plain.len() > cap {
         return Err(ZippedError::TooLarge(cap));
     }
@@ -614,27 +646,36 @@ pub fn z_decompress_to_osd(bytes: &[u8], cap: usize) -> Result<Llsd, ZippedError
     Ok(value)
 }
 
-/// Parse the XML body of a cap request: `OSDParser.DeserializeLLSDXml` (481,
-/// 561), whose failure both handlers turn into HTTP 400.
+/// Parse the XML body of a cap request: `OSDParser.DeserializeLLSDXml` (478,
+/// 558), whose failure both handlers turn into HTTP 400 (482, 562).
 pub fn parse_request(body: &[u8]) -> Result<Llsd, ferroan_llsd::LlsdError> {
     from_xml(body)
 }
 
 /// Encode one cap reply.
 ///
-/// The two caps do not name the same entry point: `RenderMaterialsGetCap`
-/// (777) writes `SerializeLLSDXmlToBytes(resp)`, which is [`to_xml`], and
-/// `RenderMaterialsPostCap` (545) writes `Encoding.UTF8.GetBytes` of
-/// `SerializeLLSDXmlString(resp)`, which is [`to_xml_spaced`]. At this pin the
-/// two differ on one point only — the spacing of an **undef** element, `<undef/>`
-/// against `<undef />` (`crates/ferroan-llsd/src/xml_llsd.rs` 1364 and 1369,
-/// the single place `Form::XmlString` is tested) — and neither reply can carry
-/// an undef: a document is `<map>` of one `Zipped` key whose value is a binary,
-/// and a binary is never undef. So one encoder serves both, and
+/// The two caps do not name the same entry point, and neither is the
+/// `LLSDHelpers` serialiser the world map's handler uses: `RenderMaterialsGetCap`
+/// (778) writes OpenMetaverse's `OSDParser.SerializeLLSDXmlToBytes(resp)`, which
+/// is [`to_xml`], and `RenderMaterialsPostCap` (546) writes
+/// `Encoding.UTF8.GetBytes` of `OSDParser.SerializeLLSDXmlString(resp)`, which
+/// is [`ferroan_llsd::to_xml_spaced`]. At this pin the two differ on one point
+/// only — the
+/// spacing of an **undef** element, `<undef/>` against `<undef />`
+/// (`crates/ferroan-llsd/src/xml_llsd.rs` 1364 and 1369, the one test of the
+/// form; 1560 is the one call that passes it) — and neither reply can carry an
+/// undef: a
+/// document is `<map>` of one `Zipped` key whose value is a binary, and a binary
+/// is never undef. So one encoder serves both, and
 /// `both_reply_encoders_agree_on_every_materials_reply` witnesses it over the
 /// two documents this file builds rather than leaving it to the reading.
 ///
-/// Both are the informal form: no XML declaration, no trailing newline.
+/// Both are the informal form: no XML declaration, no trailing newline. The
+/// module calls the one-argument `SerializeLLSDXmlToBytes` and
+/// [`to_xml`] mirrors the two-argument `(value, false)` overload
+/// (`crates/ferroan-llsd/src/xml_llsd.rs` 1345), so the recording's `verbs`
+/// rows carry the bytes the one-argument call actually wrote and the region's
+/// door test compares them rather than leaving the equivalence to the reading.
 pub fn encode_reply(value: &Llsd) -> Vec<u8> {
     to_xml(value)
 }
@@ -674,8 +715,8 @@ mod tests {
 
     #[test]
     fn the_default_record_is_a_no_op_and_never_becomes_an_asset() {
-        // `AddNewMaterial` 830, `GetStoredMaterialInFace` 415 and
-        // `GetLegacyStoredMaterialsInPart` 311 all short-circuit this shape.
+        // `AddNewMaterial` 831, `GetStoredMaterialInFace` 414 and
+        // `GetLegacyStoredMaterialsInPart` 316 all short-circuit this shape.
         assert!(FaceMaterial::default().is_noop());
         let mut face = FaceMaterial::default();
         face.normal_map_id = Uuid::from_bytes([3; 16]);
@@ -708,7 +749,7 @@ mod tests {
     #[test]
     fn to_osd_truncates_where_to_llsd_xml_rounds() {
         // The two encodings' one disagreement, at a negative value: `toOSD`
-        // (256) casts `(int)(10000f * -1.2)` to -12000 and `toLLSDxml` (291)
+        // (260) casts `(int)(10000f * -1.2)` to -12000 and `toLLSDxml` (300)
         // casts `(int)(10000f * -1.2 + 0.5f)` to -11999.
         let mut face = FaceMaterial::default();
         face.normal_offset_x = -1.2;
@@ -791,17 +832,25 @@ mod tests {
     #[test]
     fn the_empty_response_constant_inflates_to_an_empty_array() {
         // `GetPutEmptyResponseBytes` 68, quoted as text by the pin and answered
-        // by both the PUT cap (732) and the GET cap's null cache branch (778).
+        // by the PUT cap at 732. The GET cap quotes it again at 780 as the `??`
+        // fallback, which 756-779 makes unreachable: a first GET on an empty
+        // store answers the document 773-778 computes instead. That the two are
+        // the same bytes is measured over the door, in the `empty-get` row of
+        // `crates/ferroan-region/tests/materials_cap.rs`; what is measured here
+        // is the constant's own payload and the compressor's.
         let body = ferroan_llsd::from_xml(EMPTY_MATERIALS_RESPONSE).unwrap();
         let zipped = body.get("Zipped").as_binary().to_vec();
         let inner = z_decompress_to_osd(&zipped, 1024).unwrap();
         assert!(inner.is_array());
         assert!(inner.as_array().is_empty());
-        // And the same twelve bytes come back out of `flate2` unchanged, which
-        // is what makes `Compression::best()` the pin's `SmallestSize`.
+        // And the same twelve bytes come back out of `flate2` unchanged. That
+        // agreement does not extend to a larger document: see the note on
+        // `z_compress_osd` above and the `zip` rows the recording holds.
         assert_eq!(
             z_compress_osd(&Llsd::Array(vec![])).unwrap(),
-            vec![0x78, 0xda, 0x8b, 0x66, 0x00, 0x82, 0x58, 0x00, 0x02, 0x85, 0x00, 0xb9]
+            vec![
+                0x78, 0xda, 0x8b, 0x66, 0x00, 0x82, 0x58, 0x00, 0x02, 0x85, 0x00, 0xb9
+            ]
         );
     }
 
@@ -848,8 +897,8 @@ mod tests {
 
     #[test]
     fn both_reply_encoders_agree_on_every_materials_reply() {
-        // `encode_reply` answers the GET cap's `SerializeLLSDXmlToBytes` (777)
-        // and the POST cap's `SerializeLLSDXmlString` (545) with one encoder.
+        // `encode_reply` answers the GET cap's `SerializeLLSDXmlToBytes` (778)
+        // and the POST cap's `SerializeLLSDXmlString` (546) with one encoder.
         // That holds because the two differ only on an undef, and neither reply
         // can carry one. The last assert is the other half of the claim: on a
         // document that does hold an undef the two encoders part company, so

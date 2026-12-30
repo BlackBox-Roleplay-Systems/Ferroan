@@ -1281,10 +1281,7 @@ async fn stage_caps(
         &config.server_uri,
         config.cap_grants.clone(),
         Some(ferroan_region::viewer_bakes::compose(
-            ferroan_region::viewer_bakes::compose(
-                materials_caps.service(),
-                map_layer,
-            ),
+            ferroan_region::viewer_bakes::compose(materials_caps.service(), map_layer),
             ferroan_region::viewer_bakes::compose(
                 ferroan_region::viewer_bakes::compose(
                     ferroan_region::viewer_bakes::compose(

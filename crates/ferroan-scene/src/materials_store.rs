@@ -25,14 +25,13 @@
 
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.OptionalModules/Materials/MaterialsModule.cs
-//     (the five state fields 56-66, `m_maxMaterialsPerTransaction` 58 read at
+//     (the ten state fields 55-66, `m_maxMaterialsPerTransaction` 58 read at
 //       78, GetLegacyStoredMaterialsInPart 269-334, GetStoredMaterialsInPart
 //       339-372, GetStoredMaterialInFace 377-435, RemoveMaterialsInPart
 //       437-454, RemoveMaterialInFace 456-471, RenderMaterialsPostCap's
-//       per-element block 505-535, RenderMaterialsGetCap 750-782,
+//       per-element loop 498-531, RenderMaterialsGetCap 750-782,
 //       GetMaterial 815-820, GetMaterialCopy 822-827, AddNewMaterial 829-851,
-//       RemoveMaterial 853-871 and EventManager_OnBackup's selection half
-//       129-210)
+//       RemoveMaterial 853-871 and EventManager_OnBackup 129-210)
 //   OpenSim-NGC/OpenSim-Tranquillity
 //    7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
@@ -44,7 +43,7 @@
 //!
 //! [`crate::materials`] is the record and its two encodings; this is the
 //! collection the `RenderMaterials` capability reads. The pin keeps all of it
-//! in `MaterialsModule` under one lock (`materialslock`, 62) and reaches it
+//! in `MaterialsModule` under one lock (`materialslock`, 59) and reaches it
 //! from three directions — the caps, the scene's part-add and part-remove
 //! events, and the LSL prim-params setters — so the collection is here and the
 //! handlers are in `ferroan-region`'s `materials`, beside the cap dispatch.
@@ -59,30 +58,33 @@
 //!   the second face leaves. [`MaterialsStore::remove`] and
 //!   [`MaterialsStore::remove_face`] keep that arithmetic, negative counts
 //!   included.
-//! * **A backup deletes at most five.** `EventManager_OnBackup` (160-176)
-//!   drains `delayedDelete` under `throttle < 5` on the periodic path and
-//!   returns before building a store list when `m_changed` is empty, so an idle
-//!   region garbage-collects five materials per backup and no more.
+//! * **A backup deletes at most five.** `EventManager_OnBackup` (138-159) takes
+//!   the idle branch when `m_changed` is empty, drains `delayedDelete` under
+//!   `throttle < 5` (145-158) and returns at 159 before building a store list,
+//!   so an idle region garbage-collects five materials per backup and no more.
+//!   The store list is built only on the other branch (162-182), forced at
+//!   162-166 and aged by thirty seconds at 170 on the periodic path.
 //!   [`MaterialsStore::backup`] returns the ids to remove and the ids to write
 //!   and touches no asset service; the caller writes them.
 //! * **The GET reply is cached for thirty seconds.** `RenderMaterialsGetCap`
 //!   (750-782) rebuilds only when the cache is null or `now - CacheGetTime >
-//!   30`, and it stamps `CacheGetTime` *before* rebuilding (768), so a rebuild
-//!   that produced nothing still resets the clock.
+//!   30` (756), and it stamps `CacheGetTime` *before* rebuilding (758), so a
+//!   rebuild that produced nothing still resets the clock.
 //!   [`MaterialsStore::get_cap_reply`] keeps both halves.
 //! * **`MaxMaterialsPerTransaction` is advertised and never enforced.** The
-//!   module reads it at 78 and publishes it as a feature at 121, and no other
+//!   module reads it at 78 and publishes it as a feature at 124, and no other
 //!   line in the pin compares a transaction against it. Ferroan does not
 //!   enforce it either; what it bounds instead are the two sizes the cap reads
 //!   from the wire and the pin leaves open, [`MAX_REQUEST_IDS`] and
 //!   [`MAX_ZIPPED_BYTES`].
 //!
 //! One order is Ferroan's own and is not the pin's. `m_Materials` is a
-//! `Dictionary`, so the GET and POST replies enumerate it in an order no two
-//! runs need agree on, and the pin's own comment at 519-522 shows a viewer
-//! keying on `ID` rather than on position. [`MaterialsStore::all_osd`] and
-//! [`MaterialsStore::reply_for`] sort by id, which is the only order a fixture
-//! can compare against and the only one a replay can reproduce.
+//! `Dictionary`, so the GET reply enumerates it in an order no two runs need
+//! agree on, and the pin's own comment at 519-522 shows a viewer keying on `ID`
+//! rather than on position. [`MaterialsStore::reply_array`] sorts the
+//! whole-store arm by id, which is the only order a fixture can compare against
+//! and the only one a replay can reproduce; the POST arm keeps the request's own
+//! order, because there the pin does too (498-531).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
@@ -104,7 +106,7 @@ pub const MAX_MATERIALS_PER_TRANSACTION: i32 = 50;
 
 /// How many material ids one POST may name.
 ///
-/// The pin loops over whatever the viewer sent (505-535) with no count in
+/// The pin loops over whatever the viewer sent (498-531) with no count in
 /// sight, and every element is a dictionary lookup and an encode, so a request
 /// of a million nil ids is a million lookups. AGENTS.md §6 bounds every size
 /// that comes from outside; this is the count bound, and it is reported through
@@ -120,10 +122,11 @@ pub const MAX_REQUEST_IDS: usize = 512;
 /// node exists; `materials.zipped-bytes` reports the hit.
 pub const MAX_ZIPPED_BYTES: usize = 4 * 1024 * 1024;
 
-/// `now - CacheGetTime > 30` (766), in `Util.GetTimeStamp()` seconds.
+/// `now - CacheGetTime > 30` (756), in `Util.GetTimeStamp()` seconds.
 pub const GET_CACHE_SECONDS: f64 = 30.0;
 
-/// `EventManager_OnBackup`'s periodic delete throttle (161, 174): `throttle < 5`.
+/// `EventManager_OnBackup`'s delete throttle on its idle branch (144-145):
+/// `throttle < 5`, and `++throttle` at 155 counts only a material it removed.
 const BACKUP_DELETE_THROTTLE: usize = 5;
 
 /// What [`MaterialsStore::decode_asset`] answered for one face.
@@ -134,34 +137,35 @@ const BACKUP_DELETE_THROTTLE: usize = 5;
 #[derive(Clone, Debug, PartialEq)]
 pub enum DecodedAsset {
     /// No asset, no data, or data that is not a material: the pin's
-    /// `return false` at 391, 396, 400 and 410, which leaves the face's
-    /// `MaterialID` alone because "the grid may just be down" (389's comment).
+    /// `return false` at 381, 389, 396 and 409, which leaves the face's
+    /// `MaterialID` alone because "the grid may just be down" (395's comment).
     Missing,
     /// The asset decoded to a material that is an ordinary diffuse face
-    /// (415-419). The caller sets the face's `MaterialID` to the nil UUID and
+    /// (413-420). The caller sets the face's `MaterialID` to the nil UUID and
     /// the part is changed; nothing is stored.
     Cleared,
-    /// The asset decoded to a material worth keeping (421-433). The caller
+    /// The asset decoded to a material worth keeping (422-432). The caller
     /// leaves the face alone; the store holds it at refcount 1 and **not** in
     /// the pending-write set, because an asset already on the grid is already
-    /// persisted (431's absence of an `m_changed` write is the pin's own).
+    /// persisted (424-432 writes no `m_changed`, which is the pin's own).
     Stored(FaceMaterial),
 }
 
 /// The region's legacy materials: `m_Materials`, `m_MaterialsRefCount`,
-/// `m_changed`, `delayedDelete` and the GET cache (56-66).
+/// `m_changed`, `delayedDelete` (55-66) and the GET cache (746-748).
 ///
 /// No interior mutability and no lock of its own. The pin guards all five
-/// fields with one `object` (62) and takes it in four places; here the holder
+/// fields with one `object` (59) and takes it in eight places (133, 308, 384,
+/// 462, 504, 681, 839, 858); here the holder
 /// guards the store, because a Rust caller cannot hold a reference into a
 /// `Mutex` across an `await` and the cap's handlers do not need to.
 #[derive(Default)]
 pub struct MaterialsStore {
-    /// `m_Materials` (63), public on the pin and read by nothing outside it.
+    /// `m_Materials` (61), public on the pin and read by nothing outside it.
     materials: HashMap<Uuid, FaceMaterial>,
-    /// `m_MaterialsRefCount` (64), also public on the pin.
+    /// `m_MaterialsRefCount` (62), also public on the pin.
     refcounts: HashMap<Uuid, i32>,
-    /// `m_changed` (65), `Dictionary<FaceMaterial, double>`.
+    /// `m_changed` (64), `Dictionary<FaceMaterial, double>`.
     ///
     /// Keyed by material id instead of by the record. The pin's key is
     /// `FaceMaterial.GetHashCode` (202-223), a bit-pattern walk, and its
@@ -172,9 +176,10 @@ pub struct MaterialsStore {
     /// are never equal. The two keys select the same set, and the id key needs
     /// no unsafe hash.
     changed: BTreeMap<Uuid, f64>,
-    /// `delayedDelete` (66), drained five at a time by a backup.
+    /// `delayedDelete` (65), drained five at a time by a backup.
     delayed_delete: VecDeque<Uuid>,
-    /// `CacheGet` and `CacheGetTime` (67-68): the encoded GET reply and the
+    /// `CacheGet`, `CacheGetLock` and `CacheGetTime` (746-748): the encoded GET
+    /// reply and the
     /// second it was built at.
     cache_get: Option<(f64, Vec<u8>)>,
 }
@@ -209,8 +214,8 @@ impl MaterialsStore {
     ///
     /// The copy drops the id and the dead alpha, exactly as the pin's copy
     /// constructor (139-163) does, so a caller that means to keep the identity
-    /// re-assigns it — which is what `GetStoredMaterialInFace` (429) and
-    /// `AddNewMaterial` (836) both do after generating one.
+    /// re-assigns it — which is what `GetStoredMaterialInFace` (422) and
+    /// `AddNewMaterial` (837) both do after generating one.
     pub fn get_copy(&self, id: Uuid) -> Option<FaceMaterial> {
         self.materials.get(&id).map(FaceMaterial::from_copy)
     }
@@ -220,13 +225,14 @@ impl MaterialsStore {
     ///
     /// Three rules of the pin, in its own order:
     ///
-    /// 1. An ordinary diffuse face is not stored at all. The no-op test (830)
+    /// 1. An ordinary diffuse face is not stored at all. The no-op test (831)
     ///    sets the record's id to the nil UUID and returns it, so a caller that
     ///    keeps the record sees the nil and knows no asset exists.
-    /// 2. Otherwise the id is generated **before** the lock is taken (836), and
+    /// 2. Otherwise the id is generated **before** the lock is taken (837, the
+    /// lock at 839), and
     ///    it mutates the caller's record.
     /// 3. On a content-hash collision the incoming record is discarded and only
-    ///    the refcount rises (838-841): the stored record keeps its identity and
+    ///    the refcount rises (841-842): the stored record keeps its identity and
     ///    `m_changed` is not re-stamped. A first sighting stores the record at
     ///    refcount 1 and stamps `changed` with `now`.
     pub fn add_new(&mut self, incoming: &mut FaceMaterial, now: f64) -> Uuid {
@@ -253,8 +259,8 @@ impl MaterialsStore {
     ///
     /// A nil id returns at once (855). Otherwise the count drops and **only at
     /// exactly zero** does the record leave the pending-write set and enter
-    /// `delayedDelete` (861-868). The record itself stays in `m_Materials` and
-    /// the asset cache is not expired here; a backup does both later (170-173).
+    /// `delayedDelete` (862-868). The record itself stays in `m_Materials` and
+    /// the asset cache is not expired here; a backup does both later (152-154).
     /// A decrement from zero gives `-1` and enqueues nothing, which is the
     /// pin's own arithmetic and not a mistake this file corrects.
     pub fn remove(&mut self, id: Uuid) {
@@ -292,15 +298,15 @@ impl MaterialsStore {
     /// asset's bytes say, and what the store does about it.
     ///
     /// The asset lookup itself is not here. The pin calls
-    /// `m_scene.AssetService.Get(id.ToString())` (385) and takes four separate
-    /// nulls to `return false` (388-396), which on Ferroan's side is
+    /// `m_scene.AssetService.Get(id.ToString())` (392) and takes four separate
+    /// nulls to `return false` (393-397), which on Ferroan's side is
     /// `ferroan_region`'s asset client and not the scene's; what comes here is
     /// the part after the bytes arrive — the XML parse whose failure the pin
-    /// logs as "cannot decode material asset" (404-410), the no-op test that
-    /// clears the face (415-419), and the store at refcount 1 (421-433).
+    /// logs as "cannot decode material asset" (402-410), the no-op test that
+    /// clears the face (413-420), and the store at refcount 1 (422-432).
     ///
     /// A record already in the store answers [`DecodedAsset::Missing`] with its
-    /// refcount raised, which is the pin's 381-384 and is *not* the same as an
+    /// refcount raised, which is the pin's 386-389 and is *not* the same as an
     /// asset that failed to decode: the face keeps its id either way, but only
     /// this branch means another face is now sharing the material.
     pub fn decode_asset(&mut self, id: Uuid, data: &[u8]) -> DecodedAsset {
@@ -316,7 +322,7 @@ impl MaterialsStore {
         if data.is_empty() {
             return DecodedAsset::Missing;
         }
-        // `(OSDMap)OSDParser.DeserializeLLSDXml(data)` (402), whose throw the
+        // `(OSDMap)OSDParser.DeserializeLLSDXml(data)` (404), whose throw the
         // pin catches and logs.
         let Ok(document) = parse_request(data) else {
             return DecodedAsset::Missing;
@@ -326,7 +332,7 @@ impl MaterialsStore {
         };
         let mut face = FaceMaterial::from_osd_map(map);
         if face.is_noop() {
-            // 415-419: the face is cleaned and the part is changed, and
+            // 413-420: the face is cleaned and the part is changed, and
             // nothing is stored, so the decoded record goes no further.
             return DecodedAsset::Cleared;
         }
@@ -337,16 +343,16 @@ impl MaterialsStore {
     }
 
     /// The pin's legacy `DynAttrs` migration, `GetLegacyStoredMaterialsInPart`'s
-    /// per-element half (311-330).
+    /// per-element half (299-332).
     ///
     /// An OAR or a backup written before the material store existed carries the
     /// materials in the part's `OpenSim`/`Materials` dictionary attribute as an
     /// array of `{ID, Material}` maps. Each element is decoded the same way an
     /// asset is, with two differences the pin keeps: the store's refcount starts
-    /// at **0** and not 1 (327), and `m_changed` is not stamped (326-328), so a
+    /// at **0** and not 1 (323), and `m_changed` is not stamped (321-323), so a
     /// migrated material is not written back and is eligible for the next
-    /// backup's delete queue. An id the store already holds is skipped (315),
-    /// as is a no-op material (321).
+    /// backup's delete queue. An id the store already holds is skipped (311-312),
+    /// as is a no-op material (315-319).
     ///
     /// `documents` is one decoded element's `Material` map per entry, in the
     /// order the array held them; the parse of the array itself and the
@@ -367,8 +373,8 @@ impl MaterialsStore {
         }
     }
 
-    /// `RenderMaterialsGetCap`'s inner loop (769-775) and `RenderMaterialsPostCap`'s
-    /// (509-527), as one array of `{ID, Material}` maps.
+    /// `RenderMaterialsGetCap`'s inner loop (762-770) and `RenderMaterialsPostCap`'s
+    /// (498-531), as one array of `{ID, Material}` maps.
     ///
     /// Sorted by id, which is Ferroan's own order and not the pin's: `m_Materials`
     /// is a `Dictionary` and enumerates in an order no two runs need agree on.
@@ -376,24 +382,28 @@ impl MaterialsStore {
     /// doing so, so no reader depends on the position.
     ///
     /// `IDs` selects: `None` is the GET cap's whole store, `Some` is the POST
-    /// cap's list, whose unknown ids the pin skips with a log line (523-526) and
+    /// cap's list, whose unknown ids the pin skips with a log line (517-523) and
     /// deliberately does **not** fall back to the asset service.
     pub fn reply_array(&self, ids: Option<&[Uuid]>) -> Llsd {
         let rows: Vec<(Uuid, &FaceMaterial)> = match ids {
-            // 769-777 enumerates `m_Materials`, a `Dictionary` whose order the
+            // 762-770 enumerates `m_Materials`, a `Dictionary` whose order the
             // pin does not fix and a viewer does not read: it keys on `ID`. So
             // the whole-store arm sorts, which is Ferroan's order and not a
             // claim about the pin's.
             None => {
-                let mut all: Vec<(Uuid, &FaceMaterial)> =
-                    self.materials.iter().map(|(id, face)| (*id, face)).collect();
+                let mut all: Vec<(Uuid, &FaceMaterial)> = self
+                    .materials
+                    .iter()
+                    .map(|(id, face)| (*id, face))
+                    .collect();
                 all.sort_by_key(|(id, _)| *id);
                 all
             }
-            // 505-531 appends one row per element of the request, **in the
+            // 498-531 appends one row per element of the request, **in the
             // request's own order**, and appends a repeat of one id twice. That
             // order is the viewer's, so Ferroan keeps it rather than sorting it
-            // away: the POST case is the one the oracle compares byte for byte.
+            // away: the recording's `post-ordered` and `post-repeat` rows are
+            // compared row for row and by inflated document, not by stream.
             Some(wanted) => wanted
                 .iter()
                 .filter_map(|id| self.materials.get(id).map(|face| (*id, face)))
@@ -402,7 +412,7 @@ impl MaterialsStore {
         let mut array = Vec::with_capacity(rows.len());
         for (id, face) in rows {
             let mut row = Map::new();
-            // `["ID"] = OSD.FromBinary(kvp.Key.GetBytes())` (771, 517): the raw
+            // `["ID"] = OSD.FromBinary(kvp.Key.GetBytes())` (766, 510): the raw
             // sixteen bytes, which the XML writer renders base64 inside a
             // `<binary>` element.
             row.insert("ID".to_owned(), Llsd::Binary(id.as_bytes().to_vec()));
@@ -415,9 +425,9 @@ impl MaterialsStore {
     /// The whole store's reply, `RenderMaterialsGetCap`'s cached document
     /// (750-782): rebuilt only when the cache is null or older than
     /// [`GET_CACHE_SECONDS`], and stamped **before** the rebuild so a rebuild
-    /// that answers nothing still resets the clock (768).
+    /// that answers nothing still resets the clock (758).
     ///
-    /// The pin answers `CacheGet ?? GetPutEmptyResponseBytes` (778), and the
+    /// The pin answers `CacheGet ?? GetPutEmptyResponseBytes` (780), and the
     /// `??` is unreachable once the branch above has run — the cache is always
     /// Some by then — so the constant is the empty store's own encoding and
     /// [`MaterialsStore::zipped_reply`] produces the same bytes for it.
@@ -427,10 +437,10 @@ impl MaterialsStore {
             None => true,
         };
         if !stale {
-            return self
-                .cache_get
-                .as_ref()
-                .map_or_else(|| EMPTY_MATERIALS_RESPONSE.to_vec(), |(_, bytes)| bytes.clone());
+            return self.cache_get.as_ref().map_or_else(
+                || EMPTY_MATERIALS_RESPONSE.to_vec(),
+                |(_, bytes)| bytes.clone(),
+            );
         }
         self.cache_get = Some((now, Vec::new()));
         let value = Llsd::Map({
@@ -454,7 +464,7 @@ impl MaterialsStore {
     /// One cap reply's `Zipped` element: `ZCompressOSD(value, false)` (796-803)
     /// over an array, wrapped in the XML document both caps answer with.
     ///
-    /// `useHeader` is false at all three call sites (511, 542, 775), so the
+    /// `useHeader` is false at both live call sites (544, 775), so the
     /// LLSD binary carries no `<?llsd/binary?>` magic.
     pub fn zipped_reply(&self, value: &Llsd) -> Result<Vec<u8>, std::io::Error> {
         let mut map = Map::new();
@@ -467,7 +477,7 @@ impl MaterialsStore {
     /// The pin decompresses into a `MemoryStream` with no cap (805-813). A hit
     /// reports `materials.zipped-bytes` and answers
     /// [`ZippedError::TooLarge`], which both cap handlers turn into HTTP 400 —
-    /// the status the pin's own decompress `catch` answers (536-540, 713-719).
+    /// the status the pin's own decompress `catch` answers (534-539, 718-723).
     pub fn inflate(&self, bytes: &[u8]) -> Result<Llsd, ZippedError> {
         match z_decompress_to_osd(bytes, MAX_ZIPPED_BYTES) {
             Ok(value) => Ok(value),
@@ -485,20 +495,22 @@ impl MaterialsStore {
         }
     }
 
-    /// `EventManager_OnBackup`'s selection half (129-210), which decides what a
+    /// `EventManager_OnBackup` (129-210), which decides what a
     /// backup writes and what it deletes and touches neither the asset service
     /// nor the cache.
     ///
-    /// * `forced` writes **every** pending record and clears the set (181-186).
+    /// * `forced` writes **every** pending record and clears the set (162-166).
     /// * The periodic path writes only the records whose stamp is older than
-    ///   thirty seconds (188-196), the settle window that keeps a material from
+    ///   thirty seconds (167-182, the stamp at 170), the settle window that keeps
+    ///   a material from
     ///   being written while a viewer is still editing it.
     /// * With nothing pending and not forced, the path deletes: it drains
     ///   `delayedDelete` at most five at a time, and only an id still in the
-    ///   store whose refcount has reached zero or below (161-176).
+    ///   store whose refcount has reached zero or below (145-158).
     ///
-    /// The pin's `m_storeBusy` guard (152) is not ported. It is a plain `bool`
-    /// written without the lock by an async callback (203) and read with it, so
+    /// The pin's `m_storeBusy` guard (135) is not ported. It is a plain `bool`
+    /// written without the lock at 187, cleared by an async callback at 206 and
+    /// read with it at 135, so
     /// a forced backup can set it while a periodic one is in flight and it is
     /// then cleared twice; Ferroan's caller writes the assets synchronously and
     /// has no in-flight state to guard.
@@ -511,10 +523,7 @@ impl MaterialsStore {
                     break;
                 };
                 throttle += 1;
-                let alive = self
-                    .refcounts
-                    .get(&id)
-                    .is_some_and(|count| *count <= 0)
+                let alive = self.refcounts.get(&id).is_some_and(|count| *count <= 0)
                     && self.materials.contains_key(&id);
                 if alive {
                     self.materials.remove(&id);
@@ -558,7 +567,7 @@ impl MaterialsStore {
 
     /// Drop the GET cache, which the pin does not do and Ferroan does not need
     /// to: a store that changed answers a stale reply for at most thirty
-    /// seconds either way (766).
+    /// seconds either way (756).
     pub fn invalidate_get_cache(&mut self) {
         self.cache_get = None;
     }
@@ -567,7 +576,7 @@ impl MaterialsStore {
 /// Whether one POST's id list is within [`MAX_REQUEST_IDS`], reporting
 /// `materials.request-ids` when it is not.
 ///
-/// The pin counts nothing (505-535) and `[Materials]
+/// The pin counts nothing (498-531) and `[Materials]
 /// MaxMaterialsPerTransaction` is never compared against a transaction, so this
 /// is a Ferroan bound and not a port. It refuses the whole request rather than
 /// trimming the list: a reply that answered only the first N ids would tell the
@@ -611,7 +620,7 @@ mod tests {
     fn a_fresh_store_answers_the_pins_empty_reply() {
         let mut store = MaterialsStore::new();
         assert!(store.is_empty());
-        // `RenderMaterialsGetCap` over an empty `m_Materials` (769-777) builds
+        // `RenderMaterialsGetCap` over an empty `m_Materials` (762-770) builds
         // an empty array, and `GetPutEmptyResponseBytes` (68) is that array's
         // encoding. The two agree, which is what makes the constant quotable.
         assert_eq!(store.get_cap_reply(0.0), EMPTY_MATERIALS_RESPONSE);
@@ -630,7 +639,7 @@ mod tests {
         let mut second = material([1; 16]);
         let again = store.add_new(&mut second, 200.0);
         assert_eq!(again, id, "the same content hashes to the same id");
-        assert_eq!(store.refcount(id), 2, "838-841 counts, it does not store");
+        assert_eq!(store.refcount(id), 2, "839-842 counts, it does not store");
         assert_eq!(store.len(), 1);
     }
 
@@ -639,7 +648,7 @@ mod tests {
         let mut store = MaterialsStore::new();
         let mut plain = FaceMaterial::default();
         assert_eq!(store.add_new(&mut plain, 0.0), Uuid::nil());
-        assert!(plain.id.is_nil(), "830-834 nils the caller's own record");
+        assert!(plain.id.is_nil(), "831-834 nils the caller's own record");
         assert_eq!(store.len(), 0);
         assert_eq!(store.refcount(Uuid::nil()), 0);
     }
@@ -691,7 +700,7 @@ mod tests {
         let mut store = MaterialsStore::new();
         let mut ids = Vec::new();
         // Byte zero would be `Uuid::from_bytes([0; 16])`, which is nil, so
-        // `is_noop` refuses it and `add_new` never stores it (830-834). The
+        // `is_noop` refuses it and `add_new` never stores it (831-834). The
         // queue starts at one and holds eight.
         for byte in 1..=8u8 {
             let mut face = material([byte; 16]);
@@ -738,7 +747,7 @@ mod tests {
         let mut face = material([3; 16]);
         face.gen_id();
         // The asset's UUID *is* its content hash (195-200), so the id the face
-        // names and the id the asset carries are the same uuid, and 429's
+        // names and the id the asset carries are the same uuid, and 422's
         // `fmat.ID = id` restates it rather than replacing it.
         let id = face.id;
         let data = face.to_asset_bytes();
@@ -746,10 +755,10 @@ mod tests {
         assert_eq!(
             store.decode_asset(id, &data),
             DecodedAsset::Stored(face.clone()),
-            "421-433 stores at refcount 1"
+            "430-431 stores at refcount 1"
         );
         assert_eq!(store.refcount(id), 1);
-        // 431 stamps no `m_changed`, so an asset already on the grid is not
+        // 424-432 stamps no `m_changed`, so an asset already on the grid is not
         // written back.
         assert!(store.backup(false, 0.0).to_write.is_empty());
         // A second face naming the same asset counts and changes nothing.
@@ -761,19 +770,31 @@ mod tests {
     fn an_asset_that_is_not_a_material_leaves_the_face_alone() {
         let mut store = MaterialsStore::new();
         let id = Uuid::from_bytes([4; 16]);
-        // 388-396: no asset, no data, an asset with no bytes.
+        // 392-397: no asset, no data, an asset with no bytes.
         assert_eq!(store.decode_asset(id, &[]), DecodedAsset::Missing);
         // 404-410: data that is not LLSD XML, and data that is XML but not a map.
-        assert_eq!(store.decode_asset(id, b"<llsd><integer>1</integer></llsd>"), DecodedAsset::Missing);
-        assert_eq!(store.decode_asset(id, b"not xml at all"), DecodedAsset::Missing);
+        assert_eq!(
+            store.decode_asset(id, b"<llsd><integer>1</integer></llsd>"),
+            DecodedAsset::Missing
+        );
+        assert_eq!(
+            store.decode_asset(id, b"not xml at all"),
+            DecodedAsset::Missing
+        );
         assert_eq!(store.refcount(id), 0, "nothing was stored");
-        // 415-419: an asset that decodes to an ordinary diffuse face clears the
+        // 413-420: an asset that decodes to an ordinary diffuse face clears the
         // face and stores nothing.
         let plain = FaceMaterial::default();
-        assert_eq!(store.decode_asset(id, &plain.to_asset_bytes()), DecodedAsset::Cleared);
+        assert_eq!(
+            store.decode_asset(id, &plain.to_asset_bytes()),
+            DecodedAsset::Cleared
+        );
         assert_eq!(store.len(), 0);
         // A nil id is never looked up (379).
-        assert_eq!(store.decode_asset(Uuid::nil(), &plain.to_asset_bytes()), DecodedAsset::Missing);
+        assert_eq!(
+            store.decode_asset(Uuid::nil(), &plain.to_asset_bytes()),
+            DecodedAsset::Missing
+        );
     }
 
     #[test]
@@ -783,15 +804,18 @@ mod tests {
         let mut face = material([5; 16]);
         face.gen_id();
         let mut entries = vec![(id, face.to_osd().as_map().unwrap().clone())];
-        // 315: an id the store already holds is skipped.
+        // 311-312: an id the store already holds is skipped.
         store.adopt_legacy(&mut entries);
         assert_eq!(store.len(), 1);
-        assert_eq!(store.refcount(id), 0, "327 starts the count at zero");
-        assert!(store.backup(false, 0.0).to_write.is_empty(), "326-328");
-        // A no-op element is skipped too (321), and an empty input is a no-op.
+        assert_eq!(store.refcount(id), 0, "323 starts the count at zero");
+        assert!(store.backup(false, 0.0).to_write.is_empty(), "321-323");
+        // A no-op element is skipped too (315-319), and an empty input is a no-op.
         let mut plain = FaceMaterial::default();
         plain.diffuse_alpha_mode = 1;
-        let mut skipped = vec![(Uuid::from_bytes([6; 16]), plain.to_osd().as_map().unwrap().clone())];
+        let mut skipped = vec![(
+            Uuid::from_bytes([6; 16]),
+            plain.to_osd().as_map().unwrap().clone(),
+        )];
         store.adopt_legacy(&mut skipped);
         assert_eq!(skipped.len(), 0, "the caller's list is drained");
         assert_eq!(store.len(), 1);
@@ -815,13 +839,13 @@ mod tests {
         assert_eq!(rows[1].get("Material").as_map().unwrap().len(), 17);
 
         // The POST cap's list, with an id the store does not hold between them:
-        // 523-526 skips it with a log line and does not fall back to the asset
+        // 515-523 skips it with a log line and does not fall back to the asset
         // service.
         let asked = [low_id, Uuid::from_bytes([7; 16]), high_id];
         let post = store.reply_array(Some(&asked));
         assert_eq!(post.as_array().len(), 2);
         // The request order decides the reply order on this arm, so a repeat
-        // asks twice and answers twice (511-521 appends per element).
+        // asks twice and answers twice (508-513 appends per element).
         let twice = store.reply_array(Some(&[high_id, low_id, high_id]));
         assert_eq!(twice.as_array().len(), 3);
         assert_eq!(
@@ -877,8 +901,10 @@ mod tests {
             Err(ZippedError::TooLarge(MAX_ZIPPED_BYTES))
         ));
         // A small one round-trips through the cap's own document: the reply
-        // carries the stream under `Zipped`, and 512-517 reads exactly that key.
-        let reply = store.zipped_reply(&Llsd::Array(vec![Llsd::Integer(7)])).unwrap();
+        // carries the stream under `Zipped`, and 488 reads exactly that key.
+        let reply = store
+            .zipped_reply(&Llsd::Array(vec![Llsd::Integer(7)]))
+            .unwrap();
         let document = ferroan_llsd::from_xml(&reply).unwrap();
         let small = store.inflate(document.get("Zipped").as_binary()).unwrap();
         assert_eq!(small, Llsd::Array(vec![Llsd::Integer(7)]));
@@ -886,7 +912,7 @@ mod tests {
 
     #[test]
     fn a_post_naming_too_many_ids_is_refused_whole() {
-        // The pin counts nothing (505-535), so this is Ferroan's bound and the
+        // The pin counts nothing (498-531), so this is Ferroan's bound and the
         // reply is refused rather than trimmed to the first N ids.
         assert!(request_ids_within_bound(MAX_REQUEST_IDS));
         assert!(request_ids_within_bound(0));
