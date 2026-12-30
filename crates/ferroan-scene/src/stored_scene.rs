@@ -3665,7 +3665,7 @@ impl StoredScene {
                 // four at 4937 and returns at 4940 — ahead of 4974's test, ahead
                 // of 4977's `Stop()`, and ahead of 5951's zeroing.
                 // [`flag_edit_changes`] is that compare: 4937's three flag terms
-                // and `VolumeDetectActive`, which 4942 sets from the parameter.
+                // and `VolumeDetectActive`, which 4943 sets from the parameter.
                 // The `keeps_actor` path below consults it at the same point of
                 // the pin's order. Without it a repeat of an unchanged setting
                 // still took this branch — `keeps_actor` is 2356–2358 and answers
@@ -3838,7 +3838,7 @@ impl StoredScene {
     /// from [`Self::holds_actor`] and the state from the record.
     ///
     /// A child is the known gap. The record covers only the parts a flag edit
-    /// changed (`flag_edit_changes`, 3535), so a child of a linkset whose own
+    /// changed (`flag_edit_changes`, 3696), so a child of a linkset whose own
     /// flags did not move carries no override and this answers what the root's
     /// flags say, where the pin's per-part actor would still say nonphysical.
     /// The root — the part a single-prim script's `PrimTargetOmega` addresses
