@@ -25,24 +25,24 @@
 
 // Ported to Rust for Ferroan from
 //   Addons/OpenSim.Addons.Groups/GroupsModule.cs
-//     (`SetGroupAcceptNotices` 960-967, `GroupNoticesListRequest` 1024-1039,
+//     (`SetGroupAcceptNotices` 960-966, `GroupNoticesListRequest` 1024-1039,
 //      `GroupNoticeRequest` 1144-1151, `CreateGroupNoticeIM` 1153-1207,
-//      `OutgoingInstantMessage` 1656-1665, `GetActiveRootClient` 1466-1477,
+//      `OutgoingInstantMessage` 1656-1675, `GetActiveRootClient` 1466-1477,
 //      the `m_groupNoticesEnabled` field 55 and its config read 87)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
-//     (`HandleSetGroupAcceptNotices` 12105-12116,
+//     (`HandleSetGroupAcceptNotices` 12105-12115,
 //      `HandleGroupNoticesListRequest` 12135-12167,
 //      `HandleGroupNoticeRequest` 12169-12176, and the three registrations at
 //      8688, 8691 and 8692, each `doAsync`)
 //   Addons/OpenSim.Addons.Groups/GroupsExtendedData.cs
 //     (`ExtendedGroupNoticeData` 75-99 and the six fields
-//      `ToGroupNoticeData()` 87-100 copies out of it)
+//      `ToGroupNoticeData()` 87-98 copies out of it)
 //   OpenSim-NGC/OpenSim-Tranquillity
 //    7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: the stored attachment name is cut to 255 bytes and reports
 //   under `groups.notice-attachment-name`, where the pin's `name.CopyTo(bucket,
-//   18)` (1186) writes whatever length the row holds; `OutgoingInstantMessage`'s
-//   second branch (1666-1675), which hands a message to the transfer module when
+//   18)` (1183) writes whatever length the row holds; `OutgoingInstantMessage`'s
+//   second branch (1666-1674), which hands a message to the transfer module when
 //   no local root was found, is not installed here and the message is dropped
 //   instead, as `instant_message_door.rs` records for Q847; the (37) is built
 //   from one read of the notice rather than one per recipient, because the local
@@ -55,11 +55,11 @@
 //! Q767 (row P5.28): the region's answer to the three group notice packets.
 //!
 //! The pin's module is `GroupsModule`, `Addons/OpenSim.Addons.Groups/
-//! GroupsModule.cs`, whose `Name` (215-217) is `Groups Module V2`. It starts on
+//! GroupsModule.cs`, whose `Name` (215-218) is `Groups Module V2`. It starts on
 //! `[Groups] Module` naming it, and the region's connector gate is the same test
 //! [`super::group_bridge`] makes: `GroupsClient::registered`. With no connector
 //! registered the pin's three handlers each return at their `m_GroupsModule is
-//! null` test (12106-12107, 12137-12138, 12171-12172) and send nothing, so each
+//! null` test (12107-12108, 12137-12138, 12171-12172) and send nothing, so each
 //! bridge below answers [`SceneReply::Missing`] and the circuit queues no packet.
 //!
 //! All three are registered `doAsync` at Pin10, so the circuit spawns them off
@@ -74,7 +74,7 @@
 use super::*;
 use ferroan_client::SceneGroupNotice;
 use ferroan_scene::instant_message::OutboundMessage;
-use ferroan_services::groups::NoticeInfo;
+use ferroan_services::groups::{NoticeInfo, NoticeRecord};
 use std::sync::Arc;
 
 /// `InstantMessageDialog.GroupNoticeRequested`, the dialog `GroupNoticeRequest`
@@ -88,7 +88,7 @@ pub const DIALOG_GROUP_NOTICE_REQUESTED: u8 = 37;
 
 /// The longest stored attachment name a notice's bucket carries. The pin writes
 /// `System.Text.Encoding.UTF8.GetBytes(info.noticeData.AttachmentName)` whole
-/// (1185-1186) into a `19 + name.Length` array with no cap, so the name a notice
+/// (1179-1183) into a `19 + name.Length` array with no cap, so the name a notice
 /// was stored with decides the message's size; Ferroan cuts it at the same 255
 /// bytes `Util.StringToBytes256` gives this row's two strings and reports the cut
 /// under `groups.notice-attachment-name`. A name at or under the bound is written
@@ -96,7 +96,7 @@ pub const DIALOG_GROUP_NOTICE_REQUESTED: u8 = 37;
 const MAX_ATTACHMENT_NAME: usize = 255;
 
 /// The bucket's fixed part: the two flag bytes, the sixteen-byte group id at
-/// offset 2, and the name's NUL at offset 18. `CreateGroupNoticeIM` (1180-1200)
+/// offset 2, and the name's NUL at offset 18. `CreateGroupNoticeIM` (1177-1194)
 /// builds `19 + name.Length` bytes with an attachment and `19` without.
 const BUCKET_HEAD: usize = 19;
 
@@ -130,19 +130,25 @@ pub(super) fn group_notices_list(groups: GroupsClient, agent: Uuid, group: Uuid)
             }
         };
         Ok(SceneReply::GroupNotices(
-            records
-                .into_iter()
-                .map(|record| SceneGroupNotice {
-                    notice_id: record.notice_id,
-                    timestamp: record.timestamp,
-                    from_name: record.from_name,
-                    subject: record.subject,
-                    has_attachment: record.has_attachment,
-                    asset_type: record.attachment_type,
-                })
-                .collect(),
+            records.into_iter().map(notice_row).collect(),
         ))
     })
+}
+
+/// `ExtendedGroupNoticeData.ToGroupNoticeData()` (`GroupsExtendedData.cs`
+/// 87-98) for one stored notice: the six fields it copies out, and the three it
+/// does not — `AttachmentName`, `AttachmentItemID` and `AttachmentOwnerID` stay
+/// on the stored row and never reach the (59), which is why [`SceneGroupNotice`]
+/// carries no attachment name for a notice that has one.
+fn notice_row(record: NoticeRecord) -> SceneGroupNotice {
+    SceneGroupNotice {
+        notice_id: record.notice_id,
+        timestamp: record.timestamp,
+        from_name: record.from_name,
+        subject: record.subject,
+        has_attachment: record.has_attachment,
+        asset_type: record.attachment_type,
+    }
 }
 
 /// `LLClientView.HandleGroupNoticeRequest` (12169-12176) for one (60): the
@@ -155,11 +161,11 @@ pub(super) fn group_notices_list(groups: GroupsClient, agent: Uuid, group: Uuid)
 /// takes the requesting agent and ignores it on the local arm — so any viewer who
 /// reaches this region and names a notice id gets that notice's subject, its
 /// message and its attachment's name, or the empty message the not-found branch
-/// composes. The pin sends the same to a name that matches nothing (1194-1203),
+/// composes. The pin sends the same to a name that matches nothing (1196-1204),
 /// which is why a viewer cannot tell the two apart from the message alone.
 ///
 /// There is no packet back. `HandleGroupNoticeRequest` is `void` after the module
-/// call (12176), so the answer is [`SceneReply::Applied`] and the circuit queues
+/// call (12175), so the answer is [`SceneReply::Applied`] and the circuit queues
 /// nothing; the message leaves on the door.
 pub(super) fn group_notice_request(
     groups: GroupsClient,
@@ -203,7 +209,7 @@ pub(super) fn group_notice_request(
     })
 }
 
-/// `LLClientView.HandleSetGroupAcceptNotices` (12105-12116) for one (370): the
+/// `LLClientView.HandleSetGroupAcceptNotices` (12105-12115) for one (370): the
 /// module's `SetGroupAcceptNotices` (960-967), which writes the member's own two
 /// choices through `IGroupsData.UpdateMembership`.
 ///
@@ -250,7 +256,7 @@ pub(super) fn group_set_accept_notices(
 /// every branch sets, then the stored notice's own, then the not-found branch's.
 ///
 /// `recipient` is the pin's `agentID`, which the method uses as the message's
-/// destination *and* as the agent its `GetGroupNotice` read names (1160, 1169).
+/// destination *and* as the agent its `GetGroupNotice` read names (1161, 1169).
 /// A (60)'s requester is both, so one read serves one message here; the fan-out
 /// the create path owes would read per member, as 517 does.
 ///
@@ -264,7 +270,7 @@ fn notice_im(
     info: Option<&NoticeInfo>,
 ) -> OutboundMessage {
     let Some(info) = info else {
-        // 1194-1203: "Group Notice {0} not found, composing empty message." The
+        // 1196-1204: "Group Notice {0} not found, composing empty message." The
         // session id and the destination are still the notice's and the
         // requester's, `fromGroup` and `offline` are still set, and the four
         // fields the read would have filled are empty — with a wall-clock second
@@ -287,7 +293,7 @@ fn notice_im(
     };
     let record = &info.record;
     OutboundMessage {
-        // `msg.fromAgentID = info.GroupID.Guid;` (1174): the message comes from
+        // `msg.fromAgentID = info.GroupID.Guid;` (1172): the message comes from
         // the group and not from the agent who posted it, which is what lets a
         // viewer show it under the group's name.
         from_agent_id: info.group_id,
@@ -295,9 +301,9 @@ fn notice_im(
         to_agent_id: recipient,
         dialog,
         from_group: true,
-        // `msg.message = info.noticeData.Subject + "|" + info.Message;` (1177):
+        // `msg.message = info.noticeData.Subject + "|" + info.Message;` (1175):
         // the body joins the two stored fields with a `|` again, the same
-        // separator the create path split the posted body on at 494-495.
+        // separator the create path split the posted body on at 446-451.
         message: format!("{}|{}", record.subject, info.message),
         im_session_id: notice,
         offline: 1,
@@ -305,13 +311,13 @@ fn notice_im(
         binary_bucket: notice_bucket(info),
         parent_estate_id: 0,
         region_id: Uuid::nil(),
-        // `msg.timestamp = info.noticeData.Timestamp;` (1175): the stored
+        // `msg.timestamp = info.noticeData.Timestamp;` (1173): the stored
         // `TMStamp`, and not the second the message was built.
         timestamp: record.timestamp,
     }
 }
 
-/// The `binaryBucket` `CreateGroupNoticeIM` builds (1179-1201), both branches
+/// The `binaryBucket` `CreateGroupNoticeIM` builds (1177-1194), both branches
 /// and the group id both write.
 ///
 /// The layout is the pin's own, byte for byte: `[0]` the has-attachment flag,
@@ -319,10 +325,10 @@ fn notice_im(
 /// trailing NUL, in `19 + name.len()` bytes with an attachment and `19` without.
 /// Two details are easy to get wrong and are measured rather than assumed:
 ///
-/// * `info.GroupID.ToBytes(bucket, 2)` (1204) runs on **both** branches, after
+/// * `info.GroupID.ToBytes(bucket, 2)` (1193) runs on **both** branches, after
 ///   the flag bytes and before the name, so the no-attachment bucket is nineteen
 ///   zero bytes with the id in the middle and a NUL at 18, not an empty array.
-///   Only the not-found branch at 1201 sends an empty bucket.
+///   Only the not-found branch at 1203 sends an empty bucket.
 /// * The pin's `UUID.ToBytes(Byte[], Int32)` writes the identifier in the
 ///   string's own byte order — RFC 4122 big-endian, which is what
 ///   [`Uuid::as_bytes`] already is — measured on the pin's own
@@ -355,15 +361,15 @@ fn notice_bucket(info: &NoticeInfo) -> Vec<u8> {
     }
     bucket[2..18].copy_from_slice(info.group_id.as_bytes());
     if record.has_attachment {
-        // Offset 18, not 19: the pin's `name.CopyTo(bucket, 18)` (1186) leaves
+        // Offset 18, not 19: the pin's `name.CopyTo(bucket, 18)` (1183) leaves
         // the array's last byte — index `18 + name.len()` — as the NUL the
-        // no-attachment branch writes by hand at 1191.
+        // no-attachment branch writes by hand at 1190.
         bucket[18..18 + name.len()].copy_from_slice(name);
     }
     bucket
 }
 
-/// `(uint)Util.UnixTimeSinceEpoch()` (1198), the not-found branch's stamp. The
+/// `(uint)Util.UnixTimeSinceEpoch()` (1200), the not-found branch's stamp. The
 /// pin's helper is wall-clock seconds since the epoch as a `uint`; a clock behind
 /// the epoch answers zero and one past 2106 saturates, neither of which the pin's
 /// cast would notice and neither of which may panic here.
@@ -373,4 +379,227 @@ fn unix_seconds() -> u32 {
         .map_or(0, |since| {
             u32::try_from(since.as_secs()).unwrap_or(u32::MAX)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `ferroan-diag` keeps one store for the whole process and libtest runs
+    /// these tests on several threads at once, so the two that read the store
+    /// have to hold it across their reset and their read: otherwise the cut the
+    /// long-name test records answers for the bound test that reports nothing.
+    fn diag_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// An identifier whose hex differs in every group, so a reversed, swapped or
+    /// mixed-endian write cannot pass for the pin's.
+    fn group() -> Uuid {
+        Uuid::parse_str("12345678-9abc-def0-1234-56789abcdef0").expect("a test identifier")
+    }
+
+    fn notice(has_attachment: bool, name: &str) -> NoticeInfo {
+        NoticeInfo {
+            record: NoticeRecord {
+                notice_id: Uuid::parse_str("00000000-0000-0000-0000-0000000000aa")
+                    .expect("a test identifier"),
+                timestamp: 1_700_000_000,
+                from_name: "Resident Editor".to_owned(),
+                subject: "The subject".to_owned(),
+                has_attachment,
+                attachment_item_id: Uuid::nil(),
+                attachment_name: name.to_owned(),
+                attachment_type: 7,
+                attachment_owner_id: "resident".to_owned(),
+            },
+            group_id: group(),
+            message: "The message".to_owned(),
+        }
+    }
+
+    /// The with-attachment bucket, byte for byte what the pin's own assembly
+    /// produced: the same group, the same type and the same six-byte name run
+    /// through `CreateGroupNoticeIM`'s two `CopyTo` calls and
+    /// `UUID.ToBytes(bucket, 2)` on `OpenMetaverse.Types` 1.2.9.41817 answered
+    /// `0107123456789abcdef0123456789abcdef048656c6c6f2100` — flag, type, the
+    /// identifier in its own order, `Hello!`, and the one NUL the `19 + n` array
+    /// leaves past the name.
+    #[test]
+    fn the_bucket_is_the_bytes_the_pins_assembly_produced() {
+        let bucket = notice_bucket(&notice(true, "Hello!"));
+        assert_eq!(
+            hex(&bucket),
+            "0107123456789abcdef0123456789abcdef048656c6c6f2100"
+        );
+        assert_eq!(bucket.len(), 19 + "Hello!".len());
+        assert_eq!(&bucket[2..18], group().as_bytes());
+        assert_eq!(&bucket[18..24], b"Hello!");
+        assert_eq!(bucket[24], 0, "the one NUL the array leaves past the name");
+    }
+
+    /// The no-attachment branch is nineteen bytes and not an empty array: the
+    /// flag byte, the type byte and the NUL at 18 are written by hand at
+    /// `GroupsModule.cs` 1188-1190, and `info.GroupID.ToBytes(bucket, 2)` at
+    /// 1193 runs after the branch and so writes the identifier into all three.
+    /// Only the not-found branch at 1203 sends an empty bucket.
+    #[test]
+    fn the_plain_bucket_is_nineteen_bytes_with_the_identifier_in_it() {
+        let bucket = notice_bucket(&notice(false, ""));
+        let id = group();
+        assert_eq!(bucket.len(), 19);
+        assert_eq!(
+            hex(&bucket),
+            format!("0000{}00", hex(id.as_bytes())),
+            "the two flag bytes, the identifier at offset 2, and the NUL at 18"
+        );
+    }
+
+    /// A stored name past the bound is cut and reported, and the cut still leaves
+    /// the pin's nineteen fixed bytes and the identifier where the pin puts them.
+    #[test]
+    fn a_long_stored_name_is_cut_and_reported() {
+        let _diag = diag_lock();
+        ferroan_diag::reset_run();
+        let long = "n".repeat(MAX_ATTACHMENT_NAME + 40);
+        let bucket = notice_bucket(&notice(true, &long));
+        assert_eq!(bucket.len(), BUCKET_HEAD + MAX_ATTACHMENT_NAME);
+        assert_eq!(
+            &bucket[18..18 + MAX_ATTACHMENT_NAME],
+            b"n".repeat(MAX_ATTACHMENT_NAME).as_slice()
+        );
+        assert_eq!(bucket[18 + MAX_ATTACHMENT_NAME], 0);
+        assert_eq!(bucket[1], 7);
+        assert!(
+            ferroan_diag::render().contains(ferroan_diag::GROUPS_NOTICE_ATTACHMENT_NAME),
+            "the cut reported nothing under its own id"
+        );
+    }
+
+    /// The name at the bound is written whole and reports nothing: the bound is
+    /// not an off-by-one that cuts a name it should keep.
+    #[test]
+    fn a_name_at_the_bound_is_written_whole() {
+        let _diag = diag_lock();
+        ferroan_diag::reset_run();
+        let at = "n".repeat(MAX_ATTACHMENT_NAME);
+        let bucket = notice_bucket(&notice(true, &at));
+        assert_eq!(bucket.len(), BUCKET_HEAD + MAX_ATTACHMENT_NAME);
+        assert_eq!(&bucket[18..18 + MAX_ATTACHMENT_NAME], at.as_bytes());
+        assert_eq!(bucket[18 + MAX_ATTACHMENT_NAME], 0);
+        assert!(
+            !ferroan_diag::render().contains(ferroan_diag::GROUPS_NOTICE_ATTACHMENT_NAME),
+            "a name at the bound reported a cut"
+        );
+    }
+
+    /// `CreateGroupNoticeIM`'s stored-notice branch (1170-1194): the message
+    /// comes from the group and not from the poster, the body joins the two
+    /// stored fields with a `|`, the session id is the notice's, and the stamp is
+    /// the stored one and not the second the message was built.
+    #[test]
+    fn the_message_carries_the_group_as_its_sender_and_the_two_fields_joined() {
+        let recipient = Uuid::parse_str("00000000-0000-0000-0000-0000000000bb").expect("an id");
+        let notice_id = Uuid::parse_str("00000000-0000-0000-0000-0000000000aa").expect("an id");
+        let info = notice(true, "Hello!");
+        let message = notice_im(
+            recipient,
+            notice_id,
+            DIALOG_GROUP_NOTICE_REQUESTED,
+            Some(&info),
+        );
+        assert_eq!(message.from_agent_id, group());
+        assert_eq!(message.from_agent_name, "Resident Editor");
+        assert_eq!(message.to_agent_id, recipient);
+        assert_eq!(message.dialog, 37);
+        assert!(message.from_group);
+        assert_eq!(message.message, "The subject|The message");
+        assert_eq!(message.im_session_id, notice_id);
+        assert_eq!(message.offline, 1);
+        assert_eq!(message.position, [0.0, 0.0, 0.0]);
+        assert_eq!(message.parent_estate_id, 0);
+        assert_eq!(message.region_id, Uuid::nil());
+        assert_eq!(message.timestamp, 1_700_000_000);
+        assert_eq!(message.binary_bucket.len(), BUCKET_HEAD + "Hello!".len());
+    }
+
+    /// The not-found branch (1196-1204): an empty message from a nil sender with
+    /// an empty bucket, and a wall-clock second in place of a stamp there is no
+    /// row to take. A viewer cannot tell this from a notice that exists, which is
+    /// the pin's own shape and why the (60) needs no membership test to be safe
+    /// from a wrong id — it gives away nothing it was not asked for.
+    #[test]
+    fn a_notice_that_is_not_there_answers_an_empty_message() {
+        let recipient = Uuid::parse_str("00000000-0000-0000-0000-0000000000bb").expect("an id");
+        let notice_id = Uuid::parse_str("00000000-0000-0000-0000-0000000000cc").expect("an id");
+        let message = notice_im(recipient, notice_id, DIALOG_GROUP_NOTICE_REQUESTED, None);
+        assert_eq!(message.from_agent_id, Uuid::nil());
+        assert_eq!(message.from_agent_name, "");
+        assert_eq!(message.to_agent_id, recipient);
+        assert_eq!(message.dialog, 37);
+        assert!(message.from_group);
+        assert_eq!(message.message, "");
+        assert_eq!(message.im_session_id, notice_id);
+        assert_eq!(message.offline, 1);
+        assert!(message.binary_bucket.is_empty());
+        assert!(
+            message.timestamp > 0,
+            "the not-found branch stamps the second"
+        );
+    }
+
+    /// The two bridges that need no frame answer [`SceneReply::Missing`] and read
+    /// nothing when no connector is registered, which is the pin's
+    /// `m_GroupsModule is null` return at `LLClientView.cs` 12107-12108 and
+    /// 12137-12138: no packet, no write, and no error the viewer could act on.
+    /// `group_notice_request` carries the same test at 12171-12172 and before the
+    /// frame it would post to is read, so the three cannot differ in what an
+    /// unregistered region does.
+    #[tokio::test]
+    async fn an_unregistered_connector_answers_nothing_at_all() {
+        let groups = GroupsClient::default();
+        assert!(!groups.registered());
+        for answer in [
+            group_notices_list(groups.clone(), Uuid::nil(), Uuid::nil()),
+            group_set_accept_notices(groups.clone(), Uuid::nil(), Uuid::nil(), true, false),
+        ] {
+            assert!(matches!(answer.reply().await, Ok(SceneReply::Missing)));
+        }
+    }
+
+    /// `ToGroupNoticeData()`'s six fields, each read from the stored column its
+    /// own name gives: the sender is `FromName` and not `Subject`, the subject is
+    /// `Subject`, the type is `AttachmentType` and not the attachment's name,
+    /// item or owner, and the flag is the stored one and not a constant.
+    /// [`SceneGroupNotice`] has no field for the three the pin does not copy, so
+    /// a row that carried one would not compile; what is pinned here is the
+    /// source of each of the six.
+    #[test]
+    fn the_row_reads_each_of_the_six_fields_from_its_own_column() {
+        let stored = notice(true, "The attachment name");
+        let row = notice_row(stored.record);
+        assert_eq!(
+            row.notice_id,
+            Uuid::parse_str("00000000-0000-0000-0000-0000000000aa").expect("an identifier")
+        );
+        assert_eq!(row.timestamp, 1_700_000_000);
+        assert_eq!(row.from_name, "Resident Editor");
+        assert_eq!(row.subject, "The subject");
+        assert!(row.has_attachment);
+        assert_eq!(row.asset_type, 7);
+
+        let bare = notice(false, "").record;
+        let bare_type = bare.attachment_type;
+        let row = notice_row(bare);
+        assert!(
+            !row.has_attachment,
+            "the flag is the stored one, not a constant"
+        );
+        assert_eq!(row.asset_type, bare_type);
+    }
 }

@@ -1879,7 +1879,7 @@ pub struct SceneGroupTitle {
 
 /// One row of `GroupsModule.GroupNoticesListRequest`'s answer (1024-1039): the
 /// six fields `GroupsExtendedData.ExtendedGroupNoticeData.ToGroupNoticeData()`
-/// (`GroupsExtendedData.cs` 87-99) copies out of a stored notice, in the order
+/// (`GroupsExtendedData.cs` 87-98) copies out of a stored notice, in the order
 /// `LLClientView.HandleGroupNoticesListRequest` (12152-12165) writes them into
 /// the (59) one `DataBlock` per row.
 ///
@@ -13395,6 +13395,181 @@ mod tests {
         logout.agent_data.agent_id = agent.agent_id;
         logout.agent_data.session_id = agent.session_id;
         send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// `GroupNoticesListRequest` (58) answers one (59) carrying every row the
+    /// scene returned, in the order it returned them, with the requester and the
+    /// requested group echoed and each of the two strings cut through
+    /// `Util.StringToBytes256` — `LLClientView.HandleGroupNoticesListRequest`
+    /// (12142-12166). The order is the witness that nothing sorted or dropped a
+    /// row: the pin's `foreach` at 12153 walks the array it was given, and
+    /// `groups.notice-list-rows` has already ordered and bounded the read.
+    #[tokio::test]
+    async fn a_group_notices_list_request_answers_one_59_in_the_orders_rows() {
+        use ferroan_protocol::msgs::{GroupNoticesListReply, GroupNoticesListRequest};
+        let group = Uuid::from_u128(0x58);
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupNoticesList(asked) if asked == group => {
+                    Ok(SceneReply::GroupNotices(vec![
+                        super::SceneGroupNotice {
+                            notice_id: Uuid::from_u128(0xf1),
+                            timestamp: 1_700_000_001,
+                            from_name: "First Sender".to_string(),
+                            subject: "First subject".to_string(),
+                            has_attachment: true,
+                            asset_type: 7,
+                        },
+                        super::SceneGroupNotice {
+                            notice_id: Uuid::from_u128(0xf2),
+                            timestamp: 1_700_000_000,
+                            from_name: "Second Sender".to_string(),
+                            subject: String::new(),
+                            has_attachment: false,
+                            asset_type: 0,
+                        },
+                    ]))
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = GroupNoticesListRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.data.group_id = group;
+        send(&sock, addr, 2, &request, true).await;
+        let replies = drain(&sock, &mut buf, Duration::from_secs(1), |packet| {
+            (packet.id == GroupNoticesListReply::ID)
+                .then(|| packet.decode::<GroupNoticesListReply>().unwrap())
+        })
+        .await;
+        assert_eq!(replies.len(), 1, "one 59 per request, however many rows");
+        let reply = &replies[0];
+        assert_eq!(reply.agent_data.agent_id, agent.agent_id);
+        assert_eq!(reply.agent_data.group_id, group, "the request's own group");
+        assert_eq!(reply.data.len(), 2);
+        assert_eq!(reply.data[0].notice_id, Uuid::from_u128(0xf1));
+        assert_eq!(reply.data[0].timestamp, 1_700_000_001);
+        assert_eq!(reply.data[0].from_name, b"First Sender\0");
+        assert_eq!(reply.data[0].subject, b"First subject\0");
+        assert!(reply.data[0].has_attachment);
+        assert_eq!(reply.data[0].asset_type, 7);
+        assert_eq!(reply.data[1].notice_id, Uuid::from_u128(0xf2));
+        assert_eq!(reply.data[1].from_name, b"Second Sender\0");
+        // An empty stored field answers the empty array and not one NUL: both
+        // fields go through `Util.StringToBytes256` (`LLClientView.cs`
+        // 12159-12160), which `Util.cs` 2880-2882 defines as the one-line
+        // wrapper over the capped two-argument form, and
+        // `fixtures/dialog-bytes/dialog-bytes.txt` records that form answering
+        // `str24 empty in= out=-` — the cap at 24 rather than 255, because the
+        // cap only decides a long input and an empty one is empty under any.
+        assert_eq!(
+            reply.data[1].subject, b"",
+            "an empty subject is the empty array"
+        );
+        assert!(!reply.data[1].has_attachment);
+        assert_eq!(reply.data[1].asset_type, 0);
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 3, &logout, true).await;
+        assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
+        task.await.unwrap().unwrap();
+    }
+
+    /// The (60) and the (370) both reach the scene and both answer with no
+    /// packet: `HandleGroupNoticeRequest` (12169-12176) is void after the module
+    /// call and `HandleSetGroupAcceptNotices` (12105-12116) is void after its, so
+    /// the only thing a viewer gets back for either is the region's side effect —
+    /// the (37) message for the first, the stored row for the second. What this
+    /// test witnesses is the two ids and the two flags arriving whole, and that
+    /// nothing else is queued on the circuit while they do.
+    #[tokio::test]
+    async fn a_group_notice_request_and_an_accept_notices_write_reach_the_scene_and_queue_nothing()
+    {
+        use ferroan_protocol::msgs::{GroupNoticeRequest, SetGroupAcceptNotices};
+        let notice = Uuid::from_u128(0x60);
+        let group = Uuid::from_u128(0x61);
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = Arc::clone(&asked);
+        let server = CircuitServer::bind().await.unwrap();
+        server.set_login_scene(Arc::new(move |_agent, call| {
+            let result: crate::circuit::SceneResult = match call {
+                SceneCall::GroupNotice(id) => {
+                    seen.lock().unwrap().push(format!("notice {id}"));
+                    Ok(SceneReply::Applied)
+                }
+                SceneCall::SetGroupAcceptNotices {
+                    group,
+                    accept_notices,
+                    list_in_profile,
+                } => {
+                    seen.lock()
+                        .unwrap()
+                        .push(format!("accept {group} {accept_notices} {list_in_profile}"));
+                    Ok(SceneReply::Applied)
+                }
+                _ => Ok(SceneReply::Missing),
+            };
+            result.into()
+        }));
+        let addr = server.local_addr().unwrap();
+        let agent = expect_agent();
+        let serving = server.clone();
+        let task =
+            tokio::spawn(async move { serving.serve_one(agent, Duration::from_secs(20)).await });
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        send(&sock, addr, 1, &use_circuit(1, 2, 42), true).await;
+        let mut buf = [0u8; 4096];
+        assert!(wait_for(&sock, &mut buf, RegionHandshake::ID).await);
+        let mut request = GroupNoticeRequest::default();
+        request.agent_data.agent_id = agent.agent_id;
+        request.agent_data.session_id = agent.session_id;
+        request.data.group_notice_id = notice;
+        send(&sock, addr, 2, &request, true).await;
+        let mut write = SetGroupAcceptNotices::default();
+        write.agent_data.agent_id = agent.agent_id;
+        write.agent_data.session_id = agent.session_id;
+        write.data.group_id = group;
+        write.data.accept_notices = true;
+        write.new_data.list_in_profile = false;
+        send(&sock, addr, 3, &write, true).await;
+        let mut logged_out = false;
+        for _ in 0..200 {
+            let recorded = asked.lock().unwrap().clone();
+            if recorded.len() == 2 {
+                assert_eq!(recorded[0], format!("notice {notice}"));
+                assert_eq!(
+                    recorded[1],
+                    format!("accept {group} true false"),
+                    "both flags arrive as the packet carried them"
+                );
+                logged_out = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            logged_out,
+            "both packets reached the scene, and in the order they were sent"
+        );
+        let mut logout = LogoutRequest::default();
+        logout.agent_data.agent_id = agent.agent_id;
+        logout.agent_data.session_id = agent.session_id;
+        send(&sock, addr, 4, &logout, true).await;
         assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
         task.await.unwrap().unwrap();
     }

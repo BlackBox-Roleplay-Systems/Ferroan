@@ -494,7 +494,7 @@ impl State {
     /// the pin's `foreach` at 12153 sorts nothing and skips nothing, and a group
     /// with no notices still answers, with no block. `FromName` and `Subject` go
     /// through the same 255-byte rule as the titles', which is
-    /// `Util.StringToBytes256` at 12158-12159.
+    /// `Util.StringToBytes256` at 12159-12160.
     pub(super) fn send_group_notices(
         &mut self,
         expect: &CircuitExpect,
