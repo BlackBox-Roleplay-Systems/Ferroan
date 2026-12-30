@@ -227,7 +227,7 @@ static class Program
         + "HandleTeleportLandmarkRequest and SendRegionHandle a client with a live packet pool "
         + "and socket), so the oracle reads the four pinned .cs files the build copied beside it, "
         + "requires its marker to occur exactly once, and records the verbatim source line, its "
-        + "1-based line number and a SHA-256 of the whole file. Three of the rows are kind "
+        + "1-based line number and a SHA-256 of the whole file. Five of the rows are kind "
         + "\"source-text\" and carry the sentence composed from the string literals on that "
         + "line; one is kind \"source-category\" and carries the ThrottleOutPacketType member "
         + "the line delivers on, because a line naming a category holds no string literal for "
