@@ -61,6 +61,7 @@
 //! is one gate call.
 
 use super::*;
+use std::sync::atomic::AtomicU32;
 
 use crate::group_powers::{GROUP_POWERS_JOBS, GroupPowersJob};
 use serde::Deserialize;
@@ -244,7 +245,7 @@ fn viewer_with_god(
         seeds_sent: Arc::new(AtomicBool::new(true)),
         circuit_open: Arc::new(AtomicBool::new(true)),
         look: look_of(&agent.as_u128().to_string()),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights,
         god,
     };

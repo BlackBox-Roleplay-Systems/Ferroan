@@ -5,7 +5,7 @@
 
 use super::*;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
@@ -1350,6 +1350,10 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             // presences, so it answers the way a region whose scene holds no such
             // bot answers: nothing, and no packet.
             SceneCall::AvatarProperties { .. } => Ok(SceneReply::Missing),
+            // Q865's `ViewerEffect` reaches the frame and not the stub's poses:
+            // the pin's `ProcessViewerEffect` (`Scene.PacketHandlers.cs`
+            // 493-529) returns void, so a post of it reads as `Applied`.
+            SceneCall::ViewerEffect(_) => Ok(SceneReply::Applied),
         };
         result.into()
     })
@@ -3054,7 +3058,7 @@ async fn local_teleport_stays_behind_the_frames_preteleport_terse() {
             height: 1.9,
             hover: 0.0,
         }),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: ferroan_scene::DeleteRights::default(),
         god: ferroan_scene::GodController::default(),
     };
@@ -3284,7 +3288,7 @@ async fn the_money_answers_match_the_captured_datagrams() {
             height: 1.9,
             hover: 0.0,
         }),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: ferroan_scene::DeleteRights::default(),
         god: ferroan_scene::GodController::default(),
     };
@@ -3526,7 +3530,7 @@ async fn the_pay_price_answers_match_the_captured_datagrams() {
             height: 1.9,
             hover: 0.0,
         }),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: ferroan_scene::DeleteRights::default(),
         god: ferroan_scene::GodController::default(),
     };
@@ -6706,7 +6710,7 @@ async fn the_dwell_reply_matches_the_captured_datagram() {
             height: 1.9,
             hover: 0.0,
         }),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: ferroan_scene::DeleteRights::default(),
         god: ferroan_scene::GodController::default(),
     };
@@ -9242,6 +9246,147 @@ async fn an_oversized_access_list_reply_does_not_close_the_circuit() {
         );
         assert_eq!(entry.flags, 1);
     }
+}
+
+/// Q865's third reading, re-pinned after Q884: an effect list past a
+/// datagram is not the circuit's problem and not a dropped packet's — it
+/// leaves as the datagrams the pin's own packing gives, the update queued
+/// behind it leaves whole, and `udp.datagram` never counts. Q865 recorded
+/// this crate's refusal of the same packet as a divergence, and the pin does
+/// not drop an oversized packet either: `SendViewerEffect` ends with
+/// `OutPacket` (`LLClientView.cs` 3377), whose two-argument form asks for
+/// automatic splitting (12901), and `LLUDPServer.SendPacket` (691-694) cuts
+/// a variable-block packet whose length plus 20 passes the 1400 MTU into
+/// datagrams of at most `Packet.MTU` 1200. The shared splitter gives the
+/// same now, and what is pinned here is that the packing is the pin's.
+///
+/// The shares are the packing rule's: `fixed` is 43 — the 6-byte header,
+/// the 4-byte message number, the 32-byte `AgentData` and one count byte —
+/// and a block is 46 with a four-byte `TypeData`, so 25 blocks fill one
+/// datagram to 1193 and the 250 effects leave as ten datagrams of
+/// twenty-five, the one behind them as the eleventh. Two hundred and fifty
+/// effects are past the bound on any reading of the block — two UUIDs and a
+/// four-byte colour alone are 36 bytes each, so the list is over 9 KB
+/// against `MAX_DATAGRAM`'s 4096 — and the section stays under the 65,280
+/// blocks the budget carries, so nothing refuses.
+///
+/// The block counts are read off the wire rather than the byte lengths,
+/// because the 17 leaves zero-coded — `NotTrusted Zerocoded` in the
+/// template — and the coding shrinks those datagrams: the effect ids of
+/// `Uuid::from_u128(index)` carry long runs of zero bytes. The packing
+/// still shows, in how many blocks each datagram carries, as the
+/// `AccessListReply` test above reads its own shares.
+#[tokio::test]
+async fn an_oversized_viewer_effect_keeps_the_circuit_and_the_batch_behind_it() {
+    const OVER: usize = 250;
+    let expect = identity(Uuid::from_u128(1));
+    let effect = |index: u128| ferroan_protocol::msgs::viewer_effect::Effect {
+        id: Uuid::from_u128(index),
+        agent_id: expect.agent_id,
+        type_: 7,
+        duration: 1.5,
+        color: vec![0xa5, 0xa5, 0xa5, 0xa5],
+        type_data: vec![0x03, 0x11, 0x22, 0x33],
+    };
+    // The two `AgentData` assignments are commented out at 3371-3372, so the
+    // defaults — zero — are what the pin sends and what this builds.
+    let over = ferroan_protocol::msgs::ViewerEffect {
+        effect: (0..OVER as u128).map(effect).collect(),
+        ..Default::default()
+    };
+    // The one queued behind it, told apart by its type byte: 14 is `LookAt`,
+    // the other of the two types `ProcessViewerEffect`'s 509 names, and it is
+    // the one field that can mark this packet once both lists start at
+    // `Uuid::from_u128(0)`.
+    let fits = ferroan_protocol::msgs::ViewerEffect {
+        effect: vec![ferroan_protocol::msgs::viewer_effect::Effect {
+            type_: 14,
+            ..effect(0)
+        }],
+        ..Default::default()
+    };
+    let source = Arc::new(BlockFeed::default());
+    {
+        let mut queued = source.packets.lock().unwrap();
+        queued.push(crate::AvatarPacket::ViewerEffect(Arc::new(over)));
+        queued.push(crate::AvatarPacket::ViewerEffect(Arc::new(fits)));
+    }
+    // The feed's own slot is the trait object; the concrete `source` stays
+    // reachable and both name one allocation.
+    let shared: Arc<dyn crate::entity_feed::EntityUpdates> = source.clone();
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: shared,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+
+    // Nothing is refused: the long list leaves as the ten datagrams the
+    // packing gives and the one behind it as the eleventh, which is the
+    // difference from the drop Q865 recorded before Q884's splitter.
+    // `maintain` answers Ok, `udp.datagram` does not count and the circuit
+    // keeps its peer.
+    let before = limit_hits(UDP_DATAGRAM, "refuse");
+    state.maintain(&io).await.unwrap();
+    assert_eq!(
+        limit_hits(UDP_DATAGRAM, "refuse"),
+        before,
+        "nothing refused the effect lists"
+    );
+    release_throttled(&mut state, &io).await;
+    assert!(state.peer.is_some(), "the circuit is still seated");
+    state.maintain(&io).await.unwrap();
+
+    let sent = io.sent.lock().unwrap();
+    let lists: Vec<Vec<ferroan_protocol::msgs::viewer_effect::Effect>> = sent
+        .iter()
+        .filter(|bytes| {
+            parse_packet(bytes)
+                .is_ok_and(|packet| packet.id == ferroan_protocol::msgs::ViewerEffect::ID)
+        })
+        .map(|bytes| {
+            parse_packet(bytes)
+                .unwrap()
+                .decode::<ferroan_protocol::msgs::ViewerEffect>()
+                .unwrap()
+                .effect
+        })
+        .collect();
+    assert_eq!(
+        lists.len(),
+        11,
+        "the 250-effect list left as ten datagrams and the one behind it as \
+         the eleventh"
+    );
+    let mut per_datagram = Vec::new();
+    let mut carried = Vec::new();
+    for list in lists {
+        per_datagram.push(list.len());
+        carried.extend(list);
+    }
+    assert_eq!(
+        per_datagram,
+        vec![25, 25, 25, 25, 25, 25, 25, 25, 25, 25, 1],
+        "the packing's own share: 25 blocks fill one datagram to 1193 bytes"
+    );
+    assert_eq!(carried.len(), OVER + 1, "every effect arrived");
+    for (index, entry) in carried.iter().take(OVER).enumerate() {
+        assert_eq!(
+            entry.id,
+            Uuid::from_u128(index as u128),
+            "packet order kept"
+        );
+        assert_eq!(entry.agent_id, expect.agent_id);
+    }
+    let last = carried.last().unwrap();
+    assert_eq!(last.type_, 14, "the update behind it left whole");
+    assert_eq!(last.id, Uuid::from_u128(0));
 }
 
 /// The estate reply the review measured, laid out the way the pin lays it out
@@ -23610,7 +23755,7 @@ impl UploadWalk {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
             rights: ferroan_scene::DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
@@ -23865,7 +24010,7 @@ async fn an_xfer_download_walks_out_through_the_circuit_and_back() {
             height: 1.9,
             hover: 0.0,
         }),
-        teleport_flags: 1 << 7,
+        teleport_flags: Arc::new(AtomicU32::new(1 << 7)),
         rights: ferroan_scene::DeleteRights::default(),
         god: ferroan_scene::GodController::default(),
     };
@@ -26672,6 +26817,75 @@ async fn two_overlapping_presence_requests_finish_in_the_order_they_arrived() {
         asked[1..].to_vec(),
         "the second request's answer is second"
     );
+}
+
+/// The pin library's own datagram for `ViewerEffect`:
+/// `fixtures/oracle/packet/ViewerEffect.bin`, 86 bytes from the same
+/// libopenmetaverse revision as the object grab's, reliable and *not*
+/// zero-coded (flags 64, so the template's `Zerocoded` earns nothing here),
+/// message id `FF 11`. Its `AgentData` and its one effect block carry the
+/// generator's fill values, so the circuit must post exactly those, the block
+/// `HandleViewerEffect` (`LLClientView.cs` 9026-9048) copies into its
+/// `ViewerEffectEventHandlerArg` at 9036-9044 — six fields, in template order,
+/// with nothing of the packet's own dropped. The type byte 42 is neither
+/// discardable type, so this is the packet the pin's walk serves to everyone;
+/// the duration is a `float` and not a `double`; the colour is the four bytes
+/// `Fixed 4` and not a vector of them; and the type data keeps its own length
+/// byte, three of them here.
+#[tokio::test]
+async fn the_pinned_viewer_effect_datagram_posts_every_field_of_its_block() {
+    let fill = Uuid::from_bytes([
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+        0xff,
+    ]);
+    let expect = CircuitExpect {
+        agent_id: fill,
+        session_id: fill,
+        generation: Uuid::nil(),
+        circuit_code: 1,
+        region_id: captured_config().region_id,
+    };
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let posted = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&posted);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        let result: crate::circuit::SceneResult = Ok(SceneReply::Applied);
+        result.into()
+    }));
+    let io = FakeIo::default();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/oracle/packet/ViewerEffect.bin");
+    let bytes = std::fs::read(path).expect("the packet oracle fixture");
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let posted = posted.lock().unwrap_or_else(|poison| poison.into_inner());
+    match posted.as_slice() {
+        [SceneCall::ViewerEffect(blocks)] => assert_eq!(
+            blocks.as_slice(),
+            [ferroan_protocol::msgs::viewer_effect::Effect {
+                id: fill,
+                agent_id: fill,
+                type_: 42,
+                duration: 1.5,
+                color: vec![0xa5, 0xa5, 0xa5, 0xa5],
+                type_data: vec![0x11, 0x22, 0x33],
+            }],
+            "the posted block is not the one the recording carries"
+        ),
+        other => panic!("expected the effect, got {other:?}"),
+    }
 }
 
 /// Q860's order **across** the two halves of the pin's generic-message
