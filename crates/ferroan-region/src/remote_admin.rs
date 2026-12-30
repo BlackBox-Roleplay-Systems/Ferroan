@@ -10581,4 +10581,107 @@ mod p576a4_rules {
         );
         serving.abort();
     }
+
+    /// The instant the entry under one name expires, read off the private field
+    /// the way [`held`] reads the count.
+    fn expiry(cache: &AccountNameCache, name: &str) -> Option<Instant> {
+        cache
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&name.to_lowercase())
+            .map(|entry| entry.expires_at)
+    }
+
+    /// A `getaccount` row carrying one `LocalToGrid` cell beside the three cells
+    /// the oracle's row carries, its text spelled as the wire spells it. The XML
+    /// reply parser makes every text cell a `Field::Str` (`ferroan-http`'s
+    /// `xml.rs` 689–705 produce no `Bool`), so the cell reaches
+    /// `reply_local_to_grid`'s string arm, which is the one the pin's
+    /// `Boolean.TryParse` reads.
+    fn row_with_cell(cell: &str, seed: u128) -> String {
+        format!(
+            "<ServerResponse><result type=\"List\"><PrincipalID>{principal}</PrincipalID>\
+             <FirstName>Alpha</FirstName><LastName>Avatar</LastName>{cell}</result></ServerResponse>",
+            principal = Uuid::from_u128(seed)
+        )
+    }
+
+    /// The entry's lifetime is the pin's and comes off the reply's own cell, which
+    /// no recorded case carries.
+    ///
+    /// `UserAccountCache.cs` 37–39 gives the two numbers, 3600 s and 172800 s, and
+    /// `Cache` 82–91 stores the hour under `account.LocalToGrid` and the two days
+    /// under its negation. The field is initialised `true` at
+    /// `IUserAccountService.cs` 93, so a reply carrying no such cell reads as a
+    /// local account exactly as the pin's dictionary constructor leaves it, and
+    /// 145–146's `Boolean.TryParse` writes `false` when the text is neither word —
+    /// the parse's own answer and not this port's, which is why the last case
+    /// below is a text that is neither.
+    ///
+    /// Every recorded case answers a row with no such cell, so the branch ran the
+    /// local arm in all 23 replays, the socket comparison, the production mount
+    /// and the five tests above, and a port that stored one lifetime for every
+    /// account would have left them green while the two-day arm went unwitnessed.
+    /// Each case here measures the stored entry against the clock the call started
+    /// on, so the expectation is the pin's number and not the code's, and the
+    /// 60 s of slack is the loopback post's own.
+    #[tokio::test]
+    async fn the_entry_lifetime_comes_from_the_reply_s_local_to_grid_cell() {
+        let scope = Uuid::from_u128(19);
+        let slack = Duration::from_secs(60);
+        for (cell, ttl, why) in [
+            ("", ACCOUNT_CACHE_LOCAL, "the field's own initialiser"),
+            (
+                "<LocalToGrid>True</LocalToGrid>",
+                ACCOUNT_CACHE_LOCAL,
+                "the cell spelled as the wire spells it",
+            ),
+            (
+                "<LocalToGrid>False</LocalToGrid>",
+                ACCOUNT_CACHE_ALIEN,
+                "the cell's negation",
+            ),
+            (
+                "<LocalToGrid>yes</LocalToGrid>",
+                ACCOUNT_CACHE_ALIEN,
+                "a text that is neither word, which the parse answers false",
+            ),
+        ] {
+            let (base, serving, posts) = accounts_stub(row_with_cell(cell, 3)).await;
+            let services = body_services(&base, scope);
+            let answered = Uuid::from_u128(3);
+            let started = Instant::now();
+            assert_eq!(
+                services
+                    .account_named(scope, "Alpha", "Avatar")
+                    .await
+                    .expect("the row"),
+                Some(answered),
+                "the principal the reply carries, {why}"
+            );
+            assert_eq!(
+                posts
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .len(),
+                1,
+                "one post for the one lookup, {why}"
+            );
+            let Some(expires_at) = expiry(&services.accounts_cache, "Alpha Avatar") else {
+                panic!("the post stored an entry under the reply's own name, {why}");
+            };
+            let remaining = expires_at.saturating_duration_since(started);
+            // `put` stamps the entry after `started`, so what remains is the pin's
+            // number plus the post's own microseconds and the slack is that and
+            // nothing else. The two numbers the pin gives are 47 h apart, so a
+            // branch taking either one for the other is red by three orders of
+            // magnitude and not by the slack.
+            assert!(
+                remaining.abs_diff(ttl) <= slack,
+                "the entry lives {remaining:?} and not the pin's {ttl:?}, {why}"
+            );
+            serving.abort();
+        }
+    }
 }
