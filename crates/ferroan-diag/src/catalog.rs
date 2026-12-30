@@ -1271,7 +1271,9 @@ pub const REGION_GROUP_CHAT_BUCKET: &str = "region.group-chat-bucket";
 /// requests still queued. A delivery with no free place is refused without
 /// waiting and reported here. The invitation a member who has not opened the
 /// session gets takes no place — it rides the viewer's event queue, which holds
-/// its own two soft bounds.
+/// three bounds of its own: `event.bytes` at 256 KiB, the one an oversized
+/// element meets first and the only hard one, then the soft `event.queue` at
+/// 256 elements and `event.queue-bytes` at 4 MiB per agent.
 pub const REGION_GROUP_CHAT_DELIVERIES: &str = "region.group-chat-deliveries";
 /// The age a viewer's group-service copy may reach before the frame reports it
 /// (`region.group-powers-age`, Q876). The bound is `GROUP_POWERS_MAX_AGE` in
