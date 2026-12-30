@@ -2332,14 +2332,14 @@ impl RegionHeld {
     /// state (850) rather than saving an enable beside it, so a row carrying a
     /// reason is never a row carrying an enable and the pending start is not this
     /// row's state change. Ferroan's save has no door of its own to delete through,
-    /// so the row keeps the stopped pair [`close_faulted`] writes together (4814
-    /// and 4815) and the owner's next tick is the reset the pin's apply would have
-    /// run. Without the exception a pending start of a crashed script — the
-    /// viewer's checkbox reaches `ChangeEnabledStatus` (774-783) with no terminated
-    /// gate, `LSLSystemAPI.cs` 2951-2953 gating only `llSetScriptState`'s — would
-    /// write the one combination the pin never writes and restore a session the
-    /// drive's own head guard (4138) would skip while the published figure said
-    /// running.
+    /// so the row keeps the stopped pair [`close_faulted`] writes together — the
+    /// flag off and the reason set beside each other — and the owner's next tick is
+    /// the reset the pin's apply would have run. Without the exception a pending
+    /// start of a crashed script — the viewer's checkbox reaches
+    /// `ChangeEnabledStatus` (774-783) with no terminated gate, `LSLSystemAPI.cs`
+    /// 2951-2953 gating only `llSetScriptState`'s — would write the one combination
+    /// the pin never writes and restore a session [`drive_held`]'s own head guard
+    /// skips while the published figure said running.
     fn saved_lifecycle(&self) -> SavedLifecycle {
         let terminated = self.terminated.is_some();
         SavedLifecycle {
