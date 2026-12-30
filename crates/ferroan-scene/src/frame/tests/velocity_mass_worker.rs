@@ -1749,11 +1749,21 @@ fn a_physical_root_spin_reaches_its_body_and_its_part() {
 ///
 /// The child's actor is not left alone by accident. `set_prim_angular` takes a
 /// welded child's spin and stores it on the weld record without pushing a body
-/// (`native.rs` 8602-8610), so a handler that dropped the third test would
-/// move `rig.motion(child)` and leave `rig.motion(root)` where it was — which
-/// is what the two zeros below tell apart, and why the root's own ask closes
-/// the test: it proves this rig's worker takes an angular write at all, so
-/// the child's zero is 1116's test and not the rig's inability.
+/// (`native.rs` 8602-8610), and the root's own ask at the foot of this test is
+/// the witness that this rig's worker takes an angular write at all, so the
+/// child's zero is 1116's test and not the rig's inability.
+///
+/// What this test does not do is witness the gate. Dropping `facts.is_root`
+/// from the write gate reddens nothing over the whole scene library — 5167
+/// passed, 1 ignored, 0 failed, measured at `4ef1160445` with that gate and
+/// these assertions byte-unchanged since — because FIX 2's owed-spin branch
+/// takes a child's ask into a store no synchronization sends for a part that
+/// is not a root, so the ask is absorbed and nothing moves either side of the
+/// gate. The wording this carried before drew the opposite conclusion from the
+/// same `native.rs` fact, that a dropped third test "would move
+/// `rig.motion(child)`"; the measurement refutes it, the assertion that would
+/// make the guard observable is unwritten, and the gap stays open in the crate
+/// entry rather than being papered over here.
 #[test]
 fn a_physical_groups_child_stores_its_spin_and_writes_no_body() {
     let mut rig = velocity_mass_rig(vec![velocity_mass_linkset(
