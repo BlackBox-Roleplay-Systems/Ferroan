@@ -33,6 +33,14 @@
 //     (RemoveScriptsPermissions 118-123)
 //   Source/OpenSim.Region.Framework/Scenes/SceneObjectPartInventory.cs
 //     (RemoveScriptsPermissions 926-968)
+//   Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs
+//     (GetSceneObjectGroup 1228-1233)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
+//     (LinkToNewRoot 4467-4469)
+//   Source/Phlox.ScriptEngine/PhloxEngine.cs
+//     (OnScriptControlsReleased 1379-1393)
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (ControlsReleasedByCore 3530-3541, EndPermissions 3472-3502)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The full terms are also in licenses/OpenSimulator-BSD-3-Clause.txt.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
@@ -57,19 +65,23 @@
 //! Ferroan's crossing path is Q475's and not this row's, so only the viewer's
 //! button reaches here.
 //!
-//! The body runs in the pin's order, and three of its legs have no Ferroan
+//! The body runs in the pin's order, and two of its legs have no Ferroan
 //! counterpart, each recorded in [docs/found/Q475.md](../../../../docs/found/Q475.md)
 //! by the row that left them:
 //!
 //! * the `physActor_OnPhysicsRequestingCameraData` unsubscribe at 6555-6556 —
 //!   Ferroan's physics camera path reads no per-registration hook;
-//! * `EventManager.TriggerScriptControlsReleased` at 6569-6570 — the engine-side
-//!   listener has no home until the core-release lifecycle row;
 //! * `ExperienceHoldsSeat()` at 6575 — Ferroan has no `ExperienceModule`, which
 //!   is the pin's own third clause (3624-3626) and so answers `false` for every
 //!   sitter here, leaving the guard as the pin's first term alone.
 //!
-//! The stand-up at 6574-6575 is the one leg the recording cannot drive: its
+//! The third, `EventManager.TriggerScriptControlsReleased` at 6569-6570, has had
+//! one since Q930's review round: `PhloxEngine.OnScriptControlsReleased`
+//! (1379-1393) is `Scene::controls_released_by_core` below, and the parcel
+//! recheck its loop raises beside it (`RequestParcelCheckForItem`, 1390) is
+//! still the trigger Q475 records as having no home.
+//!
+//! The stand-up is the one leg the recording cannot drive: its
 //! `isSatOnObject` is false on all nineteen rows, because the permissions
 //! oracle cannot seat a presence. `force_release_stand_up.rs` in the tests
 //! seats one against a `&mut Scene` instead, over both of Ferroan's sit
@@ -82,13 +94,18 @@
 //! (SceneObjectPartInventory.cs 958-965) find an already-empty dictionary, so
 //! they raise no packet and no event either. That is why the whole path is one
 //! `ScriptControlChange` and not three: the registrations are gone before the
-//! permission clear can unregister one.
+//! permission clear can unregister one. The engine leg at 6569-6570 adds nothing
+//! to that count for the same reason — `EndPermissions`' holder scan (3505-3521)
+//! reads the dictionary the press has just emptied.
 //!
 //! No cap and no new limit id. The bound on the work is the presence's own
 //! registration dictionary, whose ceiling Q475's header states, and the bound on
-//! the permission clear is the group's part count, which the frame already walks
-//! for every other group write.
+//! every group the path writes is that group's part count, which the frame
+//! already walks for every other group write: once per holder for the strip at
+//! 6566-6567, and once per released item for `StoredScene::part_holding_item`'s
+//! walk, which resolves the row the pin's `GetInventorySelf()` (3532) reads.
 
+use super::scene_detach::SCRIPT_PERMISSIONS_TO_REMOVE;
 use super::*;
 use crate::controls::CONTROL_ZERO;
 use uuid::Uuid;
@@ -100,14 +117,16 @@ impl Scene {
     ///
     /// The pin's order, leg by leg. The holders are collected under the same
     /// pass that reads the registrations (6546-6558), skipping a group the scene
-    /// cannot resolve or has removed and deduplicating the rest; `IgnoredControls`
-    /// goes to zero and the dictionary empties (6559-6560); the viewer is told
-    /// every control is released (6562); each holder's script items lose the
-    /// take-control bit, but only the ones this presence granted
-    /// (6566-6567); and an avatar sitting on an object stands up (6574-6575), a
-    /// ground sitter keeping its seat — the guard being `IsSatOnObject` (1019)
-    /// and not `IsSitting` (1020), read across both of Ferroan's seat records
-    /// the way `scene_un_sit` reads the same `ParentID`.
+    /// cannot resolve, has removed, or no longer holds as a group, and
+    /// deduplicating the rest; `IgnoredControls` goes to zero and the dictionary
+    /// empties (6559-6560); the viewer is told every control is released (6562);
+    /// each holder's script items lose the take-control bit, but only the ones
+    /// this presence granted (6566-6567); the released ids go to the script
+    /// engine (6569-6570), which ends both permission bits and forgets each
+    /// script's control record; and an avatar sitting on an object stands up
+    /// (6574-6575), a ground sitter keeping its seat — the guard being
+    /// `IsSatOnObject` (1019) and not `IsSitting` (1020), read across both of
+    /// Ferroan's seat records the way `scene_un_sit` reads the same `ParentID`.
     ///
     /// A presence the frame does not hold returns without doing anything. The
     /// pin's handler is a method on the presence, so it cannot be reached for one
@@ -117,22 +136,48 @@ impl Scene {
         // 6546-6558: `m_scene.GetSceneObjectGroup(c.objectID)` answers null for a
         // group the scene does not hold and `IsDeleted` for one it has removed,
         // and [`StoredScene::local_of_uuid`] answers `None` for both, so the two
-        // skip legs are the one `else` here. The dedupe is the pin's
+        // skip legs are the first `else` here. The dedupe is the pin's
         // `!holders.Contains(sog)` over the group reference, on the group's local
         // id, which names the same object. The borrow of the presence ends with
         // this block, so the writes below can take it mutably.
-        let holders: Vec<u32> = match self.presences.get(&agent) {
+        //
+        // `registered` is the pass's second answer, and Ferroan's own: 6569-6570
+        // hands the engine a bare list of item ids, and the engine resolves each
+        // through the script's own host inventory (`LSLSystemAPI.cs` 3532), which
+        // Ferroan has no index for. The registration carries the group id 6468
+        // recorded beside the item, so the pair is collected here and the walk
+        // below starts from it. It is collected whether or not the group still
+        // resolves, because the engine leg and the holder list answer to
+        // different guards: a holder the group resolution skipped is still a
+        // script the press released.
+        let (holders, registered) = match self.presences.get(&agent) {
             Some(avatar) => {
                 let mut holders: Vec<u32> = Vec::new();
-                for (_, held) in avatar.controls.registrations() {
-                    let Some(root) = self.objects.local_of_uuid(held.object_id) else {
+                let mut registered: Vec<(Uuid, Uuid)> = Vec::new();
+                for (item, held) in avatar.controls.registrations() {
+                    registered.push((*item, held.object_id));
+                    let Some(local) = self.objects.local_of_uuid(held.object_id) else {
                         continue;
                     };
-                    if !holders.contains(&root) {
-                        holders.push(root);
+                    // `SceneGraph.cs` 1228-1233 answers the entity behind the
+                    // recorded UUID only when it *is* a `SceneObjectGroup`, and
+                    // `SceneObjectGroup.cs` 4467-4469 removes and disposes the
+                    // old group when its parts are linked under a new root. A
+                    // holder relinked beneath another object therefore resolves
+                    // to nothing here, and the group it belongs to now is not the
+                    // group the registration recorded — so the strip at
+                    // 6566-6567 must not reach it, and least of all the new
+                    // root's own scripts. `root_local` is the reading of "is this
+                    // still a group": a member answers its root's id, which is a
+                    // different one, and the row is skipped.
+                    if self.objects.root_local(local) != Some(local) {
+                        continue;
+                    }
+                    if !holders.contains(&local) {
+                        holders.push(local);
                     }
                 }
-                holders
+                (holders, registered)
             }
             // The pin's handler is a method on the presence, so it cannot be
             // reached for one the scene does not hold; the frame answers the same
@@ -145,10 +190,10 @@ impl Scene {
         // 6559-6560: the ignored word goes to zero before the dictionary empties,
         // as the pin writes it inside the same lock. `TakeAllScriptControls`
         // answers the item ids the pin's `released` local carries to 6569-6570,
-        // the trigger Ferroan has no counterpart for; the answer is dropped and
-        // the dictionary is empty either way.
+        // and null when the dictionary was already empty — which is 6569's own
+        // guard on the trigger.
         avatar.controls.ignored_controls = CONTROL_ZERO;
-        avatar.controls.take_all();
+        let released = avatar.controls.take_all();
         // 6562: `ControllingClient.SendTakeControls(int.MaxValue, false, false)`.
         // `int.MaxValue` is 2147483647, which is the same word the packet's
         // unsigned `controls` field carries.
@@ -171,7 +216,14 @@ impl Scene {
                 }
             }
         }
-        // 6569-6570: `TriggerScriptControlsReleased` has no counterpart (Q475).
+        // 6569-6570: `if (released != null) TriggerScriptControlsReleased(UUID,
+        // released)`. The engine leg runs here, in the trigger's own position,
+        // and in the pin's order — after the strip, so the granter it reads is
+        // the one 951-952 left, and before the stand, whose own strip is the
+        // same two bits over the seat's group.
+        if released.is_some() {
+            self.controls_released_by_core(agent, &registered);
+        }
         // 6574-6575: `IsSatOnObject && !ExperienceHoldsSeat()`. The first term is
         // `IsSatOnObject` (1019, `ParentID != 0`) and **not** `IsSitting` (1020),
         // whose other term is `SitGround`: a presence sitting on the ground keeps
@@ -204,6 +256,80 @@ impl Scene {
             } else {
                 self.stand_up_presence(agent);
             }
+        }
+    }
+
+    /// `PhloxEngine.OnScriptControlsReleased` (1379-1393 at Pin10
+    /// `7dbaf74dd6`) and, for one released item,
+    /// `LSLSystemAPI.ControlsReleasedByCore` (3530-3541): the engine half of the
+    /// trigger at 6569-6570, which Q475 left without a home and Q930's review
+    /// round gave this row.
+    ///
+    /// The pin runs the two halves on different threads — the trigger fires on
+    /// the releasing thread and `RequestControlsReleasedByCore`
+    /// (`PhloxExecutionScheduler.cs` 2627) queues the item, which the scheduler
+    /// drains at 2652-2668 — because the engine owns the script instance.
+    /// Ferroan holds the instance's two observable words on the scene instead,
+    /// the `Control` record beside the registration and the grant on the stored
+    /// item, and the frame thread runs alone over both (D39), so the leg runs
+    /// here and in the trigger's own position. The figures it leaves are the
+    /// pin's: the grant loses both bits and the record goes.
+    ///
+    /// `mustRelease` (1381-1386) is the presence's own three tests, and the
+    /// fourth term beside it, `t_ownControlChange == 0` (1382), holds on this
+    /// path and not on a script's own: that flag marks a register or unregister
+    /// Phlox itself makes (`LSLSystemAPI.cs` 3526-3528), and the button is the
+    /// viewer's.
+    ///
+    /// The three per-item guards are the pin's, in its order: the item's own host
+    /// row and its granter (3532-3533), the `Control` record (3535-3536, "already
+    /// ended here"), and "taken again since" (3538-3539). What follows is
+    /// `EndPermissions(TAKE_CONTROLS | CONTROL_CAMERA, releaseControls: true,
+    /// forgetControls: true)` (3540-3541), which is `Scene::end_permissions`: its
+    /// holder scan finds no registration, because 6560 emptied the dictionary
+    /// before the trigger, so the leg adds no packet.
+    fn controls_released_by_core(&mut self, agent: Uuid, registered: &[(Uuid, Uuid)]) {
+        if !self
+            .presences
+            .get(&agent)
+            .is_some_and(|avatar| !avatar.body.is_child() && !avatar.in_transit)
+        {
+            return;
+        }
+        for (item, object) in registered {
+            // 3532: `GetInventorySelf()` is the script's own host row. Ferroan
+            // keeps no item-to-part index, so the group the registration recorded
+            // is walked for it; the walk is the pin's answer and it survives a
+            // relink, which is the state the holder loop above skips.
+            let Some(local_id) = self.objects.part_holding_item(*object, *item) else {
+                continue;
+            };
+            // 3533: only the permission holder's grant ends, so a strip that
+            // reached zero and took the granter with it (951-952) leaves this leg
+            // nothing to do.
+            if self
+                .objects
+                .part_item_grant(local_id, *item)
+                .map_or(true, |(granter, _)| granter != agent)
+            {
+                continue;
+            }
+            // 3535-3536: no record, nothing to forget.
+            if !self.control_records.contains_key(item) {
+                continue;
+            }
+            // 3538-3539: taken again since the release.
+            if self
+                .presences
+                .get(&agent)
+                .is_some_and(|avatar| avatar.controls.has_script_controls(*item))
+            {
+                continue;
+            }
+            // 3540-3541: `SlConst.PERMISSION_TAKE_CONTROLS |
+            // SlConst.PERMISSION_CONTROL_CAMERA`, the two bits
+            // `SCRIPT_PERMISSIONS_TO_REMOVE` already names.
+            self.end_permissions(local_id, *item, SCRIPT_PERMISSIONS_TO_REMOVE);
         }
     }
 }

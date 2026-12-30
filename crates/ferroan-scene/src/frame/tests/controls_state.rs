@@ -2617,6 +2617,258 @@ fn a_forced_release_with_nothing_taken_still_tells_the_viewer() {
     );
 }
 
+/// `SlConst.PERMISSION_CONTROL_CAMERA` (`SlConst.cs` 213 at Pin10): the second
+/// of the two bits `LSLSystemAPI.ControlsReleasedByCore` (3539-3540) ends, and
+/// the one the core's own strip at `ScenePresence.cs` 6567 leaves standing.
+const PERM_CAMERA: i32 = 2048;
+/// `SlConst.PERMISSION_TRIGGER_ANIMATION` (`SlConst.cs` 221 at Pin10): the bit
+/// the pin's own release-key case leaves on the item, and the reason a surviving
+/// mask is observable as a word rather than as a zero.
+const PERM_ANIM: i32 = 16;
+
+/// Q930 FIX 1, over the pin's own case: `PermissionLifecycleTests.cs` 534-546
+/// (`ReleaseKeysRevokesTakeControlsAndCamera`) arms a script with `SEAT_PERMS`
+/// (`TAKE_CONTROLS | TRIGGER_ANIMATION | CONTROL_CAMERA`, 37-38), takes the
+/// controls, fires the client's `OnForceReleaseControls` and asserts four
+/// figures — the presence no longer holds the item, its mask is
+/// `TRIGGER_ANIMATION` alone, its `Control` record is gone, and the script's own
+/// `report` reads `"now perms=16 key=<the avatar>"`.
+///
+/// The first three are the core's half and the engine's half of one press, which
+/// Ferroan runs in one place: 6567's strip takes bit 4 and nothing else, and
+/// `PhloxEngine.OnScriptControlsReleased` (1379-1393) hands the released ids to
+/// `LSLSystemAPI.ControlsReleasedByCore` (3530-3541), whose three guards are the
+/// granter, the record and "taken again since", and whose act is
+/// `EndPermissions(TAKE_CONTROLS | CONTROL_CAMERA, releaseControls: true,
+/// forgetControls: true)`. The fourth is `EndPermissions`' own granter rule
+/// (3500-3501): a non-zero mask keeps the granter, and the granter is what
+/// `llGetPermissionsKey` reads.
+///
+/// The packet figure is the one that says the engine leg added nothing. The
+/// registration is already gone when the leg runs, so `EndPermissions`' holder
+/// scan (3505-3521) finds none, and the path still emits one packet.
+#[test]
+fn a_forced_release_ends_the_camera_bit_and_the_record_the_core_strip_leaves() {
+    let frame = ctrl_frame(PERM_TAKE | PERM_CAMERA | PERM_ANIM);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+    take_forward(&frame);
+    assert_eq!(
+        ctrl_record(&frame),
+        Some((CONTROL_FWD, 1, 0)),
+        "the take wrote the record the engine leg reads and then forgets"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    force_release(&frame, agent);
+
+    let (granter, mask) = ctrl_grant(&frame);
+    assert_eq!(
+        mask, PERM_ANIM,
+        "3539-3540 ends both bits and keeps the third, the figure the pin's own \
+         case asserts"
+    );
+    assert_eq!(
+        granter, agent,
+        "3500-3501 keeps the granter while the mask is non-zero, so the key the \
+         pin's script reads is the avatar's"
+    );
+    assert_eq!(
+        ctrl_record(&frame),
+        None,
+        "3535-3536 reads the record before it acts and 3479-3485 forgets it"
+    );
+    assert_eq!(
+        ctrl_packets(&feed),
+        vec![(false, FORCE_RELEASE_ALL, false)],
+        "the engine leg sends nothing: its holder scan finds no registration"
+    );
+}
+
+/// The same leg over the figure the FIX names: a grant of bits 4 and 2048 with
+/// the controls taken leaves 2048 standing after 6567's strip, and
+/// `ControlsReleasedByCore` takes it to zero — and with it the granter,
+/// `SceneObjectPartInventory.cs` 951-952 reached through
+/// `LSLSystemAPI.cs` 3500-3501. The pin's own case keeps a third bit so the
+/// mask cannot be read as a zero; this one is the zero half of the same rule.
+#[test]
+fn a_forced_release_takes_a_camera_only_remainder_to_zero_with_its_granter() {
+    let frame = ctrl_frame(PERM_TAKE | PERM_CAMERA);
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+    take_forward(&frame);
+    feed.take_avatar_packets(usize::MAX);
+
+    force_release(&frame, agent);
+
+    assert_eq!(
+        ctrl_grant(&frame),
+        (Uuid::nil(), 0),
+        "3539-3540 ends the camera bit, and 3500-3501 zeroes the granter with \
+         the mask that reached zero"
+    );
+    assert_eq!(ctrl_record(&frame), None, "the record went with it");
+    assert_eq!(
+        ctrl_packets(&feed),
+        vec![(false, FORCE_RELEASE_ALL, false)],
+        "one packet, as on every row of the recording"
+    );
+}
+
+/// A second object to link the first under, and its own idle script: the row a
+/// granter-blind group clear takes and the pin's group resolution must not.
+const FORCE_LINK_CHILD: u128 = 0x4750_0111;
+const FORCE_LINK_CHILD_ITEM: u128 = 0x4750_0112;
+
+/// Q930 FIX 3. `ScenePresence.cs` 6550 resolves the recorded UUID through
+/// `Scene.cs` 5823-5826 into `SceneGraph.cs` 1228-1233, which answers only when
+/// the entity behind it *is* a `SceneObjectGroup`; `SceneObjectGroup.cs`
+/// 4467-4469 removes the old group when its parts are linked under a new root
+/// and disposes it. A registration recorded while its object stood alone — the
+/// group id 6468 writes is `part.ParentGroup.UUID`, the root's own — therefore
+/// names a UUID that resolves to nothing once that object is a child, and 6566-6567
+/// never reaches the group that object belongs to now. The scripts *in* that
+/// group keep every grant, the take bit an unrelated clear would have taken.
+///
+/// The relinked holder's own script is a different matter and still ends: 6569-6570
+/// hands the engine every released id, and `LSLSystemAPI.ControlsReleasedByCore`
+/// (3532) resolves each through the script's own host inventory and not through
+/// the group, so `EndPermissions` (3540-3541) takes its bit 4 as well. The two
+/// legs are why the case below reads one row zeroed and the other untouched, and
+/// why the FIX's own figure is the idle script in the new root.
+///
+/// The world is built the way the pin's is. Two objects stand alone, the
+/// registration is placed through `llTakeControls` while the first is still a
+/// root — so its recorded group id is the first's own UUID — and the link then
+/// runs through `StoredScene::commit_link`, the commit the pin's
+/// `LinkToNewRoot` ends with and the one `frame/tests/bot_actions_replay.rs`'s
+/// `link_pair` drives over a scene. Before the fix the lookup at 6550 accepted
+/// the part UUID and [`StoredScene::remove_scripts_permissions_for`] expanded it
+/// into its *current* group, so the new root's idle row lost the bit too.
+#[test]
+fn a_forced_release_skips_a_holder_linked_beneath_another_object() {
+    let mut first = crate::xml::blank_part();
+    first.uuid = part_uuid();
+    first.owner_id = Uuid::from_u128(CTRL_OWNER);
+    first.items.push(granted_item(1, item_uuid(), PERM_TAKE));
+    let mut second = crate::xml::blank_part();
+    second.uuid = Uuid::from_u128(FORCE_LINK_CHILD);
+    second.owner_id = Uuid::from_u128(CTRL_OWNER);
+    second.items.push(granted_item(2, Uuid::from_u128(FORCE_LINK_CHILD_ITEM), PERM_TAKE));
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![first],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![second],
+            },
+        ]),
+        None,
+    )
+    .expect("the frame starts");
+
+    let agent = agent_uuid();
+    let feed = rooted(&frame, agent);
+    // The registration, while the first object is still a root: 6468 records
+    // `part.ParentGroup.UUID`, which is its own.
+    force_recorded_take(
+        &frame,
+        part_uuid(),
+        &serde_json::json!({
+            "item": item_uuid().to_string(),
+            "controls": 5,
+            "accept": true,
+            "passOn": false,
+        }),
+    );
+    assert!(
+        !ctrl_state(&frame, agent)
+            .expect("the agent is logged in")
+            .registrations
+            .is_empty(),
+        "the registration landed, so the press has a holder to skip"
+    );
+
+    // The link: the second object becomes the root and the first a member.
+    let second_local = frame
+        .local_id_of_uuid(Uuid::from_u128(FORCE_LINK_CHILD))
+        .expect("the second object resolved");
+    let member = |id: u32| {
+        let view = frame.objects.view(id).expect("the live view");
+        LinkMember {
+            part: (*view.part).clone(),
+            update: Arc::clone(&view.update),
+            flags: FULL_UPDATE,
+        }
+    };
+    assert!(
+        frame
+            .objects
+            .commit_link(vec![member(second_local), member(part_local(&frame))], (
+                Uuid::nil(),
+                None
+            )),
+        "the link committed"
+    );
+    assert_ne!(
+        frame.objects.root_local(part_local(&frame)),
+        Some(part_local(&frame)),
+        "the recorded holder is now a child, which is the state 6550 must skip"
+    );
+    feed.take_avatar_packets(usize::MAX);
+
+    force_release(&frame, agent);
+
+    assert_eq!(
+        force_recorded_grant(&frame, part_uuid(), item_uuid()),
+        (Uuid::nil(), 0),
+        "the relinked holder's own script still ends, through 3540-3541 and not \
+         through the strip 6566-6567 skipped"
+    );
+    assert_eq!(
+        ctrl_record(&frame),
+        None,
+        "3479-3485 forgot the record beside it"
+    );
+    assert_eq!(
+        force_recorded_grant(
+            &frame,
+            Uuid::from_u128(FORCE_LINK_CHILD),
+            Uuid::from_u128(FORCE_LINK_CHILD_ITEM)
+        ),
+        (agent, PERM_TAKE),
+        "the new root's idle script keeps the grant an unrelated clear would have \
+         taken: 6550's group resolution answered null and 6566-6567 never reached \
+         the group the part belongs to now"
+    );
+}
+
+/// One granted script row on a part built by hand, the way
+/// `ScenePresenceSitTests.cs` 447-458's `AddGrantedScript` writes it.
+fn granted_item(serial: u32, item: Uuid, mask: i32) -> InventoryItem {
+    let mut row = crate::xml::blank_item(serial);
+    row.item_id = item;
+    row.inv_type = crate::region_start::INV_TYPE_LSL;
+    row.asset_type = crate::stored_scene::ASSET_TYPE_LSL_TEXT;
+    row.running = true;
+    row.perms_granter = agent_uuid();
+    row.perms_mask = mask;
+    row
+}
+
+/// The first object's local id.
+fn part_local(frame: &TerrainFrame) -> u32 {
+    frame
+        .local_id_of_uuid(part_uuid())
+        .expect("the first object resolved")
+}
+
 // --- the pin's own recording of the release (Q930) ---------------------------
 //
 // `fixtures/permissions/force-release.json`, recorded by

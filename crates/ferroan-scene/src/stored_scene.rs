@@ -5511,6 +5511,26 @@ impl StoredScene {
         script_item_grant(&entry.snapshot.items, item_id)
     }
 
+    /// The part that holds `item` inside the group `object` names: the pin's
+    /// `GetInventorySelf()` (`LSLSystemAPI.cs` 527-555 at Pin10) answered for an
+    /// item id whose host the caller knows only as a group UUID, which is what
+    /// `ScenePresence.ScriptControllers.objectID` records at 6468 and what
+    /// `Scene::controls_released_by_core` has to walk. The group is the recorded
+    /// one resolved through [`Self::local_of_uuid`] and then read whole, so the
+    /// answer survives a relink — the part is in whatever group it belongs to
+    /// now — and `None` is a group the region does not hold, a hidden part, or a
+    /// group whose rows hold no such script item: the pin's null item, whose
+    /// branches answer silent.
+    ///
+    /// The walk is the group's part list, the bound [`Self::remove_scripts_permissions_for`]
+    /// already carries, and one [`Self::part_item_grant`] per part. (Q930)
+    pub(crate) fn part_holding_item(&self, object: Uuid, item: Uuid) -> Option<u32> {
+        let local = self.local_of_uuid(object)?;
+        self.group_local_ids(local)?
+            .into_iter()
+            .find(|id| self.part_item_grant(*id, item).is_some())
+    }
+
     /// The name of the inventory row the addressed part holds under `item_id`,
     /// when that row is a script item (Q495): `GetInventorySelf`
     /// (`LSLSystemAPI.cs` 527-555 at Pin10) reads the host's task inventory
