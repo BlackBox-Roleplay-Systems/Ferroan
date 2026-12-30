@@ -399,6 +399,27 @@ fn the_selection_carries_the_owner_the_line_and_the_operators_key() {
     );
     assert_eq!(forced.line, None);
     assert_eq!(forced.operator, OperatorKey::StandIn);
+    // The pairing that witnesses the ordering and not only the owner. `ubODE`
+    // hands out no selection line whatever the order of the two rules, so the
+    // case above cannot tell "checked first and returned on its own" from
+    // "answered by the engine rule after the key took the owner": `Jolt` is the
+    // one engine key whose rule does hand a line out, and the way back has to
+    // suppress it. This row's second-pass review found the comment's reason
+    // unexercised, and this case is the exercise.
+    let forced_jolt =
+        select_with("[Startup]\nphysics = Jolt\n\n[Ferroan]\nAvatarPhysics = standin\n");
+    assert_eq!(
+        forced_jolt.owner,
+        PoseOwner::StandIn,
+        "the way back beats `Jolt` as well as a substituted engine"
+    );
+    assert_eq!(
+        forced_jolt.line, None,
+        "and a forced stand-in logs no selection line, which is the reason the key is \
+         checked first: on `ubODE` the engine rule hands out no line either, so only \
+         this pairing tells a rule that leaks the engine's line from one that does not"
+    );
+    assert_eq!(forced_jolt.operator, OperatorKey::StandIn);
     let misspelt =
         select_with("[Startup]\nphysics = ubODE\n\n[Ferroan]\nAvatarPhysics = Standin\n");
     assert_eq!(
@@ -429,7 +450,7 @@ fn the_selection_carries_the_owner_the_line_and_the_operators_key() {
 /// Q830: the region logs which owner of the pose it resolved, on the one line
 /// the live harness reads back out of the region's own log.
 ///
-/// Four frames, because the claim has four parts and each redds on a different
+/// Eight frames, because the claim has eight parts and each redds on a different
 /// wrong implementation. The ini naming Jolt has to say `characters`, and not
 /// `stand-in` as well - one start names one owner. The ini naming a substituted
 /// collision engine has to say `characters` too, which is the part Q924 added and
@@ -447,12 +468,25 @@ fn the_selection_carries_the_owner_the_line_and_the_operators_key() {
 /// the writer and say that it ignores prims, and must not repeat the tail's old
 /// claim that the configured engine names no avatar collisions.
 ///
+/// The forced-`Jolt` frame is the one this row's second-pass review asked for.
+/// The operator key is checked first and returned on its own so that a forced
+/// stand-in logs no selection line, and every other forced frame pairs the key
+/// with `ubODE`, whose engine rule hands out no line either, so the ordering the
+/// comment at `physics_selection.rs` 247 gives as its reason was witnessed by
+/// nothing: a rule that took the owner from the key and then leaked the engine's
+/// own line would have stayed green. `Jolt` is the engine key that does hand a
+/// line out, and the positive control the `jolt` frame gained is what makes the
+/// forced frame's silence a fact about the log rather than about a subscriber
+/// that could not have seen the line.
+///
 /// The harness reads the two bracketed phrases and nothing after them, so the
 /// tails are free to be true: Q924 reworded both because the old ones named the
 /// value `Jolt` and stopped being so, and reworded the stand-in tail a second
 /// time because the review found its second clause false for `POS`.
 #[test]
 fn the_region_names_the_owner_of_the_pose_it_resolved() {
+    use crate::frame::character::JOLT_SELECTION_LINE;
+
     let opened = |config: Config| {
         crate::frame::TerrainFrame::with_region_ini(
             Some(flat_map(REGION_SIZE[0] as i32, 25.0)),
@@ -499,6 +533,15 @@ fn the_region_names_the_owner_of_the_pose_it_resolved() {
     assert!(
         !jolt.contains("[POSE OWNER] stand-in"),
         "one start names one owner; captured:\n{jolt}"
+    );
+    // The positive control for the forced-`Jolt` frame below: this capture is at
+    // INFO and the selection line is logged at INFO (`frame/scene_open.rs` 411),
+    // so that frame's silence is a fact about the log and not about a subscriber
+    // that could not have seen the line.
+    assert!(
+        jolt.contains(JOLT_SELECTION_LINE),
+        "the capture cannot see the selection line at all, so a forced start's \
+         silence would prove nothing; captured:\n{jolt}"
     );
     // Q924: the shipped default's own value. A rule still reading "exactly
     // `Jolt`" says `stand-in` here, and that is the whole of the divergence this
@@ -570,6 +613,27 @@ fn the_region_names_the_owner_of_the_pose_it_resolved() {
         forced.contains("[Ferroan] AvatarPhysics = standin"),
         "the forced tail is the only readout an operator who wrote the key gets; \
          captured:\n{forced}"
+    );
+    // The same key over the one engine key whose rule hands out a selection line.
+    // The `ubODE` frame above cannot witness the ordering: the engine rule gives
+    // `ubODE` no line either, so a rule that took the owner from the key and then
+    // leaked the engine's own line would stay silent there and loud only here.
+    let forced_jolt = opened_with("Jolt", "standin");
+    assert!(
+        forced_jolt.contains("[POSE OWNER] stand-in"),
+        "the way back beats `Jolt` in the log the harness reads; \
+         captured:\n{forced_jolt}"
+    );
+    assert!(
+        !forced_jolt.contains("[POSE OWNER] characters"),
+        "one start names one owner; captured:\n{forced_jolt}"
+    );
+    assert!(
+        !forced_jolt.contains(JOLT_SELECTION_LINE),
+        "a forced stand-in logs no selection line, and the harness's witness is that \
+         line: a start whose ini says `Jolt` and whose characters never wrote would \
+         hand the harness a Ferroan side it did not produce; \
+         captured:\n{forced_jolt}"
     );
     // A misspelling of the key is loud and then follows the engine rule.
     let typo = opened_with("ubODE", "Standin");
