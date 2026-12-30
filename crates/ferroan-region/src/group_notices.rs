@@ -38,9 +38,10 @@
 //      `ToGroupNoticeData()` 87-98 copies out of it)
 //   OpenSim-NGC/OpenSim-Tranquillity
 //    7dbaf74dd6d4c520d31875b7e37a31fade29323a
-// Ferroan changes: the stored attachment name is cut to 255 bytes and reports
-//   under `groups.notice-attachment-name`, where the pin's `name.CopyTo(bucket,
-//   18)` (1183) writes whatever length the row holds; `OutgoingInstantMessage`'s
+// Ferroan changes: the stored attachment name is cut to 255 bytes, floored onto
+//   the character boundary at or below that bound, and reports under
+//   `groups.notice-attachment-name`, where the pin's `name.CopyTo(bucket, 18)`
+//   (1183) writes whatever length the row holds; `OutgoingInstantMessage`'s
 //   second branch (1666-1673), which hands a message to the transfer module when
 //   no local root was found, is not installed here and the message is dropped
 //   instead, as `instant_message_door.rs` records for Q847; the (37) is built
@@ -97,7 +98,10 @@ pub const DIALOG_GROUP_NOTICE_REQUESTED: u8 = 37;
 /// was stored with decides the message's size; Ferroan cuts it at the same 255
 /// bytes `Util.StringToBytes256` gives this row's two strings and reports the cut
 /// under `groups.notice-attachment-name`. A name at or under the bound is written
-/// byte for byte as the pin writes it.
+/// byte for byte as the pin writes it. The bound counts bytes and the column it
+/// reads counts characters — `varchar(128)` at `os_groups_Store.migrations` 73 —
+/// so a cut floors onto the character boundary at or below 255 and never splits
+/// the name's last character.
 const MAX_ATTACHMENT_NAME: usize = 255;
 
 /// The bucket's fixed part: the two flag bytes, the sixteen-byte group id at
@@ -315,7 +319,21 @@ fn notice_bucket(info: &NoticeInfo) -> Vec<u8> {
     } else {
         let stored = record.attachment_name.as_bytes();
         if stored.len() > MAX_ATTACHMENT_NAME {
-            let cut = &stored[..MAX_ATTACHMENT_NAME];
+            // The bound counts bytes and the column counts characters, so the
+            // name that reaches the cut is often multibyte: the pin declares
+            // `AttachmentName` `varchar(128)` (`os_groups_Store.migrations` 73
+            // at Pin10 `7dbaf74dd6`) and encodes it whole at 1179, and 128
+            // two-byte characters are 256 UTF-8 bytes. `stored[..255]` inside
+            // such a name splits its last character in half, and the bucket a
+            // half character goes into is read back as text, so the cut floors
+            // onto the character boundary at or below the bound instead. That
+            // boundary is never more than three bytes below it — a UTF-8
+            // continuation byte is `0x80..=0xBF` and every walk stops at the
+            // lead byte above it — and never below the bound's own start.
+            let mut cut = MAX_ATTACHMENT_NAME;
+            while !record.attachment_name.is_char_boundary(cut) {
+                cut -= 1;
+            }
             ferroan_diag::hit(&ferroan_diag::Hit {
                 id: ferroan_diag::GROUPS_NOTICE_ATTACHMENT_NAME,
                 kind: ferroan_diag::Kind::Soft,
@@ -325,7 +343,7 @@ fn notice_bucket(info: &NoticeInfo) -> Vec<u8> {
                 route: "group-notices",
                 agent_id: None,
             });
-            cut
+            &stored[..cut]
         } else {
             stored
         }
@@ -475,6 +493,50 @@ mod tests {
             b"n".repeat(MAX_ATTACHMENT_NAME).as_slice()
         );
         assert_eq!(bucket[18 + MAX_ATTACHMENT_NAME], 0);
+        assert_eq!(bucket[1], 7);
+        assert!(
+            ferroan_diag::render().contains(ferroan_diag::GROUPS_NOTICE_ATTACHMENT_NAME),
+            "the cut reported nothing under its own id"
+        );
+    }
+
+    /// A name the pin's own column holds whole is cut on a character boundary,
+    /// not through one. The bound counts bytes and `AttachmentName` counts
+    /// characters — `varchar(128)`, `os_groups_Store.migrations` 73 at Pin10
+    /// `7dbaf74dd6` — so 128 two-byte characters are 256 UTF-8 bytes, a name the
+    /// pin stores and `Encoding.UTF8.GetBytes` (1179) encodes whole, and
+    /// `stored[..255]` lands on the second byte of its last character. The cut
+    /// floors below the bound instead, so what the bucket carries is 127 whole
+    /// characters and valid UTF-8; the rule is the pin's own library's, recorded
+    /// at `fixtures/alert-bytes/str2bytes.txt` cases `mb-exact-255` and
+    /// `mb-straddle`, where `Utils.StringToBytes(str, 255)` answers 254 bytes —
+    /// 253 of text on a character boundary and the NUL — for both a 255- and a
+    /// 257-byte input whose last character straddles the bound. The bucket's
+    /// bound is 255 bytes of name with no terminator counted inside it, so the
+    /// name here is 254 and the array is the pin's `19 + name.Length` with its
+    /// trailing NUL at 272.
+    #[test]
+    fn a_multibyte_name_is_cut_on_a_character_boundary() {
+        let _diag = diag_lock();
+        ferroan_diag::reset_run();
+        // 128 characters, the pin column's own width, two bytes each.
+        let stored = "\u{e9}".repeat(128);
+        assert_eq!(stored.len(), 256, "the input is two bytes a character");
+        let bucket = notice_bucket(&notice(true, &stored));
+        let name = &bucket[18..bucket.len() - 1];
+        assert!(
+            std::str::from_utf8(name).is_ok(),
+            "the emitted name is not UTF-8: {name:?}"
+        );
+        assert_eq!(
+            std::str::from_utf8(name).expect("the assert above checked it"),
+            "\u{e9}".repeat(127),
+            "the cut keeps the whole characters below the bound"
+        );
+        assert_eq!(bucket.len(), BUCKET_HEAD + 254);
+        assert_eq!(bucket[bucket.len() - 1], 0, "the trailing NUL stays");
+        assert_eq!(&bucket[2..18], group().as_bytes());
+        assert_eq!(bucket[0], 1);
         assert_eq!(bucket[1], 7);
         assert!(
             ferroan_diag::render().contains(ferroan_diag::GROUPS_NOTICE_ATTACHMENT_NAME),
