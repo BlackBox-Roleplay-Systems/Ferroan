@@ -333,7 +333,7 @@ fn physics_cost(
 /// scale-dependent default, which Q919's first finding measured against the pin.
 /// The pin keeps the welded child's actor (`JoltPrim.cs` 2395-2405) and answers
 /// its `ComplexityCount` (`JoltPrim.cs` 273), and the recording of that state is
-/// `fixtures/jolt-record/resize-cells.txt` 199-200. The `none` zero at 273 is
+/// `fixtures/jolt-record/resize-cells.txt` 198-199. The `none` zero at 273 is
 /// **not** in this read: [`physics_cost`] applies it from the stored part ahead
 /// of the actor, as 1886-1887 does, and does not call this at all for a part of
 /// that shape.

@@ -29,7 +29,7 @@
 //! - `resize-cells.txt:197` — `cook linkroot resting root hulls 4 volume ...
 //!   cost 40800000 ... kind hulls(prim x4)`: a hollow one-metre box, physical,
 //!   is four cells and its `PhysicsCost` is 4.0f.
-//! - `resize-cells.txt:199-200` — `state linkroot resting west handle 0 ...`
+//! - `resize-cells.txt:198-199` — `state linkroot resting west handle 0 ...`
 //!   and then `cook linkroot resting west hulls 1 ... cost 3F800000 ... kind
 //!   box`: a one-metre solid box whose handle is **0**, which is the weld, and
 //!   whose `HullCount` is 1 and whose `PhysicsCost` is 1.0f.
@@ -247,7 +247,7 @@ fn a_welded_child_prices_its_own_hull_count_in_the_selection() {
         "the child still holds a body, so the weld has not taken it"
     );
     // One convex hull each: the solid one-metre box the recording's `west` part
-    // is (`resize-cells.txt:200`, `hulls 1 ... kind box`).
+    // is (`resize-cells.txt:199`, `hulls 1 ... kind box`).
     assert_eq!(
         rig.hulls(child),
         Some(1),
@@ -256,7 +256,7 @@ fn a_welded_child_prices_its_own_hull_count_in_the_selection() {
     assert_eq!(rig.hulls(rig.root), Some(1));
 
     // `selected_prims` names the part: its own `PhysicsCost`, 1.0f
-    // (`resize-cells.txt:200`, `cost 3F800000`), and not the 0.103999 the
+    // (`resize-cells.txt:199`, `cost 3F800000`), and not the 0.103999 the
     // scale-dependent default answers for a part whose count came back empty.
     let named = rig
         .prims(&[child_uuid])
@@ -298,7 +298,7 @@ fn a_welded_child_prices_its_own_hull_count_in_the_selection() {
 /// The same two lists on a linkset whose two parts carry counts a recording tells
 /// apart: the hollow root at four cells (`resize-cells.txt:197`,
 /// `hulls 4 ... cost 40800000` = 4.0f) and the solid box child at one
-/// (`resize-cells.txt:200`, `hulls 1 ... cost 3F800000` = 1.0f), welded.
+/// (`resize-cells.txt:199`, `hulls 1 ... cost 3F800000` = 1.0f), welded.
 ///
 /// The two counts differing is what makes the rig able to refuse the wrong
 /// source. A door that read the root's count for the child answers 4 + 4 = 8,
