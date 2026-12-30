@@ -20186,12 +20186,8 @@ mod tests {
             staff: None,
             library: ferroan_services::library::Library::absent(),
         };
-        let worker = ferroan_region::inventory_ops_drive::spawn(
-            Arc::clone(&frame),
-            inbox,
-            inventory,
-            gates,
-        );
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory, gates);
 
         let mut harness = Harness::with_scene(
             false,
