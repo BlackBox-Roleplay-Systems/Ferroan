@@ -1328,6 +1328,77 @@ mod tests {
         );
     }
 
+    /// Q762's cached active group through the region's own arm and onto the
+    /// frame's presence record, read back the way the cap reads it.
+    /// `circuit_tests.rs` 1436 stops at the posted `SceneCall` and asserts the
+    /// word the packet carried, and `group_member_data.rs`'s rows stop at the
+    /// seat the cap reads, so neither reddens if this arm is deleted, if it
+    /// answers with something other than the post, or if the two words it hands
+    /// `set_active_group` are swapped -- which writes one avatar's cache onto
+    /// another, since the frame holds the agent as the caller's and not as the
+    /// call's. This one does, and reads `Seat::active_group` back.
+    ///
+    /// The read-back needs no deadline: the frame thread drains the inbound
+    /// channel before it answers every request (`frame.rs` 13104-13119, and the
+    /// run loop's own note at 13425-13426), so a `Seat` request sent after the
+    /// post is answered after the post has run -- the same one queue the
+    /// lure tests above rely on. A missing avatar is left alone, as the pin's
+    /// `agentid.Equals(m_agentId)` test leaves another client's cache alone
+    /// (`GroupsModule.cs` 1658-1672), so the second avatar below is the
+    /// witness that the word landed on the caller's seat and not on every seat.
+    #[test]
+    fn the_active_group_arm_writes_the_packets_word_onto_the_callers_seat() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(0x762_0001);
+        let other = Uuid::from_u128(0x762_0002);
+        let group = Uuid::from_u128(0x762_0003);
+        for who in [agent, other] {
+            frame
+                .post_login(
+                    who,
+                    ferroan_scene::Presence {
+                        position: [128.0, 128.0, 25.0],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        velocity: [0.0, 0.0, 0.0],
+                        control_flags: 0,
+                        draw_distance: 255.0,
+                    },
+                    Uuid::nil(),
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+        }
+
+        let answer = super::scene_call(&frame, agent, SceneCall::ActiveGroup(group));
+        assert!(
+            matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+            "the arm is one post and answers the circuit Applied"
+        );
+
+        let seat = frame
+            .seated(agent)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the arm's agent is seated");
+        assert_eq!(
+            seat.active_group, group,
+            "the word the circuit posted, on the caller's own seat"
+        );
+        let other_seat = frame
+            .seated(other)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the other agent is seated too");
+        assert_eq!(
+            other_seat.active_group,
+            Uuid::nil(),
+            "another avatar's cache is left alone, as the pin's equality test leaves it"
+        );
+    }
+
     /// This region's own world location, and the handle it packs to.
     /// `RegionInfo.RegionHandle` is `Util.UIntsToLong(WorldLocX, WorldLocY)`
     /// (`Source/OpenSim.Framework/RegionInfo.cs` 426-430 at Pin10
