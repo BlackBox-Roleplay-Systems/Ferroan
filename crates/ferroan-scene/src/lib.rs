@@ -154,6 +154,8 @@ mod llraw;
 mod look_at;
 pub mod map_refresh;
 pub mod map_tile_snapshot;
+pub mod materials;
+pub mod materials_store;
 pub mod media_write;
 mod merge;
 pub mod money;
