@@ -108,7 +108,17 @@ observer's full block against the captured centre in
 which is the Pin10 Jolt capture and not a literal.
 `the_stand_in_does_not_write_a_presence_that_holds_a_seat` carries the seat case
 and a seatless characters case, the moved witness staying on a stand-in scene so
-the gate is proved on both sides. The measurements, the reproductions of each
+the gate is proved on both sides.
+`the_second_arrival_does_not_move_the_first_avatar` asserts its 6 m and 0.6 m
+cases against that same captured centre and pins the same-XY residual with the
+three f32s this rig measured on the unfixed tree, kept at
+[docs/found/Q910.md](../../../docs/found/Q910.md) 89-93. That literal is a
+change detector on a known defect and not an expectation this row claims: the
+pin answers the same case at
+[fixtures/avatars/README.md](../../../fixtures/avatars/README.md) -- the owner
+pushed 2 cm west to 127.98 and the newcomer stacked about two metres above it --
+and an arrival that runs no ray cannot meet it, so the gap is the residual and
+P3.16's, deferred to P3.76. The measurements, the reproductions of each
 unfixed tree and the numbers this entry names are in
 [docs/found/Q910.md](../../../docs/found/Q910.md), and the arrival centre
 arithmetic itself is [arrival-centre-q829.md](arrival-centre-q829.md) and

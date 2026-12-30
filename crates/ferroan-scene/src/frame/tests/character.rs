@@ -1149,9 +1149,9 @@ fn the_second_arrival_does_not_move_the_first_avatar() {
         "same XY: the walker's block after one frame, pinned so the shove cannot \
          move unnoticed. It is the landing ray Ferroan's arrival does not run — \
          see the doc above for the Pin10 trace, the sweep and the two rows that \
-         own closing it. The three literals are the measured f32s and not a \
-         computation: writing `centre[0] - 0.137146` into an expectation would \
-         let the assertion follow the code it is watching."
+         own closing it. The three literals are this rig's own measurement of the \
+         unfixed tree, kept at docs/found/Q910.md 89-93, and not a computation: \
+         writing `centre[0] - 0.137146` in would let it follow the code it watches."
     );
     assert!(
         (centre[2] - watcher[2]).abs() <= Q910_SETTLE,
