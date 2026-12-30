@@ -2683,4 +2683,306 @@ mod tests {
              sender never reaches it"
         );
     }
+
+    /// Q921's (174) `AvatarPropertiesUpdate` — `UserProfileModule.AvatarPropertiesUpdate`
+    /// (1759-1786), which [`crate::avatar_properties::avatar_properties_update`]
+    /// carries. Nothing in the region crate called it before these four, and the
+    /// client's tests stand in `SceneReply::Missing` for it, so the gate, the blank
+    /// test, the write's alert, the web-URL cut and the flush-and-refresh had no
+    /// witness of their own. Each exit below is witnessed by what the stub recorded
+    /// and not only by the answer, which is the rule the four above follow.
+    ///
+    /// A `Services`-level probe and not a wire one, for the reason [`Server`]'s
+    /// comment gives: these stubs are private to this module's `#[cfg(test)]`
+    /// block. The wire door is `circuit_dispatch.rs` 532-541, and what 1785
+    /// re-enters is the (169), which `main.rs`'s
+    /// `a_169_for_a_resident_answers_the_page_the_service_answered` drives from a
+    /// real packet over a real circuit.
+    mod a174 {
+        use super::*;
+
+        use crate::avatar_properties::Services as PageServices;
+        use crate::avatar_properties::avatar_properties_update;
+        use ferroan_client::CapsRegistry;
+        use ferroan_client::SceneAvatarPropertiesUpdate;
+        use ferroan_region::grid::PresenceClient;
+        use ferroan_region::groups::GroupsClient;
+        use ferroan_services::profiles::UserProfileProperties;
+
+        /// The web URL 1765-1766's cut blanks. No character of it is one JSON
+        /// escapes, so a recorded body holds it verbatim and the cut is witnessed by
+        /// its absence and not by a key name the model's serde attributes choose.
+        const WEB_URL: &str = "https://example.invalid/profile";
+
+        /// Port 9 on the loopback, where nothing listens. The three handles below
+        /// are the ones the (173) and the presence leg reach and the (174)'s five
+        /// exits do not, so a URI nothing answers is the honest stand-in and a
+        /// second stub per test would witness the wrong leg.
+        const IDLE: &str = "http://127.0.0.1:9/";
+
+        /// The page a seeded entry holds, which a (174) must take out of it.
+        const SEEDED: &str = "the page before the write";
+
+        fn agent() -> Uuid {
+            Uuid::from_u128(0x861a_0002)
+        }
+
+        /// Q921's five handles over one of this module's [`Services`], as
+        /// `circuit_dispatch.rs` 291-297 builds them: the writes' four plus the
+        /// frame, the groups connector 156-157 reads, the caps registry 201-212's
+        /// loop raises the (173) on, the presence connector 1979 asks, and the fetch
+        /// counter the (169)'s own bound keeps.
+        /// [`page`] over a connector and an account service, which the two tests
+        /// whose refresh must reach the profile service need. [`services`]'s empty
+        /// account URI is the pin's null `Scene.UserAccountService` at 1866: 122's
+        /// `ok` holds, the read at 128 throws, 114's `try` and 216's `catch` answer
+        /// `None`, and `fetch` returns before 149's post — so a refresh over it
+        /// posts nothing and witnesses nothing.
+        fn page_with_account(profiles: ProfilesClient, account: String) -> PageServices {
+            page(Services::new(
+                profiles,
+                account,
+                Uuid::from_u128(0x861a_0001),
+                empty_frame(),
+                no_arrivals(),
+            ))
+        }
+
+        fn page(writes: Services) -> PageServices {
+            PageServices::new(
+                writes,
+                empty_frame(),
+                GroupsClient::from_config(&Config::parse("").expect("an empty ini"))
+                    .expect("a config with no [Groups] section answers the default client"),
+                CapsRegistry::new(IDLE).expect("the registry takes a URI and reads no seed"),
+                PresenceClient::new(IDLE),
+            )
+        }
+
+        fn update() -> SceneAvatarPropertiesUpdate {
+            SceneAvatarPropertiesUpdate {
+                image_id: Uuid::from_u128(0x861a_0011),
+                first_life_image_id: Uuid::from_u128(0x861a_0012),
+                about_text: "the page a viewer just wrote".to_owned(),
+                first_life_text: String::new(),
+                publish_profile: true,
+                publish_mature: false,
+                web_url: WEB_URL.to_owned(),
+            }
+        }
+
+        /// A cache entry holding a settled page: what 1775-1783's flush takes, and
+        /// what a write the service refused must leave where it lies.
+        fn seed_props(services: &PageServices, who: Uuid) {
+            let cache = services.profiles().cache();
+            let mut props = UserProfileProperties::new();
+            props.user_id = who;
+            props.about_text = SEEDED.to_owned();
+            locked(&cache, |cache| {
+                cache.insert(
+                    who,
+                    ProfileCacheEntry {
+                        props: Some(props),
+                        ..ProfileCacheEntry::default()
+                    },
+                    std::time::Instant::now(),
+                )
+            });
+        }
+
+        /// The entry's settled page, `None` when the entry is gone or holds none.
+        fn settled_props(services: &PageServices, who: Uuid) -> Option<UserProfileProperties> {
+            locked(&services.profiles().cache(), |cache| {
+                cache
+                    .get(who, std::time::Instant::now())
+                    .and_then(|entry| entry.props)
+            })
+        }
+
+        /// The gate ahead of 1761. `OnNewClient` subscribes
+        /// `OnUpdateAvatarProperties` at 429 beside `RequestAvatarProperties` at
+        /// 428, and `RegionLoaded` (363-380) reaches both only past `Enabled`'s two
+        /// tests, so a region that configured a URI and names no user-management
+        /// module has no handler at all: `HandlerAvatarPropertiesUpdate`'s
+        /// 9088-9089 null test returns before the packet is read. `Missing` and no
+        /// call, which is the state `registered()` alone would have answered the
+        /// (399) differently for and that FIX 2's gate now shares.
+        #[tokio::test]
+        async fn a_region_with_no_subscriber_answers_nothing_for_a_174() {
+            let (addr, calls, _server) = stub(SUCCESS).await;
+            let services = page(services(registered_without_user_management(addr)));
+            let answer = avatar_properties_update(services, agent(), update());
+            assert!(
+                matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Missing))),
+                "the gate answers before 1761 and not from the frame: {answer:?}"
+            );
+            assert!(
+                calls.lock().expect("the calls").is_empty(),
+                "no subscriber means no call: 1768 was never reached"
+            );
+        }
+
+        /// 1761-1763's blank test, ahead of the web-URL cut and of the write. A
+        /// stranger's `ProfileServerURI` is 1922-1924's empty string, so the method
+        /// returns with no alert and no call — the same silence the four writes above
+        /// answer, and reached here through the account read rather than through an
+        /// unregistered connector.
+        #[tokio::test]
+        async fn a_stranger_s_174_reaches_no_profile_service() {
+            let (addr, calls, _profiles) = stub(SUCCESS).await;
+            let (account, account_calls, _account) = account_stub(ACCOUNT_UNKNOWN).await;
+            let services = page(Services::new(
+                registered(addr),
+                account,
+                Uuid::from_u128(0x861a_0001),
+                empty_frame(),
+                no_arrivals(),
+            ));
+            let answer = avatar_properties_update(services, agent(), update());
+            assert!(
+                matches!(answer.reply().await, Ok(SceneReply::Missing)),
+                "1763 returns before the cut and before the write"
+            );
+            assert!(
+                calls.lock().expect("the calls").is_empty(),
+                "a blank endpoint posts nowhere: 1768 was never reached"
+            );
+            assert_eq!(
+                account_calls.lock().expect("the calls").len(),
+                1,
+                "1920's locality read ran once, as it does for the four above"
+            );
+        }
+
+        /// 1768-1773's refused write: the transport failing is `false` at 1768, which
+        /// raises the one non-modal alert on this route and reaches no flush, so a
+        /// viewer whose write failed keeps the page it already had for the rest of
+        /// 171's 300 seconds. The entry seeded here is the witness that the flush at
+        /// 1775-1783 did not run.
+        #[tokio::test]
+        async fn a_refused_174_raises_the_alert_and_flushes_nothing() {
+            let (addr, calls, _server) = stub(REFUSED).await;
+            let services = page(services(registered(addr)));
+            let who = agent();
+            seed_props(&services, who);
+            let answer = avatar_properties_update(services.clone(), who, update())
+                .reply()
+                .await;
+            assert!(
+                matches!(
+                    &answer,
+                    Ok(SceneReply::Alert { message, modal: false })
+                        if message == "Error updating properties"
+                ),
+                "1770-1772 raises the alert and 838's modal is 1924's blank, not a \
+                 refused write: {answer:?}"
+            );
+            assert_eq!(
+                calls.lock().expect("the calls").len(),
+                1,
+                "1768 posted once and 1785's refresh never ran"
+            );
+            assert!(
+                settled_props(&services, who).is_some(),
+                "the refused write left the flush at 1775-1783 unreached, so the \
+                 entry still holds its page"
+            );
+        }
+
+        /// The two exits a successful write runs: 1765-1766's cut, which leaves a
+        /// local sender's URL alone, then 1775-1783's flush and 1785's refresh. The
+        /// refresh is why this returns the (169)'s own answer and not `Missing` —
+        /// 1785 is `RequestAvatarProperties(remoteClient, remoteClient.AgentId)`, so
+        /// the page comes back to the viewer through the three packets the (169)
+        /// raises — and the second recorded call is the witness that it ran.
+        #[tokio::test]
+        async fn a_successful_174_flushes_the_props_and_re_enters_the_page() {
+            let (addr, calls, _server) = stub(SUCCESS).await;
+            let (account, _account_calls, _account_server) = account_stub(ACCOUNT_ROW).await;
+            let services = page_with_account(registered(addr), account);
+            let who = agent();
+            seed_props(&services, who);
+            let answer = avatar_properties_update(services.clone(), who, update())
+                .reply()
+                .await;
+            assert!(
+                answer.is_ok(),
+                "1785's refresh answers the (169) and not an error: {answer:?}"
+            );
+            let bodies = calls.lock().expect("the calls").clone();
+            assert_eq!(
+                bodies.len(),
+                2,
+                "1785 re-entered the (169) on the asker's own id, so the stub saw \
+                 1768's write and then 149's fetch: {bodies:?}"
+            );
+            let first: Value = serde_json::from_str(&bodies[0]).expect("the envelope");
+            assert_eq!(
+                first["method"],
+                json!("avatar_properties_update"),
+                "the write is 1768's own method name and ran first"
+            );
+            assert!(
+                bodies[0].contains(WEB_URL),
+                "1765-1766 cuts nothing for a region that carries web URLs, so the \
+                 write went out with the URL the viewer sent: {}",
+                bodies[0]
+            );
+            // The flush is witnessed by the second call and not by an empty entry:
+            // 1775-1783's `props = null` is what makes 1662's `uce.props is not
+            // null` false and 1683's `else` the next ask's path, and 1785 then
+            // settles a fresh page over the same entry, so what the entry holds at
+            // the end is the service's and not the page the viewer wrote. The
+            // assertion is that the page it held before is gone either way.
+            let after = settled_props(&services, who);
+            assert!(
+                !after
+                    .as_ref()
+                    .is_some_and(|props| props.about_text == SEEDED),
+                "1775-1783's flush took the page the cache held and 1785's fetch \
+                 re-entered, so the entry no longer carries it: {after:?}"
+            );
+        }
+
+        /// 1765-1766's cut, the same one 152-153 runs on the fetch path: a region
+        /// that will not carry profile web URLs does not send one. `Initialise`
+        /// reads `AllowUserProfileWebURLs` at 306 after the URI is settled and
+        /// before `Enabled = true`, and a module that is off keeps its field
+        /// initializer, so this connector is configured and the key is what turns
+        /// the cut on.
+        #[tokio::test]
+        async fn a_region_that_will_not_carry_web_urls_blanks_the_174_s_url() {
+            let (addr, calls, _server) = stub(SUCCESS).await;
+            let config = Config::parse(&format!(
+                "[UserProfiles]\nProfileServiceURL=http://{addr}/\n\
+                 AllowUserProfileWebURLs=false\n"
+            ))
+            .expect("the ini");
+            let services = page(services(
+                ProfilesClient::from_config(&config).expect("the connector"),
+            ));
+            assert!(
+                !services.profiles().allow_web_urls(),
+                "the key is what the cut tests, and a subscribed region reads it"
+            );
+            let who = agent();
+            seed_props(&services, who);
+            let answer = avatar_properties_update(services.clone(), who, update())
+                .reply()
+                .await;
+            assert!(answer.is_ok(), "the cut runs inside the write: {answer:?}");
+            let bodies = calls.lock().expect("the calls").clone();
+            assert!(!bodies.is_empty(), "1768 still posted");
+            assert!(
+                !bodies[0].contains(WEB_URL),
+                "1766 blanked the URL 1765 refused, so the write went out without \
+                 it: {}",
+                bodies[0]
+            );
+            assert!(
+                settled_props(&services, who).is_none(),
+                "the cut is above the write and not instead of it: 1775's flush ran"
+            );
+        }
+    }
 }
