@@ -1350,8 +1350,8 @@ enum Form {
     Formal,
     /// The `LLSDxmlEncode2` Add* family: [`Form::Bytes`]'s document except an
     /// `Integer(0)` element is `<integer />`, an empty string element is
-    /// `<string />`, a nil UUID element is `<uuid />` and an empty array is
-    /// `<array />`.
+    /// `<string />`, a nil UUID element is `<uuid />`, an empty array is
+    /// `<array />` and an empty binary element is `<binary />`.
     Builder,
 }
 
@@ -1429,13 +1429,24 @@ fn write(v: &Llsd, form: Form, out: &mut String) {
             out.push_str("</uri>");
         }
         Llsd::Binary(bytes) => {
-            out.push_str(if form == Form::Formal {
-                "<binary encoding=\"base64\">"
+            if bytes.is_empty() && form == Form::Builder {
+                // `AddElem` over a null or an empty byte array writes
+                // `<binary />` (LLSDxmlEncode.cs 484-498 over
+                // OSUTF8Constants.cs 59): the builder family's fifth empty
+                // element, and unlike the empty map it is not ambiguous, because
+                // this family has one writer for a byte array and that writer
+                // branches on emptiness. The serializers write the paired
+                // element for it, and the rule must not reach them.
+                out.push_str("<binary />");
             } else {
-                "<binary>"
-            });
-            out.push_str(&base64::engine::general_purpose::STANDARD.encode(bytes));
-            out.push_str("</binary>");
+                out.push_str(if form == Form::Formal {
+                    "<binary encoding=\"base64\">"
+                } else {
+                    "<binary>"
+                });
+                out.push_str(&base64::engine::general_purpose::STANDARD.encode(bytes));
+                out.push_str("</binary>");
+            }
         }
         Llsd::Map(entries) => {
             out.push_str("<map>");
@@ -1507,13 +1518,14 @@ pub fn to_xml_inner_string(v: &Llsd) -> String {
 /// The document the pin's event queue carries for one element its handlers
 /// build with the `LLSDxmlEncode2` Add* family: [`to_xml_string`]'s wrapper
 /// with [`Form::Builder`]'s bytes inside — an `Integer(0)` element is
-/// `<integer />`, an empty string is `<string />`, a nil UUID is `<uuid />`
-/// and an empty array is `<array />`.
+/// `<integer />`, an empty string is `<string />`, a nil UUID is `<uuid />`,
+/// an empty array is `<array />` and an empty binary is `<binary />`.
 ///
 /// The pin does not use one encoder for every element. `StartEvent`
 /// (`EventQueueGetHandlers.cs` 48-56), the windlight element (453-458),
-/// `EndEventToBytes` (68-73) and the membership event's element (307-349)
-/// build with `LLSDxmlEncode2`, and the poll footer is added at
+/// `EndEventToBytes` (68-73), the membership event's element (307-349) and the
+/// invitation's `ChatterboxInvitation` (214-230) build with `LLSDxmlEncode2`,
+/// and the poll footer is added at
 /// `EventQueueGetModule.cs` 503-508, so the default
 /// `WindlightRefresh(0)` and an id drawn at 350 and written at 504 carry
 /// `<integer />` on the pin's wire where [`to_xml`] would write
@@ -2184,6 +2196,61 @@ mod tests {
         let map = Llsd::new_map();
         assert_eq!(to_xml_builder(&map), b"<llsd><map></map></llsd>");
         assert_eq!(to_xml(&map), b"<llsd><map></map></llsd>");
+    }
+
+    /// The builder form's empty binary element, and the `uint` that rides the
+    /// same `byte[]` branch. `AddElem(string, byte[])` (LLSDxmlEncode.cs
+    /// 484-498) writes `<binary />` over a null or an empty array
+    /// (OSUTF8Constants.cs 59) and `<binary>` + base64 + `</binary>` over
+    /// anything else; `AddElem(string, uint)` (535-538) reaches the second
+    /// branch through `uintToByteArray` (961-969), so a `uint` is four
+    /// big-endian bytes and is never empty.
+    ///
+    /// The recorded group chat invitation (`fixtures/group-chat/session.json`,
+    /// the case "first line to a member who has not opened the session")
+    /// witnesses the second branch twice and never the first:
+    /// `<key>timestamp</key><binary>SZYC0g==</binary>` for the line's `uint`,
+    /// 1234567890 being 0x499602D2, and `<key>binary_bucket</key>` over the
+    /// `byte[]` branch with the group name's bytes, which
+    /// `GroupsMessagingModule.cs` 634 passes as
+    /// `Utils.StringToBytes(groupInfo.GroupName)`: "Chatter Group One" is
+    /// seventeen characters and the recorded element carries eighteen bytes,
+    /// `Q2hhdHRlciBHcm91cCBPbmUA`, the name and the terminating NUL that
+    /// conversion appends. The invitation never carries the viewer's own bucket,
+    /// so the empty shape is measured from the encoder above and covered by this
+    /// test alone; nothing in the fixture witnesses it.
+    #[test]
+    fn the_builder_form_writes_an_empty_binary_and_a_uint_as_four_big_endian_bytes() {
+        let empty = Llsd::Binary(Vec::new());
+        assert_eq!(to_xml_builder(&empty), b"<llsd><binary /></llsd>");
+        // The serializers write the paired element for it, and the rule must
+        // not reach them.
+        assert_eq!(to_xml(&empty), b"<llsd><binary></binary></llsd>");
+        assert_eq!(to_xml_string(&empty), "<llsd><binary></binary></llsd>");
+
+        let stamp = Llsd::uint(1234567890);
+        assert_eq!(
+            to_xml_builder(&stamp),
+            b"<llsd><binary>SZYC0g==</binary></llsd>"
+        );
+        assert_eq!(
+            to_xml_builder(&Llsd::uint(0)),
+            b"<llsd><binary>AAAAAA==</binary></llsd>"
+        );
+        // A four-byte binary is never empty, so the families agree on it, and
+        // the read side takes the four big-endian bytes back.
+        assert_eq!(to_xml(&stamp), to_xml_builder(&stamp));
+        assert_eq!(stamp.as_u32(), 1234567890);
+
+        let mut body = Llsd::new_map();
+        body.insert("timestamp", Llsd::uint(1234567890));
+        body.insert("binary_bucket", Llsd::Binary(Vec::new()));
+        let doc = String::from_utf8(to_xml_builder(&body)).expect("the builder writes UTF-8");
+        assert!(
+            doc.contains("<key>timestamp</key><binary>SZYC0g==</binary>"),
+            "{doc}"
+        );
+        assert!(doc.contains("<key>binary_bucket</key><binary />"), "{doc}");
     }
 
     /// The tree conversion charges what the stream reader does: the text

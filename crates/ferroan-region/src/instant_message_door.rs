@@ -311,7 +311,10 @@ fn deliver_one(frame: &TerrainFrame, message: &OutboundMessage, undelivered: &At
         return;
     }
     let packet = viewer_message(message);
-    if let Err(error) = frame.send_instant_message(message.to_agent_id, Box::new(packet)) {
+    // No guard, so no permit: this door posts one packet per viewer message, and
+    // Q754's bound is for the group chat fan-out's amplification and not for it.
+    // The `None` is where the fan-out puts the place its delivery holds.
+    if let Err(error) = frame.send_instant_message(message.to_agent_id, Box::new(packet), None) {
         tracing::warn!(
             "ferroan-region: instant message: the packet for {} did not post: {error}",
             message.to_agent_id
