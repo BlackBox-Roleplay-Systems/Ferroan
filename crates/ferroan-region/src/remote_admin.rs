@@ -122,9 +122,9 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use base64::Engine;
-use flate2::read::GzDecoder;
+use flate2::bufread::GzDecoder;
 use std::future::poll_fn;
-use std::io::Read;
+use std::io::{BufRead, Read};
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -4412,15 +4412,20 @@ async fn root_with(admin: &RemoteAdmin, request: BoxedRequest) -> Response {
     admin.handle_read(&source, caller).await.into_response()
 }
 
-/// The raw length at which a [`Source`] first reads the head, and then doubles.
+/// The gzip members' identification bytes.
 ///
-/// The head is run over what has arrived, and running it over every frame a
-/// request delivers is quadratic in frames the caller chooses. Probing at
-/// geometric raw lengths makes the inflates and the head reads O(`src`) in all —
-/// each probe reads at most twice what the last one did — while the bound is
-/// still exact, because [`Source::push`] checks the raw length on every frame
-/// and not only at a probe.
-const FIRST_PROBE: usize = 256;
+/// What the frames hold past a member that ended decides what comes next, and the
+/// two bytes RFC 1952 §2.3.1 puts at the head of every member are the whole of
+/// the question: another member, or bytes the pin's stream leaves unread.
+const GZ_MAGIC: [u8; 2] = [0x1f, 0x8b];
+
+/// The bytes one read of the stream takes at a time.
+///
+/// The reader is fed the frames as they arrive and read a chunk at a time, and
+/// the chunk is what keeps the buffer the bytes come into from growing past the
+/// cap by more than one read: a body is refused at the first byte past the cap
+/// and not at the first chunk boundary past it.
+const CHUNK: usize = 8 * 1024;
 
 /// One bounded read of an XML-RPC request body.
 ///
@@ -4430,39 +4435,38 @@ const FIRST_PROBE: usize = 256;
 /// request and nothing read before it is dispatched. This is that reading, done
 /// a frame at a time, with the two bounds Ferroan puts in front of it.
 ///
+/// One reader serves the whole request and every frame is fed to it once. The pin
+/// wraps the request stream at `BaseHttpServer.cs` 1161 and reads from the wrapper
+/// at 1181, so where the transport cut the body is not a fact the decoder can
+/// see; a reader that started over from a slice of the frames each time it ran
+/// would read the end of the slice as the end of the stream and answer the pin's
+/// 404 to a body the caller never sent.
+///
 /// The bound that holds while the body's method is not known is the message cap,
 /// because the bound that holds after is chosen by that name and the name is the
-/// last thing a body this size can be read for. [`xml::head`] reads it off what
-/// has arrived — the same reader [`MethodCall::parse`] uses, over the same bytes,
-/// so a name it finds is a name the parse finds — and a comment, a CDATA section
-/// or a declaration's internal subset ahead of it is the reader's business and
-/// not a list of markers. Once the name is known its own cap holds for the whole
-/// body: the message cap for `grid_instant_message` and the admin cap for the
-/// rest.
+/// last thing a body this size can be read for. [`xml::head`] reads it off the
+/// body's first [`Mount::open_cap`] bytes and nothing more — the same reader
+/// [`MethodCall::parse`] uses, over the same bytes, so a name it finds is a name
+/// the parse finds — and a comment, a CDATA section or a declaration's internal
+/// subset ahead of it is the reader's business and not a list of markers. A name
+/// that ends past the border is not read at all, whatever the frames hold behind
+/// it, and a frame that crosses the border is split at the border for the
+/// question, so the answer does not depend on where the transport cut the body.
+/// Once the name is known its own cap holds for the whole body: the message cap
+/// for `grid_instant_message` and the admin cap for the rest.
 ///
 /// Every error of the source ends the request at once with the pin's answer. A
-/// gzip stream's checksum stands at the end of it, so [`Source::finish`] does not
-/// hand a body over until the stream has been read to its end.
+/// gzip stream's checksum stands at the end of every member of it, so
+/// [`Source::finish`] does not hand a body over until the last member's has been
+/// checked, and only the real end of the body turns an unfinished stream into an
+/// error: frames that have not arrived yet are a wait and not a truncation.
 pub(crate) struct Source {
     /// The port the body arrived on, which fixes both bounds.
     mount: Mount,
-    /// Whether a header said `gzip` (1158), and so whether the frames are a
-    /// stream and the body is what it inflates to.
-    gzip: bool,
-    /// The request's own frames, in the order they arrived.
-    raw: Vec<u8>,
-    /// What the frames inflate to. Empty and unused when [`Self::gzip`] is false,
-    /// where [`Self::body`] is [`Self::raw`].
-    plain: Vec<u8>,
-    /// The cap on the bytes the body reads as, counted after inflation.
-    cap: usize,
-    /// The leg [`Self::cap`] reports a crossing under.
-    leg: Leg,
-    /// The raw length at which the head is read again, while it is not read.
-    next: usize,
-    /// What [`xml::head`] has read. Run again only while it is [`xml::Head::Open`]:
-    /// a name, once read, is read.
-    head: xml::Head,
+    /// The request's own frames and the reader over them.
+    frames: Frames,
+    /// The bound the body is read under, and what the head has read of it.
+    reading: Reading,
 }
 
 impl Source {
@@ -4471,26 +4475,35 @@ impl Source {
     pub(crate) fn new(gzip: bool, mount: Mount) -> Self {
         Self {
             mount,
-            gzip,
-            raw: Vec::new(),
-            plain: Vec::new(),
-            cap: mount.open_cap(),
-            leg: Leg::Inbound,
-            next: FIRST_PROBE,
-            head: xml::Head::Open,
+            frames: if gzip {
+                Frames::Gz(Gz::new())
+            } else {
+                Frames::Raw(Vec::new())
+            },
+            reading: Reading::new(mount),
         }
     }
 
-    /// The bytes the body reads as: the inflated stream for a gzip one and the
-    /// frames themselves for a raw one, which are the same bytes.
+    /// The bytes the body reads as: what the members decoded to for a gzip one
+    /// and the frames themselves for a raw one, which are the same bytes.
     pub(crate) fn body(&self) -> &[u8] {
-        if self.gzip { &self.plain } else { &self.raw }
+        match &self.frames {
+            Frames::Raw(raw) => raw,
+            Frames::Gz(gz) => gz.body(),
+        }
     }
 
-    /// What [`xml::head`] read of [`Self::body`], and the body as it stood at the
-    /// probe that read it.
+    /// What [`xml::head`] read of the body's first [`Mount::open_cap`] bytes.
     pub(crate) fn head(&self) -> &xml::Head {
-        &self.head
+        &self.reading.head
+    }
+
+    /// The frames' length, which is what the raw bound is charged on.
+    fn raw_len(&self) -> usize {
+        match &self.frames {
+            Frames::Raw(raw) => raw.len(),
+            Frames::Gz(gz) => gz.raw_len(),
+        }
     }
 
     /// Take one frame of the request body.
@@ -4502,49 +4515,42 @@ impl Source {
     ///
     /// The raw bound is charged before the frame is copied and not after, so the
     /// source never holds more than [`Mount::raw_cap`] for one request however
-    /// large the frame that crosses it is. Charged after, the frame went into
-    /// `raw` first and the refusal came second, which bounds the buffer this
+    /// large the frame that crosses it is. Charged after, the frame went into the
+    /// frames first and the refusal came second, which bounds the buffer this
     /// struct keeps and not the allocation the request makes: a chunked body
     /// carries no declared `Content-Length` for the check ahead of the read to
     /// refuse on, and the size of one frame is the transport's to decide and not
     /// Ferroan's. The figure reported is the same either way, the bytes up to and
     /// including the frame that crossed.
+    ///
+    /// The frame is fed to the reader once and read as far as it goes, so a body
+    /// whose name stands past the cap the reader is still under is named by the
+    /// frame that completes the prefix and read on under the cap that risen, and
+    /// one whose name stands past that cap too is refused for a name it never got
+    /// to carry. The two orders are not the same reading: applied first, the open
+    /// cap would charge a well-formed admin body that arrived whole in one frame
+    /// to `im.grid-inbound-body`'s 1 MiB, while the same body split across frames
+    /// was named and read under the admin's — and the pin reads either under
+    /// `HttpRequest.cs` 15's 250 MiB and dispatches it.
     pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<(), Reply> {
-        let observed = self.raw.len().saturating_add(chunk.len());
+        let observed = self.raw_len().saturating_add(chunk.len());
         if observed > self.mount.raw_cap() {
             self.mount.raw_leg().refuse(observed);
             return Err(Reply::TooLarge);
         }
-        self.raw.extend_from_slice(chunk);
-        // The head is read before the cap it chooses is applied to a frame, and
-        // on both encodings, because the two orders are not the same reading: a
-        // name the frame that crossed carries is a name known, and the cap it
-        // picks then holds for the body and not only for the frames behind it.
-        // Applied first, the open cap would charge a well-formed admin body that
-        // arrived whole in one frame to `im.grid-inbound-body`'s 1 MiB, while the
-        // same body split across frames was named at the first probe and read
-        // under the admin's — and the pin reads either under `HttpRequest.cs` 15's
-        // 250 MiB and dispatches it.
-        //
-        // Once the head has read a name the cap is fixed and nothing more can be
-        // decided by reading further, so the probes stop and [`Self::finish`]
-        // applies the cap once to the whole body. A probe per frame after that
-        // point would re-inflate a stream as long as the request is, once per
-        // doubling of it.
-        if observed >= self.next && matches!(self.head, xml::Head::Open) {
-            self.probe()?;
+        let Source {
+            mount,
+            frames,
+            reading,
+        } = self;
+        match frames {
+            Frames::Raw(raw) => {
+                raw.extend_from_slice(chunk);
+                reading.look(*mount, raw, false);
+                reading.apply(raw)
+            }
+            Frames::Gz(gz) => gz.push(chunk, *mount, reading),
         }
-        if !self.gzip {
-            // The frames are the body, so its length is known on every frame and
-            // the cap is applied there and not only at a probe. A raw body past
-            // the cap ends at the frame that crossed it and the rest of it is
-            // never read, which is what the collect loop this replaced could not
-            // do: it read to the admin cap before any bound the name chose was
-            // applied. The probes above have run by now, so what holds here is
-            // the cap the body's own name chose and not the open one.
-            self.apply_cap()?;
-        }
-        Ok(())
     }
 
     /// The body has ended. `Err` ends the request with that reply.
@@ -4552,143 +4558,354 @@ impl Source {
     /// 1140–1153: an unreadable or empty body is 404 with no body, and the check
     /// stands ahead of the stream's construction at 1155-1163, so an empty body
     /// is never decoded.
+    ///
+    /// This is also the only point at which an unfinished gzip stream or document
+    /// is an error. Frames that have not arrived are a wait the reader answers by
+    /// returning, and the body's real end is what tells a stream that stopped short
+    /// from one that has not been read to yet.
     pub(crate) fn finish(&mut self) -> Result<(), Reply> {
-        if self.raw.is_empty() {
+        if self.raw_len() == 0 {
             return Err(Reply::NotFound);
         }
-        // The stream is read to its end here and nowhere else a body is handed
-        // over, because a gzip checksum stands at that end: a document whole
-        // behind a damaged trailer answers 404 and is not dispatched.
-        self.inflate()?;
-        if matches!(self.head, xml::Head::Open) {
-            let before = self.cap;
-            self.name()?;
-            if self.cap != before {
-                // The name chose a wider cap than the one this inflate stopped
-                // at, so what it produced is a prefix of the body and not the
-                // body. Read it again under the cap that now holds.
-                self.inflate()?;
+        let Source {
+            mount,
+            frames,
+            reading,
+        } = self;
+        match frames {
+            Frames::Raw(raw) => {
+                reading.look(*mount, raw, true);
+                reading.apply(raw)
             }
+            Frames::Gz(gz) => gz.finish(*mount, reading),
         }
-        self.apply_cap()?;
-        Ok(())
+    }
+}
+/// The frames of one request body, in the order they arrived.
+enum Frames {
+    /// The frames are the body: no header said `gzip`, so what they hold is what
+    /// the method is read off and what the cap is charged on.
+    Raw(Vec<u8>),
+    /// A header said `gzip` (1158) and the frames are a stream.
+    Gz(Gz),
+}
+
+/// The frames a gzip decoder reads, and where it has read to.
+///
+/// A [`GzDecoder`] treats the end of its reader as the end of the stream, so a
+/// reader that ran out of frames would close a stream that is only between frames
+/// and hand the parse a document that is whole on the wire. `WouldBlock` is the
+/// answer instead, and it is the one `flate2` supports for this: `GzDecoder::new`
+/// holds `GzState::Header` on it rather than latching an error,
+/// the gzip header parser keeps its byte count across calls and resumes from it,
+/// and `zio::read` asks its reader for bytes before it runs the inflate, so
+/// nothing is consumed twice and nothing is decoded twice. The alternative —
+/// `Interrupted` — is mapped to `Ok(0)` by `read_into` and would spin the header
+/// loop for ever.
+#[derive(Default)]
+struct Feed {
+    /// Every frame, in the order they arrived.
+    raw: Vec<u8>,
+    /// How far the decoder has read.
+    pos: usize,
+    /// Whether the body has ended. The end of the frames is the end of the stream
+    /// only once it has, and only that turns an unfinished stream into an error.
+    ended: bool,
+}
+
+impl Feed {
+    /// One frame, fed to the decoder once.
+    fn push(&mut self, chunk: &[u8]) {
+        self.raw.extend_from_slice(chunk);
     }
 
-    /// Inflate what has arrived, read the head over it and apply the cap the head
-    /// has decided. Run while the name is not known, and not after.
+    /// The frames' length, which is what the raw bound is charged on.
+    fn raw_len(&self) -> usize {
+        self.raw.len()
+    }
+}
+
+impl Read for Feed {
+    /// Read the frames the decoder has not read to.
     ///
-    /// The head runs before the cap is applied to the body, because the cap the
-    /// body is read under is chosen by the name. A body whose name stands past the
-    /// cap it is still reading under is then named by the head and read again
-    /// under the cap that risen, and one whose name stands past that cap too is
-    /// refused for a name it never got to carry.
-    fn probe(&mut self) -> Result<(), Reply> {
-        self.inflate()?;
-        self.name()?;
-        self.apply_cap()?;
-        self.next = self.raw.len().saturating_mul(2).max(FIRST_PROBE);
-        Ok(())
+    /// `BufRead`'s own `read` is not used here: it answers `Ok(0)` when
+    /// `fill_buf` errors, which would tell the decoder the stream had ended when
+    /// all that is true is that no frame has arrived yet.
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if into.is_empty() {
+            return Ok(0);
+        }
+        if self.pos >= self.raw.len() {
+            return if self.ended {
+                Ok(0)
+            } else {
+                Err(no_frame_yet())
+            };
+        }
+        let taken = into.len().min(self.raw.len() - self.pos);
+        into[..taken].copy_from_slice(&self.raw[self.pos..self.pos + taken]);
+        self.pos += taken;
+        Ok(taken)
+    }
+}
+
+impl BufRead for Feed {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        if self.pos >= self.raw.len() {
+            if self.ended {
+                Ok(&[])
+            } else {
+                Err(no_frame_yet())
+            }
+        } else {
+            Ok(&self.raw[self.pos..])
+        }
     }
 
-    /// Read the frames through the stream, into the buffer the last read filled.
-    fn inflate(&mut self) -> Result<(), Reply> {
-        if !self.gzip {
-            return Ok(());
+    fn consume(&mut self, amount: usize) {
+        self.pos = (self.pos + amount).min(self.raw.len());
+    }
+}
+
+/// The wait a decoder gets when no frame has arrived and the body has not ended.
+fn no_frame_yet() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::WouldBlock,
+        "no frame of the request body has arrived",
+    )
+}
+
+/// Whether a gzip decoder is running over the frames.
+enum Stream {
+    /// The decoder is live and reading.
+    Live(GzDecoder<Feed>),
+    /// No member is being decoded, and the frames are kept because the raw bound
+    /// is charged on the frames and not on what they decoded to. A member ended at
+    /// the end of the frames and the body has not: the frames that arrive next
+    /// begin another member or are bytes the pin's stream leaves unread.
+    Parked(Feed),
+}
+
+/// A gzip request body: one decoder over the frames, and what it has produced.
+struct Gz {
+    /// The decoder, or the frames it would be reading.
+    state: Stream,
+    /// What the members decoded to, in order, under one cap on the total.
+    plain: Vec<u8>,
+    /// The bytes one read fills.
+    scratch: Vec<u8>,
+    /// Whether the stream has ended: every member decoded, and the bytes the
+    /// frames hold past the last one are not gzip.
+    complete: bool,
+}
+
+impl Gz {
+    /// A reader for one gzip request body.
+    fn new() -> Self {
+        Self {
+            state: Stream::Live(GzDecoder::new(Feed::default())),
+            plain: Vec::new(),
+            scratch: vec![0; CHUNK],
+            complete: false,
         }
-        // The inflate stops one byte past the cap, so the buffer can never grow
-        // past it: checking the length after `read_to_end` would admit a few
-        // hundred KiB of gzip that expands to gigabytes and allocate all of it
-        // first, and the declared `Content-Length` says nothing about what the
-        // stream holds. The last buffer is read into rather than a new one, so a
-        // probe does not hold two bodies at once.
-        match inflate_into(&mut self.plain, &self.raw, self.cap) {
-            Inflate::Whole | Inflate::Over => Ok(()),
-            Inflate::Decode(error) => {
-                // 1155–1163 wraps the stream when either header says gzip, and
-                // the catch at 1164–1173 covers only that construction, which
-                // reads nothing. The decode itself happens inside the deserialize
-                // block at 1176–1189, whose catch logs and leaves the request
-                // null, so the answer is the 404 set at 1137 and not a 400.
-                // `http.json` records both halves: a gzip body runs the method,
-                // and a body that is not gzip answers 404 with no body. The
-                // reason here is flate2's and not .NET's, which the pin logs
-                // instead.
-                tracing::warn!(
-                    target: "ferroan::remote-admin",
-                    "Fail to decode XMLRPC request: {error}"
-                );
-                Err(Reply::NotFound)
+    }
+
+    /// The bytes that came out of the members.
+    fn body(&self) -> &[u8] {
+        &self.plain
+    }
+
+    /// The frames' length, which is what the raw bound is charged on.
+    fn raw_len(&self) -> usize {
+        match &self.state {
+            Stream::Live(decoder) => decoder.get_ref().raw_len(),
+            Stream::Parked(feed) => feed.raw_len(),
+        }
+    }
+
+    /// One frame, fed to the decoder once and read as far as it goes.
+    fn push(&mut self, chunk: &[u8], mount: Mount, reading: &mut Reading) -> Result<(), Reply> {
+        match &mut self.state {
+            Stream::Live(decoder) => decoder.get_mut().push(chunk),
+            Stream::Parked(feed) => feed.push(chunk),
+        }
+        self.drain(mount, reading, false)
+    }
+
+    /// The body has ended: the frames are the whole request and whatever the
+    /// decoder has not read is not coming.
+    fn finish(&mut self, mount: Mount, reading: &mut Reading) -> Result<(), Reply> {
+        match &mut self.state {
+            Stream::Live(decoder) => decoder.get_mut().ended = true,
+            Stream::Parked(feed) => feed.ended = true,
+        }
+        // A member that ended at the end of the frames is the end of the stream
+        // with it, and a member that did not is truncated. Which of the two it is
+        // is only knowable now that the body has really ended, and only the second
+        // is an error.
+        self.drain(mount, reading, true)?;
+        // The prefix is looked at once it is complete *or* the body has ended, and
+        // a body shorter than the prefix is only complete at its end.
+        reading.look(mount, &self.plain, true);
+        reading.apply(&self.plain)
+    }
+
+    /// Read the frames into the body up to the cap the name chose and one byte
+    /// past it, deciding what the frames hold past a member that ended as it goes.
+    fn drain(&mut self, mount: Mount, reading: &mut Reading, ended: bool) -> Result<(), Reply> {
+        loop {
+            self.settle();
+            if self.complete {
+                return Ok(());
+            }
+            // The name is read off the body's prefix before the cap is applied to
+            // the bytes past it and before another byte is decoded that the cap
+            // would not have held: the cap the body is read under is chosen by the
+            // name, and a body whose name stands past the cap it is still reading
+            // under is then named by the prefix and read on under the cap that
+            // risen. A body whose name stands past that one too is refused for a
+            // name it never got to carry.
+            reading.look(mount, &self.plain, ended);
+            reading.apply(&self.plain)?;
+            // One byte past the cap is what tells a body that crossed it from one
+            // that did not, so the read that fills that byte is the body's last.
+            let room = reading.cap + 1 - self.plain.len();
+            let read = match &mut self.state {
+                Stream::Live(decoder) => decoder.read(&mut self.scratch[..room.min(CHUNK)]),
+                // A member ended at the end of the frames and no frame has arrived
+                // to say what follows it. That is a wait and not a truncation.
+                Stream::Parked(_) => return Ok(()),
+            };
+            match read {
+                Ok(0) => {
+                    // One member ended and its trailer was checked on the read that
+                    // found its end: a damaged one answered `Err` and never reached
+                    // here. The frames go back for `settle` to decide what they hold
+                    // past the member, and the decoder that read them is dropped with
+                    // its state, because a member's own end is the end of that
+                    // member and not of the stream.
+                    let state = std::mem::replace(&mut self.state, Stream::Parked(Feed::default()));
+                    self.state = match state {
+                        Stream::Live(decoder) => Stream::Parked(decoder.into_inner()),
+                        parked => parked,
+                    };
+                }
+                Ok(count) => self.plain.extend_from_slice(&self.scratch[..count]),
+                // No more bytes in the frames so far: wait for the next frame.
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Err(error) => {
+                    // 1155–1163 wraps the stream when either header says gzip, and
+                    // the catch at 1164–1173 covers only that construction, which
+                    // reads nothing. The decode itself happens inside the
+                    // deserialize block at 1176–1189, whose catch logs and leaves
+                    // the request null, so the answer is the 404 set at 1137 and not
+                    // a 400. `http.json` records both halves: a gzip body runs the
+                    // method, and a body that is not gzip answers 404 with no body.
+                    // The reason here is flate2's and not .NET's, which the pin logs
+                    // instead. An unfinished stream at the real end of the body is
+                    // the same answer and for the same reason: `flate2` answers
+                    // `UnexpectedEof` when it ran out of input and `InvalidInput`
+                    // when the input was corrupt, and both end the request.
+                    tracing::warn!(
+                        target: "ferroan::remote-admin",
+                        "Fail to decode XMLRPC request: {error}"
+                    );
+                    return Err(Reply::NotFound);
+                }
             }
         }
     }
 
-    /// Read the head over what has arrived, and take the cap the name chooses.
-    fn name(&mut self) -> Result<(), Reply> {
-        let read = xml::head(self.body());
+    /// Decide what the frames hold past the member that ended.
+    ///
+    /// Bytes after the last member that are not gzip are left unread, which is
+    /// what the pin's stream does with them: measured on .NET 10 `GZipStream`, two
+    /// members followed by bytes that are not gzip decode to the two members and
+    /// answer no error, and a partial second header decodes the first member alone.
+    /// A member whose header is only partly here is not decided yet and waits for
+    /// the frames that complete it.
+    fn settle(&mut self) {
+        let Stream::Parked(feed) = &mut self.state else {
+            return;
+        };
+        if feed.pos < feed.raw.len() {
+            if feed.raw[feed.pos..].starts_with(&GZ_MAGIC) {
+                // Another member follows, and the decoder reads it from where the
+                // last one ended: the frames are the same whatever the framing was.
+                let feed = std::mem::replace(feed, Feed::default());
+                self.state = Stream::Live(GzDecoder::new(feed));
+            } else {
+                self.complete = true;
+            }
+            return;
+        }
+        if feed.ended {
+            // The body ended at the end of a member: the stream ended with it and
+            // there is no member behind.
+            self.complete = true;
+        }
+    }
+}
+
+/// The bound a body is read under, and what the head has read of it.
+struct Reading {
+    /// The cap on the bytes the body reads as.
+    cap: usize,
+    /// The leg [`Self::cap`] reports a crossing under.
+    leg: Leg,
+    /// What [`xml::head`] read of the body's prefix.
+    head: xml::Head,
+    /// Whether the prefix has been looked at. It is looked at exactly once, and
+    /// only once it is complete or the body has ended, whatever the frames do.
+    examined: bool,
+}
+
+impl Reading {
+    fn new(mount: Mount) -> Self {
+        Self {
+            cap: mount.open_cap(),
+            leg: Leg::Inbound,
+            head: xml::Head::Open,
+            examined: false,
+        }
+    }
+
+    /// Read the method name off the body's prefix and take the cap it chooses.
+    ///
+    /// The prefix is the body's first [`Mount::open_cap`] bytes and it is looked at
+    /// exactly once, so a body whose name ends past the border is read under the
+    /// message cap whatever the frames behind the border hold, and a body whose
+    /// name ends inside it is read under the cap the name chose whatever the frames
+    /// are. A frame that crosses the border is split at the border for this
+    /// question, which is what makes the framings of one body answer alike.
+    fn look(&mut self, mount: Mount, body: &[u8], ended: bool) {
+        if self.examined {
+            return;
+        }
+        let prefix = body.len().min(mount.open_cap());
+        if !ended && prefix < mount.open_cap() {
+            // The prefix is not complete and the body has not ended: looking at what
+            // is here would read a name that is not yet the whole of one.
+            return;
+        }
+        self.examined = true;
+        let read = xml::head(&body[..prefix]);
         if let xml::Head::Method { text, .. } = &read {
-            let (cap, leg) = self
-                .mount
-                .named_cap(text == crate::grid_instant_message::METHOD);
+            let (cap, leg) = mount.named_cap(text == crate::grid_instant_message::METHOD);
             self.cap = cap;
             self.leg = leg;
         }
         self.head = read;
-        Ok(())
     }
 
     /// Refuse a body that holds more than the cap the name chose.
-    fn apply_cap(&self) -> Result<(), Reply> {
-        let observed = self.body().len();
+    fn apply(&self, body: &[u8]) -> Result<(), Reply> {
+        let observed = body.len();
         if observed > self.cap {
             self.leg.refuse(observed);
             return Err(Reply::TooLarge);
         }
         Ok(())
-    }
-}
-
-/// What an inflate produced.
-#[derive(Debug)]
-enum Inflate {
-    /// The stream ended inside the bound and its checksum is sound.
-    Whole,
-    /// The stream holds more than the bound.
-    Over,
-    /// The stream could not be decoded, the checksum of a complete one included.
-    Decode(std::io::Error),
-}
-
-/// Inflate `raw` into `out`, up to `bound` bytes and one byte more.
-///
-/// One byte past the bound is what tells a stream that held more from one that
-/// did not, and the reader stops there so the buffer cannot grow past it. The
-/// decoder is built over `raw` afresh each call: a [`GzDecoder`] cannot be
-/// starved and fed the bytes of its own stream as they arrive, because the first
-/// short read is fatal to it and its error state latches, so a probe reads the
-/// stream from the beginning and the geometric schedule of [`Source::probe`] is
-/// what keeps that cheap.
-///
-/// A stream inside the bound is read to its end, and the end is where a gzip
-/// checksum stands: `flate2` verifies it on the read that finds the end of the
-/// member, so a document whose trailer is damaged answers [`Inflate::Decode`]
-/// and not [`Inflate::Whole`]. A stream that ended exactly on the bound is read
-/// once more for a single byte, which is what makes the decoder reach its own
-/// end rather than stop at the limit.
-fn inflate_into(out: &mut Vec<u8>, raw: &[u8], bound: usize) -> Inflate {
-    out.clear();
-    let mut decoder = GzDecoder::new(raw);
-    if let Some(error) = (&mut decoder).take(bound as u64 + 1).read_to_end(out).err() {
-        return Inflate::Decode(error);
-    }
-    if out.len() > bound {
-        return Inflate::Over;
-    }
-    let mut tail = (&mut decoder).take(1);
-    let mut one = [0_u8; 1];
-    match tail.read(&mut one) {
-        Ok(1) => Inflate::Over,
-        Ok(_) => Inflate::Whole,
-        Err(error) => Inflate::Decode(error),
     }
 }
 
@@ -6382,7 +6599,7 @@ mod tests {
     /// leaves the request null and answers the 404 set at 1137.
     #[test]
     fn a_damaged_checksum_behind_a_complete_document_is_refused() {
-        let body = grid_call("hello");
+        let body = grid_call(&spanning_message());
         let stream = stream_of(&body);
         // The trailer is the last eight bytes: CRC32 then the input size. One bit
         // flipped in either is the damage, and both are tried because a decoder
@@ -6515,6 +6732,246 @@ mod tests {
         }
     }
 
+    /// A gzip request that spans frames is read whole, and answers the same in
+    /// every framing. The reader this replaced started over from a slice of the
+    /// frames each time it ran, so the first frame shorter than the stream
+    /// itself ended the request: the slice holds no trailer, the end of the slice
+    /// reads as the end of the stream, and the 404 that answers is the pin's
+    /// answer to a body the caller never sent. The pin wraps the request stream
+    /// once (`BaseHttpServer.cs` 1161) and reads from the wrapper at 1181, so
+    /// where the transport cut the body is not a fact the decoder can see.
+    #[test]
+    fn a_gzip_request_reads_whatever_the_frames_are() {
+        let body = grid_call(&spanning_message());
+        let stream = stream_of(&body);
+        assert!(
+            stream.len() > 256,
+            "the stream must be longer than a frame for the framings to cut it"
+        );
+        for frames in framings(&stream, 0) {
+            let source = read_frames(Mount::Shared, true, &frames)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {} frames", frames.len()));
+            assert_eq!(source.body(), body.as_bytes());
+            assert!(
+                super::names_the_grid_method(source.head()),
+                "in {} frames",
+                frames.len()
+            );
+        }
+        // The region's port runs the same reader over the same body.
+        for frames in framings(&stream, 0) {
+            let source = read_frames(Mount::Inbound, true, &frames)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {} frames", frames.len()));
+            assert_eq!(source.body(), body.as_bytes());
+        }
+    }
+
+    /// A gzip stream is a sequence of members and the pin's stream reads all of
+    /// them, so a document a caller split across two members is one document.
+    /// The reader this replaced returned the end of the first member as the end
+    /// of the stream and handed the parse the first half of it.
+    #[test]
+    fn a_call_split_over_two_gzip_members_is_read_whole() {
+        let body = grid_call(&spanning_message());
+        let split = body.len() / 2;
+        let stream = members_of(&[&body[..split], &body[split..]]);
+        for frames in framings(&stream, 0) {
+            let source = read_frames(Mount::Shared, true, &frames)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {} frames", frames.len()));
+            assert_eq!(source.body(), body.as_bytes());
+            assert!(
+                super::names_the_grid_method(source.head()),
+                "in {} frames",
+                frames.len()
+            );
+        }
+    }
+
+    /// The second member's trailer stands where the first one's stood, and a
+    /// damaged one refuses the body: the pin's stream checks each member's CRC as
+    /// it closes it, and the reader this replaced never reached the second member
+    /// to check it at all. The measured run is `.scratch/gzprobe3` — .NET 10's
+    /// `GZipStream` over two members with the second one's trailer damaged
+    /// answers `InvalidDataException`, while bytes after the last member that are
+    /// not gzip answer no error at all.
+    #[test]
+    fn a_damaged_second_member_trailer_is_refused() {
+        let body = grid_call(&spanning_message());
+        let split = body.len() / 2;
+        let mut second = stream_of(&body[split..]);
+        // The trailer is the last eight bytes: CRC32 then the input size.
+        let at = second.len() - 8;
+        second[at] ^= 0x01;
+        let mut damaged = stream_of(&body[..split]);
+        damaged.extend_from_slice(&second);
+        for frames in framings(&damaged, 0) {
+            assert_eq!(
+                read_frames(Mount::Shared, true, &frames).err(),
+                Some(Reply::NotFound),
+                "in {} frames",
+                frames.len()
+            );
+            assert_eq!(
+                read_frames(Mount::Inbound, true, &frames).err(),
+                Some(Reply::NotFound),
+                "a bit flipped in the second trailer, on the region's port, in {} frames",
+                frames.len()
+            );
+        }
+        // The same two members undamaged are read, so it is the damage that
+        // refuses and not the second member.
+        let sound = members_of(&[&body[..split], &body[split..]]);
+        let source = read_frames(Mount::Shared, true, &[sound])
+            .unwrap_or_else(|reply| panic!("the same members undamaged: {reply:?}"));
+        assert_eq!(source.body(), body.as_bytes());
+    }
+
+    /// Bytes after the last member that are not gzip are left unread, which is
+    /// what the pin's stream does with them. The measured run is `.scratch/gzprobe3`
+    /// over .NET 10's `GZipStream`, and every row below is one of its rows: two
+    /// members followed by bytes that are not gzip decode to the two members and
+    /// answer no error, one member followed by them answers the one, and bytes that
+    /// are not gzip ahead of a gzip header stop the stream at the first of the two.
+    #[test]
+    fn bytes_past_the_last_member_are_left_unread() {
+        // The member in front of the garbage names an admin method and the one
+        // behind it names the grid one, so the head reading the first and not the
+        // second is the witness that the stream stopped where the pin's stops and
+        // not merely that the body came out the same length.
+        let first = format!(
+            "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string>{}</string>",
+            spanning_message(),
+        );
+        let one = stream_of(&first);
+        let garbage = b"not gzip at all".to_vec();
+        // The pin's stream stops at bytes that are not gzip, so a second member
+        // behind them is never reached.
+        let mut stopped = one.clone();
+        stopped.extend_from_slice(&garbage);
+        stopped.extend_from_slice(&stream_of(&grid_call("hidden")));
+        for frames in framings(&stopped, 0) {
+            let source = read_frames(Mount::Shared, true, &frames)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {} frames", frames.len()));
+            assert_eq!(source.body(), first.as_bytes());
+            assert!(
+                !super::names_the_grid_method(source.head()),
+                "in {} frames",
+                frames.len()
+            );
+        }
+        // The same bytes with the garbage behind the last member rather than ahead
+        // of another one: the member is read and the garbage is not.
+        let mut trailing = one.clone();
+        trailing.extend_from_slice(&garbage);
+        for frames in framings(&trailing, 0) {
+            let source = read_frames(Mount::Shared, true, &frames)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {} frames", frames.len()));
+            assert_eq!(source.body(), first.as_bytes());
+        }
+        // A member whose header is only partly here is a member that never
+        // finished, and at the real end of the body an unfinished stream is an
+        // error. .NET is lenient about it and answers the member behind it with no
+        // error; the pin answers 404 either way, because the leniency hands the
+        // deserializer a partial document whose catch logs and leaves the request
+        // null. The two differ only where a complete member's bytes are a whole
+        // document behind a truncated member, which `docs/found/Q868.md` records.
+        let mut partial = one.clone();
+        partial.extend_from_slice(&one[..4]);
+        assert_eq!(
+            read(Mount::Shared, true, &[&partial]).err(),
+            Some(Reply::NotFound),
+            "a member that never finished"
+        );
+    }
+
+    /// The method-name border is the first 1 MiB of the body and it is looked at
+    /// exactly once, whatever the frames are. A name that ends past it does not
+    /// choose the admin cap: the reader this replaced ran the head over everything
+    /// the frames held, so one frame carrying a name past the border was read
+    /// under the admin's 250 MiB and the same body in 256-byte frames was refused
+    /// at the message cap, and which of the two a caller got was a fact about the
+    /// transport's frame size and not about the body.
+    #[test]
+    fn a_name_past_the_method_border_does_not_choose_the_admin_cap() {
+        let inbound = crate::grid_instant_message::MAX_REQUEST_BODY;
+        // A comment a megabyte and a bit long, and the name behind it.
+        let body = format!(
+            "<methodCall><!--{}--><methodName>admin_broadcast</methodName><params><param><value><string>{}</string>",
+            "x".repeat(inbound + 4096),
+            "y".repeat(4096),
+        );
+        let end = body
+            .find("<methodName>")
+            .unwrap_or_else(|| panic!("{body}"));
+        assert!(
+            end + "<methodName>admin_broadcast</methodName>".len() > inbound,
+            "the name must end past the border for the row to mean anything"
+        );
+        assert!(body.len() > inbound);
+        for frames in framings(body.as_bytes(), inbound) {
+            assert_eq!(
+                read_frames(Mount::Shared, false, &frames).err(),
+                Some(Reply::TooLarge),
+                "in {} frames",
+                frames.len()
+            );
+        }
+    }
+
+    /// The same border read the other way: a name that ends inside the first MiB
+    /// chooses the admin cap whatever the frames are. The reader this replaced
+    /// read the head only at a geometric schedule of raw lengths, so a frame that
+    /// crossed the message cap between two of them was refused at the message cap
+    /// with the name already inside the body and never read.
+    #[test]
+    fn a_name_inside_the_method_border_is_read_whatever_the_frames_are() {
+        let inbound = crate::grid_instant_message::MAX_REQUEST_BODY;
+        let body = format!(
+            "<methodCall><!--{}--><methodName>admin_broadcast</methodName><params><param><value><string>{}</string>",
+            "x".repeat(inbound - 4096),
+            "y".repeat(4096),
+        );
+        let end = body
+            .find("<methodName>")
+            .unwrap_or_else(|| panic!("{body}"));
+        assert!(
+            end + "<methodName>admin_broadcast</methodName>".len() < inbound,
+            "the name must end inside the border for the row to mean anything"
+        );
+        assert!(
+            body.len() > inbound,
+            "the body must be past the border for the row to mean anything"
+        );
+        for frames in framings(body.as_bytes(), inbound) {
+            let source = read_frames(Mount::Shared, false, &frames)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {} frames", frames.len()));
+            assert_eq!(source.body().len(), body.len());
+            assert!(
+                !super::names_the_grid_method(source.head()),
+                "in {} frames",
+                frames.len()
+            );
+        }
+        // The framing the schedule skipped: a first frame short of the name, and a
+        // second that carries the body past the cap before the next probe.
+        let short = inbound - 8192;
+        let source = read(
+            Mount::Shared,
+            false,
+            &[&body.as_bytes()[..short], &body.as_bytes()[short..]],
+        )
+        .unwrap_or_else(|reply| panic!("{short} bytes then the rest: {reply:?}"));
+        assert_eq!(source.body().len(), body.len());
+        // The same body on the compressed encoding, whose border is counted over
+        // the bytes that came out and not over the frames.
+        let stream = stream_of(&body);
+        for frames in framings(&stream, inbound) {
+            let source = read_frames(Mount::Shared, true, &frames)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {} frames", frames.len()));
+            assert_eq!(source.body().len(), body.len());
+        }
+    }
+
     /// Read a whole body through a [`super::Source`], one frame per slice.
     fn read(mount: Mount, gzip: bool, frames: &[&[u8]]) -> Result<super::Source, Reply> {
         let mut source = super::Source::new(gzip, mount);
@@ -6523,6 +6980,52 @@ mod tests {
         }
         source.finish()?;
         Ok(source)
+    }
+
+    /// The same, over frames that are owned slices rather than borrowed ones.
+    fn read_frames(mount: Mount, gzip: bool, frames: &[Vec<u8>]) -> Result<super::Source, Reply> {
+        let slices: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
+        read(mount, gzip, &slices)
+    }
+
+    /// One body through the framings a reader must answer alike: the whole body
+    /// in one frame, the body in frames of 256 bytes, and the body split at
+    /// `border` one byte before it, at it and one byte after it.
+    fn framings(body: &[u8], border: usize) -> Vec<Vec<Vec<u8>>> {
+        let border = border.min(body.len());
+        let mut out = vec![vec![body.to_vec()]];
+        out.push(body.chunks(256).map(<[u8]>::to_vec).collect());
+        for at in [border.saturating_sub(1), border, border + 1] {
+            if (1..body.len()).contains(&at) {
+                out.push(vec![body[..at].to_vec(), body[at..].to_vec()]);
+            }
+        }
+        out
+    }
+
+    /// Two or more gzip members joined end to end, which is what a caller that
+    /// compresses in pieces puts on the wire.
+    fn members_of(parts: &[&str]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for part in parts {
+            out.extend_from_slice(&stream_of(part));
+        }
+        out
+    }
+
+    /// A message that does not compress away: a thousand counter values in hex.
+    ///
+    /// A real grid call carries a struct of short members and gzips to under 256
+    /// bytes, which no framing of 256 can cut, so every framing a small body is
+    /// given collapses to the one it already answers with and the rows below pass
+    /// without testing anything. A stream that spans frames is the case they are
+    /// about, so the stream has to be longer than a frame.
+    fn spanning_message() -> String {
+        let mut out = String::new();
+        for value in 0..1024_u32 {
+            out.push_str(&format!("{value:08x}"));
+        }
+        out
     }
 
     /// `flate2::write::GzEncoder` over `body` at the default level, which is what
