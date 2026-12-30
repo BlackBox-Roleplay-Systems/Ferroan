@@ -2444,7 +2444,8 @@ impl RegionHeld {
     /// the pin would not — and the row keeps the applied flag for the pending
     /// start. `docs/found/Q509a.md` carries the change.
     ///
-    /// A terminated session is the one exception and keeps the applied flag. The
+    /// A terminated session keeps the applied flag and the reason beside it, and
+    /// is not an exception to the rule above. The
     /// pin's answer to an enable on a script the engine ended is `ResetNow`
     /// (2043-2046 into 841-867), which clears the reason and **deletes** the saved
     /// state (850) rather than saving an enable beside it, so a row carrying a
@@ -2452,12 +2453,16 @@ impl RegionHeld {
     /// row's state change. Ferroan's save has no door of its own to delete through,
     /// so the row keeps the stopped pair [`close_faulted`] writes together — the
     /// flag off and the reason set beside each other — and the owner's next tick is
-    /// the reset the pin's apply would have run. Without the exception a pending
-    /// start of a crashed script — the viewer's checkbox reaches
+    /// the reset the pin's apply would have run. What this arm still decides is a
+    /// **pending stop** of a crashed session, which the row keeps as the applied
+    /// flag stands and not as a second false written under the reason. A pending
+    /// start of one takes the applied flag through the match below exactly as every
+    /// other session does: a reason beside an enable was reachable from a start
+    /// only while the row took the asked figure in both directions, and the
+    /// withdrawal above took that away. The viewer's checkbox still reaches
     /// `ChangeEnabledStatus` (774-783) with no terminated gate, `LSLSystemAPI.cs`
-    /// 2951-2953 gating only `llSetScriptState`'s — would write the one combination
-    /// the pin never writes and restore a session [`drive_held`]'s own head guard
-    /// skips while the published figure said running.
+    /// 2951-2953 gating only `llSetScriptState`'s, so the case is still reachable
+    /// from outside and this arm is still the one that answers it.
     fn saved_lifecycle(&self) -> SavedLifecycle {
         let terminated = self.terminated.is_some();
         SavedLifecycle {
@@ -10967,12 +10972,18 @@ fn script_main(
                             // ride here, the payload holding neither.
                             //
                             // Q509a's review FIX: the pair is read off
-                            // [`RegionHeld::saved_lifecycle`], which takes the
-                            // enable the owner asked for over the one the batch
-                            // has applied, because this save is answered inside
-                            // the window and a stop queued ahead of it is not in
-                            // the flag yet. Reading the flag alone wrote the row
-                            // with the owner's stop missing from it.
+                            // [`RegionHeld::saved_lifecycle`], which writes
+                            // the owner's figure for a stop queued ahead of
+                            // the save — this save is answered inside the
+                            // window and the flag has not been cleared yet,
+                            // so reading the flag alone wrote the row with
+                            // the owner's stop missing from it — and keeps
+                            // the applied flag everywhere else, a pending
+                            // start included: the pin's row is the applied
+                            // flag (`SerializedRuntimeState.cs` 224), and its
+                            // `WorkLoop` breaks before the pass that would
+                            // apply a start, so a start outstanding at the
+                            // capture restores the script stopped there too.
                             lifecycle: held.saved_lifecycle(),
                             sleep_rest_ms,
                         }),
