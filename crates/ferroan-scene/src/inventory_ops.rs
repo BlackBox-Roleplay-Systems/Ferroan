@@ -1,13 +1,15 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! The viewer's own inventory operations (Q854, P5.101, and Q855, P5.102):
-//! the packets a viewer sends to reorganise the inventory of the agent on the
-//! circuit, as `LLClientView` decoded them and the region's inventory worker
+//! The viewer's own inventory operations (Q854, P5.101; Q855, P5.102; and
+//! Q929): the packets a viewer sends to reorganise the inventory of the agent on
+//! the circuit, as `LLClientView` decoded them and the region's inventory worker
 //! answers. Q854 is the move, `MoveInventoryItem` (268), which reads rows back
 //! and seats them on the mover's viewer; Q855 is the removal family,
 //! `RemoveInventoryItem` (270), `RemoveInventoryFolder` (276) and
-//! `RemoveInventoryObjects` (284), which delete and answer nothing. Both kinds
+//! `RemoveInventoryObjects` (284), which delete and answer nothing; Q929 is the
+//! gesture pair, `ActivateGestures` (316) and `DeactivateGestures` (317), which
+//! set or clear bit 1 of the items they list and answer nothing. All three kinds
 //! are one job on the frame's one queue under one bound, [`OpJob`].
 //!
 //! The pin's half of each of these is a handler in
@@ -224,11 +226,46 @@ pub struct RemoveJob {
     pub slot: MoveSlot,
 }
 
+/// One admitted gesture toggle, queued by the frame for the region's inventory
+/// worker. One job per packet and not one per block, because the pin raises
+/// `OnActivateGesture` per block and runs that block's two service calls on the
+/// packet's own handler thread (`LLClientView.cs` 11512-11517 over
+/// `GesturesModule.cs` 82-95); a job per packet keeps the whole walk in one
+/// place and in packet order, the way [`RemoveJob`] keeps a 284's two deletes in
+/// one.
+#[derive(Debug)]
+pub struct GestureJob {
+    /// The toggler: the circuit's authenticated agent, which is the principal
+    /// `GesturesModule.ActivateGesture` (86) and `DeactivateGesture` (101) give
+    /// to `GetItem` as `client.AgentId`. Never an id the packet carries: both
+    /// handlers read no agent id of their own, and `valid_packet_ids` has
+    /// already compared the packet's `AgentData` with this circuit's.
+    pub actor: Uuid,
+    /// The `Data.ItemID` ids, in packet order. An `ActivateGestures` (316)
+    /// block also carries `AssetID` and `GestureFlags` and a
+    /// `DeactivateGestures` (317) block carries `GestureFlags`, and none of the
+    /// three is read: the delegate at `IClientAPI.cs` 406 names its two ids the
+    /// wrong way round against the call at `LLClientView.cs` 11514-11516, and
+    /// the one subscriber (`GesturesModule.cs` 82, subscribed at 78) reads only
+    /// its `gestureId`, which is the packet's `ItemID`; `GestureFlags` is read by
+    /// neither handler. `docs/found/Q929.md` records the pair.
+    pub items: Vec<Uuid>,
+    /// `true` for `ActivateGestures` (316), whose module sets bit 1 (89), and
+    /// `false` for `DeactivateGestures` (317), whose clears it (104).
+    pub active: bool,
+    /// The job's place in `region.inventory-op-jobs`, reserved by the frame's
+    /// admission. A gesture answers the viewer with nothing — neither handler
+    /// sends the packet's own client any packet — so there is no delivery for the
+    /// frame to apply and the worker frees this place itself ([`MoveSlot`]), as
+    /// a removal does.
+    pub slot: MoveSlot,
+}
+
 /// One admitted viewer inventory operation, whichever of the region's packets
 /// raised it. The region holds one inventory worker and one bound
-/// (`region.inventory-op-jobs`), and the frame's one queue carries both kinds,
-/// so a move and a removal compete for the same places and neither worker can
-/// be starved by the other's queue.
+/// (`region.inventory-op-jobs`), and the frame's one queue carries all three
+/// kinds, so a move, a removal and a gesture toggle compete for the same places
+/// and no worker can be starved by another's queue.
 #[derive(Debug)]
 pub enum OpJob {
     /// A `MoveInventoryItem` (268, Q854): the service half posts a
@@ -238,13 +275,18 @@ pub enum OpJob {
     /// `RemoveInventoryObjects` (284) (Q855): the service half deletes and
     /// answers nothing.
     Remove(RemoveJob),
+    /// An `ActivateGestures` (316) or `DeactivateGestures` (317) (Q929): the
+    /// service half sets or clears bit 1 of every listed item and answers
+    /// nothing.
+    Gesture(GestureJob),
 }
 
 /// One admitted operation's place in the bound `region.inventory-op-jobs`
 /// (Q854's independent review, the finding "completed moves bypass the queue
 /// bound"). The name is Q854's and says "move" because a move was the only job
 /// then; Q855's removals hold the same place under the same bound, so what the
-/// slot counts is operations and not moves.
+/// slot counts is operations and not moves; Q929's gesture toggles hold the
+/// same place under the same bound for the same reason.
 ///
 /// The frame's inbox is a channel of [`INVENTORY_OP_JOBS`] slots, and a tokio
 /// channel gives a slot back when the receiver takes its job — so the worker
@@ -255,8 +297,8 @@ pub enum OpJob {
 /// ([`TerrainFrame::move_job_done`](crate::TerrainFrame::move_job_done)), so
 /// capacity comes back through delivery and a slow frame holds it. A job that
 /// delivered no row posts nothing to wait for and its worker frees the slot
-/// itself, which is the same bound and costs no request; a removal always
-/// delivers nothing, so its worker always frees the place.
+/// itself, which is the same bound and costs no request; a removal and a
+/// gesture toggle each deliver nothing, so their workers always free the place.
 ///
 /// The shape the buy, take and set-home slots follow: reserved before the work
 /// is built, so a refused packet allocates nothing, and dropped — by the frame,

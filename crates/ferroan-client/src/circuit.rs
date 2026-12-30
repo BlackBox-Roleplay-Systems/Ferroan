@@ -106,11 +106,11 @@ use ferroan_diag::{
     UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
-    AbortXfer, ActivateGroup, AgentAnimation, AgentCachedTexture, AgentDataUpdate,
-    AgentDataUpdateRequest, AgentGroupDataUpdate, AgentPause, AgentRequestSit, AgentResume,
-    AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
+    AbortXfer, ActivateGestures, ActivateGroup, AgentAnimation, AgentCachedTexture,
+    AgentDataUpdate, AgentDataUpdateRequest, AgentGroupDataUpdate, AgentPause, AgentRequestSit,
+    AgentResume, AgentSetAppearance, AgentSit, AgentThrottle, AgentUpdate, AgentWearablesRequest,
     AvatarInterestsReply, AvatarPropertiesReply, AvatarPropertiesRequest, ChatFromViewer,
-    CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, DeRezObject,
+    CompleteAgentMovement, CompletePingCheck, ConfirmXferPacket, DeRezObject, DeactivateGestures,
     DetachAttachmentIntoInv, DisableSimulator, EconomyDataRequest, EjectUser,
     EstateCovenantRequest, EstateOwnerMessage, ForceObjectSelect, FreezeUser, GenericMessage,
     GetScriptRunning, GroupAccountDetailsRequest, GroupAccountSummaryRequest,
@@ -775,6 +775,25 @@ pub enum SceneCall {
     /// authenticated agent, which is what both scene methods pass as the
     /// principal, and no id in the post names an agent.
     InventoryRemove(ferroan_scene::inventory_ops::RemoveItems),
+    /// `ActivateGestures` (316) (Q929): the item ids the viewer asked to switch
+    /// on, in packet order and nil among them. One post, no answer — the pin's
+    /// `HandleActivateGestures` (`LLClientView.cs` 11504-11518) raises
+    /// `OnActivateGesture` once per block and sends the viewer nothing, and
+    /// `GesturesModule.ActivateGesture` (82-95) reads one row, sets bit 1 and
+    /// writes it back per id. The activator is the `agent` the circuit posts
+    /// with — the circuit's own authenticated agent, which is what the module
+    /// passes as `GetItem`'s principal at 86 — and the packet's own `AssetID` is
+    /// not carried: the pin's delegate names its two ids the wrong way round
+    /// (`IClientAPI.cs` 406 against the call at 11514-11516) and its one
+    /// subscriber reads only the id the packet calls `ItemID`.
+    ActivateGestures(Vec<Uuid>),
+    /// `DeactivateGestures` (317) (Q929): the same list over the same door for
+    /// the packet whose block carries `ItemID` and `GestureFlags` alone
+    /// (`message_template.msg` 7018-7021). Its delegate is named consistently at
+    /// both ends (`IClientAPI.cs` 408, `GesturesModule.cs` 97) and clears bit 1
+    /// at 104, so neither this packet's nor the one above's `GestureFlags` is
+    /// read by the module either.
+    DeactivateGestures(Vec<Uuid>),
     /// `ImprovedInstantMessage` whose dialog is one of a group chat session's
     /// four — `SessionAdd` (13), `SessionGroupStart` (15), `SessionSend` (17)
     /// or `SessionDrop` (18) (Q753). One post, no answer: what a session costs
@@ -6110,6 +6129,60 @@ impl State {
                         folder_event: true,
                         item_event: true,
                     }),
+                );
+            }
+        } else if packet.id == ActivateGestures::ID {
+            // `HandleActivateGestures` (LLClientView.cs 11504-11518) walks
+            // `Data` and raises `OnActivateGesture` once per block; `Scene`
+            // subscribes it (`Scene.cs` 3670-3690) and
+            // `GesturesModule.ActivateGesture` (82-95) reads the row, sets bit 1
+            // and writes it back per id (Q929). `NeedValidateIDs` already
+            // compared the packet's two `AgentData` ids with this circuit's
+            // (`valid_packet_ids` above, from the template's `IdCheck`), so the
+            // agent below is `expect.agent_id` and no block carries an agent id
+            // of its own.
+            //
+            // Only `ItemID` is carried, and that is the pin's answer and not a
+            // lossy shortcut. The delegate is declared
+            // `ActivateGesture(IClientAPI client, UUID gestureid, UUID assetId)`
+            // (`IClientAPI.cs` 406) and invoked with `data[i].AssetID` first and
+            // `data[i].ItemID` second (11514-11516), so positionally the name
+            // `gestureid` carries the asset id; the one subscriber names them the
+            // other way (`GesturesModule.cs` 82) and reads only its `gestureId`,
+            // which is the packet's `ItemID`. C# invokes positionally, so the
+            // pin is unaffected and the asset id is read and dropped — TB465,
+            // recorded by Q865, and `docs/found/Q929.md` here. `GestureFlags`
+            // (7003) is read by neither handler and is not carried either.
+            //
+            // A packet with no blocks posts nothing, which is what the pin's loop
+            // does with an empty `data`. `Data` is a variable block list whose
+            // count is one byte (`Reader::block_count`), so a packet holds at
+            // most 255 of them and this count needs no bound of its own. Nothing
+            // tests an id: a nil `ItemID` reaches `GetItem` and matches no row
+            // there, and the module's null branch logs (93-94).
+            if let Ok(request) = packet.decode::<ActivateGestures>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ActivateGestures(
+                        request.data.iter().map(|block| block.item_id).collect(),
+                    ),
+                );
+            }
+        } else if packet.id == DeactivateGestures::ID {
+            // `HandleDeactivateGestures` (11520-11532) is the same walk over the
+            // same event with one argument, and `GesturesModule.DeactivateGesture`
+            // (97-110) clears bit 1 at 104. This packet's block carries `ItemID`
+            // and `GestureFlags` alone (`message_template.msg` 7018-7021), its
+            // delegate is named consistently at both ends (`IClientAPI.cs` 408
+            // against 11530 and `GesturesModule.cs` 97), and `GestureFlags` is
+            // unread as it is above. The same 255-block bound and the same
+            // nothing-tests-an-id rule apply.
+            if let Ok(request) = packet.decode::<DeactivateGestures>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::DeactivateGestures(
+                        request.data.iter().map(|block| block.item_id).collect(),
+                    ),
                 );
             }
         } else if packet.id == ObjectName::ID {
@@ -11931,6 +12004,8 @@ mod tests {
                 | SceneCall::InventoryResponse(_)
                 | SceneCall::InventoryMove(_)
                 | SceneCall::InventoryRemove(_)
+                | SceneCall::ActivateGestures(_)
+                | SceneCall::DeactivateGestures(_)
                 | SceneCall::AlwaysRun(_)
                 | SceneCall::InTransit(_)
                 | SceneCall::AgentAnimation(_)

@@ -22,7 +22,8 @@ use uuid::Uuid;
 use super::BOUNDS_SERIAL;
 use super::model::{Folder, Item};
 use super::store::{
-    GESTURE_ASSET_TYPE, InventoryStore, MAX_FIELDS, MAX_ROW_BYTES, MAX_ROWS, StoreError,
+    ACTIVE_GESTURE_FLAGS, GESTURE_ASSET_TYPE, InventoryStore, MAX_FIELDS, MAX_ROW_BYTES, MAX_ROWS,
+    StoreError,
 };
 
 const AGENT: &str = "11111111-1111-4111-8111-111111111111";
@@ -839,6 +840,116 @@ async fn inventory_store_matches_the_pin() {
         spelled.experience_id,
         uuid(ZERO),
         "a tab-padded uuid cell reads as the zero uuid, as the pin's does"
+    );
+}
+
+/// Q929's persistence leg: the bit the region's gesture toggle writes is the bit
+/// this selection reads, in both directions and over one row.
+///
+/// `GesturesModule.ActivateGesture` 89 (`item.Flags |= 1;`) and
+/// `DeactivateGesture` 104 (`item.Flags &= ~(uint)1;`) move the bit of the item
+/// the read-back brought and call `UpdateItem`, which the connector posts as
+/// `METHOD=UPDATEITEM` over every field (`XInventoryServicesConnector.cs`
+/// 448-485), the router answers with `InventoryService::update_item`, and that
+/// reaches `store_item` — a `REPLACE` of every column
+/// (`SQLiteGenericTableHandler.cs` 248-285). `GetActiveGestures` then binds
+/// `assetType = 21 AND flags = 1` on SQLite (`SQLiteXInventoryData.cs` 210) and
+/// `flags & 1` on MySQL (`MySQLXInventoryData.cs` 197), and
+/// `fill_out_active_gestures` (`crates/ferroan-services/src/login/response.rs`
+/// 668) puts what it returns into the login reply's gesture list, which the
+/// viewer reads at `login/adapter.rs` 764. That list is the whole of "a gesture
+/// is still on after the next login".
+///
+/// The gap this closes is the one between the two halves. The gesture assertions
+/// in [`inventory_store_matches_the_pin`] seed rows already carrying the flag, so
+/// nothing there reddens when the flag stops moving, and the region's whole-way
+/// test stops at the HTTP request. This writes the row the way the region writes
+/// it — the whole item re-stored with one bit moved — and reads the selection the
+/// way the next login reads it.
+///
+/// The last leg is the two backends' divergence, asserted on the SQLite side
+/// because that is the one this fixture runs: `flags = 3` is active on MySQL and
+/// not here (`store.rs` 690-699). The toggle never produces 3 from an off row,
+/// but a row already carrying another bit can reach it, and a reader that assumed
+/// the two backends agree would be wrong about that row.
+#[tokio::test]
+async fn a_gesture_row_the_toggle_writes_is_the_row_the_login_list_selects() {
+    let fixture = Fixture::new();
+    let store = fixture.store().await;
+    assert!(
+        store
+            .store_folder(&folder(ROOT, "Root", 0, MISSING))
+            .await
+            .expect("the root")
+    );
+
+    // The viewer's gesture, off to begin with: asset type 21 and no bits.
+    let mut gesture = item(GESTURE, ROOT);
+    gesture.asset_type = GESTURE_ASSET_TYPE;
+    gesture.flags = 0;
+    assert!(store.store_item(&gesture).await.expect("the gesture, off"));
+    assert!(
+        ids(&store
+            .get_active_gestures(uuid(AGENT))
+            .await
+            .expect("active gestures"))
+        .is_empty(),
+        "an off gesture is in no list"
+    );
+
+    // `item.Flags |= 1;` at 89, over the whole row the read-back brought and
+    // stored the way `UpdateItem` stores it.
+    gesture.flags |= ACTIVE_GESTURE_FLAGS;
+    assert!(store.store_item(&gesture).await.expect("the gesture, on"));
+    assert_eq!(
+        ids(&store
+            .get_active_gestures(uuid(AGENT))
+            .await
+            .expect("active gestures")),
+        vec![GESTURE.to_string()],
+        "and the next login's list carries it"
+    );
+    assert_eq!(
+        one_item(&store, "inventoryID", GESTURE).await.flags,
+        ACTIVE_GESTURE_FLAGS,
+        "the row carries the bit and nothing else moved"
+    );
+
+    // `item.Flags &= ~(uint)1;` at 104.
+    gesture.flags &= !ACTIVE_GESTURE_FLAGS;
+    assert!(
+        store
+            .store_item(&gesture)
+            .await
+            .expect("the gesture, off again")
+    );
+    assert!(
+        ids(&store
+            .get_active_gestures(uuid(AGENT))
+            .await
+            .expect("active gestures"))
+        .is_empty(),
+        "and it is gone from the list after the next login"
+    );
+
+    // A row carrying another bit, which the toggle above cannot produce from an
+    // off row but a row that already had one can. SQLite compares `flags = 1`
+    // exactly and drops it; MySQL's `flags & 1` keeps it.
+    gesture.flags = 3;
+    assert!(
+        store
+            .store_item(&gesture)
+            .await
+            .expect("the gesture, two bits")
+    );
+    assert!(
+        ids(&store
+            .get_active_gestures(uuid(AGENT))
+            .await
+            .expect("active gestures"))
+        .is_empty(),
+        "SQLite leaves a row at 3 out of the list, which is the pin's own \
+         behaviour and the divergence `store.rs` 690-699 records"
     );
 }
 

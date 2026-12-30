@@ -988,6 +988,16 @@ mod scene_url_response;
 // script item leaving a prim's contents, record the ends in `stored_scene`.
 mod script_ends;
 
+// Q929's own module: the two gesture packets' doors onto the frame and the job
+// each posts, the pin's `GesturesModule` upper half (`ActivateGesture` 82-95 and
+// `DeactivateGesture` 97-110) split the way every other inventory write is
+// split — the circuit decodes and posts, the frame admits one job onto the
+// bounded queue, and the region's inventory worker makes the service calls (D39:
+// the frame thread does no I/O). The lower half is
+// `ferroan_region::gesture_save::perform_gesture`, which `inventory_ops_drive`'s
+// `gesture_job` runs.
+mod scene_gestures;
+
 #[cfg(test)]
 use inbound::AttachmentList;
 use inbound::Avatar;
@@ -9147,6 +9157,11 @@ impl TerrainFrame {
                 remove_job.actor,
                 "removals",
                 remove_job.folders.len() + remove_job.items.len(),
+            ),
+            crate::inventory_ops::OpJob::Gesture(gesture_job) => (
+                gesture_job.actor,
+                "gesture toggles",
+                gesture_job.items.len(),
             ),
         };
         match self.inventory_op_tx.try_send(job) {

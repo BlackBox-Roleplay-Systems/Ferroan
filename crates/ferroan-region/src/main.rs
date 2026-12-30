@@ -18049,6 +18049,347 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// Q929's closing check, holding the same chain Q855's does for a removal and
+    /// over the two packets the row adds: a 316 and then a 317 out over the
+    /// admitted agent's own UDP socket, through the circuit's arms, through the
+    /// region's posts, into the frame's bound and its one receiver, and out of the
+    /// **running** inventory worker as the requests the inventory service answers.
+    ///
+    /// What it witnesses is the pin's per-item shape and the one bit each arm
+    /// moves. `GesturesModule.ActivateGesture` (82-95) is not one call but one per
+    /// id — `GetItem(client.AgentId, gestureId)` at 86, `item.Flags |= 1` at 89,
+    /// `UpdateItem(item)` at 90 — and `DeactivateGesture` (97-110) is the same
+    /// with `&= ~(uint)1` at 104. The 316 below names two ids and only one of them
+    /// is a row the service holds, so the record reads a `GETITEM` for the first,
+    /// writes it, reads a `GETITEM` for the second and writes nothing: the module's
+    /// null branch at 92-94 logs and returns out of the method and the handler's
+    /// loop raises the next block regardless. The read and the write of one block
+    /// come before the next block's read, which is the shape this asserts.
+    ///
+    /// The 317 then clears a *different* row, one seeded with two bits set. That is
+    /// what makes the read-back load-bearing: `item.Flags &= ~(uint)1` leaves bit 0
+    /// alone, so the write carries `Flags=2`, and a worker that wrote a constant
+    /// `0` without reading the row first would post a body this test refuses.
+    ///
+    /// The service end is a stub and not `ferroan-services`'s own router: this is
+    /// the region's test and the region's boundary is the HTTP request. The bodies
+    /// are compared term for term against the twenty-two fields
+    /// `XInventoryServicesConnector.UpdateItem` (448-485) posts under
+    /// `METHOD=UPDATEITEM`, in the pin's own order, so the read-back's fields are
+    /// witnessed as going back unchanged and only `Flags` as moving. The leg past
+    /// the boundary — a row whose bit 1 is written is the row
+    /// `get_active_gestures` selects, and so the gesture the next login's reply
+    /// carries — belongs to the crate that owns the store and is witnessed there.
+    ///
+    /// Nothing goes back to the viewer, which is the pin's answer and the reason
+    /// the record is the evidence: `HandleActivateGestures` (11504-11518) and
+    /// `HandleDeactivateGestures` (11520-11532) raise events and send no packet.
+    #[tokio::test]
+    async fn a_gesture_packet_over_a_real_circuit_is_spent_by_a_running_inventory_worker() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The rows the stub holds, as the store would: an item id and its `Flags`.
+        // `gesture` starts off, so an activate is observable on it. `already_on`
+        // carries bit 1 *and* bit 0, so clearing bit 1 leaves a bit standing and
+        // the clear has to be the pin's mask and not an assignment. `absent` is in
+        // neither and reaches the module's null branch.
+        let gesture = Uuid::from_u128(0x929_0030);
+        let already_on = Uuid::from_u128(0x929_0031);
+        let absent = Uuid::from_u128(0x929_0032);
+        let rows: Arc<Mutex<Vec<(Uuid, u32)>>> =
+            Arc::new(Mutex::new(vec![(gesture, 0), (already_on, 3)]));
+        // The item's other twenty-one fields, as the stub answers them and as the
+        // update must post them back. `CreatorData` carries no character
+        // `url_encode` escapes, so the expected body below is the whole term list
+        // and not a term list with one hole in it.
+        let asset = Uuid::from_u128(0x929_0040);
+        let folder = Uuid::from_u128(0x929_0041);
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                let rows = Arc::clone(&rows);
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    let rows = Arc::clone(&rows);
+                    let (asset, folder) = (asset, folder);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body.clone());
+                        let field = |key: &str| -> String {
+                            body.split('&')
+                                .filter_map(|term| term.split_once('='))
+                                .find(|(name, _)| *name == key)
+                                .map(|(_, value)| value.to_owned())
+                                .unwrap_or_default()
+                        };
+                        let id = Uuid::parse_str(&field("ID")).unwrap_or_else(|_| Uuid::nil());
+                        match field("METHOD").as_str() {
+                            "GETITEM" => {
+                                let held = rows
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner())
+                                    .iter()
+                                    .find(|(row, _)| *row == id)
+                                    .map(|(_, flags)| *flags);
+                                match held {
+                                    Some(flags) => (
+                                        axum::http::StatusCode::OK,
+                                        format!(
+                                            concat!(
+                                                "<?xml version=\"1.0\"?>",
+                                                "<ServerResponse><RESULT>True</RESULT>",
+                                                "<item type=\"List\">",
+                                                "<AssetID>{asset}</AssetID>",
+                                                "<AssetType>21</AssetType>",
+                                                "<ID>{id}</ID>",
+                                                "<InvType>20</InvType>",
+                                                "<Name>wave</Name>",
+                                                "<Owner>{owner}</Owner>",
+                                                "<Folder>{folder}</Folder>",
+                                                "<CreatorId>creator</CreatorId>",
+                                                "<CreatorData>home</CreatorData>",
+                                                "<Description>hello</Description>",
+                                                "<NextPermissions>16384</NextPermissions>",
+                                                "<CurrentPermissions>16384</CurrentPermissions>",
+                                                "<BasePermissions>0</BasePermissions>",
+                                                "<EveryOnePermissions>0</EveryOnePermissions>",
+                                                "<GroupPermissions>0</GroupPermissions>",
+                                                "<GroupID>00000000-0000-0000-0000-000000000000</GroupID>",
+                                                "<GroupOwned>False</GroupOwned>",
+                                                "<SalePrice>0</SalePrice>",
+                                                "<SaleType>0</SaleType>",
+                                                "<Flags>{flags}</Flags>",
+                                                "<CreationDate>2000</CreationDate>",
+                                                "<ExperienceID>00000000-0000-0000-0000-000000000000</ExperienceID>",
+                                                "</item></ServerResponse>"
+                                            ),
+                                            asset = asset,
+                                            id = id,
+                                            owner = field("PRINCIPAL"),
+                                            folder = folder,
+                                            flags = flags,
+                                        ),
+                                    ),
+                                    // `XInventoryService.GetItem` answers null for a
+                                    // row it does not hold and the connector hands
+                                    // that back at 546, which is the module's 87
+                                    // `if (item != null)` taking its else.
+                                    None => (
+                                        axum::http::StatusCode::OK,
+                                        "<?xml version=\"1.0\"?><ServerResponse><RESULT>False</RESULT></ServerResponse>"
+                                            .to_owned(),
+                                    ),
+                                }
+                            }
+                            "UPDATEITEM" => {
+                                let flags: u32 = field("Flags").parse().unwrap_or(0);
+                                let mut held =
+                                    rows.lock().unwrap_or_else(|poison| poison.into_inner());
+                                if let Some(row) =
+                                    held.iter_mut().find(|(row, _)| *row == id)
+                                {
+                                    row.1 = flags;
+                                }
+                                (
+                                    axum::http::StatusCode::OK,
+                                    "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>"
+                                        .to_owned(),
+                                )
+                            }
+                            other => (
+                                axum::http::StatusCode::OK,
+                                format!("<!-- the stub was asked for {other} -->"),
+                            ),
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+
+        // The 316. Two blocks: one the service holds and one it does not, in that
+        // order, each carrying an asset id that is not the item's — the pin reads
+        // `ItemID` and not `AssetID` (TB465), so an arm that carried the asset
+        // would ask for a row no service holds and post nothing at all.
+        let mut activate = ferroan_protocol::msgs::ActivateGestures::default();
+        activate.agent_data.agent_id = expect.agent_id;
+        activate.agent_data.session_id = expect.session_id;
+        activate.data = vec![
+            ferroan_protocol::msgs::activate_gestures::Data {
+                item_id: gesture,
+                asset_id: Uuid::from_u128(0x929_0050),
+                gesture_flags: 0,
+            },
+            ferroan_protocol::msgs::activate_gestures::Data {
+                item_id: absent,
+                asset_id: Uuid::from_u128(0x929_0051),
+                gesture_flags: 0,
+            },
+        ];
+        // The whole item the connector posts back, over the read row's own fields
+        // and the one bit the arm moves. `Owner` is the principal the stub was
+        // asked under and not a fixed id, so the assertions below witness the
+        // read-back's owner going back too.
+        let expected_write = |id: Uuid, flags: u32| {
+            format!(
+                concat!(
+                    "METHOD=UPDATEITEM&AssetID={asset}&AssetType=21&Name=wave&Owner={owner}",
+                    "&ID={id}&InvType=20&Folder={folder}&CreatorId=creator&CreatorData=home",
+                    "&Description=hello&NextPermissions=16384&CurrentPermissions=16384",
+                    "&BasePermissions=0&EveryOnePermissions=0&GroupPermissions=0",
+                    "&GroupID=00000000-0000-0000-0000-000000000000&GroupOwned=False",
+                    "&SalePrice=0&SaleType=0&Flags={flags}&CreationDate=2000",
+                    "&ExperienceID=00000000-0000-0000-0000-000000000000"
+                ),
+                asset = asset,
+                owner = expect.agent_id,
+                id = id,
+                folder = folder,
+                flags = flags,
+            )
+        };
+        send(&socket, &activate, 3).await;
+        let bodies = await_requests(&recorded, 3).await;
+        assert_eq!(
+            bodies.len(),
+            3,
+            "one read and one write for the first block, one read for the \
+             second, and no fourth: {bodies:?}"
+        );
+        assert_eq!(
+            bodies[0],
+            format!("METHOD=GETITEM&ID={gesture}&PRINCIPAL={}", expect.agent_id),
+            "the first block's item id, under the circuit's principal"
+        );
+        assert_eq!(
+            bodies[1],
+            expected_write(gesture, 1),
+            "the whole item back under `METHOD=UPDATEITEM`, in the connector's \
+             own field order, with bit 1 set and every other field as the read \
+             brought it — the read and the write of one block, before the next \
+             block is read"
+        );
+        assert_eq!(
+            bodies[2],
+            format!("METHOD=GETITEM&ID={absent}&PRINCIPAL={}", expect.agent_id),
+            "the second block's, in packet order, and not an asset id: an arm \
+             that carried `AssetID` would have asked for a row no service holds"
+        );
+        assert_eq!(
+            rows.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+            vec![(gesture, 1), (already_on, 3)],
+            "the bit is on the row the service holds and the other row is \
+             untouched: the second block named no row, so the module's null \
+             branch returned out of it and wrote nothing"
+        );
+
+        // The 317 over the same circuit, over the row the 316 did not name. One
+        // read, which brings back `3`, and one write of `2`: bit 1 cleared and bit
+        // 0 left standing, which is `item.Flags &= ~(uint)1` at 104 and not an
+        // assignment of zero.
+        let mut deactivate = ferroan_protocol::msgs::DeactivateGestures::default();
+        deactivate.agent_data.agent_id = expect.agent_id;
+        deactivate.agent_data.session_id = expect.session_id;
+        deactivate.data = vec![ferroan_protocol::msgs::deactivate_gestures::Data {
+            item_id: already_on,
+            gesture_flags: 0,
+        }];
+        send(&socket, &deactivate, 4).await;
+        let bodies = await_requests(&recorded, 5).await;
+        assert_eq!(bodies.len(), 5, "one read and one write more: {bodies:?}");
+        assert_eq!(
+            bodies[3],
+            format!(
+                "METHOD=GETITEM&ID={already_on}&PRINCIPAL={}",
+                expect.agent_id
+            ),
+            "the 317 reads the row back before clearing it"
+        );
+        assert_eq!(
+            bodies[4],
+            expected_write(already_on, 2),
+            "the clear, with bit 0 still set: a worker that wrote a constant `0` \
+             without reading the row first would post a body this refuses"
+        );
+        assert_eq!(
+            rows.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+            vec![(gesture, 1), (already_on, 2)],
+            "and the bit off, the row the 316 named still carrying the bit the \
+             316 wrote"
+        );
+
+        worker.abort();
+        harness.finish().await.unwrap();
+    }
+
+    /// Waits for `want` requests to reach the inventory stub and hands back the
+    /// whole record, bounded at twenty seconds as Q855's own wait is, so a worker
+    /// that drops a job leaves an assertion behind and not a test the run has to be
+    /// interrupted. The settle after the count is Q855's too: the worker is done
+    /// when the last body is on the wire, and a request that followed it would be a
+    /// bug the caller has to name rather than miss by reading the record one poll
+    /// early.
+    async fn await_requests(recorded: &Arc<Mutex<Vec<String>>>, want: usize) -> Vec<String> {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let seen = {
+                    let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+                    recorded.clone()
+                };
+                if seen.len() >= want {
+                    break seen;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "fewer than {want} requests reached the inventory service in 20 s: {:?}",
+                recorded.lock().unwrap_or_else(|poison| poison.into_inner())
+            )
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        recorded
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
     /// One `RezObjectRequest` off the worker's queue, bounded at twenty seconds
     /// as the walk's own test bounds its pair, and naming the attachments log on
     /// a timeout so a red reads as a refusal and not as a hang.
