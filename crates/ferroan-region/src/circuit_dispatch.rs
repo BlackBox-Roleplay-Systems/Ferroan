@@ -2008,6 +2008,44 @@ mod tests {
         .expect("the row went into the store");
     }
 
+    /// A spawned task the case cannot leave running.
+    ///
+    /// `Drop` aborts and cannot join, because joining is async, so a failed
+    /// assertion unwinding through one of these stops the task **before** the
+    /// pool closes and before `ferroan_testkit::TempDir` takes the store with
+    /// it — the ordering `tests/friendships.rs` keeps for its own fixture, where
+    /// `Serving` is `Service`'s first field for the same reason. That file's type
+    /// is not reachable from the region's bin target, so this case carries its
+    /// own. The success path calls [`TaskGuard::stop`], which aborts *and* joins.
+    struct TaskGuard<T>(Option<tokio::task::JoinHandle<T>>);
+
+    impl<T> TaskGuard<T> {
+        /// Aborts the task and joins it, for a path that leaves the task running
+        /// and then stops: the session's wait below running out, and the two
+        /// listeners at the end of the case.
+        async fn stop(&mut self) {
+            if let Some(handle) = self.0.take() {
+                handle.abort();
+                let _ = handle.await;
+            }
+        }
+
+        /// The handle, borrowed for an await that must **observe** the task
+        /// rather than cancel it. The guard keeps holding it, so a wait that runs
+        /// out and unwinds through here still aborts what it was watching.
+        fn handle(&mut self) -> &mut tokio::task::JoinHandle<T> {
+            self.0.as_mut().expect("the task is still held")
+        }
+    }
+
+    impl<T> Drop for TaskGuard<T> {
+        fn drop(&mut self) {
+            if let Some(handle) = &self.0 {
+                handle.abort();
+            }
+        }
+    }
+
     /// **Q914's two ends of the pin's friends module, through the region's own
     /// per-agent session.**
     ///
@@ -2094,11 +2132,11 @@ mod tests {
             friends_listener.local_addr().expect("the bound address")
         );
         let friends_router = http.clone().into_router();
-        let serving_friends = tokio::spawn(async move {
+        let mut serving_friends = TaskGuard(Some(tokio::spawn(async move {
             axum::serve(friends_listener, friends_router)
                 .await
                 .expect("the friends service served")
-        });
+        })));
 
         // --- the three friends the served agent holds, and a fourth ---
         let captured: serde_json::Value =
@@ -2153,14 +2191,14 @@ mod tests {
             "/presence",
             axum::routing::post(move || async move { served_presence_reply(served) }),
         );
-        let serving_grid = tokio::spawn(async move {
+        let mut serving_grid = TaskGuard(Some(tokio::spawn(async move {
             axum::serve(
                 grid,
                 app.into_make_service_with_connect_info::<SocketAddr>(),
             )
             .await
             .expect("the grid served")
-        });
+        })));
         let mut compressed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         compressed
             .write_all(CREATE_AGENT_REQUEST.as_bytes())
@@ -2219,7 +2257,7 @@ mod tests {
             attachment_walks: Arc::new(ferroan_region::attachment_walk::AttachmentWalks::default()),
             friendships: Arc::clone(&friendships),
         };
-        let session = tokio::spawn(serve_agent(ctx, accepted));
+        let mut session = TaskGuard(Some(tokio::spawn(serve_agent(ctx, accepted))));
 
         // --- arrival: the fill `OnNewClient` 372 runs ---
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -2251,8 +2289,20 @@ mod tests {
 
         // --- departure: the refcount `OnClientClosed` 418-424 spends ---
         stop_sender.send(true).expect("the region's stop is live");
-        tokio::time::timeout(Duration::from_secs(30), session)
-            .await
+        let waited = tokio::time::timeout(
+            Duration::from_secs(30),
+            std::pin::Pin::new(session.handle()),
+        )
+        .await;
+        if waited.is_err() {
+            // The wait ran out and the case is about to unwind through the guard,
+            // whose `Drop` can abort but cannot join. Abort and join here, so the
+            // session is not left holding the context, the cache entry and the
+            // circuit behind a store the temp directory is about to take, and let
+            // the `expect` below say what happened.
+            session.stop().await;
+        }
+        waited
             .expect("the session ended when the region stopped")
             .expect("the session task did not panic");
         assert!(
@@ -2282,10 +2332,12 @@ mod tests {
             "and the list is the store's now, the third row and all"
         );
 
-        serving_grid.abort();
-        let _ = serving_grid.await;
-        serving_friends.abort();
-        let _ = serving_friends.await;
+        // The two listeners first, so the store behind them is not being served
+        // while the pool closes and the temp directory is removed — the order
+        // `tests/friendships.rs`'s `Service::stop` keeps, and the one the guard
+        // above keeps on the paths that never reach here.
+        serving_grid.stop().await;
+        serving_friends.stop().await;
         pool.close().await;
         http.closer().close().await;
         dir.assert_removed();
