@@ -27725,10 +27725,10 @@ async fn a_fed_transfer_packet_is_the_pinned_datagram() {
 ///
 /// The figure the 1500-byte recording cannot carry, and the reason
 /// `AvatarPacket::TransferPacket` holds **one** chunk and not the run.
-/// `take_avatar_packets` (`circuit.rs` 3402) takes one packet per pass and
+/// `take_avatar_packets` (`circuit.rs` 3415) takes one packet per pass and
 /// holds a message whole when its datagrams do not fit the bucket; the hold is
-/// all-or-nothing per message and `bucket_room` (4844) cannot exceed
-/// `task_room` (4822), which is `MAX_UNACKED.saturating_sub(pending + unacked)`
+/// all-or-nothing per message and `bucket_room` (4885) cannot exceed
+/// `task_room` (4863), which is `MAX_UNACKED.saturating_sub(pending + unacked)`
 /// against `MAX_UNACKED` 256
 /// (`crates/ferroan-protocol/src/reliability.rs` 49). A run of 257 chunks or
 /// more in **one** feed entry would therefore never be admitted: it would sit

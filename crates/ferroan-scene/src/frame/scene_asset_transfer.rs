@@ -562,7 +562,7 @@ impl Scene {
             // The seat generation, read off the seat this request arrived on.
             // `None` is a request the frame holds no seat for; the circuit posts
             // a (153) with the authenticated circuit's own agent id
-            // (`crates/ferroan-client/src/circuit.rs` 7514-7523) and holds no rule
+            // (`crates/ferroan-client/src/circuit.rs` 7565-7574) and holds no rule
             // that the seat exists, so the arm is reachable and
             // `transfer_fetched` drops such a claim rather than answering it: a
             // claim with no generation cannot be tied to the seat an answer finds.
@@ -657,7 +657,7 @@ impl Scene {
     /// The entry is created here and removed again by [`Self::release_transfer`]
     /// once the viewer holds no read open and has been charged no bytes, so the
     /// map holds one entry per viewer that has either, and a departure takes the
-    /// last of them (`frame.rs` 15338, beside the group-service copy).
+    /// last of them (`frame.rs` 15420, beside the group-service copy).
     fn reserve_transfer(&mut self, agent: Uuid) -> bool {
         let entry = self.transfers.entry(agent).or_default();
         if entry.inflight >= TRANSFER_INFLIGHT {
@@ -725,7 +725,7 @@ impl Scene {
             }
         };
         // A viewer who left while the read was in flight takes their seat and
-        // their tally with it — `frame.rs` 15311 removes the seat and 15338 the
+        // their tally with it — `frame.rs` 15393 removes the seat and 15420 the
         // tally beside the group-service copy — and nothing cancels the queued
         // read, which is what an abort leaves behind too
         // (`an_abort_sends_nothing_changes_nothing_and_leaves_a_pending_read_alone`).
@@ -754,12 +754,12 @@ impl Scene {
         // stamps and which attach writes and departure takes with the seat, so the
         // two can never part company: `LocalIds::allocate` is a monotonic counter
         // that skips zero and never answers the same id twice (`frame.rs`
-        // 17965-17971), a re-arrival draws a fresh one, and a claim with no
+        // 18047-18053), a re-arrival draws a fresh one, and a claim with no
         // generation at all — a request the frame held no seat for — matches
         // nothing. The drop runs ahead of both figures and of the match, so a
         // stale answer releases no slot, is charged nothing and sends nothing.
         //
-        // The seat is also the predicate `Scene::send` reads at `frame.rs` 20951,
+        // The seat is also the predicate `Scene::send` reads at `frame.rs` 21033,
         // so the drop and the silence it replaces are one condition and not two:
         // an answer that would have reached nobody is the answer that is not
         // charged.
@@ -874,7 +874,7 @@ impl Scene {
         match send_asset(&claim, asset) {
             AssetAnswer::Refused => {
                 // The only refusal `send_asset` still has is the
-                // `i32::try_from` at `asset_transfer.rs` 477, standing in for
+                // `i32::try_from` at `asset_transfer.rs` 495, standing in for
                 // the pin's `Size = req.AssetInf.Data.Length` at 3755, which
                 // the 16 MiB asset cap makes unreachable; a nil data was
                 // refused above. The pin logs the null case there and nothing

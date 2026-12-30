@@ -40,7 +40,7 @@
 //! every scene call on its own loop (D6, D39), so both reads go to the region's
 //! worker and come back through [`Scene::transfer_fetched`] the way Q375's
 //! notecard fetch does. A scene built by hand has no worker behind it
-//! (`frame.rs` 43308-43312 says why), so [`Rig::seated`] takes the receiver out
+//! (`frame.rs` 43422-43426 says why), so [`Rig::seated`] takes the receiver out
 //! and wraps it in the same [`TransferInbox`] the region's
 //! `asset_transfer_drive.rs` holds. [`Rig::answer_queued`] then stands in for the
 //! worker's loop: it takes each admitted job, answers it with what the recorded
@@ -717,12 +717,15 @@ impl Rig {
 
     /// The generation the seated viewer carries, which is what a queued read's
     /// `seat` ties it to: `Request::Attach` writes the seat and this id with it
-    /// (`frame.rs` 13653) and `Request::Remove` takes the two together (15311),
+    /// (`frame.rs` 13735) and `Request::Remove` takes the two together (15393),
     /// and `LocalIds::allocate` is a monotonic counter that never answers the same
-    /// id twice (17965-17971), so a viewer who leaves and comes back carries a
+    /// id twice (18047-18053), so a viewer who leaves and comes back carries a
     /// different one.
     fn seat(&self) -> Option<u32> {
-        self.scene.viewers.get(&self.agent).map(|viewer| viewer.local_id)
+        self.scene
+            .viewers
+            .get(&self.agent)
+            .map(|viewer| viewer.local_id)
     }
 
     /// The viewer's in-flight count, which `transfer.inflight` bounds at
@@ -965,7 +968,7 @@ fn compare_feed(at: &str, sent: &[Sent], seen: &[AvatarPacket]) {
             }
             ("other", AvatarPacket::AgentAlert(text)) => {
                 // Ferroan's `AgentAlert` carries the bare sentence: the slash is
-                // the circuit's rule, which `entity_feed.rs` 675-698 adds when it
+                // the circuit's rule, which `entity_feed.rs` 685-708 adds when it
                 // encodes, and 3238's own prepend is what the recorded body holds.
                 assert_eq!(
                     text, VIEW_SCRIPT,
@@ -1955,7 +1958,7 @@ fn the_inflight_bound_refuses_with_silence_and_releases_its_slot() {
         rig.bytes(),
         TRANSFER_INFLIGHT * 130,
         "while the byte tally keeps its eight arrivals, which is why the entry survives \
-         `release_transfer`'s removal at 674-676: it takes the entry only when both figures are zero"
+         `release_transfer`'s removal at 682-684: it takes the entry only when both figures are zero"
     );
 
     rig.post_request(SOURCE_ASSET, asset_request_params(TEXTURE_ASSET));
@@ -2112,7 +2115,7 @@ fn the_queue_bound_refuses_with_silence_and_the_workers_inbox_frees_a_slot() {
 ///
 /// The bound is reachable only by pre-charging the tally by hand, because a
 /// 1 MiB asset at 600 bytes a chunk is 1748 feed entries and no test should carry
-/// that. The scene's own tally is the figure `charge_transfer_bytes` reads at 693,
+/// that. The scene's own tally is the figure `charge_transfer_bytes` reads at 701,
 /// so writing it is writing the state a region that had already served this viewer
 /// would be in. The two phases below then carry the whole witness: the first is
 /// charged **exactly** the bound and is answered, and its delta is the asset's own
@@ -2167,7 +2170,7 @@ fn the_byte_bound_is_charged_at_the_answer_before_the_asset_is_cut() {
         rig.bytes(),
         TRANSFER_BYTES,
         "and the tally is unchanged at exactly the bound, which is the witness that a refusal charges \
-         nothing — `charge_transfer_bytes` reports and returns false at 695-704 without writing"
+         nothing — `charge_transfer_bytes` reports and returns false at 703-712 without writing"
     );
     assert_eq!(
         refuse_count(&ferroan_diag::metrics(), ferroan_diag::TRANSFER_BYTES) - before,
@@ -2238,8 +2241,8 @@ fn an_abort_sends_nothing_changes_nothing_and_leaves_a_pending_read_alone() {
     assert_eq!(
         rig.inflight(),
         1,
-        "and its slot is still held, because `release_transfer` (671-678) has four callers and only \
-         744 is `transfer_fetched`'s, which runs when the worker answers"
+        "and its slot is still held, because `release_transfer` (679-686) has four callers and only \
+         773 is `transfer_fetched`'s, which runs when the worker answers"
     );
     assert_eq!(
         rig.bytes(),
@@ -2309,7 +2312,7 @@ fn the_estate_covenant_answers_with_the_source_two_parameters_and_a_nil_request(
 
 /// A departure while a read is in flight. The recording cannot stage this — its
 /// one viewer is present for every answer — so the departure is staged here the
-/// way `frame.rs` stages it: the seat at 15311 and the tally at 15338 go
+/// way `frame.rs` stages it: the seat at 15393 and the tally at 15420 go
 /// together, and the queued read is **not** cancelled, which is what an abort
 /// leaves behind too and what
 /// [`an_abort_sends_nothing_changes_nothing_and_leaves_a_pending_read_alone`]
@@ -2330,15 +2333,15 @@ fn a_departure_while_a_read_is_in_flight_leaves_no_tally_and_sends_nothing() {
     assert_eq!(rig.waiting(), 1, "the read is queued and not yet answered");
     assert_eq!(rig.inflight(), 1, "and it holds an in-flight slot");
 
-    // The departure, as `frame.rs` 15311 and 15338 stage it.
+    // The departure, as `frame.rs` 15393 and 15420 stage it.
     rig.scene.viewers.remove(&rig.agent);
     rig.scene.transfers.remove(&rig.agent);
 
     let seen = rig.answer_queued();
     assert!(
         seen.is_empty(),
-        "and the answer reaches nobody, because `Scene::send` at `frame.rs` 20951 reads the seat the \
-         departure took"
+        "and the answer reaches nobody, because `Scene::send` at `frame.rs` 21033 reads the \
+         seat the departure took"
     );
     assert!(
         !rig.scene.transfers.contains_key(&rig.agent),
@@ -2372,9 +2375,9 @@ fn a_departure_while_a_read_is_in_flight_leaves_no_tally_and_sends_nothing() {
 ///
 /// The recording cannot stage this either — its one viewer is present for every
 /// answer and never leaves — so both halves are driven here through the arms the
-/// circuit drives. The departure is `Request::Remove` (`frame.rs` 15284), which
-/// takes the seat at 15311 and the tally at 15338 together and cancels nothing the
-/// queue holds; the re-arrival is `Request::Attach` (13653), which writes a fresh
+/// circuit drives. The departure is `Request::Remove` (`frame.rs` 15366), which
+/// takes the seat at 15393 and the tally at 15420 together and cancels nothing the
+/// queue holds; the re-arrival is `Request::Attach` (13735), which writes a fresh
 /// seat and a fresh local id over the id the departure took.
 ///
 /// Without the generation `transfer_fetched` compares, this fails three times over
@@ -2384,7 +2387,7 @@ fn a_departure_while_a_read_is_in_flight_leaves_no_tally_and_sends_nothing() {
 /// which is how one stale answer lets a viewer hold one more read past
 /// [`TRANSFER_INFLIGHT`]; `charge_transfer_bytes` then charges the new session's
 /// 130 bytes against a figure the departure zeroed; and `Scene::send` at
-/// `frame.rs` 20950 reads the seat the answer now finds, so the abandoned asset
+/// `frame.rs` 21032 reads the seat the answer now finds, so the abandoned asset
 /// goes out to a viewer who asked for it once, in a session that has ended. None of
 /// the three is visible on the wire — the packet that goes out is a legitimate
 /// `SendAsset` — so the two figures and the feed are the whole of the witness.
@@ -2418,7 +2421,7 @@ fn an_abandoned_answer_lands_on_a_returned_viewer_and_spends_nothing() {
     ));
     assert!(
         !rig.scene.transfers.contains_key(&rig.agent),
-        "and it took the tally with the seat, as `frame.rs` 15338 does, so the figure a returning \
+        "and it took the tally with the seat, as `frame.rs` 15420 does, so the figure a returning \
          viewer is charged against starts at nothing"
     );
 
@@ -2431,7 +2434,7 @@ fn an_abandoned_answer_lands_on_a_returned_viewer_and_spends_nothing() {
     assert_ne!(
         left, returned,
         "and it draws a fresh generation, which is what the guard compares: `LocalIds::allocate` \
-         is monotonic (`frame.rs` 17965-17971), so a recycled id would make a stale answer \
+         is monotonic (`frame.rs` 18047-18053), so a recycled id would make a stale answer \
          indistinguishable from a current one and no figure could tell them apart"
     );
 
