@@ -2557,12 +2557,22 @@ const POSE_OWNER_STAND_IN: &str = "[POSE OWNER] stand-in";
 ///
 /// The harness writes `[Startup] physics = Jolt` for a Jolt run and no such key
 /// for a `basicphysics` run (`Physics::ferroan_startup_lines`), and
-/// `PoseOwner::resolve` reads that key and nothing else, so the two runs resolve
-/// to two different owners and each answer is checkable against the log. A run
-/// with no physics flag asks the ini no question, and the stand-in is what D38
-/// says it is - except for the Q830 physics course, whose witness is mandatory
-/// whatever the flag selected and is spelled out at the gate rather than mapped
-/// here, because the course needs the character and not the selection.
+/// `physics_selection::select` reads that key, so the two runs resolve to two
+/// different owners and each answer is checkable against the log. A run with no
+/// physics flag asks the ini no question, and the stand-in is what D38 says it
+/// is - except for the Q830 physics course, whose witness is mandatory whatever
+/// the flag selected and is spelled out at the gate rather than mapped here,
+/// because the course needs the character and not the selection.
+///
+/// Q924 widened the values that resolve to characters - the pin's three
+/// collision engines and not `Jolt` alone - and added `[Ferroan] AvatarPhysics`,
+/// a key that forces the stand-in whatever the engine key says. Neither moves
+/// this mapping: the harness writes `Jolt` or no engine key at all, and it never
+/// writes the Ferroan-own one, so a Jolt run still has to name characters and a
+/// shipped or basicphysics run still has to name the stand-in. A run that wrote
+/// the Ferroan-own key would need a fourth arm here, and this is a `match` and
+/// not a predicate precisely so that such a run reddens instead of resolving to
+/// the stand-in by falling into an arm written for three.
 pub(crate) fn expected_pose_owner(physics: Physics) -> &'static str {
     // A match and not `Physics::is_jolt`: that predicate is compiled only for
     // the Linux harness and the tests, and this mapping is read by the Windows
@@ -2580,8 +2590,16 @@ pub(crate) fn expected_pose_owner(physics: Physics) -> &'static str {
 ///
 /// Exactly one of the two phrases, and it is the expected one. Two would mean a
 /// start reported two answers to one question, which is the fault
-/// `PoseOwner::resolve`'s "resolved once" comment exists to prevent; none would
-/// mean the decision was never logged, which is the fault this check is for.
+/// `physics_selection::select`'s "one reading of the config" comment exists to
+/// prevent; none would mean the decision was never logged, which is the fault
+/// this check is for.
+///
+/// Q924 reworded the tail of both and left the two phrases alone, so this check
+/// and the source-side grep in
+/// `the_pose_owner_witness_is_the_line_the_region_writes` still bind. The stand-in
+/// tail now has two forms - the engine key naming no collision engine, and
+/// `[Ferroan] AvatarPhysics = standin` forcing it - and both begin with the same
+/// phrase, so neither changes what this reads.
 pub(crate) fn pose_owner_log_ok(text: &str, owner: &str) -> bool {
     let mut named = None;
     for line in [POSE_OWNER_CHARACTERS, POSE_OWNER_STAND_IN] {
@@ -2653,15 +2671,19 @@ const FERROAN_JOLT_SELECTION: &str =
 
 /// A Ferroan region logged the Jolt selection.
 ///
-/// The one line is the whole witness. `PoseOwner::resolve` is the one reader of
-/// `[Startup] physics` on the region's own ini and admits characters only for
-/// the exact value `Jolt`, and `startup_line` is the decision's own name, so a
-/// region that logs this line is a region whose characters write the pose. A
-/// region that never left the stand-in - a near-miss value, an absent key -
+/// The one line is the whole witness. Q924 narrowed what it witnesses and left
+/// the bytes alone: `physics_selection::select` admits characters for three
+/// values and hands this line out for the exact value `Jolt` alone, because the
+/// bytes name that value and a region that got here on `ubODE` would otherwise
+/// log a claim about its own ini that is not what the ini says. So a region that
+/// logs this line is a region whose ini says `Jolt` and whose characters write
+/// the pose, which is exactly what a `--physics jolt` run claims.
+///
+/// A region that never left the stand-in - a near-miss value, an absent key -
 /// logs `ferroan-physics`' not-Jolt warning instead (`jolt_config.rs`,
 /// `startup_physics_warning`), which carries no selection line, so this one
 /// conjunct refuses it. There is no warning conjunct beside it: both lines read
-/// the same key through the same function, so on no start can they meet, and a
+/// the same key through the same config, so on no start can they meet, and a
 /// conjunct against the warning would be inert on every reachable log.
 fn ferroan_jolt_log_ok(text: &str) -> bool {
     text.contains(FERROAN_JOLT_SELECTION)
@@ -2673,9 +2695,10 @@ fn ferroan_jolt_log_ok(text: &str) -> bool {
 /// site in `grid.rs`, runs for a C# region only: a Ferroan region logs neither
 /// `[JOLT SCENE] enabled` nor a `joltc for` record, so before this row nothing
 /// read back that the region took the Jolt path at all. What the Ferroan side
-/// can witness is the pose owner's decision - `PoseOwner::resolve` admits
-/// characters only for the region's own ini and only for the exact value `Jolt`
-/// - and the region logs that decision's name once when the scene opens.
+/// can witness is the pose owner's decision - `physics_selection::select`
+/// admits characters only for the region's own ini, and logs this line only for
+/// the exact value `Jolt` this run writes - and the region logs that decision's
+/// name once when the scene opens.
 ///
 /// The witness reads **the process capture alone** (Q842c), and not
 /// [`physics_log_text`]'s sweep of the region's Serilog files. The capture is

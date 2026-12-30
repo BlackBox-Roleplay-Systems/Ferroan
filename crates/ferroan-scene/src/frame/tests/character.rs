@@ -175,35 +175,107 @@ fn walk_flags_at(scene: &mut Scene, agent: Uuid, now_ms: u64, sequence: u32, fla
     inbound(scene, agent, &update_at(now_ms, sequence, flags));
 }
 
-/// The owner is the region's ini and nothing else (Q153c, D38).
+/// The owner [`crate::frame::physics_selection::select`] answers for one config.
+/// Q924 removed `PoseOwner::resolve`, which was the only wrapper the rule had
+/// and became dead in the lib build once the region's caller needed the whole
+/// [`crate::frame::physics_selection::Selection`]; a question about the rule only
+/// ever wanted its `owner`.
+fn owner_of(region_ini: bool, config: &Config) -> PoseOwner {
+    crate::frame::physics_selection::select(region_ini, config).owner
+}
+
+/// The owner is the region's ini and nothing else (Q153c, D38), and the values
+/// that throw the switch are the pin's own collision engines (Q924, D-Q924).
+///
+/// Q924 changed the middle of this test and not its shape. `ubODE` was the case
+/// that proved "a value that is not exactly `Jolt` leaves the stand-in", which
+/// was the Jolt module's selection and not a rule about collisions; it is now
+/// the shipped default's own value and an engine in which avatars do collide, so
+/// it selects the characters. The two cases that carry Q153c's claim are the
+/// ones that did not change: an absent key, and a config that is not the region's
+/// ini however much it says.
 #[test]
 fn the_owner_is_the_regions_ini_and_only_the_regions_ini() {
+    // `owner_named`, not `owner_of`: the module-level `owner_of(region_ini,
+    // config)` at the top of this file is the function under test, and a closure
+    // of the same name here would shadow it and make the two-argument calls
+    // below resolve to this one.
+    let owner_named = |value: &str| {
+        owner_of(
+            true,
+            &Config::parse(&format!(
+                "[Startup]\nphysics = {value}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n"
+            ))
+            .expect("the ini parses"),
+        )
+    };
     let jolt =
         Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
             .expect("the ini parses");
-    let other =
-        Config::parse("[Startup]\nphysics = ubODE\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
-            .expect("the ini parses");
     let absent = Config::default();
     assert_eq!(
-        PoseOwner::resolve(true, &jolt),
+        owner_of(true, &jolt),
         PoseOwner::Characters,
         "the operator's ini naming Jolt selects the characters"
     );
+    for engine in ["ubODE", "BulletSim"] {
+        assert_eq!(
+            owner_named(engine),
+            PoseOwner::Characters,
+            "`{engine}` is a name the pin's module answers to and its AddAvatar builds a \
+             real character body, so an avatar in it collides (D-Q924)"
+        );
+    }
+    for engine in ["basicphysics", "POS"] {
+        assert_eq!(
+            owner_named(engine),
+            PoseOwner::StandIn,
+            "`{engine}` is a name the pin's module answers to and its AddAvatar builds no \
+             collision body, so the stand-in stays (D-Q924)"
+        );
+    }
+    // `OpenDynamicsEngine` is the word the shipped example's metadata line lists
+    // and no module at this pin answers to, so it is not an engine value at all.
     assert_eq!(
-        PoseOwner::resolve(true, &other),
+        owner_named("OpenDynamicsEngine"),
         PoseOwner::StandIn,
-        "a value that is not exactly Jolt leaves the stand-in, as D110 says"
+        "no module answers to this name, so the pin selects no engine and the stand-in stays"
+    );
+    // Ordinal and case-sensitive, as the pin's C# `==` is.
+    assert_eq!(
+        owner_named("jolt"),
+        PoseOwner::StandIn,
+        "a lowercase `jolt` is not the module's name and selects nothing on either side"
     );
     assert_eq!(
-        PoseOwner::resolve(true, &absent),
+        owner_named("ubode"),
+        PoseOwner::StandIn,
+        "the comparison is ordinal, so a near-miss capitalisation selects nothing"
+    );
+    assert_eq!(
+        owner_named(""),
+        PoseOwner::StandIn,
+        "a key present with no value reads as the empty string the pin's modules \
+         default to, which equals no engine name"
+    );
+    assert_eq!(
+        owner_of(true, &absent),
         PoseOwner::StandIn,
         "no key leaves the stand-in"
     );
     assert_eq!(
-        PoseOwner::resolve(false, &jolt),
+        owner_of(false, &jolt),
         PoseOwner::StandIn,
         "a config that is not the region's ini does not throw the switch"
+    );
+    assert_eq!(
+        owner_of(
+            false,
+            &Config::parse("[Startup]\nphysics = ubODE\n\n\n[Ferroan]\nAvatarPhysics = standin\n")
+                .expect("the ini parses")
+        ),
+        PoseOwner::StandIn,
+        "neither key throws the switch on a config that is not the region's ini"
     );
     assert!(PoseOwner::Characters.uses_characters());
     assert!(!PoseOwner::StandIn.uses_characters());
@@ -226,21 +298,152 @@ fn a_rig_handing_the_production_default_keeps_the_stand_in() {
         "the rig's config carries the production default, which is the whole \
          reason the owner asks where the config came from"
     );
-    assert_eq!(PoseOwner::resolve(false, &config), PoseOwner::StandIn);
+    assert_eq!(owner_of(false, &config), PoseOwner::StandIn);
+}
+
+/// Q924: the two name tables are the pin's own five engine names, read from the
+/// five modules and from nothing else.
+///
+/// This is the test that reddens when a name is added to a table without the
+/// module behind it, and the one that keeps `OpenDynamicsEngine` out: the word
+/// appears in the shipped example's metadata line and in `osCheckODE`'s
+/// comparison, and a table built by reading those instead of the modules would
+/// carry it. The pin's own list is `NotSelectedTests.cs` 40-42 at Pin10, which
+/// names the four engines NGC ships besides Jolt and no key at all.
+#[test]
+fn the_two_name_tables_are_the_pins_own_five() {
+    use crate::frame::physics_selection::{COLLISION_ENGINES, NO_COLLISION_ENGINES};
+
+    let pin = ["Jolt", "ubODE", "BulletSim", "basicphysics", "POS"];
+    let mut ferroan: Vec<&str> = COLLISION_ENGINES.to_vec();
+    ferroan.extend_from_slice(&NO_COLLISION_ENGINES);
+    ferroan.sort_unstable();
+    let mut expected = pin;
+    expected.sort_unstable();
+    assert_eq!(
+        ferroan, expected,
+        "the tables must be the pin's five engine names and nothing else: a name \
+         no module answers to would select an engine the C# server beside it \
+         ignores, which is the divergence this row closes"
+    );
+    for name in NO_COLLISION_ENGINES {
+        assert!(
+            !COLLISION_ENGINES.contains(&name),
+            "`{name}` is in both tables, so the order of the two arms decides the \
+             answer and the table says nothing"
+        );
+    }
+    // The word the item's own brief listed, and the one no module at this pin
+    // answers to. D-Q924 records the departure.
+    for not_an_engine in ["OpenDynamicsEngine", "modified_BulletX", "Nelib"] {
+        assert!(
+            !ferroan.contains(&not_an_engine),
+            "`{not_an_engine}` is not a name any module at this pin answers to"
+        );
+    }
+}
+
+/// Q924: the selection carries three things out of one reading of the config, so
+/// the owner, the start's line and the Ferroan-own key cannot disagree.
+#[test]
+fn the_selection_carries_the_owner_the_line_and_the_operators_key() {
+    use crate::frame::character::JOLT_SELECTION_LINE;
+    use crate::frame::physics_selection::{OperatorKey, select};
+
+    let select_with = |ini: &str| select(true, &Config::parse(ini).expect("the ini parses"));
+
+    let jolt = select_with("[Startup]\nphysics = Jolt\n");
+    assert_eq!(jolt.owner, PoseOwner::Characters);
+    assert_eq!(
+        jolt.line,
+        Some(JOLT_SELECTION_LINE),
+        "only the exact value `Jolt` earns the witness, because the bytes name that \
+         value and the live harness holds them as the Ferroan side of a `--physics jolt` run"
+    );
+    assert_eq!(jolt.operator, OperatorKey::Absent);
+
+    // The shipped default's own value, and the case the item exists for.
+    let ubode = select_with("[Startup]\nphysics = ubODE\n");
+    assert_eq!(
+        ubode.owner,
+        PoseOwner::Characters,
+        "an operator who brought the shipped files gets collisions on C# and must \
+         get them here"
+    );
+    assert_eq!(
+        ubode.line, None,
+        "the witness names `Jolt` in its own text, so a region that got here on \
+         `ubODE` must not log a claim about its own ini"
+    );
+    let bullets = select_with("[Startup]\nphysics = BulletSim\n");
+    assert_eq!(bullets.owner, PoseOwner::Characters);
+    assert_eq!(bullets.line, None);
+
+    // The engine key the pin answers to whose avatars do not collide.
+    for engine in ["basicphysics", "POS", "OpenDynamicsEngine", "jolt"] {
+        let selection = select_with(&format!("[Startup]\nphysics = {engine}\n"));
+        assert_eq!(
+            selection.owner,
+            PoseOwner::StandIn,
+            "`{engine}` leaves the stand-in"
+        );
+        assert_eq!(selection.line, None);
+    }
+
+    // The way back, and its two failures.
+    let forced = select_with("[Startup]\nphysics = ubODE\n\n[Ferroan]\nAvatarPhysics = standin\n");
+    assert_eq!(
+        forced.owner,
+        PoseOwner::StandIn,
+        "the Ferroan-own key wins over the engine key for one release"
+    );
+    assert_eq!(forced.line, None);
+    assert_eq!(forced.operator, OperatorKey::StandIn);
+    let misspelt =
+        select_with("[Startup]\nphysics = ubODE\n\n[Ferroan]\nAvatarPhysics = Standin\n");
+    assert_eq!(
+        misspelt.owner,
+        PoseOwner::Characters,
+        "a value Ferroan will not guess at warns and then follows the engine rule"
+    );
+    assert_eq!(misspelt.operator, OperatorKey::Other);
+    let empty_key = select_with("[Startup]\nphysics = ubODE\n\n[Ferroan]\nAvatarPhysics = \n");
+    assert_eq!(empty_key.operator, OperatorKey::Other);
+
+    // A door that is not the region's ini reads neither key, whatever it says.
+    let rig = select(
+        false,
+        &Config::parse("[Startup]\nphysics = ubODE\n\n[Ferroan]\nAvatarPhysics = Jolt\n")
+            .expect("the ini parses"),
+    );
+    assert_eq!(rig.owner, PoseOwner::StandIn);
+    assert_eq!(rig.line, None);
+    assert_eq!(
+        rig.operator,
+        OperatorKey::Absent,
+        "a rig's frame must not write a region's readout, and the operator key is \
+         part of that readout"
+    );
 }
 
 /// Q830: the region logs which owner of the pose it resolved, on the one line
 /// the live harness reads back out of the region's own log.
 ///
-/// Three frames, because the claim has three parts and each redds on a different
+/// Four frames, because the claim has four parts and each redds on a different
 /// wrong implementation. The ini naming Jolt has to say `characters`, and not
-/// `stand-in` as well - one start names one owner. The ini not naming Jolt has to
-/// say `stand-in`, which is what reddens a `resolve` that ignored the key. And a
-/// door that is not the region's ini has to say *nothing*, which is the only part
-/// a rig can witness: `start_without_map` hands the rig's config, and that config
-/// already carries the production default for `[Startup] physics`, so a line
-/// written without the `region_ini` gate would be a region's readout emitted by
-/// every test frame in the workspace.
+/// `stand-in` as well - one start names one owner. The ini naming a substituted
+/// collision engine has to say `characters` too, which is the part Q924 added and
+/// the part a rule still reading "exactly `Jolt`" fails. The ini naming an engine
+/// whose avatars do not collide has to say `stand-in`, which is what reddens a
+/// selection that ignored the key. And a door that is not the region's ini has to
+/// say *nothing*, which is the only part a rig can witness: `start_without_map`
+/// hands the rig's config, and that config already carries the production default
+/// for `[Startup] physics`, so a line written without the `region_ini` gate would
+/// be a region's readout emitted by every test frame in the workspace.
+///
+/// The harness reads the two bracketed phrases and nothing after them, so the
+/// tails are free to be true: Q924 reworded both because the old ones named the
+/// value `Jolt` and stopped being so.
 #[test]
 fn the_region_names_the_owner_of_the_pose_it_resolved() {
     let opened = |config: Config| {
@@ -256,6 +459,23 @@ fn the_region_names_the_owner_of_the_pose_it_resolved() {
             config,
         )
         .expect("the region frame opens")
+    };
+    // One region ini, and the Ferroan-own section only when the case asks for
+    // it: an empty value there reads as a key present with nothing after it,
+    // which is the enum's `Other` arm and would warn in a case that is not about
+    // the key.
+    let opened_with = |engine: &str, ferroan_key: &str| {
+        let key_section = if ferroan_key.is_empty() {
+            String::new()
+        } else {
+            format!("\n\n[Ferroan]\nAvatarPhysics = {ferroan_key}\n")
+        };
+        let ini = format!(
+            "[Startup]\nphysics = {engine}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n{key_section}"
+        );
+        capture_pose_owner_lines(|| {
+            let _frame = opened(Config::parse(&ini).expect("the region ini"));
+        })
     };
     let jolt = capture_pose_owner_lines(|| {
         let _frame = opened(
@@ -273,18 +493,57 @@ fn the_region_names_the_owner_of_the_pose_it_resolved() {
         !jolt.contains("[POSE OWNER] stand-in"),
         "one start names one owner; captured:\n{jolt}"
     );
-    let stand_in = capture_pose_owner_lines(|| {
-        let _frame = opened(
-            Config::parse(
-                "[Startup]\nphysics = ubODE\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
-            )
-            .expect("the region ini"),
-        );
-    });
+    // Q924: the shipped default's own value. A rule still reading "exactly
+    // `Jolt`" says `stand-in` here, and that is the whole of the divergence this
+    // row closes - an operator who brought the shipped files gets collisions on
+    // the C# server beside it and none here.
+    let substituted = opened_with("ubODE", "");
+    assert!(
+        substituted.contains("[POSE OWNER] characters"),
+        "the region ini naming ubODE must say characters, as the shipped default's \
+         own value does; captured:\n{substituted}"
+    );
+    assert!(
+        !substituted.contains("[POSE OWNER] stand-in"),
+        "one start names one owner; captured:\n{substituted}"
+    );
+    let stand_in = opened_with("basicphysics", "");
     assert!(
         stand_in.contains("[POSE OWNER] stand-in"),
-        "a value that is not exactly Jolt leaves the stand-in and must say so; \
+        "an engine whose avatars do not collide leaves the stand-in and must say so; \
          captured:\n{stand_in}"
+    );
+    assert!(
+        !stand_in.contains("[POSE OWNER] characters"),
+        "one start names one owner; captured:\n{stand_in}"
+    );
+    // Q924's way back: the key wins over the engine key, and its own tail is the
+    // only place an operator can see that it took.
+    let forced = opened_with("ubODE", "standin");
+    assert!(
+        forced.contains("[POSE OWNER] stand-in"),
+        "[Ferroan] AvatarPhysics = standin must keep the stand-in whatever the engine \
+         key says; captured:\n{forced}"
+    );
+    assert!(
+        !forced.contains("[POSE OWNER] characters"),
+        "the way back and the engine rule cannot both be named; captured:\n{forced}"
+    );
+    assert!(
+        forced.contains("[Ferroan] AvatarPhysics = standin"),
+        "the forced tail is the only readout an operator who wrote the key gets; \
+         captured:\n{forced}"
+    );
+    // A misspelling of the key is loud and then follows the engine rule.
+    let typo = opened_with("ubODE", "Standin");
+    assert!(
+        typo.contains("[Ferroan] AvatarPhysics is not"),
+        "a value Ferroan will not guess at has to warn, or a typo is silent for a \
+         whole release; captured:\n{typo}"
+    );
+    assert!(
+        typo.contains("[POSE OWNER] characters"),
+        "a misspelled key warns and then follows the engine rule; captured:\n{typo}"
     );
     let rig = capture_pose_owner_lines(|| {
         let _frame = crate::frame::TerrainFrame::start_without_map().expect("the rig frame opens");
@@ -415,7 +674,7 @@ fn captured_arrival_centre() -> [f32; 3] {
 /// asserts.
 fn jolt_scene() -> Scene {
     let mut scene = bare_scene();
-    scene.pose_owner = PoseOwner::resolve(true, &default_jolt_config().expect("the rig's config"));
+    scene.pose_owner = owner_of(true, &default_jolt_config().expect("the rig's config"));
     scene
 }
 
@@ -2747,7 +3006,7 @@ fn region_extent_follows_the_map() {
 /// then `tick`), with the last three driven by hand. The frame *thread* is not
 /// driven because its own loop needs an attached viewer and a bot's pose is not
 /// this row's subject, and the pose owner is set rather than resolved because
-/// [`PoseOwner::resolve`] is the unit's claim
+/// [`crate::frame::physics_selection::select`] is the unit's claim
 /// (`the_owner_is_the_regions_ini_and_only_the_regions_ini`); everything the row
 /// adds to the frame — the work list, the one post, the drain, the pose write
 /// and the stand-in's skip — runs here for real.
@@ -4299,7 +4558,8 @@ fn a_same_region_position_set_reaches_the_character_and_survives_the_drain() {
 }
 
 /// The door's own answer, read back off the handle. Every other test in this
-/// module sets `pose_owner` by hand or calls [`PoseOwner::resolve`] with a bool
+/// module sets `pose_owner` by hand or calls
+/// [`crate::frame::physics_selection::select`] with a bool
 /// of its own, so none of them can see the two doors that hand `open_scene` its
 /// `region_ini`: the region binary calls [`TerrainFrame::with_region_ini`]
 /// (`crates/ferroan-region/src/main.rs` 855), and every other door — including
@@ -4361,7 +4621,8 @@ async fn the_door_hands_open_scene_the_ini_it_was_given() {
 /// is what the first one earns: the region's ini on `Jolt` logs it, the rig door
 /// hands the same config that already carries `physics = Jolt` and logs nothing,
 /// and a region whose ini asked for anything other than the exact value logs
-/// nothing either, because [`PoseOwner::resolve`] is the only reader of the key
+/// nothing either, because [`crate::frame::physics_selection::select`] is the
+/// only reader of the key
 /// and the line is derived from its answer rather than from a second reading.
 ///
 /// The bytes the harness holds are a literal in `xtask/src/live.rs`, and the
@@ -4490,6 +4751,20 @@ async fn the_jolt_line_is_what_the_harness_reads() {
     assert!(
         !absent.contains(JOLT_SELECTION_LINE),
         "an ini with no physics key logged the witness: {absent}"
+    );
+
+    // Q924: a substituted collision engine. The region leaves the stand-in and
+    // the harness's witness is not what it logs, because those bytes name the
+    // value `Jolt` and this ini does not say it. A harness that read this line
+    // back as Jolt would be green on a start whose ini said something else.
+    let substituted = emitted(Door::RegionIni, "[Startup]\n    physics = ubODE\n");
+    assert!(
+        !substituted.contains(JOLT_SELECTION_LINE),
+        "a region on ubODE logged a witness claiming its ini says Jolt: {substituted}"
+    );
+    assert!(
+        substituted.contains("[POSE OWNER] characters"),
+        "a region on ubODE left the stand-in and has to say so: {substituted}"
     );
 }
 
