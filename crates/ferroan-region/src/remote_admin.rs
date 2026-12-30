@@ -4478,7 +4478,7 @@ impl Source {
         Self {
             mount,
             frames: if gzip {
-                Frames::Gz(Gz::new())
+                Frames::Gz(Box::new(Gz::new()))
             } else {
                 Frames::Raw(Vec::new())
             },
@@ -4584,12 +4584,29 @@ impl Source {
     }
 }
 /// The frames of one request body, in the order they arrived.
+///
+/// The gzip variant is boxed and the raw one is not. A [`GzDecoder`] is what
+/// makes [`Gz`] 256 bytes against the 24 of a [`Vec`], so unboxed this enum was
+/// 256 on every request however its body arrived, and a raw one paid for a
+/// decoder it never built. Measured on this tree `size_of::<Frames>()` is 256
+/// unboxed and 24 boxed, so the box takes no size at all; what it costs is one
+/// allocation per gzip body, against a body this same reader already charges
+/// twice — once on the frames under [`Mount::raw_cap`] and once on what they
+/// read as under [`Reading::cap`].
+///
+/// `clippy::large_enum_variant` is right about the pair, and its first answer is
+/// to stop carrying both, which is what `ferroan-scripting`'s `functions/rsa.rs`
+/// did; here that is not available. [`Source::new`] picks a variant from the
+/// request's headers before a body byte has arrived, so both arms stay reachable
+/// from [`Source::push`], [`Source::finish`] and [`Source::body`], and of what is
+/// left the box is the cheaper: `ferroan-scene`'s `EnvironmentCapsWrite` and
+/// `ferroan-client`'s `AsyncJob` boxed for the same reason.
 enum Frames {
     /// The frames are the body: no header said `gzip`, so what they hold is what
     /// the method is read off and what the cap is charged on.
     Raw(Vec<u8>),
     /// A header said `gzip` (1158) and the frames are a stream.
-    Gz(Gz),
+    Gz(Box<Gz>),
 }
 
 /// The frames a gzip decoder reads, and where it has read to.
@@ -4834,7 +4851,7 @@ impl Gz {
             if feed.raw[feed.pos..].starts_with(&GZ_MAGIC) {
                 // Another member follows, and the decoder reads it from where the
                 // last one ended: the frames are the same whatever the framing was.
-                let feed = std::mem::replace(feed, Feed::default());
+                let feed = std::mem::take(feed);
                 self.state = Stream::Live(GzDecoder::new(feed));
             } else {
                 self.complete = true;
