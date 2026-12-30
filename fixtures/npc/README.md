@@ -256,6 +256,93 @@ against the seat Q629's row already stores and clears, the touch against a
 rezzed linkset whose child names a scripted root, the chat bound at the door and
 the character-border cut the instant message runs.
 
+`bot-anim-profile.txt` is Q637's: thirty-three scenarios that run the pinned
+`BotManager`'s four animation and profile doors — `StartBotAnimation`
+(1515–1524), `StopBotAnimation` (1526–1535), `SetBotProfile` (1541–1563) and
+`GetBotProfile` (1565–1588) — over the Q636 doubles, extended with a doubled
+`ScenePresenceAnimator` that records the add and the remove each door hands it,
+in call order, with the pair of arguments the add carried, and with the doubled
+`NPCAvatar` the pinned `NPCModule.GetNPC` (406–415) hands back so that the
+module's record and the NPC's two fields are the pin's own objects. Every stage
+records the four gate flags first, as the eight earlier fixtures do; then the
+animator's call counts, the record's four fields and the NPC's two beside them,
+and the read's four outs against both stores. `all-four-over-one-bot` runs all
+four doors over one bot in one world, as Q636's does for five.
+
+The give is **not** in this fixture and cannot be. `IBotManager.cs` declares no
+give door, nothing in the tree calls `NPCAvatar.GiveMoney` (163–166) and
+`NPCAvatar.cs` is not compiled here, so there is no pinned method to run and no
+recording to write; Ferroan's `bot_give_money` door gates where the pin has
+nothing to gate, and `the_bot_give_raises_the_transfer_the_avatar_would_raise`
+holds its five arguments against 165 and the gate against 276–282 instead.
+Nothing in a stock region delivers the transfer either way — the pin's chain runs
+to `EventManager.TriggerMoneyTransfer` (1468) and the only subscriber the tree
+ships, `SampleMoneyModule.MoneyTransferAction` (736–739), is empty — so the money
+server is Q38b's and is left open. Two more of the row's numbers are cited and
+not recorded, each for the same reason that the avatar is a double here. The
+sequence number a bot's animation carries is `NPCAvatar.NextAnimationSequenceNumber`'s
+(654–658), which answers the literal 1 and whose setter does nothing, so
+`check_animation_held` asserts 1 on every animation the set holds and a test
+contrasts it with the climbing counter a scripted add spends. The about text's
+cut to the first 255 code units is `NPCAvatar.profileAbout`'s setter (101–111),
+and the double's property has no setter body, so the door's pass-through is what
+`profile-about-past-255-is-passed-whole` and `profile-about-non-ascii-past-255`
+record — `profile_about_length`, `npc_about_length` and `data_about_length`
+reading 300 and 600 where Ferroan's module record holds 255 — and the comparison
+holds that divergence from both sides, naming the five keys it moves, rather than
+comparing two answers that differ. `bot_anim_profile_matches_the_bot_anim_profile_oracle`
+in `crates/ferroan-scene/src/frame.rs` runs the thirty-three through the Ferroan
+doors and compares every recorded verdict that has a counterpart; the tests
+beside it carry the give, the sequence number, the stop's reset of the default
+rather than no default, the cut over ASCII, multibyte and astral text, the
+profile bound at the door with its readout, and the read's missing gate against
+the write's.
+
+`bot-outfits-tags.txt` is Q638's: fifty-three scenarios that run the pinned
+`BotManager`'s four outfit doors — `SaveBotOutfit` (1628–1651),
+`RemoveOutfitFromDatabase` (1652–1664), `ChangeBotOutfit` (1666–1691) and
+`GetBotOutfitsByOwner` (1693–1702) — and its six tagging doors, `AddTagToBot`
+(1708–1713), `RemoveTagFromBot` (1715–1720), `BotHasTag` (1722–1727),
+`GetBotTags` (1729–1734), `GetBotsWithTag` (1736–1754) and
+`RemoveBotsWithTag` (1756–1776), over the Q636 doubles with no double added.
+Every scenario records what its door decided and what the pin's state holds
+after it: the four gate flags, the reason verbatim — `<null>` where the pin
+cleared it and no branch set it — the returned key against `OutfitKey`'s
+(323–327), both private outfit maps' entry counts and memberships, read by
+reflection because no door shows both (the list door reads the names map alone,
+1698–1699, and the change door the saved map alone, 1676–1680), the stored
+look's tag and copy flag against the seat's, the four-line module order a
+change hands `SetNPCAppearance`, and the name, tag and bot-id answers in the
+order the pin's own containers enumerate them. That order is recorded raw and
+matched, not sorted: `names.Values.ToList()` (1699) walks a
+`Dictionary<UUID, string>`'s slots (150–151), `Tags.ToList()` (1733) walks a
+`HashSet<string>`'s (67), and `GetBotsWithTag` (1744) with `GetAllBots`
+(601–605) walk `m_bots` (144), so an add appends, a removal frees its slot onto
+a last-in-first-out stack the next add pops, and a growth reorders nothing. Six
+scenarios carry it — `outfits-list-two-raw`, `outfits-list-remove-then-add`,
+`outfits-list-fold-replace`, `tag-get-raw`, `tag-remove-then-add` and
+`bots-list-position-after-removal`, the last recording each bot id's
+`answer_position` beside its `answer_has_id` rather than the list alone — and
+the measurement behind the rule is in
+[docs/found/Q638.md](../../docs/found/Q638.md); Ferroan answers the same orders
+through `crate::bot::TagSet` and `crate::bot::SlotMap`.
+Three of the pin's own asymmetries are recorded rather than smoothed over: the
+outfit store is keyed by the caller argument (1636–1637, 1672–1673) and not by
+the record's owner, so the zero caller saves and changes under the zero key and
+finds nothing of the owner's; `SaveBotOutfit` has no child test where
+`SaveOutfitToDatabase` refuses a child owner (1634–1635 against 1601–1606), and
+one scenario carries both halves; and `ChangeBotOutfit` drops what the module
+answers (1688–1690), so a child seat and a removed presence both answer a null
+reason with no call run. `RemoveOutfitFromDatabase` takes no caller and runs no
+gate (1652–1657): the owner id is an argument, and every remove scenario runs
+it with no permission context at all. `all-outfits-tags-over-one-bot` runs
+every door over one bot in one world, as Q636's and Q637's do for five and
+four, and ends with the remove: the tags die with the record and the store
+outlives it. The LSL doors — `NpcSaveOutfit`, the two `osNpc*Appearance` forms,
+the five `bot*Outfit` functions and the six `bot*Tag` functions in
+`Source/Phlox.ScriptEngine/LSLSystemAPI.cs` — are script-engine code and not
+compiled here.
+
 The Rust side compares against these files, never a Ferroan round trip:
 `npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`
 runs every resolvable section through the `[NPC]` resolver and compares
@@ -331,5 +418,6 @@ these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md),
 [docs/found/Q628.md](../../docs/found/Q628.md), [docs/found/Q629.md](../../docs/found/Q629.md),
 [docs/found/Q631.md](../../docs/found/Q631.md), [docs/found/Q630.md](../../docs/found/Q630.md),
 [docs/found/Q634.md](../../docs/found/Q634.md),
-[docs/found/Q635.md](../../docs/found/Q635.md) and
-[docs/found/Q636.md](../../docs/found/Q636.md).
+[docs/found/Q635.md](../../docs/found/Q635.md),
+[docs/found/Q636.md](../../docs/found/Q636.md) and
+[docs/found/Q637.md](../../docs/found/Q637.md).

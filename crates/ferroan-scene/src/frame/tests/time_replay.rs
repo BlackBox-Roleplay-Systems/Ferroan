@@ -421,8 +421,15 @@ fn zone_config(zone: Option<&str>, yengine_zone: Option<&str>) -> Config {
     let mut text = String::from(
         "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n",
     );
+    // One `[InWorldz.Phlox]` section, written once and before the key below: a
+    // repeated section removes the earlier one
+    // (`crates/ferroan-config/src/parse.rs` 83-95), so a second section
+    // carrying `GetWallclockTimeZone` would drop `ChatThrottle` with it and
+    // this replay would run the pin's default rather than the workspace's
+    // shared test set-up (`crate::frame::default_jolt_config`).
+    text.push_str("\n[InWorldz.Phlox]\nChatThrottle = false\n");
     if let Some(zone) = zone {
-        text.push_str("\n[InWorldz.Phlox]\nGetWallclockTimeZone = ");
+        text.push_str("GetWallclockTimeZone = ");
         text.push_str(zone);
         text.push('\n');
     }
@@ -1086,10 +1093,30 @@ fn a_session_with_no_run_time_mark_is_refused() {
         Ok(_) => {}
         Err(error) => panic!("the refused drive produced no note: {error}"),
     }
-    // The refusal closed the session, as a kill retires it.
+    // The refusal did not close the session. An ended script keeps its
+    // interpreter, as the pin's `TerminateWithError` leaves it in
+    // `m_AllScripts` (`PhloxExecutionScheduler.cs` 3452-3478), so the
+    // session is still held with its owner's flag off and the pin's
+    // `IsTerminated` (942-946) answering the engine's message. This test
+    // held the old answer, that a kill retires the session; Q799's first
+    // settled decision changed it, and the reason is recorded at
+    // `RegionHeld::terminated` in the scripting crate and in that crate's
+    // lifecycle entry.
     assert!(
-        thread.session_state(item).unwrap().is_none(),
-        "the refused session is still held"
+        thread.session_state(item).unwrap().is_some(),
+        "the refused session was retired instead of kept"
+    );
+    let lifecycle = thread
+        .region_lifecycle(item)
+        .unwrap()
+        .expect("the kept session answers no lifecycle");
+    assert!(
+        lifecycle.terminated,
+        "the refusal did not end the script the way a kill does"
+    );
+    assert!(
+        !lifecycle.general_enable,
+        "the refused script's owner's flag is still on"
     );
 }
 

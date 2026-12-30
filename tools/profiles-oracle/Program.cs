@@ -5,8 +5,14 @@
 // BaseHttpServer, the caller-state observations of that same server (its empty
 // handler table and the two keys a body must not answer with), one IProfilesData
 // call against a database Tranquillity already migrated, the OSD member forms of
-// the six model classes, or the OSD scalar forms the wire layer writes and reads.
-// stdout is one JSON object; the connection string stays in the environment.
+// the six model classes, the OSD scalar forms the wire layer writes and reads,
+// the `Vector3d.TryParse` grammar a pick's `GlobalPos` column is read with, or
+// the four reads the viewer's profile requests turn on — what a reply applied
+// over a request leaves, what a row's id member coerces to, what the region's
+// en-US culture orders a pick list into, and what the startup `OSHTTPURI` check
+// answers — or what the pin's own handler does to a redirect, which hop it follows
+// and which it hands back. stdout is one JSON object; the connection string stays
+// in the environment.
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -57,6 +63,61 @@ if (args.Length == 1 && args[0] == "scalars")
     try
     {
         return ScalarCases.Run();
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+}
+
+if (args.Length == 1 && args[0] == "global-pos")
+{
+    try
+    {
+        return GlobalPosCases.Run();
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+}
+
+if (args.Length == 1 && args[0] == "reads")
+{
+    try
+    {
+        return ReadsCases.Run();
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+}
+
+if (args.Length == 1 && args[0] == "redirects")
+{
+    try
+    {
+        return RedirectCases.Run();
+    }
+    catch (Exception error)
+    {
+        Console.Error.WriteLine(Scrub(error.GetType().Name + ": " + error.Message));
+        return 1;
+    }
+}
+
+// Q885: the two packets `UserProfileModule.RequestAvatarProperties` answers a
+// viewer's (169) with, for a bot in this region, taken off the wire the pinned
+// `LLClientView` writes them to.
+if (args.Length == 1 && args[0] == "botprofile")
+{
+    try
+    {
+        return BotProfileCases.Run();
     }
     catch (Exception error)
     {
@@ -143,7 +204,7 @@ if (args.Length == 1 && args[0] == "mysql-fill")
 if (args.Length != 1 || args[0] is not ("get" or "store"))
 {
     Console.Error.WriteLine(
-        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars, or service|service-mysql|service-postgres|trust generate|verify <pin> <port> <fixture>");
+        "usage: ProfilesOracle get|store|dump|conv|mysql-fill|members|scalars|global-pos|reads|redirects|botprofile, or service|service-mysql|service-postgres|trust generate|verify <pin> <port> <fixture>");
     return 2;
 }
 

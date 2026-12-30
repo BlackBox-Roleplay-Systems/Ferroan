@@ -448,13 +448,14 @@ fn run_part_a(case: &Value, part_a: &Value, seed: &Seed, archive: &[u8], name: &
     let mut scratch: Option<std::path::PathBuf> = None;
     let mut fetch = ScriptedFetch::default().with_payload(archive.to_vec());
     let report = if needs_source {
-        let scratch_dir = std::env::temp_dir().join(format!("ferroan-iar-replay-{name}"));
-        std::fs::create_dir_all(&scratch_dir).unwrap_or_else(|error| {
-            panic!(
-                "{context}: cannot create {}: {error}",
-                scratch_dir.display()
-            )
-        });
+        // Q886: the folder is this run's own. The testkit guard names it with
+        // the process id, a nanosecond stamp and a sequence, and removes it
+        // when the guard drops at the end of this branch — on a panic inside
+        // the run below as well as on the path that reaches its end. A fixed
+        // `ferroan-iar-replay-{name}`, one per fixture case, let two runs of
+        // this binary delete the archive the other was still reading.
+        let scratch_guard = ferroan_testkit::TempDir::new(&format!("ferroan-iar-replay-{name}"));
+        let scratch_dir = scratch_guard.path().to_path_buf();
         std::fs::write(scratch_dir.join("archive.iar"), archive)
             .unwrap_or_else(|error| panic!("{context}: cannot write the archive: {error}"));
         let resolved: Vec<String> = command
@@ -478,9 +479,9 @@ fn run_part_a(case: &Value, part_a: &Value, seed: &Seed, archive: &[u8], name: &
             &mut fetch,
             &mut assets,
         );
-        let _ = std::fs::remove_dir_all(&scratch_dir);
         // The path survives the run for folding the run's own text back
-        // into the fixture's tokens.
+        // into the fixture's tokens; the guard removes the folder itself when
+        // this branch ends.
         scratch = Some(scratch_dir);
         report
     } else {

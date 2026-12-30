@@ -66,13 +66,6 @@ const DEREF_DIE: i32 = 0;
 const DEREF_MAKE_TEMP: i32 = 1;
 const DEREF_TO_INVENTORY: i32 = 2;
 
-/// The lifetime the MAKE_TEMP leg starts: the pin's `ResetExpire` stamps
-/// `DateTime.UtcNow + new TimeSpan(600000000)` — 60 seconds
-/// (`SceneObjectPart.cs` 2153-2156 at Pin10 `7dbaf74dd6`) — and
-/// [`Scene::clean_temp_objects`] deletes what the clock has reached, on the
-/// frame loop's `TEMP_CLEAN_EVERY_FRAMES` gate.
-const TEMP_ON_REZ_LIFETIME: Duration = Duration::from_secs(60);
-
 /// `Changed.OWNER` (the enum member Q478's row declares at
 /// `scene_script_attach.rs`): the flag `GiveToTempWearer` fires per part
 /// through `TriggerScriptChangedEvent` (3999) when the temp wearer takes the
@@ -301,13 +294,12 @@ impl Scene {
                 // bit only — `AddFlag` calls `ResetExpire` when
                 // `(m_flags & flag) == 0` (2158-2169) — so a repeated call
                 // leaves the running clock alone and the object dies 60
-                // seconds after the first, not the last.
-                let was_temporary = self.objects.root_is_temporary(facts.root_local_id);
+                // seconds after the first, not the last. The door below writes
+                // the bit and the deadline together, the second through the
+                // stored scene's own flag-transition rule (Q849), which reads
+                // the pin's 2158-2169 the same way and stamps the minute
+                // `ResetExpire` (2153-2156) adds.
                 if self.objects.set_temporary_on_rez(facts.root_local_id) {
-                    if was_temporary == Some(false) {
-                        self.temp_expiry
-                            .insert(facts.root_local_id, Instant::now() + TEMP_ON_REZ_LIFETIME);
-                    }
                     let offers: Vec<Offer> = self
                         .objects
                         .group_local_ids(facts.root_local_id)
@@ -334,74 +326,6 @@ impl Scene {
             }
             // 21644-21645: the wiki's three flags and nothing else.
             _ => zero(),
-        }
-    }
-
-    /// `Scene.CleanTempObjects` (`Scene.cs` 6010-6030 at Pin10 `7dbaf74dd6`):
-    /// every temporary object whose expiry has passed leaves the region once
-    /// nothing sits on it.
-    ///
-    /// The clock is [`Scene::temp_expiry`], which the MAKE_TEMP leg above
-    /// starts. The pin's is the part's own `m_expires`, stamped by
-    /// `SceneObjectPart.ResetExpire` (2153-2156) on the first transition to the
-    /// bit — `AddFlag` (2158-2169) calls it only when `(m_flags & flag) == 0`,
-    /// so a repeated call leaves a running clock alone — and read by the sweep's
-    /// `grp.RootPart.Expires <= now` at 6024. Ferroan keeps the instant on the
-    /// frame instead of on the part because the part is stored-scene state
-    /// shared with the persistence side, which has no clock and no column for
-    /// it; the observable behavior is the same. The pin's `m_cleaningTemps`
-    /// guard (1859, 1861) exists because its sweep runs on the thread pool
-    /// beside the next frame's; this one runs on the frame thread and cannot
-    /// overlap itself.
-    ///
-    /// The sitter test is the pin's `grp.GetSittingAvatarsCount() == 0` (6024),
-    /// which counts `m_sittingAvatars` — every presence the group holds on
-    /// either sit pipeline (`SceneObjectGroup.cs` 6777-6781) — so both of the
-    /// frame's walks run and an occupied group waits for a later pass with its
-    /// deadline. The deleted-group test is 6020's `!grp.IsDeleted`, which
-    /// [`Scene::delete_without_trash`] answers false for itself, and the delete
-    /// is 6025's `DeleteSceneObject(grp, false)`, which records the group's
-    /// script ends (Q841) for the frame loop's drain.
-    ///
-    /// A region **restart** opens the clock with [`restored_temp_expiry`] and
-    /// not with an empty map: the pin's sweep reads the expiry of **every**
-    /// entity in the region, and a part loaded from storage carries
-    /// `DateTime.MinValue` (`SceneObjectPart.cs` 562), nothing on the restore
-    /// path stamping it — `ResetExpire` (2153) runs from `AddFlag`'s 0→1
-    /// transition (2166) and from `FromXml` (2590), the OAR door, while
-    /// `LoadPrimsFromStorage` reaches neither (`Scene.cs` 2466-2487) and the
-    /// SQLite data layer persists `ObjectFlags` and no expiry column — so a
-    /// restored temporary root is expired before the region has taken its
-    /// first frame and leaves at the first sweep once nothing sits on it. A
-    /// deadline already run on the frame's clock is that observable, and the
-    /// seed stands at region open and not inside the sweep: a root that takes
-    /// the bit **after** open has no transition for the sweep to see, and the
-    /// pin gives such a root a 60-second clock from `AddFlag` rather than none.
-    pub(super) fn clean_temp_objects(&mut self, now: Instant) {
-        if self.temp_expiry.is_empty() {
-            return;
-        }
-        // A root whose bit is gone leaves the clock with it: the pin's sweep
-        // tests the live flag (`IsTemporaryOnRez`) and a group that is no
-        // longer temporary — an attachment detach clears the bit — is not its
-        // business. A root that has left the scene answers `None` here too.
-        self.temp_expiry
-            .retain(|root, _| self.objects.root_is_temporary(*root) == Some(true));
-        let due: Vec<u32> = self
-            .temp_expiry
-            .iter()
-            .filter(|(_, until)| **until <= now)
-            .map(|(root, _)| *root)
-            .collect();
-        for root in due {
-            if !self.sitters_of_group(root).is_empty()
-                || !self.npc_sitters_of_group(root).is_empty()
-            {
-                continue;
-            }
-            if self.delete_without_trash(root) {
-                self.temp_expiry.remove(&root);
-            }
         }
     }
 
@@ -508,9 +432,11 @@ impl Scene {
     /// value lands, which is the recording's take-section silence and
     /// `(no interpreter)` state, and matches the pin's kill-inside-delete order
     /// (Scene.cs 2938-2939). The post is the thread's non-blocking one, so a
-    /// backlogged command queue leaves the ends for a later frame and
-    /// [`Scene::publish_deferred_transfers`] holds the value until they are
-    /// out — the load condition the pin's own ordering cannot show.
+    /// backlogged command queue costs a frame: the ends go as the retirement
+    /// debt Q841 answers at the top of the thread's own next pass, ahead of
+    /// every command, and [`Scene::publish_deferred_transfers`] holds the value
+    /// while the answer's own post is refused beside them — the load condition
+    /// the pin's own ordering cannot show.
     pub(super) fn ll_transfer_ownership(
         &mut self,
         host: Uuid,
@@ -709,11 +635,14 @@ impl Scene {
     /// the group under its own owner, as 10650's `if (take)` does.
     ///
     /// The TAKE's delete records the group's script ends (Q841), and the
-    /// answer waits for the post: while the store still holds the caller's own
-    /// end the continuation is ineligible, so a refused command queue holds
-    /// the value for a later frame instead of letting the script run the
+    /// answer waits behind the post that carries them: the thread retires the
+    /// session when it **handles** the command, so a refused command queue
+    /// holds the value for a later frame instead of letting the script run the
     /// statement after its own deletion. [`Scene::publish_deferred_transfers`]
-    /// runs that retry on the frame loop.
+    /// runs that retry on the frame loop. The ends' own post needs no retry of
+    /// its — a refusal there goes as the debt Q841 answers ahead of every
+    /// command — and the drain puts the ends on the channel first, so the
+    /// answer rides behind them whichever of the two the queue takes.
     ///
     /// A verdict for a call no entry waits for is dropped: the viewer's own
     /// derez door asks for none, and a transfer that was refused or answered
@@ -751,17 +680,21 @@ impl Scene {
         // 10650: the delete, with the group's script ends (Q841).
         self.delete_without_trash(root);
         super::script_ends::drain_script_ends(self);
-        // The answer waits behind that teardown, and waits again while either
-        // post is refused: the ends' own refusal puts them back on the store's
-        // list for a later frame, and a full command queue leaves the answer's
-        // own post refused beside them. The entry says the delete has run
-        // either way, which is what the frame loop's retry reads.
-        let refused = self.objects.script_end_held(item)
-            || matches!(
-                self.answer_after_teardown(&reply, TRANSFER_OK),
-                TeardownAnswer::Backlog
-            );
-        if refused {
+        // The answer waits behind that teardown, and waits again while the
+        // thread's own post for it is refused: the entry says the delete has
+        // run either way, which is what the frame loop's retry reads. The
+        // ends' post is not this retry's to wait for. Under Q841's debt a
+        // refusal there puts nothing back on the store's list — the ends go as
+        // one retirement debt the script thread reads at the top of its own
+        // next pass, ahead of any command — so the caller's end is never still
+        // held by the time the loop retries, and the answer's own post is the
+        // only refusal with state behind it here. The two rides are still one
+        // order: the drain posts the ends first, so on one FIFO channel the
+        // answer lands behind them whichever of the two the queue takes.
+        if matches!(
+            self.answer_after_teardown(&reply, TRANSFER_OK),
+            TeardownAnswer::Backlog
+        ) {
             self.pending_transfers.insert(
                 call,
                 PendingTransfer {
@@ -775,16 +708,18 @@ impl Scene {
         }
     }
 
-    /// The frame loop's retry for a TAKE whose teardown the script thread's
+    /// The frame loop's retry for a TAKE whose answer the script thread's
     /// command queue refused ([`Scene::take_verdict`]). Only an entry whose
-    /// delete has run is the retry's: the loop's own drain runs ahead of this
-    /// on every iteration, so such an entry is still here only while the store
-    /// holds the caller's end, and once the post is accepted the value goes
-    /// out **behind it** — and once the thread has stopped it goes out with it,
-    /// the session ending with the region and nothing able to run after it. An
-    /// entry the verdict has not reached is a call still parked on the region's
-    /// copy worker, and answering it here would publish the result before its
-    /// copy ran.
+    /// delete has run is the retry's, and once its post is accepted the value
+    /// goes out **behind the ends** that delete's drain posted — and once the
+    /// thread has stopped it goes out with it, the session ending with the
+    /// region and nothing able to run after it. The loop's own drain runs ahead
+    /// of this on every iteration, so the store's list is never what keeps such
+    /// an entry here: a refused post of the ends goes as a retirement debt and
+    /// nothing comes back (Q841), and what is left standing is the answer's own
+    /// refused post. An entry the verdict has not reached is a call still
+    /// parked on the region's copy worker, and answering it here would publish
+    /// the result before its copy ran.
     pub(super) fn publish_deferred_transfers(&mut self) {
         if self.pending_transfers.is_empty() {
             return;
@@ -792,7 +727,7 @@ impl Scene {
         let ready: Vec<u64> = self
             .pending_transfers
             .iter()
-            .filter(|(_, pending)| pending.deleted && !self.objects.script_end_held(pending.item))
+            .filter(|(_, pending)| pending.deleted)
             .map(|(call, _)| *call)
             .collect();
         for call in ready {
@@ -873,44 +808,6 @@ pub(super) enum TeardownAnswer {
     /// No thread, or it has stopped: the answer went straight out, the region
     /// closing and the sessions going with it.
     Sent,
-}
-
-// ── The expiry clock a region restart opens with (Q451) ────────────────────
-
-/// The `temp_expiry` entries a region's restore leaves behind (Q451's FIX C):
-/// one for every live root that already carries `PrimFlags.TemporaryOnRez` when
-/// the scene is admitted, each holding an instant that has already run.
-///
-/// The pin's [`Scene::clean_temp_objects`] counterpart (`Scene.cs`
-/// 6010-6030 at Pin10 `7dbaf74dd6`) walks `GetEntities()` and deletes a
-/// temporary, unoccupied group whose `RootPart.Expires <= now` (6024), and
-/// `SceneObjectPart.m_expires` is a plain `DateTime` field defaulting to
-/// `DateTime.MinValue` (562). Only two doors stamp it: `ResetExpire` (2153-2156)
-/// from `AddFlag` when the bit goes 0→1 (2158-2169), and `FromXml` (2590) on the
-/// OAR path. The database restore reaches neither — `Scene.cs` 2466-2487 hands
-/// every row to `AddRestoredSceneObject` and `SQLiteSimulationData` persists the
-/// flags but no expiry — so a temporary object a restart restored is expired
-/// before its first frame and leaves at the first sweep with nothing sitting on
-/// it.
-///
-/// Ferroan keeps the instant on the frame rather than on the part, so the
-/// equivalent of `DateTime.MinValue` is a deadline already past, and this is
-/// where it is stood: at region open, over [`StoredScene::live_roots`] — the
-/// enumeration the pin's walk over `Entities` answers — filtered by
-/// [`StoredScene::root_is_temporary`]. Seeding here and not inside the sweep is
-/// what keeps a root that takes the bit **after** open out of the sweep's reach:
-/// the pin stamps that root 60 seconds from `AddFlag`'s transition (2166), and a
-/// sweep reading "no entry means expired" would delete it at once instead. The
-/// MAKE_TEMP leg's rule is untouched, so a repeated call still leaves a running
-/// deadline alone.
-pub(super) fn restored_temp_expiry(objects: &StoredScene) -> HashMap<u32, Instant> {
-    let opened = Instant::now();
-    objects
-        .live_roots()
-        .into_iter()
-        .filter(|root| objects.root_is_temporary(*root) == Some(true))
-        .map(|root| (root, opened))
-        .collect()
 }
 
 // ── The three-argument form's lane body (Q451) ─────────────────────────────

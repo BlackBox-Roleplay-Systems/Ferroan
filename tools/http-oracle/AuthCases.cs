@@ -131,7 +131,30 @@ static class AuthCases
         var reset_fields = new { stored = reset, writes_previous_key = Equals(write["webLoginKey"], resetStore.Key.ToString()),
             account_type = write["accountType"], salt_length = ((string)write["passwordSalt"]).Length,
             hash_length = ((string)write["passwordHash"]).Length };
-        var result = new { revision, xml, reset_fields, list = new { request = requestForm, body, account_type = store.AccountType },
+        // Q870: which columns the pin's setauthinfo hands Store when the request
+        // names one of them. AuthenticationServiceBase.SetAuthInfo builds the
+        // dictionary from all four fields of the AuthInfo the handler read, so a
+        // web key a login consumed in between is stored again.
+        MemoryStore fieldsStore = new();
+        UUID fieldsId = new("44444444-4444-4444-8444-444444444444");
+        IConfig fieldsConfig = new IniConfigSource().AddConfig("AuthenticationService");
+        fieldsConfig.Set("AllowSetAuthInfo", true);
+        Plain fieldsPlain = new(Webkey.WithStore(fieldsStore), fieldsConfig);
+        string fieldsForm = $"METHOD=setauthinfo&PRINCIPAL={fieldsId}&AccountType=changed";
+        string fieldsBody = fieldsPlain.Post(fieldsForm);
+        var fieldsWrite = fieldsStore.LastWrite?.Data;
+        var setauthinfo_fields = new
+        {
+            request = fieldsForm,
+            body = fieldsBody,
+            stored = fieldsWrite != null,
+            columns = fieldsWrite == null ? "" : string.Join(",", fieldsWrite.Keys.OrderBy(key => key, StringComparer.Ordinal)),
+            account_type = fieldsWrite == null ? "" : (string)fieldsWrite["accountType"],
+            writes_key = fieldsWrite != null && Equals(fieldsWrite["webLoginKey"], fieldsStore.Key.ToString()),
+            writes_hash = fieldsWrite != null && fieldsWrite.ContainsKey("passwordHash"),
+            writes_salt = fieldsWrite != null && fieldsWrite.ContainsKey("passwordSalt"),
+        };
+        var result = new { revision, xml, reset_fields, setauthinfo_fields, list = new { request = requestForm, body, account_type = store.AccountType },
             clear_refused = new { clear_attempts = store.ClearAttempts, token_issued = issued } };
         string json = JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true, NewLine = "\n" }) + "\n";
         string path = Path.Combine(directory, "cases.json");

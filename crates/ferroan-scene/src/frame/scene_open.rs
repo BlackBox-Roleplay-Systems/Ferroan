@@ -205,9 +205,11 @@ impl TerrainFrame {
             .keys("GridInfoService")
             .map(|(key, value)| (key.to_owned(), value.to_owned()))
             .collect();
-        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 248–251, 304, 310) reads
-        // the engine's two anti-abuse switches beside the gate, in the same
-        // throw-on-a-bad-boolean shape (Q348).
+        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 248–251, 304, 307, 310,
+        // 311) reads the engine's anti-abuse switches beside the gate, in the
+        // same throw-on-a-bad-boolean shape (Q348). Ferroan reads the four its
+        // own rows implement; the pin reads nine and the other five gate
+        // slowdowns it has and this port does not.
         let throttles = EngineThrottles::from_config(&frame_physics.config)?;
         // `PhloxEngine.Initialise` (`PhloxEngine.cs` 279-285) reads the
         // `[Chat]` distances beside the gate and the throttles, and a
@@ -220,6 +222,11 @@ impl TerrainFrame {
         // the scene constructor reads it. A value the frame test cannot divide
         // by stops the open, as the backup interval does (Q382).
         let update_terrain = terrain_interval(&frame_physics.config)?;
+        // `Scene.m_update_temp_cleaning` (`Scene.cs` 391, 1159 at Pin10): the
+        // temporary sweep's period, read in the pin's own `[Startup]` block one
+        // line below the terrain one (1158). A value the frame test cannot
+        // divide by stops the open, as the terrain interval above does (Q849).
+        let update_temp_cleaning = temp_cleaning_interval(&frame_physics.config)?;
         // The notecard knobs (Q375): `NotecardThrottle`, `NotecardPause` and
         // `NotecardCache` beside the gate's, and the line cap the pin reads
         // lazily on the first read (`LSLSystemAPI.cs` 466-485 at Pin10) —
@@ -234,6 +241,9 @@ impl TerrainFrame {
         // runs under — the frame's own reading of the engine's third switch,
         // the script thread's engine state carrying no copy of it.
         let http_in_flight_throttle = throttles.http_in_flight_throttle;
+        // `LinkMessageThrottle` (P4.23/Q275): the switch the linked message's
+        // back-pressure walks under, read the same way as the one above.
+        let link_message_throttle = throttles.link_message_throttle;
         // `[Network] shard` (Q372): the `X-SecondLife-Shard` header's value.
         // The pin reads it per call through Nini's `GetString` with the
         // default "OpenSim" (`LSLSystemAPI.cs` 15317 at Pin10); Ferroan
@@ -318,6 +328,17 @@ impl TerrainFrame {
         // outside the frame thread reads the stamps the loop writes without
         // waiting on a frame, the shape `stats` and `time_dilation` already use.
         let health = Arc::new(crate::frame_health::FrameHealth::new());
+        // The live god flags (Q858 FIX 3 and FIX 4), one value shared with the
+        // handle for exactly the reason `health` is: the frame thread writes
+        // this at attach, toggle and departure and the region reads it off the
+        // handle for the god-mark pre-check and the group profile override, and
+        // D39 keeps the scene on that thread, so the handle's copy is the only
+        // one the region can reach. Two `LiveGodFlags::new()` calls here would
+        // be two maps that never meet — the region would read `None` for every
+        // agent and refuse every god mark and every override, and no test in
+        // either crate would see it, since the scene's own tests read the scene
+        // and the region's read the handle.
+        let live_god_flags = crate::frame::LiveGodFlags::new();
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
@@ -336,6 +357,13 @@ impl TerrainFrame {
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (remote_load_tx, remote_load_rx) = tokio::sync::mpsc::channel(REMOTE_LOAD_JOBS);
         let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
+        let (inventory_op_tx, inventory_op_rx) = tokio::sync::mpsc::channel(INVENTORY_OP_JOBS);
+        // The `region.inventory-op-jobs` count (Q854, extended by Q855): moves
+        // and removals admitted and not yet answered, reserved by
+        // `inventory_move_items` and `inventory_remove_items` and freed when
+        // the frame applies a job's last delivery, or by the worker where the
+        // job has no delivery to apply.
+        let inventory_op_waiting = Arc::new(AtomicUsize::new(0));
         let (save_tx, save_rx) = appearance_channel();
         let (delete_tx, delete_rx) = item_delete_channel();
         let (attachment_save_tx, attachment_save_rx) = attachment_save_channel();
@@ -352,6 +380,12 @@ impl TerrainFrame {
         // producer on `ACCOUNT_JOBS`' queue would stale that row's arithmetic,
         // which D-Q790 puts out of this row's reach.
         let (owner_name_tx, owner_name_rx) = tokio::sync::mpsc::channel(OWNER_NAME_JOBS);
+        // Q876's group-powers revalidation queue, its own for the reason
+        // `docs/limits/region.group-powers-jobs.md` records: a second producer on
+        // another queue would stale that row's arithmetic, which D-Q790 puts out
+        // of this row's reach.
+        let (group_powers_tx, group_powers_rx) =
+            tokio::sync::mpsc::channel(crate::group_powers::GROUP_POWERS_JOBS);
         let name_places = Arc::new(AtomicUsize::new(0));
         let name_waiters = Arc::new(AtomicUsize::new(0));
         let name_entered = Arc::new(AtomicUsize::new(0));
@@ -393,6 +427,8 @@ impl TerrainFrame {
             parcel_region: crate::parcels::ParcelRegion::default(),
             ban_lines: scene_ban_enforcement::BanLines::default(),
             give_out: None,
+            script_out: None,
+            script_engines_wanted: None,
             server_teleport_out: None,
             im_region_id: Uuid::nil(),
             im_parent_estate_id: inventory_transfer::DEFAULT_PARENT_ESTATE_ID,
@@ -402,6 +438,8 @@ impl TerrainFrame {
             land_validate_listeners: Vec::new(),
             land_buy_listeners: Vec::new(),
             dwell_module: false,
+            lure_module: false,
+            prim_limits_module: false,
             region_handle: 0,
             world_map: crate::map_refresh::WorldMapModule::default(),
             environment: None,
@@ -413,6 +451,8 @@ impl TerrainFrame {
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
             xfer: crate::xfer::XferModule::new(),
+            task_inventory_files: HashMap::new(),
+            task_inventory_bytes: 0,
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env,
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -421,6 +461,7 @@ impl TerrainFrame {
             unix_start: 0,
             scripts_enabled: true,
             ossl: Arc::clone(&ossl),
+            url_source: None,
             grid,
             grid_service,
             npc: crate::npc::NpcModule::default(),
@@ -430,13 +471,6 @@ impl TerrainFrame {
             extra_settings: HashMap::new(),
             bots: crate::bot::BotSession::new(),
             nav_poll_next: Instant::now() + Duration::from_millis(crate::bot::NAV_POLL_INTERVAL_MS),
-            // Q451's FIX C: the temporary roots a restore brought in are
-            // already expired on the pin's clock, and the seed stands here — at
-            // open, over the admitted store — so the sweep keeps its own rule
-            // and a root that takes the bit after open stays out of its reach.
-            // `scene_derez_transfer_ownership::restored_temp_expiry` carries
-            // the pin's lines.
-            temp_expiry: super::scene_derez_transfer_ownership::restored_temp_expiry(&objects),
             pending_transfers: HashMap::new(),
             next_transfer_call: 0,
             default_landing: DEFAULT_NPC_LANDING,
@@ -478,6 +512,8 @@ impl TerrainFrame {
             allow_land_resell: true,
             allow_land_join_divide: true,
             permission_mode: PermissionMode::Enforce,
+            group_powers: HashMap::new(),
+            group_powers_generation: 0,
             remote_data: None,
             // `PhloxEngine.Initialise` reads the caps and the chat ranges from
             // the region's config before the engine runs
@@ -487,8 +523,11 @@ impl TerrainFrame {
             http_request: None,
             http_shard,
             http_in_flight_throttle,
+            link_message_throttle,
             instant_message: None,
             off_region_send: None,
+            experience_door: None,
+            experience_batch: super::scene_estate_experiences::ExperienceBatch::default(),
             // Q666's hand-off seat: the frame's own request channel, so a door
             // can post the pin's callback answer back onto this loop.
             frame_tx: tx.clone(),
@@ -514,6 +553,7 @@ impl TerrainFrame {
             held_answered_pose: None,
             time_dilation: Arc::clone(&time_dilation),
             health: Arc::clone(&health),
+            live_god_flags: live_god_flags.clone(),
             script_rez_tx,
             settings_save_tx,
             environment_store_tx,
@@ -541,6 +581,11 @@ impl TerrainFrame {
             pending_terrain_install: None,
             terrain_flush_stamps: Vec::new(),
             update_terrain_every_n_frames: update_terrain,
+            // `Scene.m_update_temp_cleaning` (`Scene.cs` 391, 1159 at Pin10):
+            // the temporary sweep's period, the read above. The pin counts frames
+            // with it and its name says seconds; Ferroan does the same with the
+            // validated figure (`temp_cleaning_interval`, Q849).
+            update_temp_cleaning_every_n_frames: update_temp_cleaning,
             terrain_tx,
             _terrain_hold: None,
             terrain_upload: None,
@@ -573,6 +618,8 @@ impl TerrainFrame {
             owner_names: None,
             owner_name_tx: owner_name_tx.clone(),
             _owner_name_hold: None,
+            group_powers_tx: group_powers_tx.clone(),
+            _group_powers_hold: None,
             name_places: Arc::clone(&name_places),
             name_waiters: Arc::clone(&name_waiters),
             name_entered: Arc::clone(&name_entered),
@@ -597,8 +644,8 @@ impl TerrainFrame {
             sound_enabled: true,
             script_clock: FrameScriptClock::idle(),
             perms_questions: HashMap::new(),
+            control_records: HashMap::new(),
             remote_load_tx,
-            next_remote_load_id: 1,
             script_runtime: None,
             wallclock_zone,
             wall_override: Arc::clone(&wall_override),
@@ -662,6 +709,7 @@ impl TerrainFrame {
             watch,
             time_dilation,
             health,
+            live_god_flags,
             backup_tx,
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
@@ -670,6 +718,7 @@ impl TerrainFrame {
             notecard_rx: Mutex::new(Some(notecard_rx)),
             account_rx: Mutex::new(Some(account_rx)),
             owner_name_rx: Mutex::new(Some(owner_name_rx)),
+            group_powers_rx: Mutex::new(Some(group_powers_rx)),
             notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
             landmark_rx: Mutex::new(Some(landmark_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
@@ -692,6 +741,9 @@ impl TerrainFrame {
             remote_load_rx: Mutex::new(Some(remote_load_rx)),
             response_tx,
             response_rx: Mutex::new(Some(response_rx)),
+            inventory_op_tx,
+            inventory_op_rx: Mutex::new(Some(inventory_op_rx)),
+            inventory_op_waiting,
             take_waiting,
             buy_waiting,
             set_home_waiting,
@@ -711,6 +763,11 @@ impl TerrainFrame {
             cast_refused_logs,
             #[cfg(test)]
             pose_owner,
+            // Q849's copy of the period the door read above (227) and installed on
+            // the scene (526), for the reason `pose_owner`'s doc gives. The local
+            // is `update_temp_cleaning` because the pin's field is `m_update_temp_cleaning`.
+            #[cfg(test)]
+            update_temp_cleaning_every_n_frames: update_temp_cleaning,
         })
     }
 
@@ -731,6 +788,14 @@ impl TerrainFrame {
     #[must_use]
     pub fn health(&self) -> Arc<crate::frame_health::FrameHealth> {
         Arc::clone(&self.health)
+    }
+
+    /// The live god flags the region reads for the god-mark pre-check and the
+    /// group profile override (Q858 FIX 3 and FIX 4). The frame thread writes
+    /// this at attach, toggle and departure.
+    #[must_use]
+    pub fn live_god_flags(&self) -> crate::frame::LiveGodFlags {
+        self.live_god_flags.clone()
     }
 
     /// The region task takes this once and writes each queued batch.
@@ -812,6 +877,20 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(OwnerNameInbox::new)
+    }
+
+    /// The region's group-powers worker takes this once and runs each stale
+    /// viewer's re-fetch (Q876). `None` when it was already taken. A raw
+    /// receiver and not an inbox newtype, as [`Self::appearance_inbox`] and
+    /// [`Self::item_delete_inbox`] are: the job carries the agent and nothing
+    /// else, so there is no second handle for the inbox to hold.
+    pub fn group_powers_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::group_powers::GroupPowersJob>> {
+        self.group_powers_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
     }
 
     /// The async-cap observables of Q484b's two requests (P4.G9.10b): the places

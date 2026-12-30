@@ -934,6 +934,13 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // 101-144), for the `ParcelInfoRequest` reply cache (Q701b): the same
     // stand-in, each purge running at the first tick past its deadline.
     scene.parcel_info.purge(Instant::now());
+    // `execExpDeltaRequests`'s 500 ms `TryTake` timeout
+    // (`EstateManagementModule.cs` 1329 at Pin10, 1334-1356 for the flush it
+    // reaches): the pin's worker is a thread-pool task of its own and this frame
+    // is the task, so the same stand-in as the three above, and the estate
+    // Experience batch's stores and replies run at the first tick past the
+    // deadline the last recorded request set (Q720).
+    scene.experience_flush_due(Instant::now());
     // `Scene.Update` counts the frame first, then tests it.
     let frames = frames.saturating_add(1);
     // `Scene.MainTask`'s terrain wiring (`Scene.cs` 1769-1777 at Pin10,
@@ -952,16 +959,6 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     }
     if frames.is_multiple_of(COARSE_EVERY_FRAMES) {
         scene.send_coarse_locations();
-    }
-    // Q451: the temporary-object sweep on the pin's 180-frame gate
-    // (`Scene.cs` 1857, 391, 6010-6030), which deletes the expired groups a
-    // script marked through `llDerezObject`'s MAKE_TEMP flag. The pin hands it
-    // to the thread pool behind an `m_cleaningTemps` guard (1859-1861); the
-    // frame thread runs it, as the Xfer sweep above records, and the guard has
-    // nothing to guard. A region no script has marked holds no deadline, so
-    // the sweep returns without reading the store.
-    if frames.is_multiple_of(TEMP_CLEAN_EVERY_FRAMES) {
-        scene.clean_temp_objects(Instant::now());
     }
     // Q466's target walk: `Scene.Update` calls `CheckAtTargets` at 1832 every
     // frame, and it is the one driver of that loop not behind a `Frame % n`
@@ -999,6 +996,18 @@ pub(super) fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) 
     // Before the backup and the flush for the same reason Q219b's is: a load
     // that finished inside this tick reaches the database in this tick.
     scene.oar_parcels_tick();
+    // Q849: `Scene.Update`'s temporary-object sweep (`Scene.cs` 1856-1865 at
+    // Pin10), on `Frame % m_update_temp_cleaning == 0` and ahead of the backup
+    // block, which is where the pin puts it: after the presence legs, so a stand
+    // the sweep caused this frame has already happened, and before
+    // `Backup(false)`, so the group's row delete is queued and flushed by the
+    // sweep itself and the batch behind `maybe_backup` never prepares it. The
+    // candidate list is the deadline table's roots and not the region's objects,
+    // so a region with no temporary object takes one map read on the frames the
+    // gate lets through and nothing at all on the rest.
+    if frames.is_multiple_of(scene.update_temp_cleaning_every_n_frames) {
+        scene.clean_temp_objects();
+    }
     if !scene.backup_stopped {
         scene.maybe_backup(frames);
     }

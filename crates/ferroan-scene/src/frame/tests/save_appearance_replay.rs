@@ -342,7 +342,8 @@ fn script_for(name: &str) -> &'static str {
 /// the gate the pin ran and the two cannot drift: the recording's own lines are
 /// the input, and `ossl_keys` is read back off the built ini to check it.
 fn ini_for(ossl: &[String]) -> String {
-    let mut out = String::from("[Startup]\nphysics = Jolt\n");
+    let mut out =
+        String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
     let mut started = false;
     for line in ossl {
         if line == "(shipped)" {
@@ -466,7 +467,7 @@ fn seat_at_the_login_pose(frame: &TerrainFrame, agent: Uuid) {
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     login(frame, agent, pose_at([128.0, 128.0, 25.0]));
@@ -516,7 +517,7 @@ fn seat_with_look(frame: &TerrainFrame, agent: Uuid, visual_params: Vec<u8>, tex
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     login(frame, agent, pose_at([128.0, 128.0, 25.0]));
@@ -1225,7 +1226,7 @@ fn the_long_name_is_refused_before_the_write() {
         "the name bound is not the number `docs/LIMITS.md`'s \
          `region.bot-outfit-name-bytes` row documents"
     );
-    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
+    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
     let owner = Uuid::parse_str(SAVE_APPEARANCE_OWNER).expect("the owner");
     let avatar = Uuid::parse_str(SAVE_APPEARANCE_AVATAR).expect("the avatar");
     let frame = save_appearance_frame(ini, owner);
@@ -1288,7 +1289,7 @@ fn a_presence_that_has_not_arrived_is_the_pins_child_agent() {
     // refusal and not the all-zeros key with no shout. A handler that tested the
     // culled-child bit alone reads this presence as root, falls through to the
     // look, finds none and answers silently; `docs/found/Q515.md` records it.
-    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
+    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
     let owner = Uuid::parse_str(SAVE_APPEARANCE_OWNER).expect("the owner");
     let frame = save_appearance_frame(ini, owner);
     seat_at_the_login_pose(&frame, owner);
@@ -1378,7 +1379,7 @@ fn an_unparseable_agent_key_answers_the_all_zeros_key_with_no_shout() {
     // driven here rather than left as an untested refusal. The undelayed shape is
     // what tells it from the presence refusal beside it: an agent that parses and
     // is not seated answers `ValueDelayed` with the shout at 12204.
-    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
+    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
     let owner = Uuid::parse_str(SAVE_APPEARANCE_OWNER).expect("the owner");
     let avatar = Uuid::parse_str(SAVE_APPEARANCE_AVATAR).expect("the avatar");
     let frame = save_appearance_frame(ini, owner);
@@ -1416,7 +1417,7 @@ fn the_gone_host_answers_the_all_zeros_key_with_no_shout() {
     // the handler's two resolution arms are driven through the request channel
     // here, as the unparseable agent key is driven beside them, and the
     // undelayed shape is what tells them from the write's own shouted refusal.
-    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
+    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
     let owner = Uuid::parse_str(SAVE_APPEARANCE_OWNER).expect("the owner");
     let frame = save_appearance_frame(ini, owner);
 
@@ -1497,7 +1498,7 @@ fn the_missing_look_answers_the_all_zeros_key_with_no_shout() {
     // because every production presence arrives carrying a look: the viewer
     // flow attaches its circuit's look first, the NPC create seats its own,
     // and `Request::Remove` takes viewer and presence together.
-    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
+    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
     let owner = Uuid::parse_str(SAVE_APPEARANCE_OWNER).expect("the owner");
     let frame = save_appearance_frame(ini, owner);
 
@@ -1562,7 +1563,7 @@ fn the_look_past_its_bound_is_refused_before_the_write() {
          `region.bot-outfit-appearance-bytes` row documents"
     );
 
-    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
+    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
     let owner = Uuid::parse_str(SAVE_APPEARANCE_OWNER).expect("the owner");
     let frame = save_appearance_frame(ini, owner);
     let before = limit_hits(ferroan_diag::BOT_OUTFIT_APPEARANCE_BYTES);
@@ -1642,7 +1643,7 @@ fn the_entry_cap_refuses_at_the_door_and_reports_it() {
         "the entry cap is not the number `docs/LIMITS.md`'s \
          `region.bot-outfit-entries` row documents"
     );
-    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
+    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
     let owner = Uuid::parse_str(SAVE_APPEARANCE_OWNER).expect("the owner");
     let avatar = Uuid::parse_str(SAVE_APPEARANCE_AVATAR).expect("the avatar");
     let frame = save_appearance_frame(ini, owner);

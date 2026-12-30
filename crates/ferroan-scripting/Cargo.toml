@@ -22,14 +22,13 @@ conformance = []
 # tests and `cargo xtask check` enable this feature; the plain build
 # exports no off-thread entry.
 golden-fixtures = []
-# Test-only worker hold (Q451). Off by default: `ScriptThread::hold_worker`
-# stops the script thread inside one command so a test can fill the command
-# queue and watch a post meet a full one, and an ordinary library consumer
-# must not reach it - a region in production has no way to stop its own
-# script thread mid-command. Reached through `ferroan-scene`'s dev-dependency
-# edge, the way `ferroan-physics`' `test-support` is, so it is on for that
-# crate's tests and clippy and off for every build of the library.
-test-support = []
+# Test-only worker park (Q841). Off by default: `ScriptThread::hold_worker`
+# parks the worker inside one command so a caller can fill the command queue
+# and drive a refusal against it, and an ordinary library consumer must not
+# reach a way to stop the thread. `ferroan-scene`'s dev-dependency enables it
+# for the frame's refused-post replay and off for every ordinary consumer -
+# the region binary included - as `ferroan-physics`'s `test-support` does.
+test-hooks = []
 
 [dependencies]
 aes = "0.9.4"

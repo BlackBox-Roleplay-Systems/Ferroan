@@ -601,7 +601,8 @@ mod tests {
             false,
             &[],
             &mut last.bytes,
-        );
+        )
+        .unwrap();
         fs::write(
             directory.join("capture-udp.cap"),
             ferroan_capture::write_capture(&records).unwrap(),

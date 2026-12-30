@@ -1,7 +1,92 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite Source/Phlox.ScriptEngine/LSLSystemAPI.cs 1–7 and 9–37, whose first
+// block carries the OpenSimulator contributors' copyright and the file's
+// `LSL_Api.cs` provenance beside the Halcyon one. The full Halcyon terms are
+// also in licenses/Halcyon.txt and the OpenSimulator terms in
+// licenses/OpenSimulator-BSD-3-Clause.txt.
+//
+// This port remains available under the licences above and forms part of
+// Ferroan's MIT-licensed work.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (llGetVel 2115-2122 with the attachment branch at 2118-2120, llGetMass
+//       2372-2379 with the wearer branch at 2376-2377, llGetMassMKS 2381 and
+//       llGetObjectMass 2389-2399 with the presence arm at 2394-2398 and its
+//       child-agent branch at 2397)
+//   Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs
+//     (GetWorldVelocity 1078-1086 over ParentPart and Velocity 875-888,
+//       IsSatOnObject 1019 and IsSitting 1020, IsChildAgent 1001, GetMass
+//       6281-6291 over m_lastKnownMass 569 and RemoveFromPhysicalScene
+//       1821-1836 with its write at 1828)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
+//     (Velocity 2019-2024, the group read a seated wearer answers)
+//   OpenSim-NGC/OpenSim-Tranquillity @
+//     7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 //! Q465 (P4.G8.2): the velocity and mass readouts — the nine calls the row
 //! names, the guards each one runs, and the two writes that move a body.
+//!
+//! Q465a (P4.G8.2a) added the three branches an attachment takes for its wearer
+//! — `llGetVel`'s, `llGetMass`'s and `llGetObjectMass`'s presence arm — over
+//! [`Scene::worn_wearer`] and [`Scene::wearer_velocity`], and with them the
+//! notice above: the file's body follows those four C# bodies' branches, order
+//! and replies, which is what [docs/PORTING.md](../../../../docs/PORTING.md)
+//! calls a port. [notice/q465a-attachment-wearer.md](../../../../notice/q465a-attachment-wearer.md)
+//! records the sources and the revision; the C# is not copied.
 //!
 //! This module is the frame's half of the row, per the busy-file rule:
 //! [`crate::frame`] carries only the `mod` line, the nine dispatch arms in
@@ -19,20 +104,41 @@
 //! 2718-2725 and `GetPartCenterOfMass` 2727-2731.
 //!
 //! `llGetAccel` (`LSLSystemAPI.cs` 2128-2133) is **Q465b's** and this row
-//! does not bind it: id 46501 stays free for it, and Ferroan carries no
-//! acceleration primitive for a handler to read — `ObjectPart.acceleration`
-//! (`objects.rs` 200) is written only by the archive and store loaders and
-//! read only by the outbound encoders, and the pin's own Jolt actor answers
-//! `Vector3.Zero` from a setter that discards its argument
-//! (`JoltPrim.cs` 1991).
+//! does not bind it: id 46501 stays free for it. What Q465b's first half
+//! landed is the primitive under it — `ScenePrimState.acceleration`, drained
+//! per step by `RegionScene::drain_accelerations` in `ferroan-physics` — so a
+//! handler now has a body's acceleration to read. The stored
+//! `ObjectPart.acceleration` (`objects.rs` 202) is still written only by the
+//! archive and store loaders and read only by the outbound encoders, and the
+//! pin's own Jolt actor still answers `Vector3.Zero` from a setter that
+//! discards its argument (`JoltPrim.cs` 1991). The binding, the three gates
+//! and the recording are the row's next part.
 //!
 //! The three attachment branches — `llGetVel`'s and `llGetMass`'s wearer
-//! read and `llGetObjectMass`'s presence arm — are **Q465a's**, with the
-//! avatar's mass. Ferroan models no wearer: `SceneObjectGroup.AttachedAvatar`
-//! has no field here, so an attachment answers the pin's own
-//! null-presence fallback — `Vector3.Zero` from `llGetVel` and `0` from
-//! `llGetMass` — and `llGetObjectMass` of a key that names no part answers
-//! the pin's `sp == null` `0`. Each handler says so at its own branch.
+//! read and `llGetObjectMass`'s presence arm — are **Q465a's**, over the
+//! avatar's mass. The wearer is the presence [`Scene::wearer_of`] resolves off
+//! the presence-side lists, since Ferroan's group-side registry carries no
+//! `AttachedAvatar` (Q571a), and its mass is [`Avatar::get_mass`]:
+//! `ScenePresence.GetMass`'s two arms over [`Avatar::mass`], the actor's while
+//! it holds one, and [`Avatar::last_known_mass`], `m_lastKnownMass` (569), from
+//! then on. The actor's own number is [`ferroan_physics::mass_for`] of the box
+//! the wearer's stored height builds ([`crate::sit::avatar_box_for_height`],
+//! `ScenePresence.cs` 5550-5552's `Appearance.AvatarBoxSize`), which for the
+//! pin's default 1.9 m height is [`ferroan_physics::DEFAULT_AVATAR_SIZE`] and
+//! the same number the pin's `JoltCharacter.DefaultAvatarMass`
+//! (`JoltCharacter.cs` 125) holds over that box. So the recording's wearer
+//! lines — a default avatar's — are matched **by value** and not by relation,
+//! the one place in this module where a recorded literal and a computed one
+//! meet.
+//!
+//! The wearer's velocity is [`Presence::velocity`] for a standing wearer and
+//! [`Scene::motion`] over the seat's root for a seated one, which is
+//! `ScenePresence.GetWorldVelocity` (`ScenePresence.cs` 1078-1086) and its two
+//! arms; [`Scene::wearer_velocity`] says which and why. A group no presence
+//! wears answers the pin's own null-presence fallback — `Vector3.Zero` from
+//! `llGetVel` and `0` from `llGetMass` — and `llGetObjectMass` of a key that
+//! names no part and no presence answers the pin's `sp == null` `0`. Each
+//! handler says so at its own branch.
 //!
 //! ## The worker and the stored cache
 //!
@@ -83,10 +189,11 @@ impl Scene {
     /// row's three motion reads differ in scope (`llGetOmega` redirects to
     /// the root and `llGetCenterOfMass` and `llGetMass` describe the group).
     ///
-    /// The attachment branch is Q465a's and Ferroan models no wearer, so a
-    /// worn group answers the pin's fallback zero here: `World` is null in
-    /// the pin's own expression when no scene runs, and the `?.` chain
-    /// answers null into `?? Vector3.Zero` when the wearer is absent.
+    /// The attachment branch is Q465a's: `World.GetScenePresence(group
+    /// .AttachedAvatar)?.GetWorldVelocity() ?? Vector3.Zero` (2120), over
+    /// [`Scene::wearer_of`] for the presence and [`Scene::wearer_velocity`]
+    /// for the read. The `??` behind it is the group whose wearer has left,
+    /// which [`Scene::worn_wearer`] answers `None` for.
     pub(super) fn scene_get_vel(&self, call: &SceneCall, physics: Option<&Physics>) -> SceneAnswer {
         let zero = SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
@@ -96,10 +203,18 @@ impl Scene {
             return zero;
         };
         if facts.attachment {
-            // Q465a: the wearer's `GetWorldVelocity`
-            // (`ScenePresence.cs` 1078-1086). No wearer is modelled, so the
-            // pin's null-presence fallback is the whole of this branch.
-            return zero;
+            // Q465a (P4.G8.2a). The pin's `?.` chain answers null into
+            // `?? Vector3.Zero` twice over: `World` is null when no scene runs,
+            // and `GetScenePresence` answers null when the wearer has left.
+            // [`Scene::worn_wearer`] is the second of those and the only one
+            // Ferroan can hold, since the frame's scene is the `World`.
+            return match self.worn_wearer(facts.root_local_id) {
+                Some(avatar) => match self.wearer_velocity(physics, avatar) {
+                    Ok(linear) => SceneAnswer::Value(SceneValue::Vector(linear)),
+                    Err(error) => worker_silence("llGetVel", error),
+                },
+                None => zero,
+            };
         }
         match self.motion(physics, local_id) {
             Ok((linear, _)) => SceneAnswer::Value(SceneValue::Vector(linear)),
@@ -140,8 +255,18 @@ impl Scene {
     /// over `m_parts.GetArray()`. The sum is the group's, so a script in a
     /// child answers the whole object's mass and not its own.
     ///
-    /// The wearer branch is Q465a's; with no wearer modelled a worn group
-    /// answers the pin's `0`.
+    /// The wearer branch is Q465a's: `World?.GetScenePresence(group
+    /// .AttachedAvatar)?.GetMass() ?? 0f` (2377), over [`Scene::worn_wearer`]
+    /// and [`Avatar::get_mass`]. The pin's `GetMass` (`ScenePresence.cs`
+    /// 6281-6291) answers the actor's mass while it has one and `m_lastKnownMass`
+    /// (569, 6285) from then on, and a presence the pin has not made an actor
+    /// for answers `0`, the field initialiser, until `AddToPhysicalScene`
+    /// (5527-5561) writes one. [`Avatar::mass`] and [`Avatar::last_known_mass`]
+    /// are those two numbers and [`Avatar::add_actor`] and
+    /// [`Avatar::remove_actor`] are the pin's two writers, so the window before
+    /// the actor and the window after its removal are each the pin's own answer
+    /// and not one field carrying both arms. `docs/found/Q465a.md` records the
+    /// narrowing of `GetMass`'s own positive-mass write (6289).
     pub(super) fn scene_get_mass(
         &self,
         call: &SceneCall,
@@ -155,7 +280,13 @@ impl Scene {
             return zero;
         };
         if facts.attachment {
-            return zero;
+            // Q465a (P4.G8.2a). The group's own sum is not reached: the pin
+            // returns before 2378, so a worn group's parts carry no part of the
+            // answer and a worker holding them changes nothing here.
+            return match self.worn_wearer(facts.root_local_id) {
+                Some(avatar) => SceneAnswer::Value(SceneValue::Float(avatar.get_mass())),
+                None => zero,
+            };
         }
         match self.group_states(physics, local_id) {
             Ok(states) => match self.group_mass(local_id, &states) {
@@ -229,9 +360,12 @@ impl Scene {
     /// `ScenePresence.GetMass` (`ScenePresence.cs` 6281-6291); a key that
     /// names neither answers `0`.
     ///
-    /// The presence arm is Q465a's with the avatar's mass, so this row
-    /// answers the pin's `sp == null` zero for a key that names no part. The
-    /// argument is bounded as every key argument is: the shim reads the text
+    /// The presence arm is Q465a's and is the one this handler and Q465's part
+    /// differ on: a key that names a part takes the sum below, and a key that
+    /// names neither answers the pin's `sp == null` zero. The two arms are
+    /// tried in the pin's order and the part first, so a key that names both —
+    /// impossible, the two registries being disjoint — would answer the part.
+    /// The argument is bounded as every key argument is: the shim reads the text
     /// into the scene arena and frees it after the call, and the key itself
     /// is one UUID. [`crate::omv_uuid_parsed`] is the pin's `TryParse` split
     /// from its nil collapse, so an unparseable key and an explicit zero key
@@ -260,10 +394,24 @@ impl Scene {
             return zero;
         };
         let Some(local_id) = self.objects.local_id_of_uuid(key) else {
-            // The pin's `World?.GetScenePresence(key) == null` arm. A presence
-            // is Q465a's, so a key naming neither a part nor a person answers
-            // the pin's `0` here.
-            return zero;
+            // Q465a (P4.G8.2a): `World?.GetScenePresence(key)` at 2394, the
+            // pin's `sp == null` zero at 2395, `IsChildAgent`'s `0.01` at 2397
+            // — whose own comment above it quotes the LSL manual — and
+            // `sp.GetMass()` at 2398. The child arm reads the flag and the flag
+            // alone: `Body::child_agent` is `ScenePresence.IsChildAgent`
+            // (`ScenePresence.cs` 1001), written by the one constructor at 1185
+            // and `MakeChildAgent` at 1789 and cleared by `MakeRootAgent` at
+            // 1484, while `Body::is_child` adds "or not yet arrived" and would
+            // answer `0.01` to a presence the pin counts as root in the
+            // `Request::Complete` window, where `CompleteMovement` has run and
+            // the flag is already clear.
+            return match self.presences.get(&key) {
+                None => zero,
+                Some(avatar) if avatar.body.child_agent() => {
+                    SceneAnswer::Value(SceneValue::Float(0.01))
+                }
+                Some(avatar) => SceneAnswer::Value(SceneValue::Float(avatar.get_mass())),
+            };
         };
         // The worker's two silences stay apart as they do in `Scene::motion`: a
         // worker holding no body for a part is that part answering the pin's
@@ -404,7 +552,7 @@ impl Scene {
         // property over `m_vehicleParams` (`SceneObjectPart.cs` 3861-3872), not
         // a column of the loaded record: `llSetVehicleType` writes it through
         // [`StoredScene::set_vehicle`], which for a part that was never rezzed
-        // puts the store on the runtime overlay (`stored_scene.rs` 4623-4638).
+        // puts the store on the runtime overlay (`stored_scene.rs` 5300-5315).
         // [`StoredScene::script_part`] resolves the live runtime part and the
         // admitted snapshot and **not** that overlay, so reading the vehicle off
         // the part it returns misses a script's own `llSetVehicleType` after a
@@ -587,6 +735,52 @@ impl Scene {
                 .as_ref()
                 .map_or([0.0; 3], |part| part.angular_velocity),
         ))
+    }
+
+    /// The presence a worn root's attachment branches read: the pin's
+    /// `World.GetScenePresence(group.AttachedAvatar)` (`LSLSystemAPI.cs` 2120
+    /// and 2377), resolved the way Q571a's `OnScriptStopped` read resolves it —
+    /// [`Scene::wearer_of`] off the presence-side lists, Ferroan's group-side
+    /// registry carrying no wearer. `None` is the pin's null presence, and both
+    /// callers answer their own `??` fallback behind it. Q465a (P4.G8.2a).
+    fn worn_wearer(&self, root: u32) -> Option<&Avatar> {
+        let agent = self.wearer_of(root)?;
+        self.presences.get(&agent)
+    }
+
+    /// `ScenePresence.GetWorldVelocity` (`ScenePresence.cs` 1078-1086), the read
+    /// an attachment's `llGetVel` takes for its wearer, and the one arm of it
+    /// that is not a velocity of the wearer's own.
+    ///
+    /// A wearer seated on an object answers its **seat's** group velocity and
+    /// never its own — `sitPart.ParentGroup.Velocity`, and
+    /// `SceneObjectGroup.Velocity` (2019-2024) is `RootPart.Velocity`, whose
+    /// getter refreshes its cache from the actor only while that actor is
+    /// physical (`SceneObjectPart.cs` 1046-1058). [`Scene::motion`] over the
+    /// seat's root is that same actor-or-cache pair, read the way this module
+    /// reads every part's motion, so the seated arm needs no second worker walk.
+    /// `ParentPart` is set by an object sit alone — `PhysicsSitResponse` 3749
+    /// and the sit-target path 3923, restored from `ParentUUID` at 1471 on a
+    /// child's upgrade and cleared at 1459 and 3359 — so [`Avatar::seat`] being
+    /// `Some` is the pin's non-null `ParentPart`, and a **ground** sit is not:
+    /// `SitGround` (1020) is a separate flag and sets no `ParentPart`, so a
+    /// ground-sitting wearer answers its own velocity here as it does at the pin.
+    ///
+    /// A standing wearer answers `Velocity` (875-888), whose getter takes the
+    /// actor's while it has one and its `m_velocity` cache otherwise.
+    /// [`Presence::velocity`] is that cache: the frame's own step writes it
+    /// (`motion.rs` 1503), a hop's return writes it (1034), and Q511c's local
+    /// teleport writes it as `m_velocity` (`scene_local_teleport.rs` 600).
+    /// Q465a (P4.G8.2a).
+    fn wearer_velocity(
+        &self,
+        physics: Option<&Physics>,
+        avatar: &Avatar,
+    ) -> Result<[f32; 3], ferroan_physics::NativeError> {
+        match &avatar.seat {
+            Some(seat) => Ok(self.motion(physics, seat.root_local)?.0),
+            None => Ok(avatar.pose.velocity),
+        }
     }
 
     /// What the worker reports for one group's part locals, keyed by local id

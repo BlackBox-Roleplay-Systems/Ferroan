@@ -510,6 +510,17 @@ impl Body {
         self.animator.set_owner(agent);
     }
 
+    /// `ScenePresence.ControllingClient`'s kind, which the presence's own kind
+    /// decides (Q637): an `IsNPC` presence's client is the `NPCAvatar`, whose
+    /// animation sequence number is the constant 1 and whose setter does
+    /// nothing, and every other presence's is an `LLClientView` whose counter
+    /// climbs from a clock-masked start. The animator's sequence sites read it
+    /// through `Animator::next_sequence`, and the frame's presence state is the
+    /// only writer, so the kind and the sequence source cannot drift.
+    pub(crate) fn set_bot_client(&mut self, bot: bool) {
+        self.animator.set_bot_client(bot);
+    }
+
     pub(crate) fn animator(&self) -> &Animator {
         &self.animator
     }
@@ -538,6 +549,24 @@ impl Body {
             return false;
         }
         self.animator.add_scripted(animation, object_id)
+    }
+
+    /// `ScenePresenceAnimator.AddAnimation` for a **bot's** door (Q637, behind
+    /// `BotManager.StartBotAnimation`, `BotManager.cs` 1515–1524). The add is
+    /// [`Self::add_scripted_animation`]'s and not a second path beside it: the
+    /// pin has the one `AddAnimation` (81–97), and the sequence number it takes
+    /// belongs to the presence's controlling client and not to the door that
+    /// reached it — an `IsNPC` presence's client is the `NPCAvatar`, which
+    /// answers 1 and spends nothing (`NPCAvatar.cs` 654–658), so the sit's
+    /// default and an animation started behind this door carry the same number
+    /// in the pack the viewers are sent (Q637). The wrapper stays because it
+    /// names the pin's call site and the child guard the fixture's
+    /// `anim-start-child-presence` scenario measures it against. The stop is
+    /// [`Self::remove_scripted_animation`] and needs no second wrapper:
+    /// `BotManager.StopBotAnimation` (1526–1535) passes the pin's default
+    /// `false`, which is the flag that wrapper already passes.
+    pub(crate) fn add_bot_animation(&mut self, animation: Uuid, object_id: Uuid) -> bool {
+        self.add_scripted_animation(animation, object_id)
     }
 
     /// `ScenePresenceAnimator.RemoveAnimation(animID, false)` for a script's
@@ -604,15 +633,22 @@ impl Body {
         self.child = child;
     }
 
-    /// The child-agent flag alone. A login or a hop completion holds the
-    /// actor until arrival samples it; that hold is not a neighbour child.
+    /// The pin's one flag, `ScenePresence.IsChildAgent` (`ScenePresence.cs`
+    /// 1001): its one constructor sets it at 1185, `MakeChildAgent` at 1789 and
+    /// `MakeRootAgent` clears it at 1484. A login hold and a view child are
+    /// both children to the pin, and `CompleteMovement` is what promotes the
+    /// first — Q465a's review round, which had this reading a login hold as a
+    /// root and so answering the default mass where the pin answers `0.01`.
     pub(crate) fn child_agent(&self) -> bool {
         self.child
     }
 
-    /// Not root for `ScenePresence.Update`: away in another region, or not
-    /// yet arrived (C# keeps a login or a return a child agent until
-    /// `CompleteMovement` makes it root, which is when the arrival samples).
+    /// Not root for `ScenePresence.Update`: away in another region, or the
+    /// actor held open after `CompleteMovement` has already run. The `!actor`
+    /// half is not the pin's rule — `hold_for_arrival` (`frame.rs` 16376) drops
+    /// the actor with the flag cleared, where the pin counts that presence root
+    /// — so it reads wrong in that one window and `child_agent` is the flag to
+    /// read where the pin's flag is what is being asked.
     pub(crate) fn is_child(&self) -> bool {
         self.child || !self.actor
     }
@@ -1389,7 +1425,10 @@ impl Body {
     /// a later command copies over (field doc above). The stand-in writes it
     /// from `walk::integrate`; Q153c's character owner writes it from the
     /// drained `SceneCharacterState`, so the animator's vertical velocity comes
-    /// from the same source as the pose (Q153c).
+    /// from the same source as the pose (Q153c). Q465a's review round adds a
+    /// third writer, a test-only door that gives a worn rig's wearer the
+    /// velocity the oracle's stand-in actor carries, because the tick integrates
+    /// this field and would otherwise rest a wearer the rig had set moving.
     pub(crate) fn set_step_velocity(&mut self, velocity: [f32; 3]) {
         self.physics_velocity = velocity;
     }

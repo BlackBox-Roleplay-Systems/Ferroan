@@ -550,12 +550,23 @@ mod personal_paths;
 mod pin3_oracle;
 mod ports;
 mod profiles_compare;
+mod proxy_bypass;
 mod raw32;
 mod region_report;
 mod region_split;
 mod regionstore;
 mod remote_admin;
 mod schema;
+// Q895: the scripted-object sets a grid run installs into the home region
+// before the servers start. Every caller is in `grid.rs` behind
+// `#[cfg(target_os = "linux")]`, the gate `store_handoff.rs` and
+// `memory_run.rs` already carry there, so the module carries it too rather
+// than a single `#[allow(dead_code)]`: ungated it compiles on every target and
+// is dead on the one with no live grid, which `cargo xtask check`'s Windows
+// leg reports as 54 `never used` errors on the bin and one on its test target
+// instead of as the gate it is.
+#[cfg(target_os = "linux")]
+mod scripted_objects;
 mod sculpt_j2k;
 mod session_zone;
 mod signal;
@@ -609,6 +620,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask http status-verify
        cargo xtask http map-generate
        cargo xtask http map-verify
+       cargo xtask http move-reply-generate
+       cargo xtask http move-reply-verify
        cargo xtask throttle generate
        cargo xtask throttle verify
        cargo xtask login generate
@@ -677,6 +690,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask grid cross mysql
        cargo xtask grid cross postgres
        cargo xtask grid service-generate|service-verify
+       cargo xtask grid linker-generate|linker-verify
        cargo xtask grid host-names-generate|host-names-verify
        cargo xtask world-map generate|verify
        cargo xtask presence cross mysql
@@ -757,7 +771,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask oar verify
        cargo xtask estate cross
        cargo xtask pin3 generate|verify
-       cargo xtask script-oracle generate|verify   (build alone with `build`; Q810)
+       cargo xtask script-oracle generate|verify [--jobs <n>] [--only <set>[,<set>]]   (build alone with `build`; Q810, Q853)
        cargo xtask ossl-gate-oracle generate|verify
        cargo xtask npc-oracle generate|verify
        cargo xtask email-config-oracle generate|verify
@@ -768,6 +782,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask permissions generate|verify
        cargo xtask prim-edit generate|verify
        cargo xtask prim-flags generate|verify
+       cargo xtask proxy-bypass-oracle generate|verify
        cargo xtask object-media generate|verify
        cargo xtask link generate|verify
        cargo xtask object-sale generate|verify
@@ -801,8 +816,10 @@ usage: cargo xtask check [--docs-only]
        cargo xtask access-list generate|verify
        cargo xtask parcel-select generate|verify
        cargo xtask god-land generate|verify
+       cargo xtask land-restriction generate|verify   (the land rule, Q511c)
        cargo xtask parcel-freeze-eject generate|verify
        cargo xtask autoreturn generate|verify
+       cargo xtask temp-objects generate|verify
        cargo xtask land-buy generate|verify
        cargo xtask set-home generate|verify
        cargo xtask telehub generate|verify
@@ -816,18 +833,22 @@ usage: cargo xtask check [--docs-only]
        cargo xtask physics-sit generate|verify
        cargo xtask stand-pose generate|verify
        cargo xtask local-teleport generate|verify
+       cargo xtask lure-acceptance generate|verify
        cargo xtask wind generate|verify
        cargo xtask region-write generate|verify
        cargo xtask estate-access generate|verify
        cargo xtask map-refresh generate|verify   (the estate map refresh command, Q740)
        cargo xtask xfer generate|verify          (the Xfer download machine, Q735)
+       cargo xtask presence-module generate|verify
        cargo xtask estate-delta generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
+       cargo xtask live compare-course <one pose-samples recording> <the other>   (Q834: judges position, collision plane and the moment of each contact against Q153d's table)
        cargo xtask live up [--assets ferroan]
        cargo xtask live up grid --region ferroan [--bind <IPv4>] [--rust login]
        cargo xtask live run <scenario> grid --hg   (the run also brings up the harness's second grid, Q37a1a)
+       cargo xtask live run <scenario> grid --scripted <set>   (installs a scripted-object set into the home region before the servers start, Q895)
        cargo xtask live group-memberships
        cargo xtask live owner-lookups
        cargo xtask live persistent-grid-check [--rust login]
@@ -893,12 +914,11 @@ fn main() -> ExitCode {
         ["frame-split", "split-region", ..] => region_split::split_region(&refs[2..]),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
-        ["script-oracle", "generate"] => {
-            access_oracle::run_into("script", "ScriptOracle", "script-oracle", true)
-        }
-        ["script-oracle", "verify"] => {
-            access_oracle::run_into("script", "ScriptOracle", "script-oracle", false)
-        }
+        // Q853: the tail carries the tool's two further arguments, `--jobs <n>`
+        // and `--only <set>[,<set>]`, and an empty tail is the run it has always
+        // been.
+        ["script-oracle", "generate", tail @ ..] => access_oracle::run_script_oracle(true, tail),
+        ["script-oracle", "verify", tail @ ..] => access_oracle::run_script_oracle(false, tail),
         // Q810: the build half of the two above, with no recording run. CI
         // runs it for a pull request or a batch that touches the tool, because
         // the sets are one `partial class Program` and a member name two sets
@@ -950,6 +970,8 @@ fn main() -> ExitCode {
         ["prim-edit", "verify"] => access_oracle::run("prim-edit", "PrimEditOracle", false),
         ["prim-flags", "generate"] => access_oracle::run("prim-flags", "PrimFlagsOracle", true),
         ["prim-flags", "verify"] => access_oracle::run("prim-flags", "PrimFlagsOracle", false),
+        ["proxy-bypass-oracle", "generate"] => proxy_bypass::run(true),
+        ["proxy-bypass-oracle", "verify"] => proxy_bypass::run(false),
         ["object-media", "generate"] => {
             access_oracle::run("object-media", "ObjectMediaOracle", true)
         }
@@ -1092,6 +1114,21 @@ fn main() -> ExitCode {
         }
         ["god-land", "generate"] => access_oracle::run("god-land", "GodLandOracle", true),
         ["god-land", "verify"] => access_oracle::run("god-land", "GodLandOracle", false),
+        // Q511c (P4.G14.1c): the land rule on a teleport inside the region. The
+        // pin's own `Scene.TestLandRestrictions` (Scene.cs 4593-4647) and the
+        // `ScenePresence.LocalTeleport` (ScenePresence.cs 1909-2000) that calls
+        // it, over three parcels seeded through `LandManagementModule` at Pin10,
+        // recording the clamp, the god, the ban with and without a free neighbour
+        // and the access list. The rule's reason strings and its narrowing are
+        // only observable through a direct call: `LocalTeleport` narrows first
+        // (1914-1938), so the rule's own clamp never binds through the door, and
+        // it takes the reason in a discarded `out` (1940).
+        ["land-restriction", "generate"] => {
+            access_oracle::run("land-restriction", "LandRestrictionOracle", true)
+        }
+        ["land-restriction", "verify"] => {
+            access_oracle::run("land-restriction", "LandRestrictionOracle", false)
+        }
         ["parcel-freeze-eject", "generate"] => {
             access_oracle::run("parcel-freeze-eject", "ParcelFreezeEjectOracle", true)
         }
@@ -1100,6 +1137,12 @@ fn main() -> ExitCode {
         }
         ["autoreturn", "generate"] => access_oracle::run("autoreturn", "AutoreturnOracle", true),
         ["autoreturn", "verify"] => access_oracle::run("autoreturn", "AutoreturnOracle", false),
+        ["temp-objects", "generate"] => {
+            access_oracle::run_into("temp", "TempObjectsOracle", "temp-objects", true)
+        }
+        ["temp-objects", "verify"] => {
+            access_oracle::run_into("temp", "TempObjectsOracle", "temp-objects", false)
+        }
         ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
         ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
         ["set-home", "generate"] => access_oracle::run("set-home", "SetHomeOracle", true),
@@ -1138,6 +1181,12 @@ fn main() -> ExitCode {
         ["map-refresh", "verify"] => access_oracle::run("map-refresh", "MapRefreshOracle", false),
         ["xfer", "generate"] => access_oracle::run("xfer", "XferOracle", true),
         ["xfer", "verify"] => access_oracle::run("xfer", "XferOracle", false),
+        ["presence-module", "generate"] => {
+            access_oracle::run("presence-module", "PresenceModuleOracle", true)
+        }
+        ["presence-module", "verify"] => {
+            access_oracle::run("presence-module", "PresenceModuleOracle", false)
+        }
         ["estate-delta", "generate"] => {
             access_oracle::run("estate-delta", "EstateDeltaOracle", true)
         }
@@ -1183,6 +1232,17 @@ fn main() -> ExitCode {
         ["local-teleport", "verify"] => {
             access_oracle::run("local-teleport", "LocalTeleportOracle", false)
         }
+        // Q863: one normal within-grid lure acceptance at Pin10, taken in one run
+        // so the two halves are the same exchange - the 62 bytes packet 71 the
+        // pinned OpenMetaverse encoder writes, and the ordered
+        // `TeleportStart`/`TeleportLocal` the pin's `LureModule` handler and
+        // `EntityTransferModule` leg answer those very bytes with.
+        ["lure-acceptance", "generate"] => {
+            access_oracle::run("lure-acceptance", "LureAcceptanceOracle", true)
+        }
+        ["lure-acceptance", "verify"] => {
+            access_oracle::run("lure-acceptance", "LureAcceptanceOracle", false)
+        }
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
@@ -1224,6 +1284,8 @@ fn main() -> ExitCode {
         ["http", "status-verify"] => http_oracle::status_verify(),
         ["http", "map-generate"] => http_oracle::map_generate(),
         ["http", "map-verify"] => http_oracle::map_verify(),
+        ["http", "move-reply-generate"] => http_oracle::move_reply_generate(),
+        ["http", "move-reply-verify"] => http_oracle::move_reply_verify(),
         ["http", "estate-generate"] => http_oracle::estate_generate(),
         ["http", "estate-verify"] => http_oracle::estate_verify(),
         ["login", "generate"] => fixture_oracle::run(
@@ -1415,6 +1477,8 @@ fn main() -> ExitCode {
         ),
         ["grid", "service-generate"] => asset_oracle::grid_service(true),
         ["grid", "service-verify"] => asset_oracle::grid_service(false),
+        ["grid", "linker-generate"] => asset_oracle::grid_linker(true),
+        ["grid", "linker-verify"] => asset_oracle::grid_linker(false),
         ["grid", "host-names-generate"] => host_names::run(true),
         ["grid", "host-names-verify"] => host_names::run(false),
         ["world-map", "generate"] => {
@@ -1981,7 +2045,7 @@ mod tests {
         // manual-only condition, which already excludes drafts. In live.yml it
         // guards scope, the gate and the script oracle's compile step (Q810),
         // which a pull request starts only for a diff that touches the tool;
-        // the eleven work jobs instead carry `github.event_name !=
+        // the twelve work jobs instead carry `github.event_name !=
         // 'pull_request' &&`, so a pull request never starts them and the full
         // harness runs only in the merge queue, on the push a landing produces,
         // nightly or by hand.
@@ -1997,15 +2061,16 @@ mod tests {
         assert_eq!(live.matches(draft_guard).count(), 3);
         let work_guard =
             "if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'";
-        // Eleven, where this counted seven before Q591c split the `scenarios`
+        // Twelve, where this counted seven before Q591c split the `scenarios`
         // job into `scenarios_region`, `scenarios_services` and
-        // `scenarios_harness`, and Q591d split `scenarios_region` into
-        // `scenarios_archives`, `scenarios_terrain` and `scenarios_parcel`.
+        // `scenarios_harness`, Q591d split `scenarios_region` into
+        // `scenarios_archives`, `scenarios_terrain` and `scenarios_parcel`,
+        // and Q901 split `scenarios_parcel` into itself and `scenarios_scene`.
         // The count moves with the split, and that is the point of asserting
         // it: a work job that loses the guard drops the count and fails here
         // instead of running a live harness on a pull request, which is the
         // load Q793 cut.
-        assert_eq!(live.matches(work_guard).count(), 11);
+        assert_eq!(live.matches(work_guard).count(), 12);
         assert_eq!(
             ci.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
                 .count(),
@@ -2179,6 +2244,8 @@ mod tests {
             "       cargo xtask live run set-appearance grid --physics basicphysics\n",
             "       cargo xtask live run group-activate grid --region ferroan\n",
             "       cargo xtask live run group-activate grid --physics basicphysics\n",
+            "       cargo xtask live run temp-objects grid\n",
+            "       cargo xtask live run temp-objects grid --region ferroan\n",
             "       cargo xtask live run login grid --region ferroan\n",
             "       cargo xtask live run limits grid --region ferroan\n",
             "       cargo xtask live run caps grid [--region ferroan]\n",

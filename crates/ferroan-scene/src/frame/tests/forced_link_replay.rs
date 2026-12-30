@@ -91,7 +91,7 @@ const FL_SECTIONS: usize = 7;
 /// and nothing else, which is the pin's harness stance — `FlChatHarness` adds
 /// an empty `[Chat]` section and no `[OSSL]` one, so its gate reads no key and
 /// takes its own defaults (`OsslGate.cs` 94, 96).
-const FL_OPEN_INI: &str = "[Startup]\nphysics = Jolt\n";
+const FL_OPEN_INI: &str = "[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n";
 
 /// The set's pinned id family (`ForcedLink.cs` 121-130): four-digit blocks per
 /// family, so a prim, a script item, an asset and the sitter never share one
@@ -779,7 +779,10 @@ fn fl_frame(layout: &FlLayout, ossl: &[String]) -> TerrainFrame {
     let ini = if ossl.is_empty() {
         FL_OPEN_INI.to_owned()
     } else {
-        format!("[Startup]\nphysics = Jolt\n[OSSL]\n{}\n", ossl.join("\n"))
+        format!(
+            "[Startup]\nphysics = Jolt\n[OSSL]\n{}\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
+            ossl.join("\n")
+        )
     };
     let mut parts: Vec<ObjectPart> = Vec::with_capacity(layout.prims.len());
     for (index, prim) in layout.prims.iter().enumerate() {
@@ -982,10 +985,15 @@ fn fl_seat(frame: &TerrainFrame, on: Uuid) {
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     login(frame, agent, pose_at([1.0, 1.0, 0.0]));
+    // Stage 3 of the pin's login (`SceneHelpers.cs` 546-560): the constructor
+    // leaves `IsChildAgent` set at `ScenePresence.cs` 1185 and `CompleteMovement`
+    // clears it through `MakeRootAgent` at 1484, so the pose alone seats a child
+    // and the sitter below has to be the root the recording's section seats.
+    frame.set_child(agent, false).unwrap();
     frame.sit_request(agent, on, [0.0, 0.0, 0.0]).unwrap();
     wait_frames(frame, 1);
 }

@@ -1379,6 +1379,7 @@ mod tests {
         let expect = CircuitExpect {
             agent_id: Uuid::from_u128(1),
             session_id: Uuid::from_u128(2),
+            generation: Uuid::nil(),
             circuit_code: 42,
             region_id: Uuid::from_u128(9),
         };
@@ -1551,7 +1552,7 @@ mod tests {
         message: M,
     ) {
         let mut bytes = Vec::new();
-        build_packet(&message, sequence, true, false, &[], &mut bytes);
+        build_packet(&message, sequence, true, false, &[], &mut bytes).unwrap();
         socket.send(&bytes).await.unwrap();
     }
 
@@ -2475,6 +2476,7 @@ mod tests {
         let expect = CircuitExpect {
             agent_id: Uuid::from_u128(1),
             session_id: Uuid::from_u128(2),
+            generation: Uuid::nil(),
             circuit_code: 42,
             region_id: Uuid::from_u128(9),
         };

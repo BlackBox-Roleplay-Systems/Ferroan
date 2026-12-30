@@ -40,13 +40,15 @@
 //! the way the pin runs each load to completion inside the calling script's
 //! own run, because the frame thread must not do I/O (D39). Each job fetches
 //! the copied item's asset — the pin's `CreateScriptInstance` reads it
-//! (`SceneObjectPartInventory.cs` 533) — and hands the source, the start
-//! parameter and the routing to [`TerrainFrame::rez_remote_load_script`],
-//! which runs the script's `state_entry` once on the region's script thread
-//! under the destination part's scene-call context. C# runs the copy and the
-//! rez on the calling thread, unqueued; the queue is Ferroan's bound
-//! (`region.remote-load-jobs`), and a start the queue refuses leaves the
-//! copied item in the destination's task inventory.
+//! (`SceneObjectPartInventory.cs` 533) — and hands the source and the start
+//! parameter to [`TerrainFrame::start_remote_load_script`], the held
+//! region-start door, which runs the copy's `state_entry` on the region's
+//! script thread under the destination part's scene-call context and keeps
+//! the session for the events after it, keyed by the item's own UUID as the
+//! pin's instance registry does (`PhloxExecutionScheduler.cs` 371–372). C#
+//! runs the copy and the rez on the calling thread, unqueued; the queue is
+//! Ferroan's bound (`region.remote-load-jobs`), and a start the queue refuses
+//! leaves the copied item in the destination's task inventory.
 //!
 //! The `DisableScripts` gate is the pin's own, read once at the region's
 //! open like the region start reads it: a disabled region starts nothing the
@@ -54,33 +56,43 @@
 //! pin's null: `AssetService.Get` answering null stores the script error
 //! ("asset ID … could not be found", 536) and starts nothing, and a transport
 //! failure collapses into the same null the way the rez worker's does. The
-//! loaded script's chat has no viewer routing yet — the production rez flow
-//! owns it (docs/found/Q452.md) — so the run's say is logged, not spoken.
-//! Shutdown aborts the task, as it aborts the rez worker: a start in flight
-//! is abandoned the way the pin's handler thread dies with the process.
+//! loaded script's chat rides the region's chat route — the one the rez
+//! worker gives a rezzed object's `on_rez` says — so a copy that speaks is
+//! spoken to its viewer and not logged (Q275's third ruling; the door is the
+//! held one because the one-shot rez door refuses a start over eleven
+//! pauses, which a remotely loaded script that speaks more than a few times
+//! in its `state_entry` reaches). Shutdown aborts the task, as it aborts the
+//! rez worker: a start in flight is abandoned the way the pin's handler
+//! thread dies with the process.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use ferroan_scene::TerrainFrame;
 use ferroan_scene::remote_load::RemoteLoadRez;
-use ferroan_scripting::{EngineLayout, RezRouting};
+use ferroan_scene::{RegionScriptItem, RegionScriptOutcome, RegionSink, TerrainFrame};
+use ferroan_scripting::EngineLayout;
 
+use crate::region_scripts::StartChat;
 use crate::remote_asset::AssetClient;
 
 /// Spawn the one remote-load worker. The inbox comes from
 /// [`TerrainFrame::remote_load_inbox`]; `assets` the region's asset client,
 /// `layout` the region's engine layout (`[Startup] DefaultScriptEngine` and
-/// the engines its ini loads, as the region start reads them) and
-/// `scripts_disabled` the region's `DisableScripts` setting.
+/// the engines its ini loads, as the region start reads them),
+/// `scripts_disabled` the region's `DisableScripts` setting, and `chat` the
+/// started copies' chat route, which is the region's and shared with the rez
+/// worker under the region's mutex. `None` — a region without a frame, which
+/// has no remote-load queue either — starts the copies with a sink that drops
+/// their notes.
 pub fn spawn(
     frame: Arc<TerrainFrame>,
     inbox: tokio::sync::mpsc::Receiver<RemoteLoadRez>,
     assets: AssetClient,
     layout: EngineLayout,
     scripts_disabled: bool,
+    chat: Option<Arc<Mutex<StartChat>>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        run(frame, inbox, assets, layout, scripts_disabled).await;
+        run(frame, inbox, assets, layout, scripts_disabled, chat).await;
     })
 }
 
@@ -90,9 +102,18 @@ async fn run(
     assets: AssetClient,
     layout: EngineLayout,
     scripts_disabled: bool,
+    chat: Option<Arc<Mutex<StartChat>>>,
 ) {
     while let Some(job) = inbox.recv().await {
-        remote_load_job(job, &frame, &assets, &layout, scripts_disabled).await;
+        remote_load_job(
+            job,
+            &frame,
+            &assets,
+            &layout,
+            scripts_disabled,
+            chat.as_ref(),
+        )
+        .await;
     }
 }
 
@@ -103,6 +124,7 @@ async fn remote_load_job(
     assets: &AssetClient,
     layout: &EngineLayout,
     scripts_disabled: bool,
+    chat: Option<&Arc<Mutex<StartChat>>>,
 ) {
     // `RegionSettings.DisableScripts` (494–495): the pin starts nothing with
     // the region's scripts disabled, and the copied item stays. The flag is
@@ -112,7 +134,7 @@ async fn remote_load_job(
         tracing::info!(
             "ferroan-region: the region's scripts are disabled; the copied item {} of part {} was not started",
             job.item_id,
-            job.object
+            job.part
         );
         return;
     }
@@ -137,41 +159,70 @@ async fn remote_load_job(
             return;
         }
     };
-    let routing = RezRouting {
-        object: u64::from(job.object),
-        flags: job.flags,
-        layout: layout.clone(),
+    // The chat route is the region's, shared with the rez worker and the
+    // region-start walk; the lock is held only to build the sink, never
+    // across an await. The item's two ids name the stored row the door
+    // re-reads, so the job carries no routing of its own.
+    let item = RegionScriptItem {
+        item_id: job.item_id,
+        part_id: job.part,
+        asset_id: job.asset_id,
     };
-    // `CreateScriptInstance`'s start (555–558): the engine resolves the
-    // routing, the script runs its `state_entry` on the script thread and
-    // the fresh instance keeps the start parameter (`PhloxExecutionScheduler.cs`
-    // 368). The frame answers the run's result; the say it carries has no
-    // viewer routing yet and is logged instead, and the error the pin's
-    // compile refusal stores is this worker's log line.
-    match frame.rez_remote_load_script(job.id, &source, job.start_param, routing) {
+    let sink: RegionSink = match chat {
+        Some(chat) => chat
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .sink(job.part, job.item_id),
+        None => Box::new(|_| {}),
+    };
+    // `CreateScriptInstance`'s start (555–558) through `RezScriptFromPrim`'s
+    // call (2849): the copy runs its `state_entry` on the script thread, keeps
+    // the call's start parameter (`PhloxExecutionScheduler.cs` 368) and posts
+    // no `on_rez`. `parcel_allows` is true — this worker runs no parcel gate,
+    // the answer the pin's own recording ran under (docs/found/Q452.md) — and
+    // the error the pin's compile refusal stores is this worker's log line.
+    match frame.start_remote_load_script(item, &source, true, sink, layout.clone(), job.start_param)
+    {
         Ok(pending) => match pending.wait().await {
-            Ok(Ok(say)) => tracing::debug!(
-                "ferroan-region: the remote-loaded item {} of part {} ran; its start said {} bytes on channel {}",
-                job.item_id,
-                job.object,
-                say.message.len(),
-                say.channel
-            ),
-            Ok(Err(error)) => tracing::warn!(
-                "ferroan-region: the remote-loaded item {} of part {} was not started: {error}; the copied item stays",
-                job.item_id,
-                job.object
-            ),
+            Ok(outcome) => match &outcome {
+                RegionScriptOutcome::Started {
+                    says,
+                    says_truncated,
+                    finished,
+                    ..
+                } => tracing::debug!(
+                    "ferroan-region: the remote-loaded item {} of part {} ran; its start said {}{} and is {}",
+                    job.item_id,
+                    job.part,
+                    says.len(),
+                    if *says_truncated { " (truncated)" } else { "" },
+                    if *finished {
+                        "finished"
+                    } else {
+                        "parked; the engine holds the drive"
+                    },
+                ),
+                RegionScriptOutcome::Stopped => tracing::warn!(
+                    "ferroan-region: the remote-loaded item {} of part {} was gone or stopped by the time the worker reached it; the copied item stays",
+                    job.item_id,
+                    job.part
+                ),
+                other => tracing::warn!(
+                    "ferroan-region: the remote-loaded item {} of part {} was not started: {other:?}; the copied item stays",
+                    job.item_id,
+                    job.part
+                ),
+            },
             Err(error) => tracing::warn!(
                 "ferroan-region: the frame stopped before the remote load of item {} of part {} finished: {error}; the copied item stays",
                 job.item_id,
-                job.object
+                job.part
             ),
         },
         Err(error) => tracing::warn!(
             "ferroan-region: the remote-load start of item {} of part {} was not queued: {error}; the copied item stays",
             job.item_id,
-            job.object
+            job.part
         ),
     }
 }
@@ -372,7 +423,7 @@ mod tests {
         let inbox = frame
             .remote_load_inbox()
             .expect("the frame holds the remote-load inbox");
-        let worker = spawn(Arc::clone(&frame), inbox, assets, layout(), true);
+        let worker = spawn(Arc::clone(&frame), inbox, assets, layout(), true, None);
         let outcome = start_loader(&frame).await;
         assert!(
             matches!(outcome, RegionScriptOutcome::Started { .. }),
@@ -398,7 +449,7 @@ mod tests {
         let inbox = frame
             .remote_load_inbox()
             .expect("the frame holds the remote-load inbox");
-        let worker = spawn(Arc::clone(&frame), inbox, assets, layout(), false);
+        let worker = spawn(Arc::clone(&frame), inbox, assets, layout(), false, None);
         let outcome = start_loader(&frame).await;
         assert!(
             matches!(outcome, RegionScriptOutcome::Started { .. }),
@@ -423,7 +474,7 @@ mod tests {
         let inbox = frame
             .remote_load_inbox()
             .expect("the frame holds the remote-load inbox");
-        let worker = spawn(Arc::clone(&frame), inbox, assets, layout(), false);
+        let worker = spawn(Arc::clone(&frame), inbox, assets, layout(), false, None);
         let outcome = start_loader(&frame).await;
         assert!(
             matches!(outcome, RegionScriptOutcome::Started { .. }),
@@ -440,10 +491,14 @@ mod tests {
 
     /// The whole path over the worker's real HTTP and the frame's real
     /// scene state: the loader's call posts the start, the worker fetches
-    /// the copy's asset, rez's the source under the destination's routing,
-    /// and the copy's scale write reaches an attached viewer — the routing
-    /// proving the job carried the destination's own local id, and the say
-    /// admissibility proving the runner took the source.
+    /// the copy's asset, starts it through the held door under the
+    /// destination's uuid, and the copy's scale write reaches an attached
+    /// viewer — the write proving the door resolved the job's part to the
+    /// destination and took the stored copy's own routing, and the say
+    /// admissibility proving the runner took the source. The region's chat
+    /// route is seated as production seats it (Q275's third ruling); no
+    /// viewer's audience is installed here, so the copy's says are built and
+    /// delivered to nobody, which is the route's own empty-audience case.
     #[tokio::test]
     async fn the_worker_rezzes_the_copy_under_its_destination() {
         let (base, fetched) = mock_assets(copy_asset_body(), AssetMode::Present).await;
@@ -452,7 +507,15 @@ mod tests {
         let inbox = frame
             .remote_load_inbox()
             .expect("the frame holds the remote-load inbox");
-        let worker = spawn(Arc::clone(&frame), inbox, assets, layout(), false);
+        let chat = Arc::new(Mutex::new(StartChat::new(&frame)));
+        let worker = spawn(
+            Arc::clone(&frame),
+            inbox,
+            assets,
+            layout(),
+            false,
+            Some(Arc::clone(&chat)),
+        );
 
         // The viewer that watches the destination part.
         let feed = frame.new_feed();
@@ -471,7 +534,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(OWNER, link).unwrap().wait().await.unwrap();
         frame

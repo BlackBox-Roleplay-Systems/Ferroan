@@ -678,15 +678,16 @@ mod tests {
     /// an open circuit, and a root presence at the region's middle.
     ///
     /// The seat is `Arrive`, the door the login flow's own arrival runs.
-    /// `Pose` — `post_login` — inserts a presence too, but with the actor
-    /// flag clear until an arrival packet samples it (`frame.rs` 8106-8113),
-    /// and `is_child` is `child || !actor`, so a pose-seated presence is not
-    /// a root the walk reaches.
+    /// `Pose` — `post_login` — inserts a presence too, but flagged a child and
+    /// with the actor clear until an arrival packet samples it (`frame.rs`
+    /// 13944-13945, the two the `ScenePresence` constructor's 1185 leaves
+    /// behind), and `is_child` is `child || !actor`, so a pose-seated presence
+    /// is not a root the walk reaches.
     async fn seated(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
         let feed = frame.new_feed();
         let link = ViewerLink {
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
             feed: Arc::clone(&feed),
             seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),

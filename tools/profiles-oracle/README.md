@@ -7,9 +7,11 @@ compare those replies and rows. The program is a C# exception in
 own HTTP server. Nothing from that checkout is copied into this repository.
 
 `OpenMetaverse` is a NuGet package at this revision with no source in the pin,
-so `OSD.SerializeMembers`, `OSD.DeserializeMembers`, `OSDParser.SerializeJsonString`
-and the LitJson reader are read here only by running them. That is what
-[`fixtures/profiles/service.json`](../../fixtures/profiles/service.json) holds.
+so `OSD.SerializeMembers`, `OSD.DeserializeMembers`, `OSDParser.SerializeJsonString`,
+the LitJson reader and `Vector3d.TryParse` are read here only by running them.
+That is what [`fixtures/profiles/service.json`](../../fixtures/profiles/service.json)
+and [`fixtures/profiles/global-pos.json`](../../fixtures/profiles/global-pos.json)
+hold.
 
 ## Commands
 
@@ -170,6 +172,237 @@ bodies through `classified_delete` and compares each whole reply.
 pin's own writer from `OSD.FromString(AsString)`. It is recorded separately
 because the two texts differ: `1e400`'s `AsString` is U+221E and the wire carries
 the escape for it.
+
+```sh
+# The Vector3d.TryParse grammar a pick's GlobalPos column is read with.
+dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll global-pos
+```
+
+`global-pos` writes one JSON object with three arrays and, like `scalars`, needs
+no database, no server and no stdin: every value is a literal in
+`GlobalPosCases.cs`, so the run is deterministic and
+[`fixtures/profiles/global-pos.json`](../../fixtures/profiles/global-pos.json) is
+its stdout byte for byte. It is here because `Vector3d` is a NuGet assembly with
+no source in the pin, and `UserProfileModule` reads a pick's stored position
+through it four times (`UserProfileModule.cs` 1040 and 1068 inside
+`PickInfoRequest`, 1157 inside `GetPick`, 1334 inside a write path) at Pin10
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a`. The column is text, the parse decides
+whether the viewer gets a (184) at all, and the position it parsed is that
+packet's `PosGlobal`, so the grammar is wire behaviour.
+
+`culture` records `Utils.EnUsCulture`'s name, its two separators, its signs and
+the two `NumberStyles.Float` bits the refusals rest on — `AllowHexSpecifier` and
+`AllowThousands` both false. That is what makes `0x10` and `1,000` refusals
+rather than numbers, and it is the culture the port has to assume rather than the
+invariant one.
+
+`doubles` gives, for each of the fifty-one components, whether
+`double.TryParse(text, NumberStyles.Float, Utils.EnUsCulture)` took it and the
+`bits` of the value when it did. Nine rows are the infinity word in every case
+and sign, which the invariant culture takes and en-US refuses; five are the `nan`
+word, all five recorded as `fff8000000000000`, which is .NET's `Double.NaN` — the
+**negative** quiet NaN — and not the positive one Rust's parser answers. Those
+five are the reason the port matches the word itself rather than the parse.
+
+`rows` gives, for each of the eighty texts, whether `Vector3d.TryParse` took it
+and the three components' bits. Each row also carries `units`, the UTF-16
+code-unit count the pin's scan and its five length guards are arithmetic on,
+beside `runes`, the count a character-counting port would use. Two rows differ —
+`😀<1,2,3>` at nine units and eight runes, which the pin takes, and `<😀,1,2>` at
+eight and seven, which it refuses — and they are recorded because they show the
+choice between the two counts is not observable here: every guard compares two
+indices the same scan produced, and every separator the scan looks for is ASCII,
+so no slice ever lands inside a surrogate pair. `crates/ferroan-region/src/global_pos.rs`
+is matched against all eighty rows and all fifty-one grammars, by bits.
+
+```sh
+# The four reads Q860's review turned on, measured at the pin.
+dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll reads
+```
+
+`reads` writes one JSON object with eight top-level keys — the five arrays
+`applied`, `ids`, `order`, `pairs` and `uri`, and `pin`, `culture` and `runtime`
+beside them — and, like `scalars` and
+`global-pos`, needs no database, no server and no stdin: every value is a
+literal in `ReadsCases.cs`, so the run is deterministic and
+[`fixtures/profiles/reads.json`](../../fixtures/profiles/reads.json) is its
+stdout byte for byte. It measures the four reads this row's review turned on —
+what `OSD.DeserializeMembers` leaves on an object a reply does not answer, what
+`AsUUID` answers for a row id that is not one, the order `LLClientView.cs`
+4387's `string.Compare` puts a pick list in and the cut at 4389 takes from it,
+and what `new OSHTTPURI(ProfileServiceURL, true)` answers for a text
+`Initialise` accepts or refuses. Three of the four are in the
+`utopiaskye.openmetaverse` NuGet package and have no source in the pin, so — as
+`scalars`, `members` and `global-pos` already record — running them is the only
+way to read the behaviour. `OSHTTPURI` is the other way round: it is pin source
+at `GridInfo.cs` 47-175 and is read as well as run, and the run is what shows
+what its constructor answers for a text that is not a URI, which the source
+settles by the `catch` at 96-101 rather than by a number.
+
+`pin`, `culture` and `runtime` come first and are what make the two collation
+arrays readable. `order` and `pairs` install the region's own culture before they
+compare, the way `ProcessSetupService.cs` 31-35 does for a real region —
+`Culture.cs` 84 builds `new CultureInfo("en-US", false)` and 99-107 put it on
+the current thread and on `DefaultThreadCurrentCulture` — so a `string.Compare`
+with no culture argument is an en-US compare and not the host shell's. The
+runtime is recorded beside them because an en-US compare is an
+ICU-version-dependent fact, for the reason `tools/culture-oracle` pins its own.
+
+`applied` is what `OSD.DeserializeMembers(ref parameters, resultmap)`
+(`JsonRpcRequestManager.cs` 120, the call every object-shaped request in the
+module goes through) leaves on a request object the reply does not answer, over
+five shapes of it. The first is the one `PickInfoRequest`
+(`UserProfileModule.cs` 1052-1067) builds: `new UserProfilePick { PickId,
+CreatorId }` passed by `ref`, read back off the same object and its `GlobalPos`
+parsed, so the recorded missing-pick reply at `fixtures/profiles/service.json`
+156 — `GlobalPos` and nothing else — leaves the two identifiers the request
+carried. That is what decides between merging the reply over the request and
+reading it into a fresh instance, where the same reply answers two zero UUIDs
+and the (184) carries neither.
+
+`ids` is what `m["pickuuid"].AsUUID()` (`UserProfileModule.cs` 941, and
+`m["classifieduuid"]` at 580) answers for a row whose id member is not a UUID
+text, over nine rows read off a body the JSON reader parsed rather than off
+`OSD.FromString` as `fixtures/experience/write.json`'s coercion arm measures it:
+bad text, an empty text, an integer, a boolean, an array, a map, a row with no
+id member at all and two rows that are a UUID text, each carrying the name it
+answers and the throw's name. No row is seeded with a JSON `null` member, and
+the empty text is the one that reads like one: the reader boxes `""` as an
+`Unknown` OSD, which `OSDParser.SerializeJsonString` writes back as `null`, so
+the recording carries `"member": null` and `"member_type": "Unknown"` for that
+row rather than the two empty quotes it was seeded with. The throw's name is
+empty for all nine, and the zero UUID is what every one but the two texts
+answers — so a bad stored id costs that row its identity and keeps the row,
+which is the rule `wire/members.rs` reads a UUID field through and the reason a
+(178) answered from a SQLite store can carry a zero pick the viewer cannot open.
+The absent row records one member beside the rest, `indexer`: what the pin's own
+unguarded indexer answers for a row with no id member is `null` and not a throw.
+The one exit inside the loop that loses every row read before it is a row that
+is not a map at all, because the send sits after it.
+
+`order` is the permutation `spicks.Sort((a, b) => string.Compare(a.Value,
+b.Value))` (`LLClientView.cs` 4387) produces under that culture, before and
+after the twenty-pick cut at 4389 with `Constants.MaxProfilePicks`
+(`Constants.cs` 41), over six name sets: the four names the review named,
+twenty-three names with the case pair past the cut, twenty-four with it at the
+cut, the mixed-case name at the twentieth position, the second review's boundary
+case — twenty-one picks named `01`–`19`, `Alpine` and `azalea`, where `Alpine` is
+in the twenty and `azalea` is not — and the third review's, the same twenty-one
+picks with `Éclair` and `Elm` in the two places the cut lands between, where
+`Éclair` is in the twenty and `Elm` is not. `List.Sort` is an unstable
+introsort, so the permutation is recorded and not only the pairwise answers —
+names the culture calls equal can come out in either order. Five of the six
+answer a different twenty, or for the first a different order, than UTF-8 byte
+order does, and the sixth is the one the rank tables got wrong: U+00C9 is
+0xC3 0x89 and sorts after `Elm`'s 0x45 under bytes, while the culture sorts it
+before on the `c` against the `l`.
+
+`pairs` is the same comparator one pair at a time over 586 whole pick names —
+274 less, 280 greater and 32 equal, nine of them of different text — beside the
+ordinal and the ignore-case answers. The rows are the faces the three reviews of
+this item named — upper and lower case, precomposed and decomposed accents,
+digits, spaces, hyphens and apostrophes, punctuation, control characters, other
+scripts, one name the beginning of the other, an emoji — beside a systematic
+cross product of the 23 atoms a pick name is built from, a pair the faces
+already hold not recorded twice, so the 586 rows are one answer each and the
+count is the count of answers. `apple` against `Apple` is -1 where the ordinal is
+32, which is the case difference the culture weighs and the byte order does not.
+The ignore-case column is `string.Compare(left, right,
+StringComparison.CurrentCultureIgnoreCase)`, and over the 586 rows it answers
+**Equal for the twelve the runtime answers non-zero** — `apple` against `Apple`
+at -1 and the five other orderings of `apple`, `Apple` and `APPLE`, `A` against
+`a`, `ﬁle` against `file`, `Ⅻ` against `XII` and `²` against `2` all at 1, and
+`Éclair` against `e` + U+0301 `éclair` at 1 and at -1 — so it collapses the very
+difference the runtime keeps. It is recorded for that reason and not because any
+port reads a fold off it: nothing in `crates/ferroan-client` compares
+case-insensitively any more.
+[D-Q860-the-twenty-pick-cut-reads-the-recorded-culture-order](../../docs/decisions/D-Q860-the-twenty-pick-cut-reads-the-recorded-culture-order.md)
+names the crate the port compares whole names with, the fifteen settings measured
+over these rows and what still differs.
+
+There is no `ranks` section. Until the third review of Q860 this object held two
+tables the port weighed names with — `sorted`, the 1,932 code points of the
+twenty blocks in the order the runtime gave them with the 258 ties over 170
+distinct code points broken by the code point, and `folded` with `folded_count`,
+the 476 of those code points whose case the installed culture changes — and a
+rank per single character cannot answer `Éclair` against `Elm`, which the runtime
+decides on the `c` against the `l` and not on the accented initial. The tables
+are gone with `Ranks` and `Blocks` and with the comparator that read them, and
+[q860-pick-order-collation.md](../../notice/q860-pick-order-collation.md)
+records what replaced them and what it costs.
+
+`uri` is `new OSHTTPURI(ProfileServiceURL, true)` (`UserProfileModule.cs` 297,
+`GridInfo.cs` 57-102) over the eight texts `Initialise` accepts and refuses —
+the loopback and `localhost` forms, an upper-case scheme and host, a path and a
+query, an `ftp` scheme, a text that is not a URI and the empty text — and
+records the four members `UserProfileModule.cs` 302 writes back into
+`ProfileServerUri` beside `valid_host`, `resolved_host` and the throw's name.
+Seven of the eight are literal facts; the `.invalid` host carries what this
+machine's resolver answered, and RFC 6761 is what makes that name the one that
+cannot resolve.
+
+```sh
+# What the pin's own handler does to a redirect, which hop it follows and which
+# it hands back.
+dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll redirects
+```
+
+`redirects` (Q860's review) measures the pin's redirect policy instead of reading
+it out of `WebUtil.cs`, and writes
+[`fixtures/profiles/redirects.json`](../../fixtures/profiles/redirects.json).
+Like `reads` it needs no database and no stdin, but it does own loopback
+listeners: a source per case, cleartext or over a self-signed certificate the
+probe mints at run time with `CertificateRequest`, and a destination answering
+the canned envelope. Each drives the pin's own chain into them —
+`WebUtil.PostToService` (511–514) into `ServiceOSDRequest` (584–696) into
+`GetNewGlobalHttpClient` (278–285) and the `SharedSocketsHttpHandler`
+`SetupHTTPClients` built (213–214) — so the answer is the handler's and not a
+model of it.
+
+Before it measures anything the run asserts the handler it is about to use
+carries `AllowAutoRedirect = true` and `MaxAutomaticRedirections = 10`, and
+throws otherwise, so a pin that changed either fails the run rather than
+recording a different handler's answer. The `handler` object names the source,
+the builder and the consumer of those settings and records the rest of them
+beside — decompression, the connect timeout, cookies, pre-authentication, the
+proxy, the connection cap and the two pool lifetimes — including the two
+certificate settings, `verify_certificate_chain` and
+`verify_certificate_hostname`, both `false` at the pin.
+
+`hops` carries five rows, each a source answering the 3xx once and a 500
+afterwards and a destination answering the envelope: HTTPS to HTTP and HTTP to
+HTTP over a 307, HTTP to HTTP over a 302, HTTP to HTTPS and HTTPS to HTTPS. A
+row records `requests_to_source`, `source_failures`, `received_by_destination`,
+`destination_failures`, whether the hop was followed, what the caller was handed
+and — where the destination was reached — the method, path, content type,
+connection, body and body length it saw. The row the fixture exists for is the
+first: a secure source answering a 307 whose `Location` is cleartext leaves the
+cleartext destination with `received_by_destination: 0` and
+`destination_failures: 0`, so refused and not unreachable, and hands the caller
+the 307 back as `ErrorResponseMap` (`WebUtil.cs` 869–877), whose `Success` is
+the text `"False"` and not the boolean a success answers. The other four are
+followed, the 307 with the POST and its 56 bytes and the 302 as a GET with
+nothing — which is what `tower-http` 0.6.11 `follow_redirect/mod.rs` 274–282
+does to a 301 or a 302, so `reqwest` needs no divergence for it.
+
+`chains` carries two, a source redirecting to itself and answering a 500 past
+forty requests, cleartext and secure. Both reach **eleven** requests to the
+source: the configured URL and every hop are visited, so ten are followed and
+the eleventh is refused, which is `MaxAutomaticRedirections = 10` counted the
+way `reqwest::redirect::Policy::limited` counts it and not the way a count of
+hops alone would.
+
+The ports are ephemeral, nothing in the recorded text carries one, and the file
+was installed only after two runs were shown to agree byte for byte.
+`crates/ferroan-region/src/profiles.rs` reads it through `include_str!` in two
+tests, and what neither of them can do is show the rule being *reached*: the
+predicate is still the predicate and the recording still says what the pin said.
+A third test there does, `a_secure_redirect_down_to_cleartext_reaches_nothing`,
+by standing up a secure source of its own — a self-signed certificate generated
+at run time with `rcgen` and never committed — and counting what reaches the
+cleartext destination the 307 points at. This recording is still the only witness
+for what the .NET runtime does; that test is the witness for what Ferroan's
+configured client does with the rule the recording names.
 
 ```sh
 # One IProfilesData call against a database Tranquillity already migrated.
@@ -367,6 +600,49 @@ of the question is not measured here: `crates/ferroan-services/tests/profiles_se
 posts the same three bodies from `10.1.2.3`, and the answers it asserts rest on
 these three steps plus the two lines that produce the value — 1459-1460 read the
 socket's remote endpoint and the shard header, never the body.
+
+```sh
+# What the pinned handler puts on the wire for a bot's profile (Q885).
+dotnet .../ProfilesOracle.dll botprofile > fixtures/profiles/botprofile.json
+```
+
+`botprofile` takes no arguments and writes one object to stdout
+(`BotProfileCases.cs`). It is the only mode here that measures a *packet* rather
+than a reply body, a grammar or a row: it builds the pinned
+`UserProfileModule`, a scene holding the presences the eight cases need, and the
+pinned `LLClientView` whose `LLUDPServer.SendPacket` (687-709) the capture
+overrides and collects, then runs `RequestAvatarProperties` (1629) once per case
+and records both datagrams the arm raises — `AvatarPropertiesReply` (171) and
+`AvatarInterestsReply` (172) — in the plain and zero-coded forms the sender can
+write, each field read back out of it by name. The two forms are the capture's
+own serialisation of the collected packet (`BotProfileCases.cs` 357-371):
+`packet.ToBytes()` (705), then the zero coder — the capture's
+`Helpers.ZeroEncode`, the pin's own `LLUDPServer.ZeroEncode` declared at 711 and
+called at 777. The final send is never reached: the override replaces
+`SendPacket` whole, so `SendPacketData` (763), which calls `SendPacketFinal`
+(1077) at 828, never runs. Four cases are bots the arm answers and four are
+controls that send nothing: a zero id, a child presence, a presence that is not
+a bot and no presence at all. Beside them the run records seven rows of
+`Utils.StringToBytes` at the two widths this route uses and six instants with
+the `en-US` text `DateTime.UtcNow.ToString()` answers for each, because the
+birth field is formatted under the culture the region installs
+(`ProcessSetupService.cs` 31-35) and the recording has to say which.
+
+Unlike `service` and `trust`, `verify` is not a mode: the recording carries no
+wall-clock stamp — `BornMs` is a fixed constant — so a fresh run is compared
+against the committed file as a whole, and both `fixtures/profiles/botprofile.json`
+and `fixtures/profiles/conv.json` were re-run byte-identical after
+`BotProfileCases.cs` joined the project. Three of the four controls record
+`threw: NullReferenceException`, and all three throws are one and the same thing
+— the probe's harness rather than the pin's behaviour. None of them dereferences a
+null `FindPresence` answer: the NPC arm's two tests are `p is not null` and
+`p.IsNPC` (`UserProfileModule.cs` 1648, with `FindPresence` at 1957-1964), so a
+null presence and a presence that is not a bot each fall past the arm rather than
+crash in it, and all three go on to the profile-service path and reach
+`m_userManagementModule.IsLocalGridUser` (1708) with the module the probe never
+sets. What the four owe the wire is the same — nothing — and that is all their
+empty captures establish; the zero id is the one control stopped by the pin's own
+early return (1631-1636).
 
 ## What the capture decides
 

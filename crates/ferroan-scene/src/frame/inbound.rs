@@ -30,19 +30,50 @@ pub(super) enum Inbound {
         child: bool,
     },
     /// `EventManager.OnStartScript` for one prim (Q571b): the frame runs
-    /// `AttachmentsModule.OnScriptStarted` (290–295). The pin's handler takes
-    /// the item id beside the local id and never reads it, and the trigger
-    /// sites — `SetScriptRunning`, `llSetScriptState` and
-    /// `StopScriptInstance`'s companion starts — are later rows; the local id
-    /// is the whole of the event here.
+    /// [`Scene::script_started`], the broadcast's two subscribers — the
+    /// engine's general enable and `AttachmentsModule.OnScriptStarted`
+    /// (290–295). The pin's attachments handler takes the item id beside the
+    /// local id and never reads it; Q846 supplies the item id from the
+    /// viewer's `SetScriptRunning`, which is one of the trigger sites Q571b
+    /// left to a later row, and the engine half reads it.
     ScriptStarted {
         local_id: u32,
+        item_id: Uuid,
     },
     /// `EventManager.OnStopScript` for one prim (Q571b): the frame runs
+    /// [`Scene::script_stopped`], whose attachments half is
     /// `AttachmentsModule.OnScriptStopped` (297–309), behind the wearer's
-    /// active-client check.
+    /// active-client check. As [`Self::ScriptStarted`], the item id rides from
+    /// Q846's `SetScriptRunning` and the engine half reads it.
     ScriptStopped {
         local_id: u32,
+        item_id: Uuid,
+    },
+    /// `GetScriptRunning` (243), the viewer's Running checkbox asking (Q846).
+    /// The circuit's authenticated agent is the actor and not the packet's,
+    /// which carries no `AgentData` at all. The body is
+    /// [`Scene::get_script_running`] in `scene_script_control`.
+    GetScriptRunning {
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
+    },
+    /// `SetScriptRunning` (245), the viewer's Running checkbox written (Q846).
+    /// The packet's own `AgentData` is carried and not read, as at the pin;
+    /// the body is [`Scene::set_script_running`] in `scene_script_control`.
+    SetScriptRunning {
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
+        running: bool,
+    },
+    /// `ScriptReset` (246), the script editor's reset (Q846). As
+    /// [`Self::SetScriptRunning`], the packet's `AgentData` is carried and not
+    /// read; the body is [`Scene::reset_script`] in `scene_script_control`.
+    ScriptReset {
+        agent: Uuid,
+        object_id: Uuid,
+        item_id: Uuid,
     },
     /// A permission question the granter's viewer answered (Q809, P4.12a): the
     /// `ScriptAnswerYes` (132) the circuit decoded, carrying the task and item
@@ -69,6 +100,18 @@ pub(super) enum Inbound {
     AlwaysRun {
         agent: Uuid,
         always_run: bool,
+    },
+    /// The region's own crossing state for one avatar, raised when the hop
+    /// starts and cleared when it settles (Q511c). Neither event is a viewer's
+    /// packet: the pin raises `IsInTransit` inside
+    /// `EntityTransferModule.TeleportAgentWithinRegion` and clears it at every
+    /// exit of that transfer, and `osLocalTeleportAgent` reads the flag at
+    /// `LSLSystemAPI.cs` 13127 in the window between the two. A viewer that
+    /// stops moving leaves that window open, so the word cannot ride the
+    /// movement update alone.
+    InTransit {
+        agent: Uuid,
+        transit: bool,
     },
     /// `AgentSetAppearance`: the visual parameters, baked texture entry and size
     /// the viewer asks for. Applied to the look, then the deferred broadcast and
@@ -323,6 +366,18 @@ pub(super) enum Inbound {
         owner_exists: bool,
         group_exists: bool,
     },
+    /// `RequestGodlikePowers` (Q858), the (257) a viewer sends to toggle its
+    /// own god mode. `godlike` is the packet's `RequestBlock.Godlike`; the
+    /// circuit's `NeedValidateIDs` gate has proved both of the packet's ids,
+    /// which is the only id check the pin's method makes that this side has a
+    /// counterpart for (`GodsModule.cs` 164-165). The frame moves the viewer's
+    /// `GodController` and answers on its feed
+    /// (`frame::scene_god_mode::Scene::apply_request_godlike_powers`). One
+    /// post, no answer.
+    RequestGodlikePowers {
+        agent: Uuid,
+        godlike: bool,
+    },
     /// `ObjectDescription`. A later properties reply carries the text.
     ObjectDescription {
         agent: Uuid,
@@ -454,10 +509,11 @@ pub(super) enum Inbound {
     /// surface block. The pin's `ProcessObjectGrabUpdate`
     /// (`Scene.PacketHandlers.cs` 355–398) computes the detect's grab offset
     /// as `pos - part.AbsolutePosition` (381), so the frame needs the
-    /// position and resolves the part by the uuid; `GrabOffsetInitial` and
-    /// `TimeSinceLast` are not carried — the movement that reads them
-    /// (`CanMoveObject`/`GrabMovement`, 366–368) is another row's, owned by
-    /// none, as `ObjectGrab`'s offset is. One post, no answer.
+    /// position and resolves the part by the uuid. `GrabOffsetInitial` and
+    /// `TimeSinceLast` are not carried: the pin's `GrabMovement` takes its
+    /// offset from the first update of a drag and not from either field
+    /// (`SceneObjectGroup.cs` 4878), so neither handler reads them. One post,
+    /// no answer.
     ObjectGrabUpdate {
         agent: Uuid,
         object_id: Uuid,
@@ -467,13 +523,40 @@ pub(super) enum Inbound {
     /// `ObjectDeGrab` (119, Q837): the viewer let go — the touched part's
     /// local id and the packet's first surface block. `HandleObjectDeGrab`
     /// (`LLClientView.cs` 9946–9971) and `ProcessObjectDeGrab`
-    /// (`Scene.PacketHandlers.cs` 400–429) read nothing else; the hold's own
-    /// release (`ReleaseGrab`/`ReleaseSpin`, 408–409) is the movement this
-    /// row leaves out. One post, no answer.
+    /// (`Scene.PacketHandlers.cs` 400–429) read nothing else. The hold's own
+    /// release (`ReleaseGrab`/`ReleaseSpin`, 408–409) needs no field the post
+    /// does not carry: it is the agent's, and a non-physical group holds no
+    /// drag for either to end (Q859). One post, no answer.
     ObjectDeGrab {
         agent: Uuid,
         local_id: u32,
         surface: Option<GrabSurface>,
+    },
+    /// `ObjectSpinStart` (120, Q859): the viewer's rotate-drag landing on the
+    /// object — the grabbed part's uuid. `HandleObjectSpinStart`
+    /// (`LLClientView.cs` 9973–9979) and `ProcessSpinStart`
+    /// (`Scene.PacketHandlers.cs` 437–447) read nothing else. One post, no
+    /// answer.
+    ObjectSpinStart {
+        agent: Uuid,
+        object_id: Uuid,
+    },
+    /// `ObjectSpinUpdate` (121, Q859): the held turn's rotation — the grabbed
+    /// part's uuid and the absolute rotation the viewer wants, in the wire's
+    /// own order. `ProcessSpinObject` (`Scene.PacketHandlers.cs` 455–470) reads
+    /// nothing else. One post, no answer.
+    ObjectSpinUpdate {
+        agent: Uuid,
+        object_id: Uuid,
+        rotation: [f32; 4],
+    },
+    /// `ObjectSpinStop` (122, Q859): the viewer let go of a rotate-drag — the
+    /// grabbed part's uuid. `ProcessSpinObjectStop`
+    /// (`Scene.PacketHandlers.cs` 475–478) reads nothing else. One post, no
+    /// answer.
+    ObjectSpinStop {
+        agent: Uuid,
+        object_id: Uuid,
     },
     /// `ObjectDuplicate`. One post carries every block; `group_id` is the
     /// packet's raw group, folded through the membership cache here as
@@ -739,6 +822,21 @@ pub(super) enum Inbound {
         packet: u32,
         data: Vec<u8>,
     },
+    /// The viewer's `RequestTaskInventory` (289, Q856): the contents of one
+    /// prim. `HandleRequestTaskInventory` (`LLClientView.cs` 10592-10596)
+    /// invokes `OnRequestTaskInventory` with the client and the packet's
+    /// `InventoryData.LocalID`, `Scene.cs` 3686 wires that to
+    /// `Scene.RequestTaskInventory` (`Scene.Inventory.cs` 1882-1890), and that
+    /// resolves the local id and calls `RequestInventoryFile`
+    /// (`SceneObjectPartInventory.cs` 1521-1680). One post, and the answer is
+    /// the `ReplyTaskInventory` plus the file's registration with the download
+    /// machine; the chunks the viewer's own `RequestXfer` then earns ride the
+    /// feed as [`AvatarPacket::Xfer`]. `agent` is the client the packet arrived
+    /// on and the only one answered, as the pin's event carries one client.
+    RequestTaskInventory {
+        agent: Uuid,
+        local_id: u32,
+    },
     /// The region's decode worker's answer to a
     /// [`crate::TerrainDecodeJob`] (Q738): `TerrainModule.LoadFromStream`'s load
     /// half, run off the frame thread, as the decoded channel or as the loader's
@@ -935,6 +1033,43 @@ impl AttachmentList {
 pub(super) struct Avatar {
     pub(super) pose: Presence,
     pub(super) body: Body,
+    /// The mass of the actor this presence holds right now, and `0` while it
+    /// holds none. `ScenePresence.GetMass` (`ScenePresence.cs` 6281-6291 at
+    /// Pin10 `7dbaf74dd6`) reads `PhysicsActor.Mass` and returns
+    /// [`Self::last_known_mass`] when the actor is null, so the two fields are
+    /// the pin's two and [`Self::get_mass`] is the method's two arms.
+    ///
+    /// The actor's own mass is `JoltCharacter.Mass => _mass`
+    /// (`JoltCharacter.cs` 422), and `_mass` is written once, by the
+    /// constructor at 108 — `_mass = MassFor(size)` over the appearance's box
+    /// size, which `AddToPhysicalScene` hands `AddAvatar` at
+    /// `ScenePresence.cs` 5550-5552 — and again only by the `Size` setter
+    /// (411), which no path here reaches. [`Self::add_actor`] writes
+    /// [`ferroan_physics::mass_for`] of the box the wearer's stored height
+    /// builds ([`crate::sit::avatar_box_for_height`], the
+    /// `Appearance.AvatarBoxSize` `AddToPhysicalScene` hands `AddAvatar` at
+    /// `ScenePresence.cs` 5550-5552), which for the pin's default height is
+    /// [`ferroan_physics::DEFAULT_AVATAR_SIZE`] and the default mass, and
+    /// [`Self::new`] writes nothing because a fresh presence holds no actor:
+    /// the pin answers `0` to it until `AddToPhysicalScene` (1628, 1633) makes
+    /// one. Q465a's review round.
+    pub(super) mass: f32,
+    /// `ScenePresence.m_lastKnownMass` (`ScenePresence.cs` 569 at Pin10): the
+    /// last positive mass the actor this presence held carried, and the answer
+    /// `GetMass` gives once the actor is gone. Its two writers are
+    /// `RemoveFromPhysicalScene` (1821-1836, the write at 1826-1828, taken by
+    /// `MakeChildAgent` 1791 and by every sit, crossing and teleport that takes
+    /// the actor away) and `GetMass` itself (6288-6289, which reads the actor's
+    /// mass and keeps it when it is positive).
+    ///
+    /// This port writes it in [`Self::remove_actor`] alone. The second writer is
+    /// the same number in every path that reaches it: an actor's mass does not
+    /// change between two reads (`_mass` is written by the constructor and the
+    /// `Size` setter alone, and no path here reaches the setter), and every path
+    /// that takes the actor away goes through `RemoveFromPhysicalScene`, which
+    /// writes what [`Self::get_mass`] would have written on the read before it.
+    /// `docs/found/Q465a.md` records the narrowing. Q465a's review round.
+    pub(super) last_known_mass: f32,
     /// `ScenePresence.CollisionPlane` (`ScenePresence.cs` 311 at both pins), the
     /// plane the viewer's terse and full avatar blocks carry (`LLClientView.cs`
     /// 7300-7304 and 7429 at Pin10). Its field initialiser is `Vector4.UnitW`,
@@ -984,8 +1119,9 @@ pub(super) struct Avatar {
     /// sets `IsNPC`. `Avatar::new` leaves it at [`PresenceType::User`], which is
     /// every presence the admission, hop and view-child paths seat, and `AddNpc`
     /// and the create are the only writers of [`PresenceType::Npc`] (Q627,
-    /// Q628). An NPC has no viewer circuit, so no hop or child of it can carry
-    /// the kind.
+    /// Q628), and both go through [`Self::set_presence`], which writes the
+    /// animator's sequence source beside the kind (Q637). An NPC has no viewer
+    /// circuit, so no hop or child of it can carry the kind.
     pub(super) presence: crate::npc::PresenceType,
     /// The NPC seat state (Q628): the look and the local id a created NPC
     /// carries on its presence, as `ScenePresence.Appearance` (set by
@@ -1063,6 +1199,31 @@ pub(super) struct Avatar {
     /// one whose avatar has sat or gone to another region. Both divergences are
     /// recorded in docs/found/Q658a.md. Q658a.
     pub(super) frozen_until: Option<Instant>,
+    /// `ScenePresence.IsInTransit` (`ScenePresence.cs` 1120 at Pin10
+    /// `7dbaf74dd6`), the entity-transfer module's mark on a presence for the
+    /// length of a transfer: raised at `EntityTransferModule.cs` 1007 beside the
+    /// `SendTeleportStart` 1015 sends, and cleared on every exit of that transfer
+    /// (1103, 1115, 1125, 1186, 1203, 1212, 1225, 1262, 1271, 1306, 1347, 1360,
+    /// 1371, 1443, 1452 and 1494). Two of its readers decide what a script is
+    /// told: `osLocalTeleportAgent` returns on it before the permission check and
+    /// before the move (`LSLSystemAPI.cs` 13127), and `HandleAgentUpdate` returns
+    /// with no scene call for a presence carrying it (`LLClientView.cs`
+    /// 8833-8844), which is the drop `Body::apply` already makes from the same
+    /// word on the update.
+    ///
+    /// The pin holds the flag on the presence and writes it from the transfer
+    /// module; Ferroan's circuit holds it and delivers **both** of its
+    /// transitions here — raised when the hop starts, cleared when it settles
+    /// whichever way the hop ends — as [`Inbound::InTransit`] and not as a
+    /// viewer's packet (Q511c). A forwarded `AgentUpdate` carries the same word
+    /// as well, read off the circuit when it posts and not when the packet
+    /// arrived, and the circuit posts a transition behind any update it is still
+    /// holding, so the two agree and the region's own transition is the later of
+    /// them; neither direction waits on a packet the viewer may never send. The
+    /// update's copy is written on **every** update and not only when true,
+    /// which is what keeps a transfer that ends without a settle from
+    /// outliving itself. Q511c.
+    pub(super) in_transit: bool,
     pub(super) interest: Interest,
     /// Circuit generation that seated this presence. A later generation's
     /// remove leaves it in place.
@@ -1094,7 +1255,6 @@ pub(super) struct Avatar {
     /// 4291, sits inside the block comment at 4290–4298 — so no arrival waits on
     /// it and this part only declares the field.
     pub(super) got_attachments_data: bool,
-    #[cfg_attr(not(test), allow(dead_code))]
     /// The owner viewer's own circuit address, the one
     /// `IsFromOwnersViewerInRegion` reads at `LSLSystemAPI.cs` 15387 as
     /// `agent.ControllingClient?.RemoteEndPoint?.Address` — the UDP peer the
@@ -1105,9 +1265,12 @@ pub(super) struct Avatar {
     /// and goes with it at logout. The pin's `llSetContentType` HTML case
     /// re-stores `text/html` only when this equals the request's trimmed
     /// `x-remote-ip` (15389–15390), and reads no forwarded-for header, so the
-    /// address is the circuit's peer and nothing else. Q374's predicate is the
-    /// first reader, so this part only writes the field and the gate keeps a
-    /// non-test build quiet (docs/found/Q374a.md).
+    /// address is the circuit's peer and nothing else. Q844b's
+    /// `url_from_owners_viewer` is the first reader of it for a decision
+    /// (`crates/ferroan-scene/src/frame/scene_url_response.rs`), and it reads
+    /// the address in the form it is held: neither side un-maps an IPv4-mapped
+    /// address before comparing, which `docs/found/Q374a.md` records against
+    /// the pin's own `IPAddress.ToString()` on both sides of the test.
     pub(super) viewer_address: Option<std::net::SocketAddr>,
 }
 
@@ -1137,37 +1300,29 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 viewer.initial.made_child();
             }
         }
-        Inbound::ScriptStarted { local_id } => {
-            // `AttachmentsModule.OnScriptStarted` (290–295): the group the
-            // prim belongs to, marked when it is worn. The handler carries no
-            // enabled check — `AddRegion` subscribes it only while registered
-            // (87–89), and the gate (116–118) and `RemoveRegion` (101–103)
-            // unsubscribe —
-            // so the module's registered state is this check. The mark is the
-            // `HasGroupChanged` P2.13d's `UpdateKnownItem` (1030) gates on.
-            if scene.attachments.registered() && scene.objects.is_attachment(local_id) {
-                scene.objects.mark_changed(local_id);
-            }
-        }
-        Inbound::ScriptStopped { local_id } => {
-            // `AttachmentsModule.OnScriptStopped` (297–309): the same mark,
-            // behind the wearer's presence and its client's active flag
-            // (305–307). The pin reads the group's `AttachedAvatar` field;
-            // Ferroan resolves the wearer from the presence-side list, the
-            // group-side registry carrying none (Q571a). The FIXME the pin
-            // carries above the lookup (301–303) notes the stop's cause — a
-            // manual stop or the detach path's own — is tangled at the pin
-            // too, and the mark does not read the cause.
-            if scene.attachments.registered()
-                && let Some(root) = scene.objects.root_local(local_id)
-                && scene.objects.is_attachment(root)
-                && scene
-                    .wearer_of(root)
-                    .is_some_and(|wearer| scene.wearer_active(wearer))
-            {
-                scene.objects.mark_changed(root);
-            }
-        }
+        // Both posts are `EventManager.TriggerStartScript` (1852–1871) and
+        // `TriggerStopScript` (1873–1892), the two triggers Q846's viewer
+        // packet raises from inside the frame; this is the region's own route
+        // to the same two bodies, and the item id is what the engine half
+        // reads.
+        Inbound::ScriptStarted { local_id, item_id } => scene.script_started(local_id, item_id),
+        Inbound::ScriptStopped { local_id, item_id } => scene.script_stopped(local_id, item_id),
+        Inbound::GetScriptRunning {
+            agent,
+            object_id,
+            item_id,
+        } => scene.get_script_running(agent, object_id, item_id),
+        Inbound::SetScriptRunning {
+            agent,
+            object_id,
+            item_id,
+            running,
+        } => scene.set_script_running(agent, object_id, item_id, running),
+        Inbound::ScriptReset {
+            agent,
+            object_id,
+            item_id,
+        } => scene.reset_script(agent, object_id, item_id),
         Inbound::ScriptAnswer {
             agent,
             task_id,
@@ -1234,10 +1389,22 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             } else {
                 None
             };
-            let applied = scene
-                .presences
-                .get_mut(&agent)
-                .map(|avatar| avatar.body.apply(&update, ignored, &mut avatar.pose));
+            let applied = scene.presences.get_mut(&agent).map(|avatar| {
+                // The transfer's word, stored before the significance gate below
+                // decides anything about the packet. The pin reads `IsInTransit`
+                // off the presence at both of its readers and not off the
+                // update, so a dropped update still says where the avatar stands
+                // in its transfer, and `osLocalTeleportAgent`'s leg at 13127
+                // reads the same flag the next time the frame sees this agent.
+                // Written on every update, true or not. The region's own
+                // transition arrives beside it as `Inbound::InTransit`, posted
+                // behind any update the circuit is still holding and carrying
+                // the same word read at post time, so the two agree, the
+                // region's own is the later of them, and the flag does not wait
+                // on an update the viewer may never send (Q511c).
+                avatar.in_transit = update.in_transit;
+                avatar.body.apply(&update, ignored, &mut avatar.pose)
+            });
             // `HandleAgentUpdate` (2831-2843): the STAND_UP control runs the
             // pin's full `StandUp`, which releases the object seat and its
             // claim and broadcasts the corrected block (3420-3426). The body's
@@ -1281,6 +1448,11 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
                 avatar.body.set_always_run(always_run);
             }
         }
+        Inbound::InTransit { agent, transit } => {
+            if let Some(avatar) = presences.get_mut(&agent) {
+                avatar.in_transit = transit;
+            }
+        }
         Inbound::Appearance { agent, input } => scene.set_appearance(agent, input, Instant::now()),
         Inbound::PropertiesFamily {
             agent,
@@ -1322,6 +1494,12 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             let _ = scene.derez_objects(agent, action, destination_id, &local_ids, None);
         }
         Inbound::DeleteRights { agent, rights } => {
+            // Q876: this push carries the group service's answer for the
+            // viewer, so it refreshes the copy the object-permission facts'
+            // service slot reads and not only the rights the delete and take
+            // gates read. The note keeps the push's own guard — an agent with
+            // no open viewer stores nothing, and so drops the rights below.
+            scene.note_group_powers(agent, &rights.groups);
             if let Some(viewer) = scene.viewers.get_mut(&agent) {
                 viewer.link.rights = rights;
             }
@@ -1429,6 +1607,9 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             owner_exists,
             group_exists,
         } => scene.apply_god_mark(agent, local_id, &config, owner_exists, group_exists),
+        Inbound::RequestGodlikePowers { agent, godlike } => {
+            scene.apply_request_godlike_powers(agent, godlike)
+        }
         Inbound::ParcelRelease { agent, local_id } => scene.apply_parcel_release(agent, local_id),
         Inbound::ParcelReclaim { agent, local_id } => scene.apply_parcel_reclaim(agent, local_id),
         Inbound::ParcelDeedToGroup {
@@ -1476,7 +1657,7 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
         }
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
-        Inbound::CollisionSound(delivery) => scene.collision_sound(&delivery),
+        Inbound::CollisionSound(delivery) => scene.apply_collision_delivery(&delivery),
         Inbound::LoopSound(sound) => scene.loop_sound(&sound),
         Inbound::SendSound(sound) => scene.send_sound(&sound),
         Inbound::AdjustSoundGain(change) => scene.adjust_sound_gain(&change),
@@ -1511,6 +1692,17 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             local_id,
             surface,
         } => scene.apply_object_de_grab(agent, local_id, surface),
+        Inbound::ObjectSpinStart { agent, object_id } => {
+            scene.apply_object_spin_start(agent, object_id)
+        }
+        Inbound::ObjectSpinUpdate {
+            agent,
+            object_id,
+            rotation,
+        } => scene.apply_object_spin_update(agent, object_id, rotation),
+        Inbound::ObjectSpinStop { agent, object_id } => {
+            scene.apply_object_spin_stop(agent, object_id)
+        }
         Inbound::ObjectDuplicate {
             agent,
             group_id,
@@ -1644,6 +1836,10 @@ pub(super) fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut H
             packet,
             data,
         } => scene.apply_xfer_upload_packet(agent, xfer_id, packet, &data, map.is_some()),
+        // Q856's task-inventory file: the viewer asked for one prim's contents.
+        Inbound::RequestTaskInventory { agent, local_id } => {
+            scene.apply_request_task_inventory(agent, local_id)
+        }
         Inbound::TerrainDecoded {
             agent,
             name,
@@ -1676,6 +1872,13 @@ impl Avatar {
         Self {
             body,
             pose,
+            // `GetMass` (6281-6291) over a presence the pin has not made an
+            // actor for: `PhysicsActor` is null, so it answers
+            // `m_lastKnownMass`, whose field initialiser is the default `0f`.
+            // [`Self::add_actor`] writes both from the moment the actor exists.
+            // Q465a's review round.
+            mass: 0.0,
+            last_known_mass: 0.0,
             // `ScenePresence.cs` 311: `public Vector4 CollisionPlane =
             // Vector4.UnitW;`. Only the character leg writes anything else.
             collision_plane: crate::terse::UNIT_W,
@@ -1707,6 +1910,10 @@ impl Avatar {
             forced_from: None,
             // 1184 leaves a fresh presence movable, and no freeze has run.
             frozen_until: None,
+            // 1112's `m_inTransit` carries no initialiser, so a fresh presence
+            // starts at `false` as the pin's does, and the first update this
+            // presence receives is what writes it.
+            in_transit: false,
             interest,
             owner: Uuid::nil(),
             seat: None,
@@ -1714,6 +1921,101 @@ impl Avatar {
             appearance_attachments: super::scene_detach::AppearanceAttachments::default(),
             got_attachments_data: false,
             viewer_address: None,
+        }
+    }
+
+    /// `ScenePresence.PresenceType`'s setter (`ScenePresence.cs` 130–137),
+    /// whose setter also sets `IsNPC`. It writes the animator's sequence source
+    /// beside the kind and not the kind alone (Q637): the pin's animator reads
+    /// `ControllingClient.NextAnimationSequenceNumber` at every site that takes
+    /// a sequence number, and an `IsNPC` presence's controlling client is the
+    /// `NPCAvatar`, which answers 1 and spends nothing (`NPCAvatar.cs`
+    /// 654–658) where a viewer's `LLClientView` counter climbs from a
+    /// clock-masked start. Seating an NPC through the field alone would leave
+    /// the animator taking from the wrong client, so the seat's two entries —
+    /// `Request::AddNpc` and `Scene::create_npc` — go through here, and a test
+    /// that seats an NPC to measure an animation does too.
+    pub(super) fn set_presence(&mut self, presence: crate::npc::PresenceType) {
+        self.presence = presence;
+        self.body
+            .set_bot_client(presence == crate::npc::PresenceType::Npc);
+    }
+
+    /// `AddToPhysicalScene` (`ScenePresence.cs` 5527-5561 at Pin10): the actor
+    /// this presence holds, and the mass it carries. `MakeRootAgent` (1435, the
+    /// call `CompleteMovement` makes at 2375) reaches it twice, at 1628 and
+    /// 1633, and so do the sit and fly paths at 1888, 1905, 2789, 3418, 4981
+    /// and 5359; the actor's own `JoltCharacter` constructor (108) writes
+    /// `_mass = MassFor(size)` over the box `AddToPhysicalScene` hands
+    /// `AddAvatar` at 5550-5552.
+    ///
+    /// `stored_height` is the wearer's `AvatarAppearance.AvatarHeight` (the Z of
+    /// `AvatarSize`, carried by [`crate::avatars::AvatarLook::height`]). The pin
+    /// passes `Appearance.AvatarBoxSize` to `AddAvatar`; that box is built by
+    /// `AvatarAppearance.SetSize` (488-514): the height clamps to 0.1..32, gains
+    /// `AVBOXAJUST` 0.2, and floors at `AVBOXMINZ` 1.2. [`crate::sit::
+    /// avatar_box_for_height`] reproduces that computation, and
+    /// [`ferroan_physics::mass_for`] of the resulting box is the pin's `MassFor`
+    /// (134-138) over `DefaultAvatarMass` (125). A zero or non-finite height
+    /// takes the 1.9 default the pin takes at 5540-5542 (D210 for non-finite),
+    /// producing the default box `[0.45, 0.6, 2.1]` and the default mass
+    /// 1.954922.
+    ///
+    /// The box sizes the mass here and nothing else. The actor is still created
+    /// at [`ferroan_physics::DEFAULT_AVATAR_SIZE`], the size
+    /// `frame/character.rs`'s `MarkerRequest` passes at 663 and the character
+    /// descriptor derives the capsule from
+    /// (`crates/ferroan-physics/src/character.rs` 351-352), so a wearer shaped
+    /// off the default answers a height-scaled mass and a default capsule where
+    /// the pin's one box sizes both — `_size = size` (102) and
+    /// `CapsuleFromSize(size, …)` (107, 115-121) beside the `_mass` at 108. The
+    /// capsule is `crates/ferroan-physics`'s port of that constructor and not
+    /// this file's; `docs/found/Q465a.md` records what that leaves.
+    ///
+    /// The pin's error branch — an actor already held is logged and overwritten
+    /// (5533-5538) — has no counterpart: [`Body::new_actor`] writes the same
+    /// flag twice and clears the contact, as a new actor's does.
+    /// Q465a's review round, FIX 1.
+    pub(super) fn add_actor(&mut self, stored_height: f32) {
+        self.body.new_actor();
+        let box_size = crate::sit::avatar_box_for_height(stored_height);
+        self.mass = ferroan_physics::mass_for(box_size);
+    }
+
+    /// `RemoveFromPhysicalScene` (`ScenePresence.cs` 1821-1836 at Pin10): the
+    /// actor goes, and a positive mass stays behind as
+    /// [`Self::last_known_mass`]. `MakeChildAgent` (1744, whose `RemoveFromPhysicalScene`
+    /// call is at 1791) is the call this port reaches; the sit, crossing and
+    /// teleport paths reach the same method at the pin (1289, 1885, 1901, 2776,
+    /// 3520, 3738, 3817, 3950, 4961, 5358) and Ferroan takes no actor away on
+    /// any of them, so nothing is lost by writing it here and not there.
+    ///
+    /// A presence that holds no actor keeps what it remembered: the pin's
+    /// `Interlocked.Exchange` finds null and the `if (pa != null)` body does not
+    /// run (1823-1824). Q465a's review round.
+    pub(super) fn remove_actor(&mut self) {
+        if self.body.has_actor() && self.mass > 0.0 {
+            self.last_known_mass = self.mass;
+        }
+        self.body.set_actor(false);
+        self.mass = 0.0;
+    }
+
+    /// `ScenePresence.GetMass` (`ScenePresence.cs` 6281-6291 at Pin10): "The
+    /// mass of the physics actor; while the avatar has no actor, the last mass
+    /// it had (0 if it never had one)." The two arms are [`Self::mass`] and
+    /// [`Self::last_known_mass`], and [`Body::has_actor`] is the pin's
+    /// `PhysicsActor is null`.
+    ///
+    /// The pin's own positive-mass write on read (6288-6289) is not here; the
+    /// field's comment says why that is the same number in every path this port
+    /// reaches. Q465a's review round.
+    #[must_use]
+    pub(super) fn get_mass(&self) -> f32 {
+        if self.body.has_actor() {
+            self.mass
+        } else {
+            self.last_known_mass
         }
     }
 }

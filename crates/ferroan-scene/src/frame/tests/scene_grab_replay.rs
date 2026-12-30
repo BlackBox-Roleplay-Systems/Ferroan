@@ -35,11 +35,14 @@
 //! part's scripts do not subscribe (`Scene.PacketHandlers.cs` 338, 384, 417's
 //! `part.ScriptEvents & scriptEvents.X`).
 //!
-//! What the replay does not carry is the drag's movement, which the row names
-//! as out of scope: the pin's `ReleaseGrab`/`ReleaseSpin` (325–326, 408–409),
-//! `ObjectGrabHandler` (334), `CanMoveObject`/`GrabMovement` (366–368) and
-//! `SendGroupTerseUpdate` (375) move the object, and no row owns that on the
-//! region side. `docs/found/Q837.md` records the movement and the divergences.
+//! What the replay does not carry is the drag's movement: the pin's
+//! `ReleaseGrab`/`ReleaseSpin` (325–326, 408–409), `ObjectGrabHandler` (334),
+//! `CanMoveObject`/`GrabMovement` (366–368) and `SendGroupTerseUpdate` (375)
+//! move the object, and no row of this recording holds a position after the
+//! grab. `scene_grab_movement.rs` beside this file carries the movement through
+//! the same three doors, and the eight drag and turn cases in
+//! `fixtures/link/cases.json` carry it against the pin's own recording (Q859).
+//! `docs/found/Q859.md` records what the movement left open.
 
 use super::*;
 use ferroan_scripting::{
@@ -516,7 +519,7 @@ fn grab_part() -> ObjectPart {
 /// carry, and no zone key — this row reads no clock.
 fn grab_config() -> Config {
     Config::parse(
-        "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n",
+        "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
     )
     .expect("the region ini parses")
 }
@@ -593,7 +596,7 @@ fn grab_seat(frame: &TerrainFrame, agent: Uuid) {
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     frame
         .attach(agent, link)

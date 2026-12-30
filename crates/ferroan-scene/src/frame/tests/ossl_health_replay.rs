@@ -634,7 +634,8 @@ fn oh_scene(ossl: &[String], allow_damage: bool, vulnerable: bool) -> Scene {
 /// the gate the pin ran and the two cannot drift. An empty list is the shipped
 /// stance, which is what a config with no `[OSSL]` key reads.
 fn oh_ini(ossl: &[String]) -> String {
-    let mut out = String::from("[Startup]\nphysics = Jolt\n");
+    let mut out =
+        String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
     if ossl.is_empty() {
         return out;
     }
@@ -747,6 +748,7 @@ fn oh_run(
             false,
             0,
             true,
+            false,
             sink,
             routing,
             None,
@@ -901,7 +903,7 @@ fn oh_seat_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
         look: look_of("Health"),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     let (tx, rx) = oneshot::channel();
     assert!(

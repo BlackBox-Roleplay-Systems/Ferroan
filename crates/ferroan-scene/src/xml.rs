@@ -388,9 +388,8 @@ fn write_part(
     out.uuid("CreatorID", creator);
     write_creator_data(out, creator, creator_data.as_deref(), write);
     out.uuid("FolderID", part.uuid);
-    let serial = part
-        .inventory_serial
-        .unwrap_or(if part.items.is_empty() { 0 } else { 1 });
+    let serial =
+        crate::object_properties::stored_inventory_serial(part.inventory_serial, &part.items);
     out.display("InventorySerial", serial);
     write_inventory(out, part, write);
     out.uuid("UUID", part.uuid);
@@ -801,6 +800,26 @@ fn media_xml(faces: &[Option<MediaFace>]) -> String {
     ))));
     text.push_str("</OSData></OSMedia>");
     text
+}
+
+/// The `shapes.media` cell this part's live face list writes, or [`None`] where
+/// the pin writes NULL: `SQLiteSimulationData.cs` 2666–2667 at Pin10
+/// `7dbaf74dd6` (`if (s.Media is not null) row["Media"] = s.Media.ToXml();`),
+/// the same text [`media_xml`] gives the object writer, which the shape row and
+/// the `Media` element share.
+///
+/// The guard is the writer's, not this function's: an empty list is a list the
+/// pin's reader never produces (`parse_media` answers [`None`] for one, and
+/// `PrimitiveBaseShape.MediaList.ReadXml` answers an empty list only for an
+/// empty document the pin's own writer does not emit — `ToXml` 1593–1622 writes
+/// every entry it holds), so the element and the cell are both skipped for one,
+/// exactly as the emit site at 670–676 skips it. A part whose list is [`None`]
+/// keeps whatever text its load read, which is the caller's decision and not
+/// this function's: the cell may hold a document the parse refused, and deleting
+/// it would turn a bound on a read into a loss of the cell, as
+/// `LinksetStore::column_past_bound` records for the column beside it.
+pub(crate) fn media_column(faces: Option<&[Option<MediaFace>]>) -> Option<String> {
+    faces.filter(|faces| !faces.is_empty()).map(media_xml)
 }
 
 /// `MediaEntry.GetOSD` at libopenmetaverse `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`:

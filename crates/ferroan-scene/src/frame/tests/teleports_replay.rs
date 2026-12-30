@@ -476,7 +476,8 @@ fn tp_key(base: u64, index: usize) -> Uuid {
 /// is the gate the pin ran and the two cannot drift. A section with no `ossl`
 /// line ran under the shipped ceiling, which is no key at all.
 fn ini_for(ossl: &[String]) -> String {
-    let mut out = String::from("[Startup]\nphysics = Jolt\n");
+    let mut out =
+        String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
     if ossl.is_empty() {
         return out;
     }
@@ -655,7 +656,7 @@ fn tp_seat(frame: &TerrainFrame, agent: Uuid, at: [f32; 3]) {
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     login(frame, agent, pose_at(at));
@@ -912,6 +913,13 @@ fn assert_tp_door(name: &str, section: &TpSection, seen: &[(Uuid, ServerTeleport
                 "the {name} section's door call {order} is a landmark read, and none of the six \
                  bodies asks for one: the landmark branch belongs to `llTeleportAgent` (Q482e), \
                  whose binding row is Q482b and whose replay is the landmark leg's own"
+            ),
+            ServerTeleport::RequestLocalTeleport { .. } => panic!(
+                "the {name} section's door call {order} is the script door's own move, and none \
+                 of the six bodies reaches it: `osLocalTeleportAgent` (Q511c) ends at \
+                 `ScenePresence.LocalTeleport` with no entity-transfer module behind it, so its \
+                 packet is recorded by the local-teleport rig and not by this set \
+                 (`docs/found/Q511c.md`)"
             ),
             ServerTeleport::Home => panic!(
                 "the {name} section's door call {order} is a home read, and none of the six bodies asks for one"

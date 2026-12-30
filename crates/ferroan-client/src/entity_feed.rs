@@ -181,6 +181,14 @@ pub enum AvatarPacket {
     /// nil; this side stamps the circuit's own session, which is what
     /// `SessionId` is.
     EstateAccessList(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
+    /// `SendEstateExperiences` (Q720): the whole `setexperience` reply — the
+    /// estate's three Experience lists in one packet, never chunked. C# writes
+    /// it with `OutPacket` on the `Task` category (`LLClientView.cs`
+    /// 6617–6618), so it is reliable and, as the template marks 260,
+    /// zero-coded. The frame builds the packet and leaves `AgentData.SessionID`
+    /// nil; this side stamps the circuit's own session, which is what
+    /// `SessionId` is.
+    EstateExperienceList(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
     /// `SendRegionHandshake` (Q621): the region handshake the estate terrain
     /// write resends to every open client, built by the region's installed
     /// builder for this viewer and carrying that viewer's post-write terrain.
@@ -356,6 +364,40 @@ pub enum AvatarPacket {
     /// `Experience` block is a separate template group the encoder writes
     /// always, which `fixtures/oracle/packet/ScriptQuestion.bin` measures.
     ScriptQuestion(Box<ferroan_protocol::msgs::ScriptQuestion>),
+    /// `SendScriptRunningReply` (Q846, `LLClientView.cs` 3694–3717): the
+    /// `ScriptRunningReply` (244) a viewer's (243) `GetScriptRunning` — the
+    /// Running checkbox's read — answers, with the object and item ids the
+    /// viewer asked about and whether the script runs. C# writes it through
+    /// `LLClientView.OutPacket` on the `Task` category (3706), the template
+    /// marks 244 `Unencoded` (`message_template.msg` 5464) and the pin's own
+    /// capture of it carries flag byte 64 — `PacketFlags::RELIABLE` with
+    /// `ZEROCODED` (128) off — so the circuit writes it reliable and plain, as
+    /// it does `ScriptQuestion` above. The packet carries no `AgentData`, so
+    /// there is no session to stamp. The pin's other answer form,
+    /// `IEventQueue.ScriptRunningEvent` (`EventQueueGetHandlers.cs` 409–435),
+    /// is the one a default region reaches, and Q846 delivers it: the region
+    /// installs a sink over `CapsRegistry::enqueue_raw_for`, the frame queues
+    /// the element through it and this feed carries nothing
+    /// (`crates/ferroan-scene/src/frame/scene_script_control.rs` 222–236).
+    /// The element's `Engine` and `EngineChoice` pair
+    /// (`EventQueueGetHandlers.cs` 427–431) is delivered for both widths: it
+    /// rides `WantsScriptEngines` (`LLClientView.cs` 3719–3724), which asks the
+    /// region's caps module per reply whether this viewer listed `SetScriptEngine`
+    /// in its seed request — `BunchOfCaps.cs` 322–323 latches
+    /// `Caps.CapsFlags.ScriptEngineChoice`, the 0x4000 bit `Caps.cs` 129–130
+    /// names — so the region installs the question as a probe beside the sink
+    /// above and a viewer with no registration is told no script's engines, as
+    /// the pin's null caps module tells none. The bit has no place in the caps
+    /// **word**, which is what `crates/ferroan-scene/src/light_share.rs` records,
+    /// and its reader is that probe and not the word. The element's bytes are a
+    /// recording and not literals of the test's own:
+    /// `tools/script-control-oracle` runs the pin's own `StartEvent`,
+    /// `EndEventToBytes` and `ScriptRunningEvent` over libomv's `LLSDxmlEncode2`
+    /// at 1.2.9 and writes `fixtures/script-control/cases.txt`, whose sha256 and
+    /// pin line the scene's test holds, over ten element cases — the pin's three
+    /// compile targets, the stopped state, one and two zero ids and the four
+    /// engine states (`docs/testing/oracles/script-control-oracle.md`).
+    ScriptRunningReply(Box<ferroan_protocol::msgs::ScriptRunningReply>),
     /// `SendRemoveInventoryItem` (270, Q571d): the worn item a ground detach
     /// dropped leaves the viewer's inventory
     /// (`AttachmentsModule.cs` 892 at Pin10). The pin's sender sets
@@ -416,6 +458,15 @@ pub enum AvatarPacket {
     /// `Task` (3364); and the packet carries no `AgentData`, so there is no
     /// session to stamp.
     ViewerTime(Box<ferroan_protocol::msgs::SimulatorViewerTimeMessage>),
+    /// `SendAdminResponse` (Q858): the (258) `GrantGodlikePowers` that answers
+    /// this viewer's own `RequestGodlikePowers` (257), carrying the level the
+    /// region's `GodController` settled on. The circuit builds the packet and
+    /// narrows the level to its one `GodLevel` byte, as
+    /// `LLClientView.SendAdminResponse` (3514-3524) does at 3520, stamps its
+    /// own agent and session (3517-3518) and a nil token (`GodController.cs`
+    /// 219). `Task` (3523) and `Trusted Unencoded` (`message_template.msg`
+    /// 5727) make it reliable and not zero-coded.
+    GrantGodlikePowers(i32),
     /// `SendLoadURL` (Q368, `LLClientView.cs` 3246-3257): one viewer's
     /// `LoadURL` (194), built whole by the frame's dialog seat from that
     /// viewer's `llLoadURL`. The pin writes on the `Task` category (3256), the
@@ -443,6 +494,18 @@ pub enum AvatarPacket {
     /// is `Task` (3881). The packet carries no `AgentData`, so there is no
     /// session to stamp.
     ScriptTeleportRequest(Box<ferroan_protocol::msgs::ScriptTeleportRequest>),
+    /// `SendTaskInventory` (Q856, `LLClientView.cs` 2971-2988): one prim's task
+    /// inventory, the answer to the viewer's `RequestTaskInventory` (289). C#
+    /// hand-builds it — a ten-byte header carrying `Helpers.MSG_RELIABLE` and
+    /// nothing else, the task id at 10, the serial at 26, the name's length at 28
+    /// and the name at 29 — over the comment "not doing spec zeroencode on this"
+    /// (2964-2969), and writes it on the `Task` category. The generated packet is
+    /// those same bytes, so the wire carries it reliable and **not** zero-coded
+    /// even though the template marks 290 `Zerocoded`, and the circuit's arm
+    /// overrides the coding alone. The packet carries no `AgentData`, so there is
+    /// no session to stamp. The file it names rides the feed as
+    /// [`AvatarPacket::Xfer`] once the viewer asks for it.
+    ReplyTaskInventory(Box<ferroan_protocol::msgs::ReplyTaskInventory>),
 }
 
 /// `LLClientView.SendAttachedSoundGainChange` (`LLClientView.cs`
@@ -1582,7 +1645,8 @@ mod tests {
             packet.flags & PacketFlags::RESENT != 0,
             &packet.acks,
             &mut rebuilt,
-        );
+        )
+        .unwrap();
         assert_eq!(rebuilt, bytes, "the capture re-encodes byte for byte");
         // The modal octet is the only byte that flips: with `modal` false the
         // encoding differs from the capture at exactly one position, sixteen

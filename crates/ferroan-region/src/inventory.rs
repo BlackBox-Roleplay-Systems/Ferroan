@@ -39,7 +39,9 @@
 use std::time::Duration;
 
 use ferroan_diag::{self, INVENTORY_CONTENT_ROWS, INVENTORY_REPLY, Kind};
-use ferroan_http::{Field, FieldMap, build_query_string, parse_xml_response};
+use ferroan_http::{
+    Field, FieldMap, build_query_string, parse_xml_response, parse_xml_response_stream,
+};
 use uuid::Uuid;
 
 const MAX_REPLY: usize = 8 * 1024 * 1024;
@@ -419,6 +421,47 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
+    /// `DeleteFolders` (`XInventoryServicesConnector.cs` 375–378, which
+    /// forwards to the three-argument form at 385–404): the principal and the
+    /// folder ids, which `ServerUtils.BuildQueryString` encodes as repeated
+    /// `FOLDERS[]=` pairs the way `DeleteItems` encodes `ITEMS`. The pin's own
+    /// remarks at 380–384 record that `ONLYIFTRASH` is sent only when it is
+    /// false, so an older Robust that does not know the field keeps its
+    /// trash-only behaviour; `Scene.RemoveInventoryFolder`
+    /// (`Scene.Inventory.cs` 1874) calls the two-argument form, which passes
+    /// `true` and so sends no such key, and this client has no parameter for
+    /// one. The answer is the service's `RESULT`, which the pin discards.
+    ///
+    /// The reply goes through [`Decode::Throwing`], as [`move_items`]' does, and
+    /// only where the pin reads one at all: `MakePostDicRequest` (791) hands a
+    /// body to the stream overload at 841 only when the reply names a nonzero
+    /// `Content-Length` (the gate at 838) and answers the empty dictionary at 862
+    /// when it does not, so `post` returns before any read and
+    /// [`check_return`] reads that as the refusal, which 1874 discards and which
+    /// stops nothing. What is left is the connector's own: `MakeRequest`
+    /// (697–703) reaches 791, which rethrows what it catches at 844–848, and
+    /// neither `DeleteFolders` nor `Scene.RemoveInventoryFolder` (1871–1875)
+    /// catches — so a body the reader cannot parse **under a declared length**
+    /// escapes the packet handler and the ids behind it in the list are never
+    /// attempted (Q855). A reply that names no length never reaches the reader
+    /// and cannot throw, which is the framing Q855's review posted this leg at.
+    pub async fn delete_folders(
+        &self,
+        principal: Uuid,
+        ids: &[Uuid],
+    ) -> Result<bool, InventoryError> {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".to_owned(), Field::Str("DELETEFOLDERS".to_owned()));
+        fields.insert("PRINCIPAL".to_owned(), Field::Str(principal.to_string()));
+        fields.insert(
+            "FOLDERS".to_owned(),
+            Field::List(ids.iter().map(Uuid::to_string).collect()),
+        );
+        let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
+        let reply = self.post_raw_stream(&body).await?;
+        Ok(check_return(&reply))
+    }
+
     /// `DeleteItems` (`XInventoryServicesConnector.cs` 516–534): the ids are
     /// a list, which `ServerUtils.BuildQueryString` encodes as repeated
     /// `ITEMS[]=` pairs. The answer is the service's `RESULT`; the pin's rez
@@ -445,9 +488,22 @@ impl InventoryClient {
     /// `ServerUtils.BuildQueryString` encodes as repeated `KEY[]=` pairs the
     /// way `DeleteItems` encodes `ITEMS`. The pin pairs them by slot inside
     /// its own loop and the service re-pairs them the same way
-    /// (`inventory/http.rs` `move_items`); one item per call is what the
-    /// module's arms make (370, 324), so the lists hold one pair each here.
-    /// The answer is the service's `RESULT`, which the pin discards.
+    /// (`inventory/http.rs` `move_items`); one pair per call is what the
+    /// module's own arms make (370, 324). `Scene.MoveInventoryItem`
+    /// (`Scene.Inventory.cs` 1691) hands the viewer's whole list to one call
+    /// and the connector sends it as one request with one `KEY[]=` pair per
+    /// block, so the lists hold as many pairs as the packet carried (Q854):
+    /// the template gives `MoveInventoryItem.InventoryData` a one-byte block
+    /// count, so at most 255. The answer is the service's `RESULT`, which the
+    /// pin discards except for the warning at 1692.
+    ///
+    /// The reply goes through [`Decode::Throwing`], because this is the one
+    /// call whose pin site catches nothing: a body the reader cannot parse
+    /// throws inside the connector and reaches `Scene.MoveInventoryItem`, so
+    /// 1691 exits and the read-backs at 1694 never run. An empty map would
+    /// read as `RESULT False` through [`check_return`] and take the refusal
+    /// road instead, sending both rows for a move that never landed (Q854's
+    /// independent review).
     pub async fn move_items(
         &self,
         principal: Uuid,
@@ -465,7 +521,7 @@ impl InventoryClient {
             Field::List(moves.iter().map(|(_, folder)| folder.to_string()).collect()),
         );
         let body = build_query_string(&fields).map_err(|_| InventoryError::Transport)?;
-        let reply = self.post_raw(&body).await?;
+        let reply = self.post_raw_stream(&body).await?;
         Ok(check_return(&reply))
     }
 
@@ -488,7 +544,22 @@ impl InventoryClient {
         Ok(check_return(&reply))
     }
 
+    /// Every call but the move and the folder delete: the reply is decoded as
+    /// the pin's `ParseXmlResponse(string)` decodes it, so a body the reader
+    /// cannot parse answers the empty map and [`check_return`] reads it as a
+    /// refusal. See [`Decode`] for which sites that matches.
     async fn post_raw(&self, body: &str) -> Result<FieldMap, InventoryError> {
+        self.post(body, Decode::Swallowing).await
+    }
+
+    /// The two requests whose pin site catches nothing, [`move_items`] and
+    /// [`delete_folders`], which keep a body the reader cannot parse as a
+    /// failure instead of as a refusal.
+    async fn post_raw_stream(&self, body: &str) -> Result<FieldMap, InventoryError> {
+        self.post(body, Decode::Throwing).await
+    }
+
+    async fn post(&self, body: &str, decode: Decode) -> Result<FieldMap, InventoryError> {
         let response = self
             .http
             .post(&self.endpoint)
@@ -504,10 +575,96 @@ impl InventoryClient {
         if !response.status().is_success() {
             return Err(InventoryError::Transport);
         }
+        // `MakePostDicRequest` (791) reads a reply only when it names a nonzero
+        // length: `if ((responseMessage.Content.Headers.ContentLength is long
+        // contentLength) && contentLength != 0)` at 838, and the empty
+        // dictionary `respDic ?? new Dictionary<string, object>()` answers at
+        // 862 when the header is absent. A reply that names no length is
+        // therefore never handed to either `ParseXmlResponse` overload, so it
+        // cannot raise: a chunked move reply is `CheckReturn`'s false — a
+        // refusal — and `Scene.MoveInventoryItem` goes on to its read-backs at
+        // 1694 whatever the false said. Ferroan read every body whatever the
+        // framing and put it through the decode the call site picked, so the one
+        // body Q854's independent review posted both ways answered the pin's
+        // exception fixed-length and its refusal chunked, and Ferroan's move
+        // answered the exception both ways.
+        //
+        // The check sits in `MakePostDicRequest` and not in `MoveItems`, so it
+        // belongs to every call the connector makes and this applies it to both
+        // decodes rather than to the move alone. On the read-back the two roads
+        // meet — `GetItem`'s catch at 550-555 folds an exception into the same
+        // null an empty map reads as — which
+        // `fixtures/inventory-move-reply`'s `getitem-truncated-chunked` records
+        // beside `move-truncated-chunked`'s refusal.
+        //
+        // The pin reads the same header in a second requester and not only this
+        // one: `SynchronousRestFormsRequester.MakeRequest` reads a body only
+        // when its `Content-Length` is non-zero (`WebUtil.cs` 1280-1284, and
+        // 1369, 1519 and 1613 carry the check through the other helpers), which
+        // [docs/found/Q725.md](../../../docs/found/Q725.md) records against the
+        // estate's own posts. Ferroan carries it in both places and the two are
+        // not each other's caller: `post_form_with_client_text` in
+        // `crates/ferroan-http/src/client.rs` answers the empty string for a
+        // reply that declares no length, and this answers the empty map for the
+        // same reply.
+        //
+        // Nothing is read here, so there is nothing to bound: the reply the
+        // connector would discard is the reply that never reaches
+        // [`read_limited`], and a service that streams an unbounded body at a
+        // connection that names no length costs Ferroan one header and no
+        // allocation.
+        match response.content_length() {
+            Some(0) | None => return Ok(FieldMap::new()),
+            Some(_) => {}
+        }
         let bytes = read_limited(response).await?;
         let text = std::str::from_utf8(&bytes).map_err(|_| InventoryError::Reply)?;
-        parse_xml_response(text).map_err(|_| InventoryError::Reply)
+        let reply = match decode {
+            Decode::Swallowing => parse_xml_response(text),
+            Decode::Throwing => parse_xml_response_stream(text),
+        };
+        reply.map_err(|_| InventoryError::Reply)
     }
+}
+
+/// Which of `ServerUtils`'s two `ParseXmlResponse` overloads a connector
+/// reply goes through (`ServerUtils.cs` 509-526 and 537-545).
+///
+/// `XInventoryServicesConnector.MakePostDicRequest` (791) reads a reply through
+/// the stream overload at 841 whenever the reply names a nonzero `Content-Length`
+/// — the gate at 838 — and answers the empty dictionary at 862 when it names
+/// none, so a body that names no length is never handed to either reader and
+/// cannot throw; `post` returns before any read and [`check_return`]
+/// reads the empty map as a refusal. What the gate lets through, the stream
+/// overload has no `catch` for, so a body the reader cannot parse throws and 847
+/// rethrows it. What that throw costs is a fact about the calling method and not
+/// about the bytes: `MoveItems`
+/// (487-514) catches nothing, so it reaches `Scene.MoveInventoryItem` and 1691
+/// exits before the read-backs at 1694; `GetItem` (536-561) catches at
+/// 550-555 and answers null, which is the same nothing its caller sends for a
+/// missing block.
+///
+/// `MoveItems` and `GetItem` are the two sites a fixture measures —
+/// `fixtures/inventory-move-reply` — and only the first asks for
+/// [`Decode::Throwing`]. Q855 read `DeleteFolders` (375–378 over 385–404) over
+/// the same road without a fixture: the connector form reaches `MakeRequest`
+/// (697–703) and so the same `MakePostDicRequest`, and `Scene.RemoveInventoryFolder`
+/// (1871–1875) catches nothing, so the throw escapes as it does for the move.
+/// That one asks for [`Decode::Throwing`] on the reading. `DeleteItems`
+/// (516–534) is the same shape and its scene caller (1862) catches nothing
+/// either, but it keeps the empty map: three shipped Ferroan doors reach it and
+/// all three log and carry on for either answer, so what a switch would move is
+/// their log line and nothing else, which belongs with those doors and not with
+/// the removals. The rest keep the string overload's empty map, unchanged, and
+/// whether any of their pin sites lets a throw escape is not answered here.
+#[derive(Clone, Copy)]
+enum Decode {
+    /// `ParseXmlResponse(string)` (509-526): an undecodable document is an
+    /// empty map, logged and not raised.
+    Swallowing,
+    /// `ParseXmlResponse(Stream)` (537-545): an undecodable document is an
+    /// error, because nothing between here and the caller catches it.
+    Throwing,
 }
 
 async fn read_limited(mut response: reqwest::Response) -> Result<Vec<u8>, InventoryError> {

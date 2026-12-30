@@ -16,6 +16,13 @@
 //! dropping it is the closed case and filling it without reading is the full
 //! one. That is the whole of the region's worker as far as these guards care,
 //! and it needs no runtime, because every answer is read with `try_recv`.
+//!
+//! Every placement here passes an empty group-service map (Q876's second review
+//! finding). The region's worker fetches the job owner's memberships beside the
+//! asset and these scenes hold no groups client, so the empty map answers what
+//! the viewer-keyed copy answered before: no push has landed for an owner who is
+//! not a viewer, and the parcel's own arms decide. The gate that reads a
+//! carried map is covered in `tests/permission_facts.rs`.
 
 use super::*;
 
@@ -28,6 +35,17 @@ const OWNER: u128 = 0x5202;
 const ITEM: u128 = 0x5103;
 const ASSET: u128 = 0x5104;
 const AT: [f32; 3] = [128.0, 128.0, 25.0];
+/// The group the parcel is deeded to, and the stranger who owns it instead of
+/// the item's owner, so the rez gate's owner arm stays closed
+/// ([`the_carried_group_answer_reaches_the_rez_gate`]'s parcel).
+const GROUP: u128 = 0x5203;
+const STRANGER: u128 = 0x5204;
+/// `PermissionsModule.cs` 72 and 70: `CreateGroupObjects` is `1 << 26` on the
+/// parcel and `AllowRez` is `1 << 25` in the group's powers.
+/// `object_permissions.rs` holds both privately; `tests/permission_facts.rs`
+/// quotes them the same way.
+const CREATE_GROUP_OBJECTS: u32 = 1 << 26;
+const ALLOW_REZ: u64 = 1 << 25;
 
 /// The object item the prim holds: an `InventoryType.Object` row named `box`,
 /// copyable, which is what `RezChecked`'s lookup and type check admit.
@@ -297,19 +315,19 @@ fn the_placement_refuses_a_part_or_an_item_that_left_the_scene() {
     // no longer there.
     let mut gone_item = job.clone();
     gone_item.item.id = Uuid::from_u128(0x9999);
-    let refused = scene.script_rez_place(gone_item, pin_asset());
+    let refused = scene.script_rez_place(gone_item, pin_asset(), &BTreeMap::new());
     assert_eq!(refused.refusal, Some(Refusal::RezFailed));
     assert!(!refused.rezzed());
 
     // The prim gone: its local id no longer resolves.
     let mut gone_part = job.clone();
     gone_part.caller = SceneOwner::Part(Uuid::from_u128(0x8888));
-    let refused = scene.script_rez_place(gone_part, pin_asset());
+    let refused = scene.script_rez_place(gone_part, pin_asset(), &BTreeMap::new());
     assert_eq!(refused.refusal, Some(Refusal::RezFailed));
 
     // The same job with both still there places, so the two refusals above are
     // the guard's and not the asset's.
-    let placed = scene.script_rez_place(job, pin_asset());
+    let placed = scene.script_rez_place(job, pin_asset(), &BTreeMap::new());
     assert!(placed.rezzed(), "the asset must place on its own");
     assert_eq!(placed.roots.len(), 1);
 }
@@ -333,7 +351,7 @@ fn a_no_copy_item_leaves_the_prim_only_where_the_region_does_not_bypass() {
             job.bypass = bypass;
             job
         };
-        let placed = scene.script_rez_place(job.clone(), asset.clone());
+        let placed = scene.script_rez_place(job.clone(), asset.clone(), &BTreeMap::new());
         assert!(
             placed.rezzed(),
             "the object must place under bypass {bypass}"
@@ -397,17 +415,27 @@ fn the_dispatch_arms_carry_a_call_and_the_workers_asset() {
         &mut scene,
     ));
     let (job, reply) = queue.try_recv().expect("the admitted job");
+    let (scripts, hand_off) = oneshot::channel();
     assert!(dispatch(
         Request::ScriptRezAsset {
             job: Box::new(job),
             reply,
             asset: pin_asset(),
+            memberships: BTreeMap::new(),
+            scripts,
         },
         &mut scene,
     ));
     let placed = got.blocking_recv().expect("the worker answers the caller");
     assert!(placed.rezzed());
     assert_eq!(placed.roots.len(), 1);
+    // Q450e's hand-off follows the answer on the same dispatch: the recorded
+    // object stores no LSL item, so the list is empty and the parameter is the
+    // call's own. `the_hand_off_carries_what_the_placement_rezzed` reads a
+    // non-empty list.
+    let hand_off = hand_off.blocking_recv().expect("the frame hands over");
+    assert_eq!(hand_off.start_parameter, 7);
+    assert!(hand_off.is_empty());
     // 6496's `ScriptSleep(100)`, read as the pin's literal rather than as the
     // constant the code under test defines.
     assert_eq!(
@@ -449,7 +477,7 @@ fn a_linked_or_coalesced_asset_answers_the_failure_text_and_places_nothing() {
         let (tx, _rx) = oneshot_pair();
         scene.script_rez_call(request("box", AT), tx);
         let (job, _reply) = queue.try_recv().expect("the admitted job");
-        let placed = scene.script_rez_place(job, recorded_asset(case));
+        let placed = scene.script_rez_place(job, recorded_asset(case), &BTreeMap::new());
         assert!(!placed.rezzed(), "{case}: nothing is placed");
         assert!(
             placed.roots.is_empty(),
@@ -513,7 +541,7 @@ fn a_no_copy_item_a_child_holds_is_rezzed_and_taken_from_the_child() {
         job.item.current_permissions &= !ferroan_types::PERM_COPY;
         job
     };
-    let placed = scene.script_rez_place(job, pin_asset());
+    let placed = scene.script_rez_place(job, pin_asset(), &BTreeMap::new());
     assert!(placed.rezzed(), "the object must still place");
     assert_eq!(placed.roots.len(), 1);
     assert!(placed.consumed, "3364–3368 took the row out of the child");
@@ -608,4 +636,195 @@ fn the_groups_name_the_failure_text_quotes_is_the_roots() {
                 .to_owned()
         )
     );
+}
+
+/// The group-service answer the region's worker carries beside the asset reaches
+/// the placement's rez gate, and an empty one refuses (Q876's second review
+/// finding).
+///
+/// The pin's `Scene.RezObject` hands `PermissionsModule.CanRezObject` the source
+/// part's `OwnerID` (`Scene.Inventory.cs` 3498) and 1814 asks the service for
+/// that owner's membership of the parcel's group by UUID, with no presence and
+/// no client cache — so an owner who is not in the region still rez's on a
+/// group-deeded parcel. The parcel here belongs to a stranger and carries
+/// `CreateGroupObjects`, which closes the owner, `CreateObject` and
+/// administrator arms, so the answer turns on the carried map alone; the owner
+/// is in no scene at all, the shape a departure leaves. Red on the code before
+/// the finding, whose `ScriptRezPlace` read the viewer-keyed copy and denied
+/// this owner.
+#[test]
+fn the_carried_group_answer_reaches_the_rez_gate() {
+    let (mut scene, mut queue) = rez_scene();
+    scene.objects.set_bypass_permissions(false);
+    let mut parcels =
+        crate::parcels::test_parcel_cover(Uuid::from_u128(STRANGER), CREATE_GROUP_OBJECTS);
+    parcels.set_group(Uuid::from_u128(GROUP));
+    scene.parcels = Some(Arc::new(parcels));
+
+    let (tx, _rx) = oneshot_pair();
+    scene.script_rez_call(request("box", AT), tx);
+    let (job, _reply) = queue.try_recv().expect("the admitted job");
+    assert_eq!(
+        job.owner,
+        Uuid::from_u128(OWNER),
+        "3498 passes the source part's OwnerID, and the job carries it"
+    );
+
+    // The owner holds no membership: 1814 answers false and the plan returns the
+    // pin's null, which the placement answers with `RezFailed`'s text and places
+    // nothing for.
+    let before = scene.objects.live_prim_count();
+    let refused = scene.script_rez_place(job.clone(), pin_asset(), &BTreeMap::new());
+    assert_eq!(refused.refusal, Some(Refusal::RezFailed));
+    assert!(!refused.rezzed());
+    assert_eq!(
+        scene.objects.live_prim_count(),
+        before,
+        "3355's null places nothing"
+    );
+
+    // The carried answer is the service's for that owner, so the same parcel
+    // admits the same rez with the owner nowhere in the scene.
+    let carried: BTreeMap<Uuid, u64> = [(Uuid::from_u128(GROUP), ALLOW_REZ)].into();
+    let placed = scene.script_rez_place(job, pin_asset(), &carried);
+    assert!(
+        placed.rezzed(),
+        "the owner's membership of the parcel's group must open the gate"
+    );
+    assert_eq!(placed.roots.len(), 1);
+}
+
+/// The recorded `given-legacy` document with its one stored inventory row
+/// retyped as `InventoryType.LSL`.
+///
+/// No recorded case stores a script inside a rezzed object: the rez oracle's
+/// cases rezzed the objects the pin's own tests built, and none of them carried
+/// an LSL item, so the carrying is proved against a recorded document with one
+/// field changed, and the change is the whole of the difference: the row's
+/// `<InvType>` becomes the type `region_start.rs` records from the pin and
+/// asserts, so [`crate::script_rez::plan`]'s `script_items` files the row among
+/// the scripts it starts. The second assert is what keeps that true — a
+/// document with another inventory row would make the rewrite no longer the
+/// whole change. When this walk was written every section of
+/// `fixtures/script-oracle/script-rez.txt` held `rez scripts 0` and a Ferroan
+/// that dropped the list matched it; Q450e's own `scripted` section now holds
+/// `rez scripts 1` beside the rezzed item's name.
+fn lsl_carrying_asset() -> RezAsset {
+    let bytes = recorded_asset_bytes("given-legacy");
+    let text = String::from_utf8(bytes).expect("the recorded document is UTF-8");
+    let (left, rest) = text
+        .split_once("<InvType>7</InvType>")
+        .expect("the recorded document holds its one inventory row");
+    assert!(
+        !rest.contains("<InvType>"),
+        "the document holds a second inventory row, so the rewrite is no longer the whole change"
+    );
+    RezAsset::Data(format!("{left}<InvType>10</InvType>{rest}").into_bytes())
+}
+
+/// Q450e's hand-off through the frame's own worker arm: the answer carries the
+/// placed group's script items and the call's parameter, and the hand-off
+/// carries the same two things to the region's worker.
+///
+/// The list is compared against the answer's rather than hardcoded, because
+/// `plan` re-keys the group's task inventory before it collects the scripts —
+/// `reset_ids` before `script_items`, the pin's own order, `ResetIDs` at
+/// `SceneObjectPartInventory.cs` 1265 and the call that starts them at 3472 —
+/// so the ids the hand-off names are the reset ones and not the document's.
+/// What the test pins is that the two carry one list, that the list is the
+/// document's one LSL row by the name the document gave it, and that the
+/// parameter is the call's and not a zero.
+#[test]
+fn the_hand_off_carries_what_the_placement_rezzed() {
+    let (mut scene, mut queue) = rez_scene();
+    scene.objects.set_bypass_permissions(false);
+    let (caller, got) = oneshot_pair();
+    assert!(dispatch(
+        Request::ScriptRez {
+            request: Box::new(request("box", AT)),
+            reply: caller,
+        },
+        &mut scene,
+    ));
+    let (job, reply) = queue.try_recv().expect("the admitted job");
+    let (scripts, hand_off) = oneshot::channel();
+    assert!(dispatch(
+        Request::ScriptRezAsset {
+            job: Box::new(job),
+            reply,
+            asset: lsl_carrying_asset(),
+            memberships: BTreeMap::new(),
+            scripts,
+        },
+        &mut scene,
+    ));
+    let placed = got.blocking_recv().expect("the worker answers the caller");
+    assert!(placed.rezzed(), "the recorded document rezzed nothing");
+    assert_eq!(
+        placed.scripts.len(),
+        1,
+        "the document holds one LSL row and the plan collected it"
+    );
+    let item = placed.scripts[0].clone();
+    assert_eq!(
+        item.name, "note",
+        "the row the plan collected is not the document's own"
+    );
+    let hand_off = hand_off.blocking_recv().expect("the frame hands over");
+    assert_eq!(hand_off.start_parameter, 7, "the call's parameter");
+    assert_eq!(hand_off.start_parameter, placed.start_parameter);
+    assert_eq!(
+        hand_off.scripts.len(),
+        placed.scripts.len(),
+        "the hand-off and the answer carry one list"
+    );
+    let carried = hand_off.scripts[0].clone();
+    assert_eq!(carried.part, item.part);
+    assert_eq!(carried.item, item.item);
+    assert_eq!(carried.name, item.name);
+    assert_eq!(carried.asset_id, item.asset_id);
+    assert_eq!(carried.running, item.running);
+}
+
+/// The hand-off is sent whether or not anyone is left to read the answer.
+///
+/// By the time the frame answers, `Scene.RezObject` has run: the object is in
+/// the scene and the pin's `CreateScriptInstances` (3472) has been called. A
+/// caller whose script died, or whose reply channel was dropped on the way back,
+/// must not take the rezzed object's scripts with it — the pin starts them
+/// whether or not the calling script is still there to hear `object_rez`. The
+/// caller's end is dropped here, which is the shape that case takes: the answer's
+/// `send` fails and is ignored, and the hand-off still arrives. What that rules
+/// out is the arm answering with `reply.send(answer)?`, where a failed send would
+/// end the arm before the hand-off was made.
+#[test]
+fn the_scripts_are_handed_over_even_when_the_caller_is_gone() {
+    let (mut scene, mut queue) = rez_scene();
+    scene.objects.set_bypass_permissions(false);
+    let (caller, got) = oneshot_pair();
+    drop(got);
+    assert!(dispatch(
+        Request::ScriptRez {
+            request: Box::new(request("box", AT)),
+            reply: caller,
+        },
+        &mut scene,
+    ));
+    let (job, reply) = queue.try_recv().expect("the admitted job");
+    let (scripts, hand_off) = oneshot::channel();
+    assert!(dispatch(
+        Request::ScriptRezAsset {
+            job: Box::new(job),
+            reply,
+            asset: lsl_carrying_asset(),
+            memberships: BTreeMap::new(),
+            scripts,
+        },
+        &mut scene,
+    ));
+    let hand_off = hand_off
+        .blocking_recv()
+        .expect("the hand-off is sent whatever became of the answer");
+    assert_eq!(hand_off.scripts.len(), 1);
+    assert_eq!(hand_off.start_parameter, 7);
 }

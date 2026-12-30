@@ -1248,7 +1248,9 @@ pub(crate) struct Lane {
     /// object and reads `m_host` and `m_itemID` off it
     /// (`LSLSystemAPI.cs` 15440, 15458) — so the service wiring registers each
     /// session's door under its own item, and [`Lane::defer`] reads this map
-    /// before the thread-level one. [`Lane::forget`] clears it with the session.
+    /// before the thread-level one. [`Lane::forget`] clears it with a session
+    /// the thread is closing; a session the thread keeps — the pin's killed
+    /// interpreter — keeps its bodies through [`Lane::forget_calls`].
     per_item: HashMap<Uuid, HashMap<String, LaneRegistration>>,
     /// The deferral mode.
     mode: LaneMode,
@@ -1477,6 +1479,27 @@ impl Lane {
         self.per_item.remove(&item);
     }
 
+    /// Drops the call state of a session the thread is **keeping** (Q799's kill
+    /// arm): its park goes, and a service call it still holds is left to the
+    /// sweep, whose return the guard then drops. Its registered bodies stay,
+    /// because its session does.
+    ///
+    /// The pin's `TerminateWithError` (`PhloxExecutionScheduler.cs` 3452-3478)
+    /// leaves the interpreter in `m_AllScripts` and its `LSLSystemAPI` object in
+    /// `m_Apis` beside it, and the `UnregisterFromNotifications` it calls (3247
+    /// ff) removes the kept timer time, the standard-sleep handle, the timer
+    /// handle and the notifications — nothing of the script's own API object and
+    /// nothing of `m_OutstandingServiceCalls`. `ResetNow`'s crashed arm (861-867)
+    /// then starts the killed script again, and a body retired with the kill
+    /// would fault those calls with the lane's own "no service body is
+    /// registered" message: the service wiring seats a session's bodies once,
+    /// at its admission, and nothing re-runs that seat for a reset.
+    /// [`Self::forget`] is the closing session's, and retires the bodies too.
+    pub(crate) fn forget_calls(&mut self, item: Uuid) {
+        self.parked.remove(&item);
+        self.outstanding.retain(|call| call.item != item);
+    }
+
     /// The lane's readout.
     pub(crate) fn stats(&self) -> LaneStats {
         let now = self.clock.now();
@@ -1636,6 +1659,54 @@ mod tests {
                 panic!("the retired registration answered instead of faulting");
             }
             _ => panic!("the retired registration went to the lane instead of faulting"),
+        }
+    }
+
+    /// `forget_calls` keeps the per-item body registrations of a session the
+    /// thread is keeping (Q799's kill arm), which is the whole of its
+    /// difference from [`Lane::forget`]: the pin's `TerminateWithError`
+    /// (`PhloxExecutionScheduler.cs` 3452-3478) keeps the interpreter and its
+    /// `LSLSystemAPI` object, and the reset that starts the killed script
+    /// again (861-867) answers its service calls from that same object. A kill
+    /// that retired the bodies would fault every one of them after the restart
+    /// with the lane's own message, and nothing re-seats them.
+    #[test]
+    fn forget_calls_keeps_the_per_item_body_registrations() {
+        let core = LaneCore::new(Arc::new(|| true));
+        let mut lane = Lane::new(
+            Arc::clone(&core),
+            LaneMode::Never,
+            LaneClock::Injected {
+                cell: Arc::new(AtomicU64::new(0)),
+            },
+        );
+        let item = Uuid::from_u128(7);
+        lane.register_for(
+            item,
+            "llGetNextEmail".to_owned(),
+            LaneRegistration {
+                kind: LaneKind::Service,
+                failure: LaneAnswer::Void,
+                body: Arc::new(|_args| {
+                    Ok(LaneOutcome {
+                        value: LaneAnswer::Void,
+                        delay_ms: 0,
+                        event: None,
+                        email: None,
+                    })
+                }),
+            },
+        );
+        lane.forget_calls(item);
+        // The kept session's call after the kill answers from the same body the
+        // admission seated, not from the lane's "no service body" fault.
+        match lane.defer(item, "llGetNextEmail", Vec::new()) {
+            Ok(LanePark::Inline(Ok(_))) => {}
+            Err(fault) => panic!(
+                "the killed session's kept body did not answer after the kill: {}",
+                fault.message
+            ),
+            _ => panic!("the kept body went to the lane instead of answering inline"),
         }
     }
 

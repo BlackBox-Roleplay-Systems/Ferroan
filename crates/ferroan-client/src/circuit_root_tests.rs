@@ -37,13 +37,14 @@ fn identity() -> CircuitExpect {
     CircuitExpect {
         agent_id: Uuid::from_u128(1),
         session_id: Uuid::from_u128(2),
+        generation: Uuid::nil(),
         circuit_code: 42,
         region_id: Uuid::from_u128(3),
     }
 }
 fn wire<M: Msg>(message: &M, sequence: u32) -> IncomingPacket {
     let mut bytes = Vec::new();
-    build_packet(message, sequence, true, false, &[], &mut bytes);
+    build_packet(message, sequence, true, false, &[], &mut bytes).unwrap();
     parse_packet(&bytes).unwrap()
 }
 fn movement() -> CompleteAgentMovement {
@@ -223,7 +224,7 @@ impl DatagramIo for QueuedIo {
 }
 async fn enqueue<M: Msg>(sender: &tokio::sync::mpsc::Sender<Vec<u8>>, message: &M, sequence: u32) {
     let mut bytes = Vec::new();
-    build_packet(message, sequence, true, false, &[], &mut bytes);
+    build_packet(message, sequence, true, false, &[], &mut bytes).unwrap();
     sender.send(bytes).await.unwrap();
 }
 async fn wait_packet(io: &QueuedIo, matches: impl Fn(&IncomingPacket) -> bool) {
@@ -278,6 +279,7 @@ async fn held_reporting_keeps_transport_running_and_allows_completion_logout_or_
                     names: None,
                     world_map: None,
                     groups_module: false,
+                    presence_module: true,
                     caps: None,
                     teleport_hub: None,
                     home: None,
@@ -446,6 +448,7 @@ async fn a_served_circuit_answers_a_map_block_request_on_land() {
                 names: None,
                 world_map: Some(world),
                 groups_module: false,
+                presence_module: true,
                 caps: None,
                 teleport_hub: None,
                 home: None,

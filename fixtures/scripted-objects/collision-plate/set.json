@@ -1,0 +1,40 @@
+{
+  "objects": [
+    {
+      "id": "89500002-0000-4000-8000-000000000001",
+      "name": "collision plate",
+      "position": [128.0, 128.0, 26.2],
+      "size": [8.0, 8.0, 0.4],
+      "owner": "estate",
+      "physics": false,
+      "temporary": false,
+      "scripts": [
+        {
+          "name": "plate-collision",
+          "source": "plate.lsl",
+          "item": "89500002-0000-4000-8000-000000000101",
+          "asset": "89500002-0000-4000-8000-000000000201",
+          "witness": "ferroan collision SCRIPT_START 1"
+        }
+      ]
+    },
+    {
+      "id": "89500002-0000-4000-8000-000000000002",
+      "name": "falling object",
+      "position": [132.0, 128.0, 45.0],
+      "size": [1.0, 1.0, 1.0],
+      "owner": "estate",
+      "physics": true,
+      "temporary": false,
+      "scripts": [
+        {
+          "name": "falling-land",
+          "source": "falling.lsl",
+          "item": "89500002-0000-4000-8000-000000000102",
+          "asset": "89500002-0000-4000-8000-000000000202",
+          "witness": "ferroan collision SCRIPT_START 2"
+        }
+      ]
+    }
+  ]
+}

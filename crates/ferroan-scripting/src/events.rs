@@ -38,6 +38,13 @@
 //   Source/InWorldz.Phlox/VM/RuntimeState.cs
 //   Source/Phlox.ScriptEngine/PhloxExecutionScheduler.cs
 //   KanikaBreed/OpenSim-Tranquillity @ 41f18f983bb2bfc82e033fed410d361ba57d5aa4
+// The two sweep events `SensorEvent` names (Q845) follow a fourth source, at the
+// later pin the rest of this row was read at:
+//   Source/Phlox.ScriptEngine/AsyncCommand/Plugins/SensorRepeat.cs
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// No C# is copied: the enum, its indices and its names are new Ferroan code
+// under MIT that follows the pin, and the notice above is the pin's own for the
+// three files it names.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -821,6 +828,51 @@ pub struct HttpResponsePost {
 /// configured value named in it.
 pub const POST_HTTP_BODY_BYTES: usize = 16_384;
 
+/// An inbound `http_request` event's three values (Q844a), in the order the
+/// pin's handler posts them (`UrlModule.cs` 807 at Pin10
+/// `7dbaf74dd6`: `url.engine.PostScriptEvent(url.itemID, "http_request", new
+/// Object[] { requestID.ToString(), request.HttpMethod, requestBody })`). The
+/// request id is the poll service's own per-request `UUID.Random()`
+/// (`PollServiceHttpRequest.cs` 54), not the URL's code, and the body is the
+/// request's bytes read off the `InputStream` (794-802) as text — the pin
+/// hands the handler a `string`, so the bytes cross as UTF-8 text here too.
+///
+/// This is a [`SessionPost`] kind and rides [`PostedQueue`] as
+/// [`SessionPost::HttpRequest`], which is what Q844a's review found missing:
+/// the pin appends every event one script takes to the one
+/// `RuntimeState.QueueEvent` and delivers the oldest
+/// (`PhloxExecutionScheduler.cs` 1527 at Pin10 `7dbaf74dd6`), so a request
+/// arriving between two posted events runs between them and not after both,
+/// and one arriving while a service call owns the session queues until the
+/// script resumes instead of waking it. The engine's URL events keep the
+/// grant and the denial a URL call answers — those two are posted from inside
+/// the script's own handler, so nothing the script queued can be behind one —
+/// and the drive takes them only once the posted queue is empty.
+/// `ScriptThread::post_http_request` (`thread.rs`) carries the post.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpRequestPost {
+    /// The request's own id as its text, at most [`POST_KEY_BYTES`] bytes:
+    /// every posting path carries the 36-character UUID spelling.
+    pub request_id: Vec<u8>,
+    /// The request's method text (`request.HttpMethod`), at most
+    /// [`POST_KEY_BYTES`] bytes. Ferroan's own bound, not the pin's: the pin
+    /// posts the parser's text whole, and the parser reads it off the request
+    /// line, so the only ceiling is the server's request-line limit.
+    pub method: Vec<u8>,
+    /// The request's body, at most [`POST_HTTP_REQUEST_BODY_BYTES`] bytes.
+    pub body: Vec<u8>,
+}
+
+/// The cap on a posted inbound `http_request` event's body bytes
+/// (Q844a). Ferroan's own bound, not the pin's, and the module's number
+/// reused: the inbound body is read under the URL module's own cap before the
+/// post is built (`lsl_http.rs`'s `BODY_BYTE_CAP`, reported under
+/// `lsl-http.body-bytes`), so 16,384 is that cap, the shape
+/// [`POST_HTTP_BODY_BYTES`] takes from the outbound module's. A body past it
+/// is refused before the command queues and reported under
+/// `script.http-request-post-bytes`.
+pub const POST_HTTP_REQUEST_BODY_BYTES: usize = 16_384;
+
 /// The two damage events one posted damage post carries (Q474): the pin's
 /// `PhloxEngine` raises `on_damage` before the amounts land and
 /// `final_damage` after them, to every script on every worn attachment
@@ -1073,6 +1125,92 @@ pub struct TargetPost {
     pub rot: [f32; 4],
 }
 
+/// The two sensor events one posted sweep carries (Q845, P4.8a): the pin's
+/// `SensorRepeat.SensorSweep` posts `sensor` with the detected count and the
+/// records, or `no_sensor` with no arguments and the bot's own record when the
+/// sweep's host is a presence (`AsyncCommand/Plugins/SensorRepeat.cs` 205-247
+/// at Pin10 `7dbaf74dd6`, the two posts at 243-246 and 207-208 and 238-239).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SensorEvent {
+    /// `sensor`: the sweep found at least one entity, and the post carries
+    /// their count and their records.
+    Sensor,
+    /// `no_sensor`: the sweep found nothing, or every record it built threw
+    /// (`SensorRepeat.cs` 227-230's bare catch), and the post carries no
+    /// arguments and no records but the bot's.
+    NoSensor,
+}
+
+impl SensorEvent {
+    /// The engine's event index: the `LSLEvent` number the head carries
+    /// (`LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1 — `Sensor`
+    /// 15, `NoSensor` 16). The C boundary refuses an index outside the two.
+    pub const fn index(self) -> i32 {
+        match self {
+            Self::Sensor => 15,
+            Self::NoSensor => 16,
+        }
+    }
+
+    /// The event's name as the settled queue phrase and the trace spell it:
+    /// the pin's `SupportedEventList.Events` members
+    /// (`SupportedEventList.cs` 44 and 51, `NO_SENSOR` and `SENSOR`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sensor => "SENSOR",
+            Self::NoSensor => "NO_SENSOR",
+        }
+    }
+
+    /// Whether the pin's post of this kind carries the one integer argument.
+    /// `no_sensor` is raised with an empty `object[]` (207-208 and 238-239)
+    /// and its handler declares no parameter
+    /// (`SupportedEventList.cs` 216-221), so the drive hands it none.
+    pub const fn carries_count(self) -> bool {
+        matches!(self, Self::Sensor)
+    }
+}
+
+/// One posted sensor event and the data it carries (Q845): the event, the
+/// detected count `sensor` posts as its one integer argument
+/// (`new object[] { detected.Count }`, `SensorRepeat.cs` 245) and the detect
+/// records the post rides — the sweep's, in the order the sort and the cap
+/// left them, and the empty array a `no_sensor` carries.
+///
+/// The count is a length and not a caller's integer: the sweep builds the
+/// records itself and posts their number, so [`SensorPost::count`] reads the
+/// array it carries and the boundary's check is the record cap the frame
+/// bounded before it built the post (`POST_DETECT_RECORDS`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SensorPost {
+    /// Which of the two events this is.
+    pub event: SensorEvent,
+    /// The detect records the sweep built, in the order it posts them.
+    pub detect: DetectVars,
+}
+
+impl SensorPost {
+    /// The integer argument the engine posts with the event: the detected
+    /// count for `sensor` (`new object[] { detected.Count }`, `SensorRepeat.cs`
+    /// 245 at Pin10 `7dbaf74dd6`), and zero for a `no_sensor`, whose post
+    /// carries an empty `object[]` (208 and 239) whatever the detect array it rides
+    /// holds. That array is empty for a scripted object — the ordinary host of a
+    /// repeater — and holds the bot's own single record when a bot scripts the
+    /// sweep (`NoSensorDetect`, 253-256), so the count is the event's and not
+    /// the array's length: the `no_sensor` handler takes no argument in either
+    /// case.
+    ///
+    /// The record count is at [`POST_DETECT_RECORDS`], refused past it before
+    /// the copy, so the cast cannot overflow.
+    pub fn count(&self) -> i32 {
+        if self.event.carries_count() {
+            i32::try_from(self.detect.len()).unwrap_or(i32::MAX)
+        } else {
+            0
+        }
+    }
+}
+
 /// One event posted to a held session's queue: a fired timer's `TIMER`, a
 /// listen event with its four arguments, a `remote_data` event with the
 /// module's five (Q443), a touch or collision event with its detect records
@@ -1080,11 +1218,13 @@ pub struct TargetPost {
 /// (Q375), a `changed` event with a part's mask, a `control` event with the
 /// agent's key and flags (Q432d), a `link_message` event with the pin's four
 /// (Q243), an `email` event with the mail's five (Q273a), an `http_response`
-/// event with the request id, status and body (Q372), a `linkset_data`
+/// event with the request id, status and body (Q372), an inbound
+/// `http_request` with the request's own three (Q844a), a `linkset_data`
 /// event with the store's three (Q440), an `object_rez` event with the
 /// rezzed root's key (Q450c), a damage event with the batch's count and
-/// the adjust handoff (Q474) or a target event with the values it posts
-/// (Q466).
+/// the adjust handoff (Q474), a target event with the values it posts
+/// (Q466) or a sensor event with the count and the detect records a sweep
+/// posts (Q845).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -1147,6 +1287,20 @@ pub enum SessionPost {
     /// and the metadata list the pin always leaves empty
     /// (`HttpRequest.cs` 76-110 at Pin10).
     HttpResponse(HttpResponsePost),
+    /// An `http_request` event the region's URL listener posts when a client
+    /// reaches a granted URL, with the three values its `http_request()`
+    /// handler reads (Q844a): the pin's `UrlModule.HttpRequestHandler` ends
+    /// with `url.engine.PostScriptEvent(url.itemID, "http_request", new
+    /// Object[] { requestID.ToString(), request.HttpMethod, requestBody })`
+    /// (`UrlModule.cs` 807 at Pin10 `7dbaf74dd6`), and that call appends to
+    /// the script's one event queue as every other event does
+    /// (`RuntimeState.cs` 482, `PhloxExecutionScheduler.cs` 1527), so this
+    /// kind queues here and not in a queue of the engine's own — a request
+    /// that arrives between two posted events runs between them, and one
+    /// that arrives while a service call owns the session waits for the
+    /// resume. The detect array is the one the pin's `PostScriptEvent`
+    /// overload builds, which [`PostedEvent::new`] carries.
+    HttpRequest(HttpRequestPost),
     /// An `object_rez` event, with the rezzed object's root key its
     /// `object_rez(key id)` handler reads (Q450c): the pin's `PostObjectRez`
     /// posts one per rezzed group to the calling prim
@@ -1200,6 +1354,20 @@ pub enum SessionPost {
     /// script that missed, as the pin's `CheckAtTargets` posts them
     /// (`SceneObjectGroup.cs` 6415-6430 and 6462-6477).
     Target(TargetPost),
+    /// A sensor event, with the detected count and the sweep's detect records
+    /// (Q845, P4.8a): the region's frame posts one to the prim's script when
+    /// a due repeater's sweep found entities, and one with no records when it
+    /// found none, as `SensorRepeat.SensorSweep` posts them to
+    /// `PostScriptEvent(ts.itemID, …)` (`SensorRepeat.cs` 205-247 at Pin10
+    /// `7dbaf74dd6`). The post goes to the one item the repeater belongs to
+    /// and not to the prim's lane: the pin's `PostScriptEvent` takes an item
+    /// id and the sweep's record carries the arming script's, so a second
+    /// script in the same prim with no repeater of its own hears nothing. A
+    /// script whose state has no `sensor()` or `no_sensor()` handler never takes
+    /// a queue slot at all: `Command::PostSensor`'s arm asks the pin's
+    /// `FindEventHandler` question at admission, ahead of the depth cap, where
+    /// `PhloxExecutionScheduler.cs` 1811-1813 asks it inside `PostEvent`.
+    Sensor(SensorPost),
 }
 
 impl SessionPost {
@@ -1207,7 +1375,7 @@ impl SessionPost {
     /// overflow kind, a listen event, a `remote_data` event, an object event,
     /// the asker's own `dataserver` copy, a `changed` event, a `control` event,
     /// a `link_message`, an `email`, an `object_rez`, an `attach`, a
-    /// `linkset_data` and a target event ordinary ones — the pin keeps past
+    /// `linkset_data`, a target event and a sensor event ordinary ones — the pin keeps past
     /// the depth limit only
     /// `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER`
     /// (`OverflowsQueueLimit`, `PhloxExecutionScheduler.cs` 1995-1997, whose
@@ -1226,12 +1394,14 @@ impl SessionPost {
             | Self::LinkMessage(_)
             | Self::Email(_)
             | Self::HttpResponse(_)
+            | Self::HttpRequest(_)
             | Self::LinksetData(_)
             | Self::ObjectRez(_)
             | Self::Attach(_)
             | Self::Damage(_)
             | Self::RunTimePermissions(_)
-            | Self::Target(_) => Posted::Ordinary,
+            | Self::Target(_)
+            | Self::Sensor(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -1268,6 +1438,10 @@ enum PostPayload {
     /// An `http_response` event's three values (Q372); the metadata list is
     /// the empty table the push writes, and the payload carries no slot.
     Http(HttpResponsePost),
+    /// An inbound `http_request` event's three values (Q844a): the request's
+    /// id, its method and its body. The detect array is the empty one the
+    /// pin's post builds, so the payload carries no slot for it.
+    HttpRequest(HttpRequestPost),
     /// An `object_rez` event's rezzed root key (Q450c).
     ObjectRez([u8; 16]),
     /// An `attach` event's wearer key (Q478).
@@ -1278,6 +1452,8 @@ enum PostPayload {
     RunTimePermissions(i32),
     /// A target event's values (Q466).
     Target(TargetPost),
+    /// A sensor event's count and detect records (Q845).
+    Sensor(SensorPost),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -1306,6 +1482,8 @@ pub enum PostRef<'a> {
     LinksetData(&'a LinksetDataPost),
     /// An `http_response` event, with its three values (Q372).
     HttpResponse(&'a HttpResponsePost),
+    /// An inbound `http_request` event, with its three values (Q844a).
+    HttpRequest(&'a HttpRequestPost),
     /// An `object_rez` event, with the rezzed root's key (Q450c).
     ObjectRez(&'a [u8; 16]),
     /// An `attach` event, with the wearer's key (Q478).
@@ -1316,6 +1494,8 @@ pub enum PostRef<'a> {
     RunTimePermissions(&'a i32),
     /// A target event, with its values (Q466).
     Target(&'a TargetPost),
+    /// A sensor event, with its count and its detect records (Q845).
+    Sensor(&'a SensorPost),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -1329,11 +1509,13 @@ pub enum PostRef<'a> {
 /// kind's holds the query key and the answer's text (Q375), a `Changed`
 /// kind's its mask, a `Control` kind's its key and flags (Q432d), an `Email`
 /// kind's the mail's five (Q273a), an `HttpResponse` kind's holds the request
-/// id, status and body (Q372), a `LinksetData` kind's the store's three
+/// id, status and body (Q372), an `HttpRequest` kind's the request's own
+/// three (Q844a), a `LinksetData` kind's the store's three
 /// (Q440), an `ObjectRez` kind's the rezzed root's key (Q450c), an `Attach`
 /// kind's the wearer's key (Q478), a `Damage` kind's the batch's count and
-/// handoff (Q474) and a `Target` kind's the values the target check posts
-/// (Q466).
+/// handoff (Q474), a `Target` kind's the values the target check posts
+/// (Q466) and a `Sensor` kind's the count and the records a sweep posts
+/// (Q845).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), the queue a
@@ -1341,12 +1523,18 @@ pub enum PostRef<'a> {
 /// collision event waits in while its script sleeps or runs (Q272), the queue
 /// a `dataserver` answer waits in while its script sleeps on the reader's own
 /// pause (Q375), the queue a `changed` or `control` event waits in (Q432d),
-/// the queue an `email` event waits in (Q273a) and the queue a `linkset_data`
-/// event waits in (Q440). Delivery takes the front, as that queue runs.
+/// the queue an `email` event waits in (Q273a), the queue a `linkset_data`
+/// event waits in (Q440) and the queue an inbound `http_request` waits in
+/// while a service call owns the session or the minimum delay holds it
+/// (Q844a). Delivery takes the front, as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
     payloads: VecDeque<Option<PostPayload>>,
+    /// Whether a drive has taken the head out to deliver it (Q275). The
+    /// head stays queued until the drive reports its outcome, so a scene
+    /// call inside that drive reads one event less than the queue holds.
+    delivering: bool,
 }
 
 impl PostedQueue {
@@ -1355,12 +1543,34 @@ impl PostedQueue {
         Self {
             kinds: EventQueue::new(),
             payloads: VecDeque::new(),
+            delivering: false,
         }
     }
 
     /// How many events are waiting.
     pub fn len(&self) -> usize {
         self.payloads.len()
+    }
+
+    /// The part of this queue the pin's single event queue contributes to the
+    /// published depth (Q275): the events waiting less the head a drive has
+    /// taken out to deliver. The pin's queue has already taken the delivered
+    /// event out when its handler runs (`ProcessEventQueue` pops before
+    /// dispatch, and a post with no handler never queues at all,
+    /// `PhloxExecutionScheduler.cs` 1810-1813), and a queue no drive is
+    /// delivering from contributes its whole length — the figure the
+    /// recording's `link` section reads at its sixty-three.
+    pub fn occupancy(&self) -> usize {
+        self.len().saturating_sub(usize::from(self.delivering))
+    }
+
+    /// Hand the queue's head to a drive (Q275). The drive delivers it, so the
+    /// figure a handler inside the drive reads is the queue less this head; an
+    /// empty queue hands nothing. The thread calls this at the drive's start,
+    /// where the pin's scheduler has already popped the event it is about to
+    /// run, and publishes the session's depth after it.
+    pub fn begin_drive(&mut self) {
+        self.delivering = !self.is_empty();
     }
 
     /// No event is waiting.
@@ -1382,6 +1592,7 @@ impl PostedQueue {
             Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
             Some(Some(PostPayload::LinksetData(post))) => Some(PostRef::LinksetData(post)),
             Some(Some(PostPayload::Http(http))) => Some(PostRef::HttpResponse(http)),
+            Some(Some(PostPayload::HttpRequest(post))) => Some(PostRef::HttpRequest(post)),
             Some(Some(PostPayload::ObjectRez(root))) => Some(PostRef::ObjectRez(root)),
             Some(Some(PostPayload::Attach(key))) => Some(PostRef::Attach(key)),
             Some(Some(PostPayload::Damage(damage))) => Some(PostRef::Damage(damage)),
@@ -1389,6 +1600,7 @@ impl PostedQueue {
                 Some(PostRef::RunTimePermissions(mask))
             }
             Some(Some(PostPayload::Target(target))) => Some(PostRef::Target(target)),
+            Some(Some(PostPayload::Sensor(sensor))) => Some(PostRef::Sensor(sensor)),
             None => None,
         }
     }
@@ -1427,11 +1639,13 @@ impl PostedQueue {
             SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
             SessionPost::LinksetData(post) => Some(PostPayload::LinksetData(post)),
             SessionPost::HttpResponse(http) => Some(PostPayload::Http(http)),
+            SessionPost::HttpRequest(post) => Some(PostPayload::HttpRequest(post)),
             SessionPost::ObjectRez(root) => Some(PostPayload::ObjectRez(root)),
             SessionPost::Attach(key) => Some(PostPayload::Attach(key)),
             SessionPost::Damage(damage) => Some(PostPayload::Damage(damage)),
             SessionPost::RunTimePermissions(mask) => Some(PostPayload::RunTimePermissions(mask)),
             SessionPost::Target(target) => Some(PostPayload::Target(target)),
+            SessionPost::Sensor(sensor) => Some(PostPayload::Sensor(sensor)),
         };
         self.payloads.push_back(payload);
         true
@@ -1441,7 +1655,11 @@ impl PostedQueue {
     /// move together, so one pop takes both.
     pub fn pop(&mut self) -> Option<SessionPost> {
         self.kinds.pop()?;
-        match self.payloads.pop_front()? {
+        let payload = self.payloads.pop_front()?;
+        // Whatever drive was delivering has now had its head taken out, so
+        // the queue contributes its whole length from here (Q275).
+        self.delivering = false;
+        match payload {
             None => Some(SessionPost::Timer),
             Some(PostPayload::Listen(listen)) => Some(SessionPost::Listen(listen)),
             Some(PostPayload::Remote(remote)) => Some(SessionPost::RemoteData(remote)),
@@ -1453,6 +1671,7 @@ impl PostedQueue {
             Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
             Some(PostPayload::LinksetData(post)) => Some(SessionPost::LinksetData(post)),
             Some(PostPayload::Http(http)) => Some(SessionPost::HttpResponse(http)),
+            Some(PostPayload::HttpRequest(post)) => Some(SessionPost::HttpRequest(post)),
             Some(PostPayload::ObjectRez(root)) => Some(SessionPost::ObjectRez(root)),
             Some(PostPayload::Attach(key)) => Some(SessionPost::Attach(key)),
             Some(PostPayload::Damage(damage)) => Some(SessionPost::Damage(damage)),
@@ -1460,6 +1679,7 @@ impl PostedQueue {
                 Some(SessionPost::RunTimePermissions(mask))
             }
             Some(PostPayload::Target(target)) => Some(SessionPost::Target(target)),
+            Some(PostPayload::Sensor(sensor)) => Some(SessionPost::Sensor(sensor)),
         }
     }
 
@@ -1524,6 +1744,9 @@ impl PostedQueue {
         match self.kinds.remove_timer() {
             Some(at) => {
                 self.payloads.remove(at);
+                // A timer the drive's own handler asked for left with it, so
+                // nothing is in delivery from here (Q275).
+                self.delivering = false;
                 true
             }
             None => false,
@@ -1541,12 +1764,16 @@ impl PostedQueue {
     /// the pin's enum member at 60 in `SupportedEventList.cs`'s
     /// `LINKSET_DATA`), `OBJECT_REZ` for an `object_rez` event
     /// (Q450c, the pin's own enum member `SupportedEventList.Events.OBJECT_REZ`
-    /// at 47, whose value is 24), `ATTACH` for an `attach` event (Q478, the
+    /// at 47, whose value is 24), `HTTP_REQUEST` for an inbound request (Q844a,
+    /// the pin's own enum member `SupportedEventList.Events.HTTP_REQUEST` at 35,
+    /// whose value is 12), `ATTACH` for an `attach` event (Q478, the
     /// pin's own enum member `SupportedEventList.Events.ATTACH` at 26, whose
     /// value is 3) and the event's own name for a target event (Q466, the pin's
     /// own enum members `AT_ROT_TARGET` and `AT_TARGET` at 24 and 25 of
     /// `SupportedEventList.cs`, `NOT_AT_ROT_TARGET` and `NOT_AT_TARGET` at 45
-    /// and 46), as the harness's `QueueText` spells the event types.
+    /// and 46), `SENSOR` and `NO_SENSOR` for a sensor event (Q845, the pin's
+    /// own enum members at 51 and 44 of `SupportedEventList.cs`), as the
+    /// harness's `QueueText` spells the event types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
@@ -1560,11 +1787,13 @@ impl PostedQueue {
             Some(PostPayload::Email(_)) => "EMAIL",
             Some(PostPayload::LinksetData(_)) => "LINKSET_DATA",
             Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
+            Some(PostPayload::HttpRequest(_)) => "HTTP_REQUEST",
             Some(PostPayload::ObjectRez(_)) => "OBJECT_REZ",
             Some(PostPayload::Attach(_)) => "ATTACH",
             Some(PostPayload::Damage(damage)) => damage.kind.name(),
             Some(PostPayload::RunTimePermissions(_)) => "RUN_TIME_PERMISSIONS",
             Some(PostPayload::Target(target)) => target.event.name(),
+            Some(PostPayload::Sensor(sensor)) => sensor.event.name(),
         })
     }
 }
@@ -3378,6 +3607,85 @@ mod tests {
         assert!(
             ordinary.push(dataserver(false, 7)),
             "the asker's copy was not admitted as an ordinary event"
+        );
+    }
+
+    /// The two sensor events, the engine's indices for them and the count each
+    /// post carries (Q845).
+    ///
+    /// The indices are the pin engine's own: `LUAU_LSL_EVENTS` in
+    /// `LSLBuiltins.h` in file order from 1, `sensor` the 15th `X(...)` row and
+    /// `no_sensor` the 16th, which `lslEventBit` holds as `1 << (index - 1)` for
+    /// either. The names are the pin's `SupportedEventList.cs` enum members
+    /// (`NO_SENSOR` 44 and `SENSOR` 51 at Pin10 `7dbaf74dd6`), spelled as the
+    /// ran codes read them.
+    ///
+    /// The count is the half of this that a delivery test cannot pin alone: a
+    /// `sensor` post's count is its array's length, and a `no_sensor` post's is
+    /// zero whatever that array holds, because the pin posts the empty
+    /// `object[]` for this event (`SensorRepeat.cs` 208 and 239) and the one-record
+    /// array `NoSensorDetect` builds for a bot's host (253-256) rides the post
+    /// without being an argument. A post whose two arrays have the same length
+    /// would pass either way, so both shapes are read here.
+    #[test]
+    fn the_sensor_events_carry_their_own_count() {
+        assert_eq!(SensorEvent::Sensor.index(), 15);
+        assert_eq!(SensorEvent::NoSensor.index(), 16);
+        assert!(SensorEvent::Sensor.carries_count());
+        assert!(!SensorEvent::NoSensor.carries_count());
+        assert_eq!(SensorEvent::Sensor.name(), "SENSOR");
+        assert_eq!(SensorEvent::NoSensor.name(), "NO_SENSOR");
+
+        let found = SensorPost {
+            event: SensorEvent::Sensor,
+            detect: DetectVars::many(vec![DetectRecord::default(), DetectRecord::default()]),
+        };
+        assert_eq!(found.count(), 2, "a sensor post's count is not its length");
+        let empty = SensorPost {
+            event: SensorEvent::Sensor,
+            detect: DetectVars::empty(),
+        };
+        assert_eq!(
+            empty.count(),
+            0,
+            "a sweep that found nothing counted itself"
+        );
+        let bot = SensorPost {
+            event: SensorEvent::NoSensor,
+            detect: DetectVars::one(DetectRecord::default()),
+        };
+        assert_eq!(
+            bot.count(),
+            0,
+            "a no_sensor post answered a count the pin's empty object[] carries not"
+        );
+        assert_eq!(
+            bot.detect.len(),
+            1,
+            "the bot's record left the post it rode"
+        );
+
+        // The queue admits a sweep as an ordinary post and names it by the
+        // event it raises: a region with many repeaters coming due at once fills
+        // the depth with sweeps and drops the excess the way the pin's queue
+        // drops any post past it, and the readout says which of the two events
+        // was dropped rather than naming a kind the pin does not have.
+        let mut queue = PostedQueue::new();
+        assert!(
+            queue.push(SessionPost::Sensor(SensorPost {
+                event: SensorEvent::NoSensor,
+                detect: DetectVars::empty(),
+            })),
+            "a sweep was refused at an empty depth"
+        );
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            vec!["NO_SENSOR"],
+            "the queue did not name the sweep by the event it raises"
+        );
+        assert!(
+            matches!(queue.front(), Some(PostRef::Sensor(_))),
+            "the queue's front is not the sweep it holds"
         );
     }
 }

@@ -392,7 +392,7 @@ fn telehub_frame(rig: &Rig, groups: Vec<ObjectGroup>) -> (TerrainFrame, Arc<View
                 }),
                 teleport_flags: 1 << 7,
                 rights: DeleteRights::default(),
-                viewer_god: false,
+                god: crate::GodController::default(),
             },
         )
         .expect("the frame takes the attach")
@@ -932,7 +932,9 @@ fn a_runtime_connect_is_the_install_the_set_home_arm_reads() {
     let inside: [f32; 3] = [128.0, 128.0, 22.0];
     let look: [f32; 3] = [64.0, 72.0, 1.57];
 
-    let config = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
+    let config =
+        Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
+            .unwrap();
     let frame = TerrainFrame::with_object_settings(
         None,
         Some(crate::parcels::test_parcel_cover(

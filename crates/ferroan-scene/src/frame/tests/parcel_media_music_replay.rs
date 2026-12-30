@@ -869,7 +869,7 @@ fn pmm_frame(section: &PmmSection) -> (TerrainFrame, Vec<PmmViewer>) {
             look: look_of(&agent.as_u128().to_string()),
             teleport_flags: 1 << 7,
             rights: DeleteRights::default(),
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         frame
             .attach(*agent, link)
@@ -1093,13 +1093,19 @@ fn pmm_lsl_string(item: &ListValue) -> String {
 }
 
 /// The bytes a case's `llSay` produced from one answer, under the rendering its
-/// own `call` line names.
+/// own `call` line names. A spoken answer's lines are the shim's to speak before
+/// the call returns and are not part of what this renders, as the delayed
+/// answer's sleep is not; the two `Spoken` variants exist for the prim-params
+/// setter (Q504) and no parcel-media query answers one.
 fn pmm_render(answer: &SceneAnswer, call: &PmmCall, case: &str) -> Vec<u8> {
     let value = match answer {
         SceneAnswer::Value(value) => value,
-        SceneAnswer::ValueDelayed { value, .. } => value,
+        SceneAnswer::ValueDelayed { value, .. } | SceneAnswer::ValueSpoken { value, .. } => value,
         SceneAnswer::Failed(reason)
         | SceneAnswer::FailedShouted {
+            message: reason, ..
+        }
+        | SceneAnswer::FailedSpoken {
             message: reason, ..
         } => {
             panic!("the case {case} was refused, which the pin does not do: {reason}")
@@ -1848,7 +1854,7 @@ fn the_group_membership_leg_admits_a_holder_and_refuses_the_rest() {
                 },
                 ..DeleteRights::default()
             },
-            viewer_god: false,
+            god: crate::GodController::default(),
         };
         frame
             .attach(member, link)

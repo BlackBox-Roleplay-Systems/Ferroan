@@ -685,7 +685,8 @@ type OaKilled = Arc<Mutex<Option<String>>>;
 /// the ten lines `osslDefaultEnable.ini` gives, so both sides read the shipped
 /// file's stance and not the gate's fallback for it.
 fn oa_ini(ossl: &[String]) -> String {
-    let mut out = String::from("[Startup]\nphysics = Jolt\n");
+    let mut out =
+        String::from("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n");
     if ossl.is_empty() {
         return out;
     }
@@ -709,7 +710,7 @@ fn oa_seat_viewer(scene: &mut Scene, agent: Uuid) {
         look: look_of("Attach"),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     let (tx, rx) = oneshot::channel();
     assert!(
@@ -987,6 +988,7 @@ fn oa_run(
             false,
             0,
             true,
+            false,
             sink,
             routing,
             None,

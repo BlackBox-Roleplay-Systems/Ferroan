@@ -21,6 +21,8 @@
 use super::group_bridge::{
     arrival_active_group, group_activate, group_names, group_profile, group_titles,
 };
+use super::presence_bridge::presence_notifications;
+use super::profile_bridge::generic_message;
 use super::scene_call::{scene_call, scene_call_arrival};
 use super::*;
 use ferroan_client::CircuitServer;
@@ -151,6 +153,16 @@ pub(super) async fn dispatch_circuits(
     // packet fire-and-forget, so its work rides a spawned task and this is
     // what bounds those tasks (`group_chat_post`).
     let group_chat_posts = Arc::new(Semaphore::new(MAX_GROUP_CHAT_POSTS));
+    // UserProfileModule (P5.107, Q860): the four generic messages the module
+    // registers — the (42) classifieds, the (176) notes, the (178) picks and the
+    // (184) pick record — are answered from the profiles connector and not from
+    // the frame, and the connector is `[UserProfiles] ProfileServiceURL`. With
+    // the section absent or its URI empty the connector is unregistered and the
+    // bridge answers nothing for every method, which is the pin's
+    // `m_genericPacketHandlers.Count == 0` return at `LLClientView.cs`
+    // 8985-8986. Copied out here because the login-scene closure below is
+    // `move` and `config` moves into the dispatch context further down.
+    let profiles = config.profiles.clone();
     // The arrival walk's book and its inventory client (Q571e1). Built here and
     // not inside the frame block below because the login-scene closure is
     // `move`, and because `config` moves into the dispatch context further
@@ -160,6 +172,24 @@ pub(super) async fn dispatch_circuits(
     let attachment_walks = Arc::new(ferroan_region::attachment_walk::AttachmentWalks::default());
     let walk_inventory =
         ferroan_region::attachment_walk::inventory_client(&config.inventory_server_uri);
+    // Q862: the presence connector the `requestonlinenotification` method
+    // answers from. Built here and not inside the terrain block below because
+    // the login-scene closure is `move`, and because `config` moves into the
+    // dispatch context further down.
+    let presence = PresenceClient::new(&config.presence_server_uri);
+    // The module that registers the method gates the request one layer earlier,
+    // the way `GroupsModule` gates the 207 deed packet above:
+    // `PresenceModule.OnNewClient` (`PresenceModule.cs` 111-114) registers
+    // `requestonlinenotification` only from a loaded module, and a region whose
+    // `[Modules]` section says `Setup_PresenceModule = disabled`
+    // (`RegionModulesControllerPlugin.cs` 104 and 259-266) never loads it, so
+    // `HandleGenericMessage` returns at `LLClientView.cs` 8985-8986 before it
+    // reads the packet and the service is asked nothing. The flag rides every
+    // later serve. A stock region names no key and loads the module, so the
+    // connector is built and the method is answered; the connector itself is not
+    // gated, because `[PresenceService] PresenceServerURI` is required and a
+    // connector that cannot answer refuses the post instead.
+    circuit.set_presence_module(config.presence_module);
     // Q758: the caps registry the membership rows leave as an
     // `AgentGroupDataUpdate` event while the viewing agent's event queue is
     // open (`LLClientView.cs` 4221-4225), the 389 being the path a region with
@@ -183,10 +213,8 @@ pub(super) async fn dispatch_circuits(
         let terrain_caps = caps;
         // The god mark's two existence tests (Q706): the account service and
         // the groups connector, neither of which the frame thread can reach;
-        // the administrator rule that gates them, which is the frame's own;
         // and the cap on the resolutions in flight.
         let mark_services = GodMarkServices {
-            staff: staff.clone(),
             land: config.land_management.clone(),
             account_uri: config.user_account_server_uri.clone(),
             scope: config.scope_id,
@@ -220,9 +248,57 @@ pub(super) async fn dispatch_circuits(
         // region stop would leave the UDP socket bound. `circuit` itself moves
         // into the dispatch context below.
         let scene_addresses = circuit.viewer_addresses();
+        // Q720: the region's door over one queued estate Experience request,
+        // installed before the closure below can post one. This task is the
+        // region's one accept loop and not one per circuit — `stage_circuits`
+        // spawns it once per region start and `serve_agent` is the per-circuit
+        // half — so the door and the counter inside it are built once per
+        // region, which is what makes `estate.experience-inflight` the
+        // per-region bound its own limit file states, and what keeps the door
+        // the closure below posts through and the one the frame's arm settles
+        // through one counter and not two. A later start builds a later frame
+        // (`load_terrain`) and installs its own door on it, and `run_starts`
+        // runs the starts one after another, so no frame holds two.
+        //
+        // The pin's worker asks the client's liveness and the requester's
+        // rights at dequeue (`EstateManagementModule.cs` 1359-1360 and
+        // 1376-1382) because its queue is a queue of its own, and this frame's
+        // request channel is one
+        // for the same reason — the frame loop runs on its own thread (D6) and
+        // the circuit is free to accept the next packet the moment it posts — so
+        // the door carries both answers across to the arm that consumes the
+        // request, and the place a posted request holds under
+        // `estate.experience-inflight` is given back through it. The install
+        // rides the same channel as the deltas it governs, so it lands in the
+        // queue's order and no delta is consumed before it.
+        let experience_door = ferroan_region::estate_experience_door::ExperienceDoor::new(
+            staff.clone(),
+            simulation.clone(),
+        );
+        let installed =
+            Arc::clone(&experience_door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        match frame.set_experience_door(Some(installed)) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the estate experience door was not installed, so a queued Experience delta is neither rechecked at consumption nor bounded: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the estate experience door was not installed, so a queued Experience delta is neither rechecked at consumption nor bounded: {error}"
+                );
+            }
+        }
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
-                return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
+                return agent_data_update(
+                    groups.clone(),
+                    Arc::clone(&grid_names),
+                    Arc::clone(&frame),
+                    agent,
+                );
             }
             // Q753: a group chat session's four dialogs — `SessionAdd` (13),
             // `SessionGroupStart` (15), `SessionSend` (17) and `SessionDrop`
@@ -251,10 +327,63 @@ pub(super) async fn dispatch_circuits(
                 return group_names(groups.clone(), agent, ids);
             }
             if let SceneCall::GroupProfile(group) = call {
-                return group_profile(groups.clone(), profile_staff.clone(), agent, group);
+                return group_profile(groups.clone(), profile_staff.clone(), Arc::clone(&frame), agent, group);
             }
             if let SceneCall::GroupTitles(group) = call {
                 return group_titles(groups.clone(), agent, group);
+            }
+            // Q862: the `GenericMessage` (261) method `requestonlinenotification`,
+            // which `PresenceModule.OnNewClient` (`PresenceModule.cs` 113)
+            // registers. The method table is the client's own at the pin and the
+            // circuit holds the one name this row answers; the answer is the
+            // presence connector's, because the frame holds no presence record of
+            // its own.
+            if let SceneCall::RequestOnlineNotification(args) = call {
+                return presence_notifications(presence.clone(), args);
+            }
+            // Q860: the (261) generic messages join the same routing. The
+            // circuit has already lower-cased and trimmed the packet's method
+            // name (`LLClientView.cs` 8990), so what reaches here is the key the
+            // module's dictionary is looked up by, and `profile_bridge::HANDLERS`
+            // holds the four methods `UserProfileModule.OnNewClient` registers
+            // (433, 439, 440 and 445) in name order. A method the table does not
+            // hold answers nothing, as the pin's dictionary lookup that misses
+            // does (8992); `autopilot`, registered at `LLClientView.cs` 8759, is
+            // one such method here and not in Ferroan at all.
+            if let SceneCall::GenericMessage { method, args } = call {
+                return generic_message(profiles.clone(), agent, &method, &args);
+            }
+            // Q885: the (169) `AvatarPropertiesRequest`, whose NPC arm the frame
+            // answers below. The call reaches the fall-through only while the
+            // profiles module is registered, because at the pin the module's
+            // registration is what puts its handler on the client at all.
+            // `UserProfileModule.Initialise` (275-315) leaves `Enabled` false
+            // and returns with no `[UserProfiles]` section (281-286) and with a
+            // section whose `ProfileServiceURL` is empty or absent (290-295);
+            // `RegionLoaded` (363-380) returns at 365-366 while it is false and
+            // subscribes `OnNewClient` at 378 only when it is not; and
+            // `OnNewClient` registers `RequestAvatarProperties` at 428. A region
+            // with neither therefore has no subscriber, so
+            // `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064)
+            // invokes an empty delegate and the viewer hears nothing whatever
+            // the bot is. `registered()` is that same two-test state and the
+            // one Q860's four generic messages gate on above.
+            //
+            // The pin does answer something when the section is *absent*, and
+            // it is not this: `BasicProfileModule.Initialise` returns while the
+            // section is present (`BasicProfileModule.cs` 54-61), `AddRegion`
+            // subscribes the same scene event at 74 when it is not, and that
+            // module's `RequestAvatarProperties` (124-172) reads the user account
+            // at 144 and sends a basic reply — the account's name as its
+            // membership and its creation date as `M/d/yyyy` under the invariant
+            // culture (146-153, 163-164), empty about text (156), a zero image
+            // (158) and "No profile data" (155) — then an interests reply whose
+            // five fields are all empty (170-171). Ferroan has no such module,
+            // so an absent section sends nothing here and the difference is
+            // recorded as a divergence and a proposed split in `docs/found/Q885.md`
+            // rather than ported.
+            if matches!(call, SceneCall::AvatarProperties { .. }) && !profiles.registered() {
+                return SceneAnswer::Ready(Ok(SceneReply::Missing));
             }
             if let SceneCall::ParcelGodMark { local_id } = call {
                 return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
@@ -432,6 +561,37 @@ pub(super) async fn dispatch_circuits(
                     agent,
                     delta,
                     estate_fanout.as_ref(),
+                );
+            }
+            // Q720: `estateexperiencedelta` (LLClientView.cs 11156–11164), the
+            // pin's second estate delta worker. The outer gate at 11157 is the
+            // same call 11148 makes for the delta above, so the arm sits beside
+            // it and asks the same gate; the six bits mean something else to
+            // this worker than they do to that one, and the gate answers them
+            // with the three lists' branch instructions. There is no owner drop
+            // (1281–1299 has no counterpart of 816–817) and no identities
+            // commit, so unlike the arm above this is not the posted form.
+            //
+            // The call's second field is the circuit's own identity — the
+            // session id and the generation, which the packet does not carry:
+            // the pin's request holds `public IClientAPI remote_client;` beside
+            // its three converted fields (`EstateManagementModule.cs`
+            // 1271–1277 at Pin10 `7dbaf74dd6`), so its dequeue liveness test
+            // (1359–1360) and its flush's reply (1344–1345) reach the
+            // connection the request arrived on. Both are carried down as that
+            // circuit and not as the agent alone, which is what lets a
+            // replacement leave the old request's work behind instead of
+            // inheriting it — the generation included, because a replayed
+            // admission can keep the session id and still replace the circuit.
+            if let SceneCall::EstateExperienceDelta(delta, circuit) = call {
+                return estate_experience_delta(
+                    &frame,
+                    estate_gate.clone(),
+                    agent,
+                    circuit,
+                    delta,
+                    estate_fanout.as_ref(),
+                    &experience_door,
                 );
             }
             // Q726: `restart` (LLClientView.cs 11126–11136) posts one call
@@ -841,13 +1001,14 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
             None => Vec::new(),
         };
         arrival.overlay = overlay_chunks(packets);
-        // `GodController`'s initial `IsViewerUIGod`, built at the same point
-        // as the C# presence (`ScenePresence.cs` 1208–1218). The account
-        // lookup runs for every grid-god candidate, estate staff included,
-        // as C# fetches the account for every presence, and shares the
-        // admission cache; a failure reads as no level.
+        // The presence's `GodController`, built at the same point as the C#
+        // one (`ScenePresence.cs` 1208–1218) and carried on the viewer's link
+        // from there (Q858). The account lookup runs for every grid-god
+        // candidate, estate staff included, as C# fetches the account for
+        // every presence, and shares the admission cache; a failure reads as
+        // no level.
         let god_level = staff.god_level(expect.agent_id).await;
-        let viewer_god = staff.viewer_ui_god(expect.agent_id, god_level);
+        let god = staff.god_controller(expect.agent_id, god_level);
         // The owner and the frame use the same region id space, even if attach fails.
         let attached = if let Some(frame) = terrain.as_deref() {
             let feed = frame.new_feed();
@@ -869,7 +1030,7 @@ pub(super) async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                     groups: group_powers.clone(),
                     ..ferroan_scene::DeleteRights::default()
                 },
-                viewer_god,
+                god,
             };
             let attached = match frame.attach(expect.agent_id, link) {
                 Ok(pending) => pending.wait().await.ok(),

@@ -26,6 +26,7 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Server.Handlers/Authentication/AuthenticationServerPostHandler.cs
 //   KanikaBreed/OpenSim-Tranquillity @ c401bceecd1684832ae8ba86a31b5ee01a4ded7b
+// SetAuthInfo reviewed against OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a (D79).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -52,7 +53,7 @@ use axum::routing::post;
 use ferroan_http::{Field, FieldMap, MAX_QUERY_BYTES, build_xml_response, parse_query_string};
 use uuid::Uuid;
 
-use super::model::AuthRow;
+use super::model::{AuthInfoFields, AuthRow};
 use super::service::AuthService;
 
 const FAILURE: &str =
@@ -250,13 +251,17 @@ async fn plain_methods(inner: &Inner, body: &[u8]) -> Response {
             if !inner.allow_set_auth_info {
                 return failure();
             }
-            let existing = match inner.service.get(principal).await {
-                Ok(Some(row)) => row,
+            // The pin reads the row first and refuses a principal it cannot read.
+            // Ferroan reads it for that refusal alone: the values it writes come
+            // from the request, so a key a login consumed in between is not
+            // written back (TB136, D79).
+            match inner.service.get(principal).await {
+                Ok(Some(_)) => {}
                 Ok(None) => return failure(),
                 Err(error) => return server_error(&error),
-            };
-            let row = apply_info(existing, &fields);
-            match inner.service.set_info(&row).await {
+            }
+            let named = info_fields(&fields);
+            match inner.service.set_info(principal, &named).await {
                 Ok(true) => xml(StatusCode::OK, SUCCESS.as_bytes().to_vec()),
                 Ok(false) => failure(),
                 Err(error) => server_error(&error),
@@ -266,20 +271,16 @@ async fn plain_methods(inner: &Inner, body: &[u8]) -> Response {
     }
 }
 
-fn apply_info(mut row: AuthRow, fields: &FieldMap) -> AuthRow {
-    if let Some(value) = text_field(fields, "AccountType") {
-        row.account_type = value;
+/// The four fields `AuthenticationServerPostHandler.SetAuthInfo` at Pin10
+/// `7dbaf74dd6` copies out of the request. The pin stores all of them; Ferroan
+/// stores only the ones the request carried.
+fn info_fields(fields: &FieldMap) -> AuthInfoFields {
+    AuthInfoFields {
+        account_type: text_field(fields, "AccountType"),
+        password_hash: text_field(fields, "PasswordHash"),
+        password_salt: text_field(fields, "PasswordSalt"),
+        web_login_key: text_field(fields, "WebLoginKey"),
     }
-    if let Some(value) = text_field(fields, "PasswordHash") {
-        row.password_hash = value;
-    }
-    if let Some(value) = text_field(fields, "PasswordSalt") {
-        row.password_salt = value;
-    }
-    if let Some(value) = text_field(fields, "WebLoginKey") {
-        row.web_login_key = value;
-    }
-    row
 }
 
 fn auth_info_xml(row: &AuthRow) -> Result<Vec<u8>, ferroan_http::HttpError> {

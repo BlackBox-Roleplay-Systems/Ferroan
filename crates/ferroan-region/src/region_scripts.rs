@@ -539,11 +539,18 @@ fn deliver_notes(
 /// it passed over. The setting is region-wide and constant across the
 /// walk, so the gate is applied once.
 ///
-/// An item whose `ScriptRunning` flag is off is recorded
-/// [`RegionScriptOutcome::Stopped`] without a fetch: the flag gates the
-/// fetch as well as the start, a recorded deviation from the pin, where
-/// the engine fetches and compiles before the flag check. The flag is
-/// never stored, so a loaded item is always running.
+/// An item whose `ScriptRunning` flag is off is fetched and started like any
+/// other, and the frame's re-read holds it: the pin's engine fetches and
+/// compiles before it reads the flag (`PhloxExecutionScheduler.cs` 397 at
+/// Pin10, inside the load's fresh-start branch), and the loaded-and-held
+/// script is a session with its owner's flag off rather than an item passed
+/// over (Q878, P4.G12.12a1). The record then answers
+/// [`RegionScriptOutcome::Stopped`], as nothing ran and nothing was posted.
+/// The skip this replaced was a recorded deviation from the pin, and the
+/// flag it read is the runtime item's: the region database never stores it,
+/// as the pin's own comment at 485-488 records, so the rows carrying one off
+/// are the ones this process wrote — `llRemoteLoadScriptPin`'s copy at pin
+/// zero, and the engine's three acts through the running-flag door.
 ///
 /// A fetch failure is recorded [`RegionScriptOutcome::FetchFailed`], and
 /// an empty asset, an absent asset or no asset service at all is recorded
@@ -609,15 +616,6 @@ pub async fn start_loaded_scripts(
                     part_id: part.uuid,
                     asset_id: item.asset_id,
                 };
-                if !item.running {
-                    records.push(RegionStartRecord {
-                        part_id: part.uuid,
-                        item_id: item.item_id,
-                        asset_id: item.asset_id,
-                        outcome: RegionScriptOutcome::Stopped,
-                    });
-                    continue;
-                }
                 let fetched = match assets {
                     Some(client) => client.get(item.asset_id).await,
                     None => Ok(None),
@@ -654,7 +652,9 @@ pub async fn start_loaded_scripts(
                             }
                         };
                         let state = match saved {
-                            Some(entry) if entry.asset == item.asset_id => Some(entry.state),
+                            Some(entry) if entry.asset == item.asset_id => {
+                                Some((entry.state, entry.lifecycle, entry.sleep_rest_ms))
+                            }
                             Some(entry) => {
                                 tracing::warn!(
                                     "ferroan-region: region start: item {}'s saved state was written under asset {}, which the stored item no longer carries; the script starts fresh",
@@ -667,10 +667,12 @@ pub async fn start_loaded_scripts(
                         };
                         let sink = chat.sink(part.uuid, item.item_id);
                         let started = match state {
-                            Some(state) => frame.restore_region_script(
+                            Some((state, lifecycle, sleep_rest_ms)) => frame.restore_region_script(
                                 offer,
                                 &asset.data,
                                 &state,
+                                lifecycle,
+                                sleep_rest_ms,
                                 true,
                                 sink,
                                 engines.clone(),
@@ -1214,17 +1216,25 @@ mod tests {
         log_summary(&records);
     }
 
-    /// A fresh region start fetches each running item's asset and starts
-    /// it, skips a stopped item without fetching it, and records a missing
-    /// asset as the pin's `StoreScriptError` skips it.
+    /// A fresh region start fetches each item's asset and starts it, holds an
+    /// item whose stored Running flag is off instead of skipping it, and
+    /// records a missing asset as the pin's `StoreScriptError` skips it.
+    ///
+    /// Q878 (P4.G12.12a1) removed the walk's skip: the pin's engine fetches
+    /// and compiles before it reads the flag
+    /// (`PhloxExecutionScheduler.cs` 397 at Pin10), so the stopped item is
+    /// fetched like the others and the frame's re-read holds it. Its record is
+    /// still `Stopped` — nothing ran and nothing was posted — and the fetch
+    /// order is the walk's, all three items in it.
     #[tokio::test]
-    async fn a_fresh_region_start_fetches_and_starts_each_running_item() {
+    async fn a_fresh_region_start_fetches_each_item_and_holds_the_stopped_one() {
         let source = b"default { state_entry() { llSay(0, \"entered\"); } changed(integer change) { llSay(1, (string)change); } }";
         let running_asset = Uuid::from_u128(51);
         let missing_asset = Uuid::from_u128(52);
         let stopped_asset = Uuid::from_u128(53);
         let mut bodies = HashMap::new();
         bodies.insert(running_asset, asset_body(running_asset, source));
+        bodies.insert(stopped_asset, asset_body(stopped_asset, source));
         let (base, fetched, server) = mock_assets(bodies).await;
 
         let part_id = Uuid::from_u128(61);
@@ -1287,11 +1297,16 @@ mod tests {
             }
             other => panic!("the running item did not start: {other:?}"),
         }
+        // The stopped item's own record: held, not started, and not skipped
+        // on the way past (Q878). Its asset is fetched like the others'.
         assert_eq!(records[1].outcome, RegionScriptOutcome::Stopped);
         assert_eq!(records[2].outcome, RegionScriptOutcome::MissingAsset);
-        // The stopped item was never fetched; the running and missing items
-        // were, in walk order.
-        assert_eq!(*fetched.lock().unwrap(), vec![running_asset, missing_asset]);
+        // All three fetched, in walk order: the flag no longer gates the
+        // fetch, which is the deviation Q878 removed.
+        assert_eq!(
+            *fetched.lock().unwrap(),
+            vec![running_asset, stopped_asset, missing_asset]
+        );
     }
 
     /// Wait until the delivery thread has built `count` packets, then a
@@ -1395,6 +1410,8 @@ mod tests {
             item: item_id,
             asset: old_asset,
             state: b"the payload the stop wrote under the old asset".to_vec(),
+            lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
+            sleep_rest_ms: None,
         }]);
         frame
             .set_script_store(Arc::clone(&store))
@@ -1459,11 +1476,15 @@ mod tests {
                 item: gone_item,
                 asset,
                 state: b"gone".to_vec(),
+                lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
+                sleep_rest_ms: None,
             },
             ferroan_scripting::SavedScript {
                 item: foreign_item,
                 asset,
                 state: b"foreign".to_vec(),
+                lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
+                sleep_rest_ms: None,
             },
         ]);
         frame
@@ -1491,10 +1512,23 @@ mod tests {
         wait_built(&chat, 1).await;
     }
 
-    /// Q802: a stopped item's entry stands. The walk records a stopped item
-    /// `Stopped` without a fetch, so it takes no entry, and the item is in the
-    /// keep set, so the prune keeps its entry. The payload waits for the
+    /// Q802: a stopped item's entry stands. The item is in the walk's keep set
+    /// either way, so the prune keeps its entry and the payload waits for the
     /// restart that can read it.
+    ///
+    /// What keeps it standing here is the fetch, and not the flag. Q802 wrote
+    /// this over a walk that skipped a stopped item before it fetched, so the
+    /// entry was never taken and the outcome was `Stopped`; Q878 removed that
+    /// skip (`PhloxExecutionScheduler.cs` 397 at Pin10 reads the flag inside
+    /// the load, after the item's script instance exists), so the walk fetches
+    /// every LSL item whatever its flag says and this one answers
+    /// [`RegionScriptOutcome::MissingAsset`] for want of an asset service. The
+    /// entry still stands, because the walk takes an entry only on a fetched
+    /// asset. The flag's own effect is witnessed on the script thread, where a
+    /// held start runs nothing and the owner's first enable spends the load's
+    /// owed `state_entry`; a restart over a saved row restores whatever that
+    /// row's lifecycle says, frozen or not, and the two figures disagreeing is
+    /// the end-to-end witness below.
     #[tokio::test]
     async fn a_stopped_items_saved_entry_stands_for_the_restart_that_can_read_it() {
         let stopped_item = Uuid::from_u128(301);
@@ -1521,6 +1555,8 @@ mod tests {
             item: stopped_item,
             asset,
             state: b"the payload the stop left for the stopped item".to_vec(),
+            lifecycle: ferroan_scripting::SavedLifecycle::fresh(),
+            sleep_rest_ms: None,
         }]);
         frame
             .set_script_store(Arc::clone(&store))
@@ -1529,12 +1565,14 @@ mod tests {
             .await
             .unwrap();
 
-        // No asset service: a stopped item is not fetched either way.
+        // No asset service, so the walk answers the absent asset and takes no
+        // entry. The item's flag is off and the walk never reads it: Q878
+        // removed the skip that did.
         let mut chat = StartChat::new(&frame);
         let records =
             start_loaded_scripts(&frame, None, false, &shipped_engines(), &mut chat).await;
 
-        assert_eq!(records[0].outcome, RegionScriptOutcome::Stopped);
+        assert_eq!(records[0].outcome, RegionScriptOutcome::MissingAsset);
         // The entry was neither taken nor pruned: it stands for the next
         // restart.
         assert_eq!(store.len(), 1, "the stopped item's entry did not stand");
@@ -1696,6 +1734,176 @@ mod tests {
             ferroan_protocol::field_str(&heard[0].chat_data.message),
             "second",
             "the restarted region's one say is not the one after the wake"
+        );
+    }
+
+    /// The review's follow-up to the restart witness above: the same restart
+    /// over a saved row whose session is **stopped**, and over an inventory
+    /// item whose Running flag is the stores' own default of true. The witness
+    /// above restores a row that was running, and there the saved lifecycle and
+    /// [`SavedLifecycle::fresh`] agree, so substituting the fresh figure for the
+    /// saved one at the forward would leave it green. Here the two disagree, and
+    /// the disagreement is the test: the saved flag is off, so the restored
+    /// session is born frozen and the say the payload's sleep owes is never
+    /// made, while a fresh figure would schedule that sleep, let it run out
+    /// inside the wait below and deliver the say to the seated viewer.
+    ///
+    /// The stopped figure is written into the store by the test rather than by a
+    /// stop, because the frame exposes no door that stops a held script — the
+    /// pin's own stop is what writes the flag off
+    /// (`PhloxExecutionScheduler.cs` 2064) and the item's database column does
+    /// not carry it (485-488), so the saved row is the only place the figure
+    /// lives. The payload beside it is the engine's own, written by the first
+    /// region's exit hook exactly as the witness above gets its.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_region_restart_of_a_stopped_session_speaks_nothing_and_keeps_its_rest() {
+        let source =
+            b"default { state_entry() { llSay(0, \"first\"); llSleep(3.0); llSay(0, \"second\"); } }";
+        let asset = Uuid::from_u128(421);
+        let mut bodies = HashMap::new();
+        bodies.insert(asset, asset_body(asset, source));
+        let (base, _fetched, server) = mock_assets(bodies).await;
+
+        let item_id = Uuid::from_u128(424);
+        let part_id = Uuid::from_u128(422);
+        let owner_id = Uuid::from_u128(423);
+        let groups = || {
+            let mut part = ferroan_scene::blank_part();
+            part.uuid = part_id;
+            part.owner_id = owner_id;
+            part.group_position = [128.0, 128.0, 25.0];
+            // The stores' own default, and the flag the walk no longer reads:
+            // Q878 removed its skip, so an item is fetched whatever this says.
+            // It stays true here because the witness needs the script to have
+            // run and parked in its sleep in the first region, and the sleep
+            // the payload carries is what the second region must not spend.
+            part.items.push(lsl_item(item_id, asset, true));
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }])
+        };
+        let store = Arc::new(ferroan_scene::script_store::ScriptStore::new());
+        let http = reqwest::Client::new();
+        let assets = AssetClient::new(&base, http).unwrap();
+        let engines = shipped_engines();
+
+        // The first region: the walk starts the item, which parks in its sleep,
+        // and the frame's store is installed.
+        let frame1 = Arc::new(TerrainFrame::with_objects(None, groups(), None).unwrap());
+        frame1
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mut chat1 = StartChat::new(&frame1);
+        let records =
+            start_loaded_scripts(&frame1, Some(&assets), false, &engines, &mut chat1).await;
+        assert!(
+            matches!(
+                records[0].outcome,
+                RegionScriptOutcome::Started {
+                    finished: false,
+                    ..
+                }
+            ),
+            "the script must still be asleep when the region stops: {:?}",
+            records[0].outcome
+        );
+
+        // The stop: dropping the frame ends its run loop, whose exit hook writes
+        // the held session's payload into the store. The save hook runs on the
+        // dropped frame's worker thread, so the test waits for the store's entry.
+        drop(frame1);
+        drop(chat1);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while store.is_empty() {
+            assert!(
+                std::time::Instant::now() < until,
+                "the stop's save wrote no entry into the store"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // The row a stop leaves: the engine's payload unchanged, the owner's
+        // flag off and no engine reason beside it.
+        let entry = store.take(item_id).expect("the save wrote this item's row");
+        store.save(vec![ferroan_scripting::SavedScript {
+            lifecycle: ferroan_scripting::SavedLifecycle {
+                general_enable: false,
+                terminated: None,
+            },
+            ..entry
+        }]);
+
+        // The restart over the same groups and the same store.
+        let frame2 = Arc::new(TerrainFrame::with_objects(None, groups(), None).unwrap());
+        frame2
+            .set_script_store(Arc::clone(&store))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mut chat2 = StartChat::new(&frame2);
+        // A viewer seated before the walk, so the silence below is a say that
+        // reached nobody and not a say the harness could not have delivered:
+        // the witness above seats the same viewer on the same geometry and
+        // hears the one say a running restore makes.
+        let seats: Arc<Mutex<Option<ChatListener>>> = Arc::new(Mutex::new(None));
+        {
+            let seats = Arc::clone(&seats);
+            chat2.set_audience(Arc::new(move || {
+                seats
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map_or_else(ChatAudience::empty, ChatListener::audience)
+            }));
+        }
+        let viewer = Uuid::from_u128(425);
+        *seats.lock().unwrap() = Some(ChatListener::seat(viewer, "Viewer"));
+        frame2
+            .post_login(
+                viewer,
+                ferroan_scene::Presence {
+                    position: [133.0, 128.0, 25.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    velocity: [0.0, 0.0, 0.0],
+                    control_flags: 0,
+                    draw_distance: 255.0,
+                },
+                Uuid::nil(),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let records =
+            start_loaded_scripts(&frame2, Some(&assets), false, &engines, &mut chat2).await;
+        server.abort();
+
+        match &records[0].outcome {
+            RegionScriptOutcome::Restored { sleep, finished } => {
+                assert!(*sleep > 0.0, "the restored script keeps the sleep: {sleep}");
+                assert!(!finished, "the restored session resumes mid-handler");
+            }
+            other => panic!("the restarted item did not restore: {other:?}"),
+        }
+        assert_eq!(store.len(), 0, "the restored entry did not leave the store");
+
+        // The witness. The wait outlives every sleep the row can carry: the
+        // first region's drop lands inside the three seconds the script owes, so
+        // a restore that took the fresh figure would schedule that sleep and
+        // deliver its say well inside this window, and the seated viewer would
+        // hear it. A frozen session makes no say at all, and the rest it keeps
+        // is the record's `sleep` above rather than a wake the start drops.
+        tokio::time::sleep(std::time::Duration::from_millis(4500)).await;
+        let heard = seats.lock().unwrap().as_mut().unwrap().take();
+        assert!(
+            heard.is_empty(),
+            "a stopped session spoke in the restarted region: {heard:?}"
         );
     }
 

@@ -49,7 +49,13 @@
 //! items the region holds and not by the sessions it holds at a stop. That
 //! count is what `object.task-items` caps — `region.objects` times
 //! `MAX_TASK_ITEMS` (`objects.rs`'s `note_region_items`) — and the retained
-//! bytes are it times `STATE_BYTES` (8 MiB, `script.state-bytes`).
+//! bytes are it times `STATE_BYTES` (8 MiB, `script.state-bytes`), plus, per
+//! entry, the three figures the save wrote beside the payload (Q799): the
+//! owner's flag, the engine's kill text and the sleep's remaining milliseconds.
+//! The text is the engine's own message, which the shim cuts at its fixed
+//! 512-byte buffer (`script.regex-kill-bytes`) before it reaches the session at
+//! all, and the remainder is one whole-millisecond figure read off the sleep
+//! heap, so neither adds a bound the store does not already carry.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -95,6 +101,24 @@ impl ScriptStore {
         guard.remove(&item)
     }
 
+    /// Drop one item's entry and answer whether one went (Q841). The frame's
+    /// drain calls this at the unload of an item that left a prim still in the
+    /// scene, which is the pin's `QueueUnloadDelete` arm (`DoUnload`,
+    /// `PhloxExecutionScheduler.cs` 1276 at Pin10 `7dbaf74dd6`): that row can
+    /// never be restored, because the item is gone from the inventory and the
+    /// prim is here. Without it an entry written by an earlier stop would stand
+    /// for a restart that finds the item back under the same id — an import or
+    /// a copy after the delete — and restore a session the delete ended, which
+    /// the walk's own [`Self::prune`] cannot catch, `keep` holding the item
+    /// again by then.
+    pub fn forget(&self, item: Uuid) -> bool {
+        let mut guard = match self.saved.lock() {
+            Ok(guard) => guard,
+            Err(poison) => poison.into_inner(),
+        };
+        guard.remove(&item).is_some()
+    }
+
     /// Drop every entry whose item is not in `keep`, and answer how many went.
     /// The walk calls this with the item id of every LSL item the stored groups
     /// hold, whether the start begins it fresh or restores it or answers it
@@ -130,12 +154,15 @@ impl ScriptStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferroan_scripting::SavedLifecycle;
 
     fn entry(item: u128, asset: u128) -> SavedScript {
         SavedScript {
             item: Uuid::from_u128(item),
             asset: Uuid::from_u128(asset),
             state: vec![item as u8; 4],
+            lifecycle: SavedLifecycle::fresh(),
+            sleep_rest_ms: None,
         }
     }
 

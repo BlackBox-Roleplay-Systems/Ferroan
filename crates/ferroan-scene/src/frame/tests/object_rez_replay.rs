@@ -1460,7 +1460,8 @@ fn e2e_frame() -> TerrainFrame {
         true,
         true,
         String::new(),
-        Config::parse("[Startup]\nphysics = Jolt\n").expect("the region ini parses"),
+        Config::parse("[Startup]\nphysics = Jolt\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n")
+            .expect("the region ini parses"),
     )
     .expect("the frame opens")
 }
@@ -1555,11 +1556,18 @@ fn a_script_rez_offers_the_key_to_the_calling_prims_scripts() {
         .expect("the frame is running");
     let (job, reply) = objrez_job(&mut inbox);
     assert_eq!(job.source_part, Uuid::from_u128(E2E_HOST));
+    let (scripts, hand_off) = tokio::sync::oneshot::channel();
     frame
         .script_rez_asset(
             job,
             reply,
             crate::inventory_rez::RezAsset::Data(e2e_recorded_asset("took-single")),
+            // No groups service in this replay, and no push has landed for the
+            // host either, so the empty map answers what the absent copy
+            // answered before (Q876's second review finding): the rez reaches the
+            // parcel's own arms and not a group term.
+            std::collections::BTreeMap::new(),
+            scripts,
         )
         .expect("the frame is running");
     let placed = pending
@@ -1569,6 +1577,24 @@ fn a_script_rez_offers_the_key_to_the_calling_prims_scripts() {
     assert_eq!(placed.roots.len(), 1, "the one-part rez rezzed one group");
     let key = placed.roots[0];
     assert_ne!(key, Uuid::nil(), "the rezzed root's key is nil");
+
+    // Q450e's hand-off, read after the answer: the frame answers the caller and
+    // only then hands the placed group's script items and the call's parameter
+    // over. The recorded object stores no LSL item, so the list is empty and the
+    // parameter is the call's own — which is the whole of what this document can
+    // say, and `script_rez_queue.rs`'s carrying test is the one that reads a
+    // non-empty list.
+    let hand_off = hand_off.blocking_recv().expect("the frame hands over");
+    assert_eq!(hand_off.start_parameter, 7);
+    assert!(
+        hand_off.is_empty(),
+        "the recorded object stores no script item, so the hand-off carries none: {hand_off:?}"
+    );
+    assert_eq!(
+        hand_off.scripts.len(),
+        placed.scripts.len(),
+        "the hand-off and the answer carry one list"
+    );
 
     // The traces: the calling prim's handler ran the event, its plain script's
     // post dropped, and the neighbour's never heard a post at all.

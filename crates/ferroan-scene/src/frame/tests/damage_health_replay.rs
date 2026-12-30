@@ -769,7 +769,7 @@ fn dh_compare(what: &str, got: &[(i32, Vec<u8>)], want: &[(i32, Vec<u8>)]) {
 /// carries, and no zone key — this row reads no clock.
 fn dh_config() -> Config {
     Config::parse(
-        "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n",
+        "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n\n\n[InWorldz.Phlox]\nChatThrottle = false\n",
     )
     .expect("the region ini parses")
 }
@@ -833,7 +833,11 @@ fn dh_rooted(frame: &TerrainFrame, agent: Uuid, viewer_god: bool) -> Arc<ViewerF
         look: look_of(&agent.as_u128().to_string()),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god,
+        god: if viewer_god {
+            crate::GodController::new(crate::god_mode::GOD_LEVEL, false, true)
+        } else {
+            crate::GodController::default()
+        },
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     seeds.store(true, Ordering::Release);

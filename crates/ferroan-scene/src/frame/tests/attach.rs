@@ -173,7 +173,7 @@ fn seat_viewer(scene: &mut Scene, agent: Uuid) -> Arc<ViewerFeed> {
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     let (reply, done) = pending();
     assert!(answer(
@@ -635,8 +635,9 @@ fn the_refusals_send_nothing_but_the_take_alert() {
     assert_eq!(scene.attachments_count(wearer()), 0, "nothing is worn");
     assert!(alerts_of(&feed).is_empty(), "a missing part sends nothing");
 
-    // A group already worn is not takeable (1973–1975), so the refusal lands
-    // before 684's duplicate test and sends the one alert 1481 names.
+    // A group already worn is not takeable in the Enforce mode this scene runs
+    // (1973–1975), so the refusal lands before 684's duplicate test and sends
+    // the one alert 1481 names. The other two modes are the next case's.
     let (mut scene, feed, _save) = one_group_scene();
     let local = root_of_uuid(
         &scene,
@@ -654,11 +655,77 @@ fn the_refusals_send_nothing_but_the_take_alert() {
     assert_eq!(scene.attachments_count(wearer()), 1, "still one worn");
 }
 
+/// 1479's gate answers through the installed permission module, so the alert it
+/// sends answers with it (Q876). `PermissionsModule.CanTakeObject` returns
+/// `m_bypassPermissionsValue` at 1967, ahead of the `sog.IsAttachment` refusal
+/// at 1974, and `Scene.Permissions.CanTakeObject` with no handler registered
+/// answers true (`Scene.Permissions.cs` 339). A region running either therefore
+/// takes the group with no alert from 1481, and what stops the second wear is
+/// `AttachObject`'s duplicate refusal at 683–691, which logs nothing. Enforce
+/// keeps the alert, because there 1974 answers false ahead of the owner arm at
+/// 1977. The wearer is the owner in all three, so the case is not about
+/// ownership: it is about which module answers, and the alert is the only thing
+/// that differs.
+#[test]
+fn the_take_alert_follows_the_installed_permission_module() {
+    for (mode, alerts) in [
+        (PermissionMode::Enforce, 1usize),
+        (PermissionMode::Bypass, 0usize),
+        (PermissionMode::NoModule, 0usize),
+    ] {
+        let (mut scene, feed, _save) = one_group_scene();
+        let local = root_of_uuid(
+            &scene,
+            Uuid::from_u128(0x1111_1111_2222_4333_8444_5555_5555_5551),
+        );
+        scene.permission_mode = mode;
+        drain(&feed);
+        attach_post(&mut scene, wearer(), local, 1);
+        assert_eq!(
+            scene.attachments_count(wearer()),
+            1,
+            "the first wear seats, {mode:?}"
+        );
+        assert!(
+            alerts_of(&feed).is_empty(),
+            "no alert on the first wear, {mode:?}"
+        );
+        let armed = scene
+            .appearance
+            .get(&wearer())
+            .and_then(|timing| timing.save);
+
+        attach_post(&mut scene, wearer(), local, 1);
+
+        assert_eq!(
+            alerts_of(&feed).len(),
+            alerts,
+            "{mode:?}: 1967's bypass answer and the facade's true skip the alert, \
+             and only Enforce reaches 1974's refusal of a worn group"
+        );
+        assert_eq!(
+            scene.attachments_count(wearer()),
+            1,
+            "the duplicate refusal at 683–691 holds in every mode, {mode:?}"
+        );
+        assert_eq!(
+            scene
+                .appearance
+                .get(&wearer())
+                .and_then(|timing| timing.save),
+            armed,
+            "a refused second wear arms no save, {mode:?}"
+        );
+    }
+}
+
 /// 1479–1483's gate answering false, which the already-worn case above cannot
-/// reach: the pin reads `IsAttachment` at 1973–1975 inside `CanTakeObject`, ahead
-/// of the owner arm at 1977, and Ferroan mirrors that read in
-/// `client_on_object_attach`, so a worn group returns before `can_take` is
-/// called. What answers false here is the requester. The pin's `CanTakeObject`
+/// reach: that one is refused inside `CanTakeObject` at 1973–1975, ahead of the
+/// owner arm at 1977, and what answers false here is the requester. Both refusals
+/// are read in one place since Q876 removed `client_on_object_attach`'s own
+/// `IsAttachment` pre-check — 1479 asks the installed module, whose bypass answer
+/// at 1967 precedes 1974 — so the gate below is the only reader of the flag.
+/// The pin's `CanTakeObject`
 /// (1964–2003) gives the owner 1977–1978 and a god 1980–1981 unconditionally, and
 /// past those the first test the stranger meets is the transfer test at
 /// 1983–1984, which `ActionPermissions::allows` mirrors: the fixture group is a
@@ -686,7 +753,7 @@ fn a_stranger_is_refused_at_the_gate_and_the_owner_is_told_nothing() {
     // not assumed from the refusal.
     assert!(
         !scene.objects.is_attachment(local),
-        "the group starts unworn, which is what keeps 550 from answering first"
+        "the group starts unworn, so 1974 does not answer first"
     );
     assert!(
         scene.presences.contains_key(&stranger),

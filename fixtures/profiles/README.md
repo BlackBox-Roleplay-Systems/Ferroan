@@ -353,3 +353,137 @@ body from `trust.json` and compares the whole reply the pin answers, checking
 the reply also carries the row's message; every array in `members.json` and
 `scalars.json` is read by a test, and one that is not would be a column nobody
 checks.
+
+`global-pos.json` is not a service reply but a grammar, and the same shape as
+the rest: recorded by `ProfilesOracle.dll global-pos` at
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a`, because `Vector3d` is a NuGet
+assembly with no source in the pin. It holds three arrays — `culture` (nine
+fields of `Utils.EnUsCulture`, the culture the scan forces before it parses
+anything), `doubles` (fifty-one components and what
+`double.TryParse(text, NumberStyles.Float, EnUsCulture)` makes of each) and
+`rows` (eighty texts and what `Vector3d.TryParse` makes of each, with the three
+components by IEEE-754 bits so `NaN`, both infinities and `-0.0` survive the
+record). It is read by the six tests in
+`crates/ferroan-region/src/global_pos.rs` through `include_str!`, which match all
+eighty rows and all fifty-one grammars by bits against
+`ferroan_region::global_pos::parse_global_pos`. Two of the eighty rows carry an
+astral character and record both its UTF-16 unit count and its rune count,
+because the pin's scan and its five length guards are arithmetic on units and the
+fixture is what shows the difference is not observable here.
+
+`reads.json` is `ProfilesOracle.dll reads` at the same revision: the four reads
+Q860's row turned on, in eight top-level keys — five arrays and `pin`, `culture`
+and `runtime` beside them, the last two saying which compare produced two of the
+five. `applied` is what `OSD.DeserializeMembers(ref parameters,
+resultmap)` leaves on a request object a reply does not answer, over five
+shapes — the first the one `PickInfoRequest` builds, so the recorded
+missing-pick reply's `GlobalPos` alone leaves the two
+identifiers the request carried. `ids` is what `AsUUID` answers for a row id
+that is not a UUID text, over nine rows, with the pin's own unguarded indexer
+beside the row that has no id member at all. `order` is the permutation
+`LLClientView.cs` 4387's sort produces over six name sets, before and after the
+cut at 4389, the fifth being the second review's boundary case of twenty-one
+picks named `01`–`19`, `Alpine` and `azalea` and the sixth the third review's
+with `Éclair` and `Elm` in the two places that cut lands between. `pairs` is the
+same comparator over 586 whole names — the faces the three reviews of the item
+named, beside a systematic cross product of the 23 atoms a pick name is built
+from — with the ordinal and the ignore-case answers beside the runtime's. `uri` is
+`new OSHTTPURI(ProfileServiceURL, true)` over the eight texts `Initialise`
+accepts and refuses, recording the four members written back into
+`ProfileServerUri`.
+
+`crates/ferroan-client/src/pick_order.rs` reads `order` and `pairs`
+through `include_str!`, and `the_picks_leave_in_the_pins_order` in
+`crates/ferroan-client/src/circuit_profiles.rs` reads `order` through it beside
+the real reply path, so the order cannot drift from the recording and the
+permutation is checked through the packet and not only through the comparator.
+The other three arrays are read by no test through `include_str!`: they are the
+measurement `ProfilesClient::request_members`'s merge, `profile_bridge::row_uuid`
+and the connector's canonical host were written against, and each of the three
+has its own test that writes the answer out as a literal and cites the array
+beside it.
+
+`redirects.json` is `ProfilesOracle.dll redirects` at the same revision, and it
+is the one fixture here that measures a policy rather than a format. It holds
+`pin`, `runtime`, a `handler` object — the settings the probe read off the
+`SharedSocketsHttpHandler` `WebUtil.SetupHTTPClients` built, with the source,
+builder and consumer named beside them — `hops`, five rows of a source answering
+a 3xx and a destination counting what reached it, and `chains`, two endless
+ones. The measurement it exists for is the first hop: a secure source answering
+a 307 whose `Location` is cleartext leaves the cleartext destination with
+`received_by_destination: 0` and `destination_failures: 0`, so refused and not
+unreachable, and hands the caller the 307 back; the four other hops are followed,
+the 307 with the POST and its 56 bytes and the 302 as a GET with nothing; and
+both chains reach eleven requests to the source.
+
+Two tests in `crates/ferroan-region/src/profiles.rs` read it through
+`include_str!`. `the_recorded_downgrades_are_refused_and_the_recorded_upgrades_are_followed`
+requires the handler's two settings, the rule's answer to be the recording's
+`followed` inverted on all five pairs, the refused destination to have received
+nothing with no failure to explain it, and every followed one to have received
+the verb and body its status turns.
+`the_recorded_endless_chains_stop_at_the_ceiling_the_pin_stops_at` requires both
+chains at eleven requests with the caller handed the 307. Two mutations and
+what each reddens: `leaves_tls` to `false` leaves both redirect integration tests
+green and reddens only the recorded-downgrade test, which asks the predicate
+directly; the composed policy at `profile_client` to
+`Policy::limited(PROFILE_REDIRECTS)` reddens neither of those three and only
+`a_secure_redirect_down_to_cleartext_reaches_nothing`, which stands up a secure
+source under a certificate generated at run time with `rcgen` and never
+committed, and requires the cleartext destination to have received nothing.
+
+`botprofile.json` is `ProfilesOracle.dll botprofile` at
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a` (Q885, row P5.47d), and it is the
+first record here of a *packet* rather than of a reply body or a grammar: what
+`UserProfileModule.RequestAvatarProperties` puts on the wire when a viewer asks
+for a bot's profile, read back off a capture of the pinned `LLClientView` rather
+than written by it. Eighteen top-level keys name the provenance — `pin`,
+`culture`, `runtime`, `openmetaverse`, and the six C# sites the run drives
+(`handler`, `npc_arm`, `find_presence`, `senders`, `npc_avatar`,
+`npc_born_taken_at`) with `membership_literal` beside them — and the four ids
+the run drew, `viewer`, `bot`, `picture` and `born_ms`.
+
+Three arrays carry the measurement. `scenarios` holds eight rows, four the NPC
+arm answers and four controls that send nothing: a zero id, a child presence, a
+presence that is not a bot and no presence at all. An answering row carries
+`about_assigned` and `about_kept` beside their UTF-16 unit and byte counts, the
+picture and the birth text assigned and kept, `sent` and `threw`, and then both
+packets. Each packet carries `type`, `zerocoded`, the whole datagram in both
+forms the pin's sender can write — `plain_hex` and `zero_hex`, each with the
+`plain_len` or `zero_len` `Wire` measured for it by serialising the captured
+packet with the pinned library (`packet.ToBytes()` at `LLUDPServer.cs` 705, then
+the zero coder — the capture's `Helpers.ZeroEncode`, the pin's own
+`LLUDPServer.ZeroEncode` declared at 711 and called at 777), header included —
+and every field read back out of it by name. `SendPacketFinal` (1077) is never
+reached on the capture's path: the capture overrides `SendPacket` (687-709)
+whole, so `SendPacketData` (763), which is what calls it at 828, never runs.
+`cuts` holds seven rows of
+`Utils.StringToBytes` at the two widths this route uses, each with its fill, the
+units and bytes of the text, the array and its length; the last is the longest
+text the arm can hold, 255 units of a two-byte character, which is over the 255
+width and under the 1024 one. `born` holds six instants and the text
+`DateTime.UtcNow.ToString()` answers for each under the recorded culture, beside
+its units and its cut — the epoch, noon, the next midnight, a leap day and two
+whose hours differ only in the `AM`/`PM` designator, which is what puts U+202F
+in the record rather than a plain space.
+
+The three tests in `crates/ferroan-client/src/circuit_avatar_properties.rs` read
+it through `include_str!` and compare both replies of all four answering
+scenarios whole, in both forms, against what the circuit queues; the
+`crates/ferroan-region/src/main.rs` route test reads the same file and drives
+the (169) through the production route; and
+`crates/ferroan-scene/src/frame/tests/avatar_properties.rs` reads the same file
+and requires the frame's profile lookup to answer the recorded text of each of
+the six `born` instants, which is the one field the route test cannot take from
+its own production lookup. One caveat belongs with the file: three of the four
+controls record `threw: NullReferenceException`, and all three throws are one and
+the same thing — the probe's harness and not the pin's behaviour. None of them
+dereferences a null `FindPresence` answer: the NPC arm's two tests are `p is not
+null` and `p.IsNPC` (`UserProfileModule.cs` 1648, with `FindPresence` at
+1957-1964), so a null presence and a presence that is not a bot each fall past the
+arm rather than crash in it, and all three go on to the profile-service path and
+reach `m_userManagementModule.IsLocalGridUser` (1708) with the module the probe
+never sets. What the four owe the wire is the same — nothing — and that is all
+their empty captures establish and all that is asserted; the zero id is the one
+control that is stopped by the pin's own early return (1631-1636), with the bot in
+the presence graph beside it.

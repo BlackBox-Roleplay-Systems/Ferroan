@@ -159,7 +159,9 @@
 //! refused with it while the queue is full.
 
 use super::*;
-use ferroan_scripting::{DEBUG_CHANNEL, RegionNote, RunState, SceneArgs, StartRouting, StatsError};
+use ferroan_scripting::{
+    DEBUG_CHANNEL, RegionNote, RunState, SceneArgs, ScriptUnload, StartRouting, StatsError,
+};
 use std::sync::Mutex;
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
@@ -193,10 +195,6 @@ const DTO_STRANGER_BOX: u128 = 0x4524;
 /// The NPC the flags-0 leg deeds to in the side tests below: the one agent the
 /// frame holds an active group for, a viewer's answered on the client side.
 const DTO_NPC: u128 = 0x4525;
-/// The two further boxes the sweep's own gate test seeds: one whose 60-second
-/// clock has not run out and one it has, with a sitter on it.
-const DTO_HELD_BOX: u128 = 0x4526;
-const DTO_SEATED_BOX: u128 = 0x4527;
 
 /// The scripted prim's LSL item — this replay's own key, over the pinned
 /// ones: the recording never prints an item id.
@@ -244,10 +242,6 @@ const DTO_FLAG_COPY: i32 = 4;
 /// The wiki flag's MAKE_TEMP value (21636's `DEREZ_MAKE_TEMP`), as the wire
 /// carries it.
 const DTO_DEREF_MAKE_TEMP: i32 = 1;
-/// The lifetime the pin's `ResetExpire` stamps on the first transition to the
-/// temporary bit (`SceneObjectPart.cs` 2153-2156, 2165 at Pin10), which the
-/// row's sweep reads.
-const DTO_TEMP_LIFETIME: Duration = Duration::from_secs(60);
 
 /// The set's seventeen sources, named by their fixture files, read beside the
 /// recording.
@@ -988,7 +982,7 @@ fn dto_rooted(frame: &TerrainFrame, agent: Uuid, at: [f32; 3]) -> Arc<ViewerFeed
         look: look_of(&agent.as_u128().to_string()),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     seeds.store(true, Ordering::Release);
@@ -2243,6 +2237,14 @@ fn the_two_argument_derez_reads_the_live_root_after_a_transfer() {
 /// `Scene.CleanTempObjects` (`Scene.cs` 6010-6030 at Pin10) deletes what the
 /// clock reached once nothing sits on it (6024). A second call therefore leaves
 /// a running clock alone: the box dies 60 seconds after the first, not the last.
+///
+/// The clock and the sweep are Q849's, and the sweep has its own cases in
+/// `tests/temp_objects.rs`: the deadline lives in `StoredScene::temp_expiry`, in
+/// the ticks `ResetExpire`'s minute is added to, and this row's leg writes it
+/// through the stored scene's own flag-transition rule rather than through a
+/// stamp of its own. What no other case reaches is the leg's half of that
+/// hand-over — that a script's MAKE_TEMP arms the table at all, and arms it
+/// once.
 #[test]
 fn make_temp_starts_the_lifetime_once_and_the_sweep_deletes_what_expired() {
     let interest = crate::culling::settings(true, false, 5000.0, 32.0);
@@ -2283,17 +2285,21 @@ fn make_temp_starts_the_lifetime_once_and_the_sweep_deletes_what_expired() {
         ))
     };
 
-    let before = Instant::now();
+    // Q849's table holds the deadline in the ticks `ResetExpire`'s minute is
+    // added to, and the leg writes it through the stored scene's own
+    // flag-transition rule and not through a stamp of its own.
+    let second = crate::persist::TICKS_PER_SECOND;
+    let before = crate::viewer_cache::utc_ticks();
     assert_eq!(dto_int(&make_temp(&mut scene), "the first MAKE_TEMP"), 1);
-    let after = Instant::now();
-    let stamped = *scene
-        .temp_expiry
-        .get(&temp_local)
+    let after = crate::viewer_cache::utc_ticks();
+    let stamped = scene
+        .objects
+        .temp_expiry_ticks(temp_local)
         .unwrap_or_else(|| panic!("the first MAKE_TEMP did not start the object's lifetime"));
     assert!(
-        stamped >= before + DTO_TEMP_LIFETIME - Duration::from_secs(1)
-            && stamped <= after + DTO_TEMP_LIFETIME + Duration::from_secs(1),
-        "the lifetime the pin stamps is 60 seconds from the call, and the clock holds {stamped:?} against {before:?} and {after:?}"
+        stamped >= before + crate::persist::TICKS_PER_MINUTE - second
+            && stamped <= after + crate::persist::TICKS_PER_MINUTE + second,
+        "the lifetime the pin stamps is 60 seconds from the call, and the table holds {stamped} against {before} and {after}"
     );
 
     // A repeated call: the bit is already on, so `AddFlag` does not reset the
@@ -2301,13 +2307,18 @@ fn make_temp_starts_the_lifetime_once_and_the_sweep_deletes_what_expired() {
     std::thread::sleep(Duration::from_millis(2));
     assert_eq!(dto_int(&make_temp(&mut scene), "the repeated MAKE_TEMP"), 1);
     assert_eq!(
-        scene.temp_expiry.get(&temp_local).copied(),
+        scene.objects.temp_expiry_ticks(temp_local),
         Some(stamped),
         "a repeated MAKE_TEMP restarted the object's lifetime"
     );
 
-    // The sweep the clock reached, with nothing sitting on the box.
-    scene.clean_temp_objects(after + DTO_TEMP_LIFETIME + Duration::from_secs(1));
+    // The sweep the table reached, with nothing sitting on the box: Q849's own
+    // walk over the deadline this leg wrote, aged past it the way the pin's
+    // `RootPart.Expires <= now` (6024) reads a minute that has run.
+    scene
+        .objects
+        .set_temp_expiry_for_test(temp_local, crate::viewer_cache::utc_ticks() - 1);
+    scene.clean_temp_objects();
     assert!(
         scene.objects.local_id_of_uuid(temp).is_none(),
         "an expired unoccupied temporary object did not leave the region (Scene.cs 6024)"
@@ -2317,310 +2328,12 @@ fn make_temp_starts_the_lifetime_once_and_the_sweep_deletes_what_expired() {
         "the expired temporary object is still described"
     );
     assert!(
-        !scene.temp_expiry.contains_key(&temp_local),
-        "the expired entry stayed on the frame's clock"
+        scene.objects.temp_expiry_ticks(temp_local).is_none(),
+        "the expired entry stayed in the table"
     );
     assert!(
         scene.objects.local_id_of_uuid(host).is_some(),
-        "the sweep took the host with it: only the temporary box's clock ran"
-    );
-}
-
-/// A region restart restores the temporary bit with the row and no expiry with
-/// it, so the restored root is already expired on the pin's clock and leaves at
-/// the region's first sweep. `SceneObjectPart.m_expires` is a plain `DateTime`
-/// field defaulting to `DateTime.MinValue` (`SceneObjectPart.cs` 562 at Pin10
-/// `7dbaf74dd6`), and only `ResetExpire` (2153-2156) stamps it — from `AddFlag`
-/// when the bit goes 0→1 (2158-2169) and from `FromXml` (2590) on the OAR path.
-/// The database restore reaches neither: `Scene.cs` 2466-2487 hands every row it
-/// read to `AddRestoredSceneObject`, and the SQLite data layer persists
-/// `ObjectFlags` and no expiry column — while `CleanTempObjects` (6010-6030)
-/// deletes a temporary, unoccupied group whose `RootPart.Expires <= now` (6024).
-///
-/// Q451's FIX C, and why the seed stands at the open and not inside the sweep:
-/// a root that takes the bit **after** the open has no transition for the sweep
-/// to see, and the pin gives that root the 60 seconds `AddFlag` stamps rather
-/// than none, so a sweep reading "no entry means expired" would delete it at
-/// once. Both halves are asserted here — the restored box leaves on the first
-/// sweep past the open, and the box a script marks temporary on that same sweep
-/// stays with its own 60 seconds — and so is the third: a MAKE_TEMP on the
-/// restored box answers 1, the shim's own answer at 21636-21640, without
-/// restarting a deadline the pin's `AddFlag` left alone at 2166.
-#[test]
-fn a_restored_temporary_root_leaves_on_the_first_sweep_a_marked_one_does_not() {
-    let interest = crate::culling::settings(true, false, 5000.0, 32.0);
-    let mut restored = dto_blank_part(
-        DTO_TEMP_BOX,
-        DTO_OWNER,
-        "restored-box",
-        DTO_AT_STRIDE_0,
-        DTO_HOST_PART,
-        DTO_MASKS_ALL,
-    );
-    // The bit the stored row carries, set before the scene opens and so with no
-    // clock of its own to open with.
-    restored.flags |= crate::prim_flags::TEMPORARY_ON_REZ;
-    let mut scene = object_scene(
-        vec![
-            dto_group(vec![dto_blank_part(
-                DTO_HOST_PART,
-                DTO_OWNER,
-                "own-box",
-                DTO_AT_HOST,
-                DTO_OWNER,
-                DTO_MASKS_ALL,
-            )]),
-            dto_group(vec![restored]),
-            dto_group(vec![dto_blank_part(
-                DTO_HELD_BOX,
-                DTO_OWNER,
-                "marked-box",
-                DTO_AT_STRIDE_1,
-                DTO_HOST_PART,
-                DTO_MASKS_ALL,
-            )]),
-        ],
-        interest,
-    );
-    let restored_uuid = Uuid::from_u128(DTO_TEMP_BOX);
-    let marked_uuid = Uuid::from_u128(DTO_HELD_BOX);
-    let restored_root = scene
-        .objects
-        .local_id_of_uuid(restored_uuid)
-        .expect("the restored box entered the scene");
-    let marked_root = scene
-        .objects
-        .local_id_of_uuid(marked_uuid)
-        .expect("the box a script marks entered the scene");
-
-    // The clock a region's open installs over the admitted store — the line
-    // `scene_open.rs` runs, on a scene built the way that one is.
-    let seed = scene_derez_transfer_ownership::restored_temp_expiry(&scene.objects);
-    scene.temp_expiry = seed;
-    assert_eq!(
-        scene.temp_expiry.len(),
-        1,
-        "the open's clock holds {:?}, and a box no script has marked is not the one it should name",
-        scene.temp_expiry
-    );
-    let opened = scene.temp_expiry[&restored_root];
-    assert!(
-        opened <= Instant::now(),
-        "the restored box's deadline {opened:?} is not behind the open that stood it, so the sweep cannot have reached it"
-    );
-    assert!(
-        !scene.temp_expiry.contains_key(&marked_root),
-        "the open's clock marked a box no script has marked temporary"
-    );
-
-    let make_temp = |scene: &mut Scene, key: u128, what: &str| {
-        assert_eq!(
-            dto_int(
-                &scene.scene_derez_object_flags(&dto_text_call(
-                    SCENE_DEREF_OBJECT_FLAGS,
-                    DTO_HOST_PART,
-                    DTO_ITEM,
-                    vec![dto_key_bytes(key)],
-                    vec![DTO_DEREF_MAKE_TEMP],
-                )),
-                what
-            ),
-            1,
-            "the MAKE_TEMP flag did not mark {what} temporary"
-        );
-    };
-    // The reviewer's own call on the restored box: the bit is already on, so
-    // the pin's `AddFlag` stamps nothing (2166) and the deadline the open stood
-    // is the one that runs.
-    make_temp(&mut scene, DTO_TEMP_BOX, "the restored box");
-    assert_eq!(
-        scene.temp_expiry.get(&restored_root).copied(),
-        Some(opened),
-        "the MAKE_TEMP on an already-temporary box restarted its deadline"
-    );
-    // The box marked temporary after the open, on the call's own 60 seconds.
-    let before = Instant::now();
-    make_temp(&mut scene, DTO_HELD_BOX, "the box a script marks");
-    let after = Instant::now();
-    let marked_until = *scene
-        .temp_expiry
-        .get(&marked_root)
-        .unwrap_or_else(|| panic!("the MAKE_TEMP did not start the marked box's lifetime"));
-    assert!(
-        marked_until >= before + DTO_TEMP_LIFETIME - Duration::from_secs(1)
-            && marked_until <= after + DTO_TEMP_LIFETIME + Duration::from_secs(1),
-        "the marked box's deadline {marked_until:?} is not 60 seconds from the call, between {before:?} and {after:?}"
-    );
-
-    // One sweep past the open, with nothing sitting on either box.
-    scene.clean_temp_objects(Instant::now());
-    assert!(
-        scene.objects.local_id_of_uuid(restored_uuid).is_none(),
-        "a temporary box the region restored lived past its first sweep (Scene.cs 6024)"
-    );
-    assert!(
-        !scene.temp_expiry.contains_key(&restored_root),
-        "the restored box's expired entry stayed on the frame's clock"
-    );
-    assert!(
-        scene.objects.local_id_of_uuid(marked_uuid).is_some(),
-        "the sweep deleted a box the pin would have given 60 seconds from AddFlag (2166)"
-    );
-    assert!(
-        scene.temp_expiry.contains_key(&marked_root),
-        "the sweep took the marked box's running deadline with it"
-    );
-}
-
-/// The sweep's own gate, on the frame loop's own count. `Scene.Update` counts
-/// the frame and then tests it, running `CleanTempObjects` every
-/// `TEMP_CLEAN_EVERY_FRAMES`-th frame (`Scene.cs` 1857, 391, 6010-6030 at
-/// Pin10 `7dbaf74dd6`), the pin handing it to the thread pool behind
-/// `m_cleaningTemps` (1859-1861) where the frame thread runs it outright.
-///
-/// The test above calls `Scene::clean_temp_objects` by hand, so the gate and
-/// its cadence were the one wiring no case reached: a region no test drives
-/// through the loop would sweep its temporary objects on no schedule at all,
-/// and deleting the call from the loop's frame — or moving its 180 — would
-/// leave every test green. This one drives that frame and reads three boxes
-/// out of the region, each marked temporary through the derez call the way the
-/// test above marks its own: the expired and unoccupied one leaves on the
-/// gate's own multiple and on no other frame, the one whose clock has not run
-/// out stays, and the expired one a sitter sits on stays (6024's
-/// `GetSittingAvatarsCount() == 0`).
-#[test]
-fn the_frame_ticks_sweep_the_temporary_objects_on_their_own_cadence() {
-    let interest = crate::culling::settings(true, false, 5000.0, 32.0);
-    let mut scene = object_scene(
-        vec![
-            dto_group(vec![dto_blank_part(
-                DTO_HOST_PART,
-                DTO_OWNER,
-                "own-box",
-                DTO_AT_HOST,
-                DTO_OWNER,
-                DTO_MASKS_ALL,
-            )]),
-            dto_group(vec![dto_blank_part(
-                DTO_TEMP_BOX,
-                DTO_OWNER,
-                "temp-box",
-                DTO_AT_STRIDE_0,
-                DTO_HOST_PART,
-                DTO_MASKS_ALL,
-            )]),
-            dto_group(vec![dto_blank_part(
-                DTO_HELD_BOX,
-                DTO_OWNER,
-                "held-box",
-                DTO_AT_STRIDE_1,
-                DTO_HOST_PART,
-                DTO_MASKS_ALL,
-            )]),
-            dto_group(vec![dto_blank_part(
-                DTO_SEATED_BOX,
-                DTO_OWNER,
-                "seated-box",
-                DTO_AT_STRIDE_2,
-                DTO_HOST_PART,
-                DTO_MASKS_ALL,
-            )]),
-        ],
-        interest,
-    );
-    let temp = Uuid::from_u128(DTO_TEMP_BOX);
-    let held = Uuid::from_u128(DTO_HELD_BOX);
-    let seated = Uuid::from_u128(DTO_SEATED_BOX);
-    let make_temp = |scene: &mut Scene, key: u128, what: &str| {
-        assert_eq!(
-            dto_int(
-                &scene.scene_derez_object_flags(&dto_text_call(
-                    SCENE_DEREF_OBJECT_FLAGS,
-                    DTO_HOST_PART,
-                    DTO_ITEM,
-                    vec![dto_key_bytes(key)],
-                    vec![DTO_DEREF_MAKE_TEMP],
-                )),
-                what
-            ),
-            1,
-            "the MAKE_TEMP flag did not mark {what} temporary"
-        );
-    };
-    make_temp(&mut scene, DTO_TEMP_BOX, "the expired box");
-    make_temp(&mut scene, DTO_HELD_BOX, "the waiting box");
-    make_temp(&mut scene, DTO_SEATED_BOX, "the seated box");
-
-    // A sitter on the seated box, through the door the NPC sit writes: the
-    // body's own seat, which `npc_sitters_of_group` reads.
-    let sitter = Uuid::from_u128(DTO_TARGET);
-    arrive_in(&mut scene, sitter, DTO_AT_STRIDE_2);
-    let seated_root = scene
-        .objects
-        .local_id_of_uuid(seated)
-        .expect("the seated box entered the scene");
-    scene
-        .presences
-        .get_mut(&sitter)
-        .expect("the arrival")
-        .body
-        .set_sit(crate::motion::SitSeat {
-            part: seated,
-            group_local_id: seated_root,
-            offset: [0.0, 0.0, 0.0],
-        });
-    assert!(
-        !scene.npc_sitters_of_group(seated_root).is_empty(),
-        "the sitter is not on the seated box, so its stay witnesses nothing"
-    );
-
-    // Both expired clocks, back-dated past the pin's 60 seconds: the sweep
-    // reads `Instant::now()` on the gate's frame, so the deadline has to be
-    // behind it already.
-    let past = Instant::now()
-        .checked_sub(DTO_TEMP_LIFETIME * 2)
-        .expect("the instant is earlier than the pin's lifetime");
-    let temp_root = scene
-        .objects
-        .local_id_of_uuid(temp)
-        .expect("the temporary box entered the scene");
-    scene.temp_expiry.insert(temp_root, past);
-    scene.temp_expiry.insert(seated_root, past);
-
-    let mut frames = 0;
-    let mut left_on: Option<u64> = None;
-    for _ in 0..TEMP_CLEAN_EVERY_FRAMES {
-        frames = tick(&mut scene, None, frames);
-        if left_on.is_none() && scene.objects.local_id_of_uuid(temp).is_none() {
-            left_on = Some(frames);
-        }
-    }
-    assert_eq!(
-        left_on,
-        Some(TEMP_CLEAN_EVERY_FRAMES),
-        "an expired temporary box left the region on a frame other than the \
-         sweep's own gate, so the loop's frame does not run it on the pin's \
-         cadence (Scene.cs 1857, 6010-6030)"
-    );
-    assert!(
-        scene.objects.local_id_of_uuid(held).is_some(),
-        "the sweep deleted a temporary box whose 60-second clock had not run \
-         out, so the gate's own deadline is not the sweep's"
-    );
-    assert!(
-        scene.objects.local_id_of_uuid(seated).is_some(),
-        "the sweep deleted a temporary box a sitter sits on (Scene.cs 6024)"
-    );
-    assert!(
-        !scene.temp_expiry.contains_key(&temp_root),
-        "the swept box's entry stayed on the frame's clock"
-    );
-    assert!(
-        scene
-            .objects
-            .local_id_of_uuid(Uuid::from_u128(DTO_HOST_PART))
-            .is_some(),
-        "the sweep took a box that is not temporary with it"
+        "the sweep took the host with it: only the temporary box's deadline ran"
     );
 }
 
@@ -2813,59 +2526,65 @@ fn the_flags_zero_leg_deeds_a_viewer_to_its_posted_group() {
     );
 }
 
-/// A successful TAKE whose teardown the script thread's command queue refused:
-/// the pin kills the session inside the delete (`Scene.cs` 2938-2939 at Pin10
-/// `7dbaf74dd6`), so the statement after the call must not run, and Ferroan's
-/// answer waits for the ends the delete recorded to reach the thread. A post the
-/// queue refused goes back on the store's list for a later frame (Q841), and the
-/// value waits with it — [`Scene::publish_deferred_transfers`] is the frame
-/// loop's retry.
+/// The retry's gate is the delete and not the caller's end: a call still
+/// parked on the region's copy worker is never answered by
+/// [`Scene::publish_deferred_transfers`], because answering it would publish
+/// the result before its copy ran.
 ///
-/// The refusal raised here is the store's own: this scene holds no script
-/// thread, so `Scene::answer_after_teardown` takes its no-thread branch and the
-/// answer goes out with no teardown behind it at all. The queue's refusal is
-/// the witness below, which runs a real thread and a real session and reaches
-/// the full state the way the frame itself does — by posting ends until the
-/// queue refuses one.
+/// This witness used to stand on a second state, the store still holding the
+/// caller's script end after a refused post, and Q841's retirement debt removed
+/// it: `drain_script_ends` takes the whole batch off the store and a refused
+/// post goes as one debt the script thread reads at the top of its own next
+/// pass ahead of any command, so nothing is put back for a later frame to find
+/// (`crates/ferroan-scene/src/frame/script_ends.rs`). What is left of the
+/// withhold is this gate and the queue's own refusal, which is the witness
+/// below.
+///
+/// The refusal raised here is none at all: this scene holds no script thread,
+/// so `Scene::answer_after_teardown` takes its no-thread branch and the answer
+/// goes out as soon as the gate opens.
 #[test]
-fn a_successful_take_holds_its_answer_while_the_teardown_waits_for_the_queue() {
+fn the_retries_gate_is_the_delete_and_not_the_callers_end() {
     let mut scene = bare_scene();
     let item = Uuid::from_u128(DTO_ITEM);
-    /// The identifier the parked TAKE is held under. The withhold reads the
-    /// item alone, and a hand-built scene holds no object to name one after.
+    /// The identifier the parked TAKE is held under. A hand-built scene holds
+    /// no object to name one after.
     const CALL: u64 = 7;
-    /// The root that call's delete would have taken, which the withhold has
-    /// already run.
+    /// The root that call's delete would take.
     const ROOT: u32 = 7;
     let (tx, rx) = mpsc::channel();
     scene.pending_transfers.insert(
         CALL,
-        // The delete has run and the post it recorded was refused, which is
-        // the only state the retry answers on.
+        // The verdict has not arrived, so the delete has not run: this is the
+        // entry `Request::TransferOwnership` parks and not one a refused post
+        // left behind.
         PendingTransfer {
             root: ROOT,
             item,
             take: true,
-            deleted: true,
+            deleted: false,
             reply: tx,
         },
     );
-    // The end the delete recorded, still in the store: the drain has not posted
-    // it, which is the refused post's state.
-    scene.objects.push_script_ends(vec![(ROOT, item)]);
 
     scene.publish_deferred_transfers();
     assert!(
         rx.try_recv().is_err(),
-        "the parked call was answered while its object's script end still waited for the thread's command queue, so the continuation could run the statement after its own deletion"
+        "the retry answered a call whose copy verdict had not arrived, so the result went out before its copy ran"
     );
     assert!(
         scene.pending_transfers.contains_key(&CALL),
-        "the withheld transfer left the frame's register of parked transfers"
+        "the parked call left the frame's register of parked transfers"
     );
 
-    // The frame loop's own drain posts the ends, and the retry then answers.
-    scene.objects.take_script_ends();
+    // The state `take_verdict` leaves when the delete has run and the answer's
+    // own post was refused, which is the only entry the retry answers on.
+    scene
+        .pending_transfers
+        .get_mut(&CALL)
+        .expect("the parked call left the register above")
+        .deleted = true;
+
     scene.publish_deferred_transfers();
     assert_eq!(
         rx.recv_timeout(DTO_WAIT)
@@ -2891,7 +2610,7 @@ const DTO_FILLER_ITEM: u128 = 0x451_0000_0000_0000_01FE;
 /// commands as they are posted, so the number of accepted fills varies with the
 /// host and the loop posts until the queue itself says no.
 fn dto_backlog_queue(script: &ScriptThread) {
-    let filler = Uuid::from_u128(DTO_FILLER_ITEM);
+    let filler = ScriptUnload::unmarked(Uuid::from_u128(DTO_FILLER_ITEM));
     for _ in 0..1024 {
         match script.end_scripts(&[filler]) {
             Ok(()) => {}
@@ -2922,16 +2641,17 @@ fn dto_backlog_queue(script: &ScriptThread) {
 /// loop freed a slot between the filler's refusal and the retry's post, the
 /// post was accepted and the register lost its entry while the answer still sat
 /// behind the queue, and the test failed on its second standalone run (Q451's
-/// review). The witness below the store's own refusal, which holds no thread
-/// and so answers with no teardown behind it at all.
+/// review). The witness above is the retry's other gate and holds no thread: a
+/// call whose verdict has not run the delete is never answered, whatever the
+/// queue does.
 #[test]
 fn a_successful_take_holds_its_answer_while_the_queues_own_post_is_refused() {
     let mut scene = bare_scene();
     let item = Uuid::from_u128(DTO_ITEM);
     /// The identifier the parked TAKE is held under.
     const CALL: u64 = 8;
-    /// The root its delete took. The retry reads the store and the register
-    /// alone, so no stored group has to answer for it.
+    /// The root its delete took. The retry reads the register alone, so no
+    /// stored group has to answer for it.
     const ROOT: u32 = 8;
     /// A script whose handler says nothing: the session is here for the thread
     /// to hold and retire, not for its output.
@@ -2985,11 +2705,13 @@ fn a_successful_take_holds_its_answer_while_the_queues_own_post_is_refused() {
         .expect("the worker announced the hold before the test filled the queue");
 
     // The frame's drain posts the end while the queue still has room, so the
-    // store holds nothing and the retry reads the call as ready. This is the
-    // post `drain_script_ends` makes; the scene holds no stored group to record
-    // one from, and the thread is what retires the session either way.
+    // answer's post meets a queue that already carries it. This is the post
+    // `drain_script_ends` makes; the scene holds no stored group to record one
+    // from and no shared runtime beside the thread, so the end travels unmarked
+    // exactly as that drain's no-runtime arm sends it, and the thread is what
+    // retires the session either way.
     script
-        .end_scripts(&[item])
+        .end_scripts(&[ScriptUnload::unmarked(item)])
         .expect("the command queue took the end");
 
     // Now back the queue up, which is the state the retry's own post meets.

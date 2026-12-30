@@ -103,8 +103,17 @@ use tokio::sync::watch;
 // of the map is in docs/found/Q795.md.
 mod circuit_dispatch;
 mod group_bridge;
+mod presence_bridge;
 mod scene_call;
 mod startup;
+
+// Q860 (row P5.107): the profiles bridge. It did not move out of this file —
+// there was nothing here for it to move from — and is declared beside the four
+// above because it follows their rule: the (261) generic messages' dispatch is
+// its own file, `profile_bridge::HANDLERS` holding one entry per method in name
+// order, so a later method of the row lands there and a merge that changes one
+// of them lands there too rather than in this file.
+mod profile_bridge;
 
 #[cfg(test)]
 use circuit_dispatch::dispatch;
@@ -290,9 +299,11 @@ fn im_region_id_of(
 /// `sp.IsGod` at 2398 for the god mark, and `GodController.UserLevel` at 2562
 /// for the parcel freeze. The first two are different predicates in the pin and
 /// disagree for a grid god who has not turned god mode on
-/// ([`StaffGate::is_god_mode`]); [`god_mark_post`]'s pre-check reads the
-/// second, so what this installs and what the pre-check refuses are the same
-/// answer off the same cached level. The third is the cached level itself and
+/// ([`StaffGate::is_god_mode`]). Since Q858's FIX 3 neither of the first two is
+/// what a mark reads any more: [`god_mark_post`]'s pre-check reads the frame's
+/// `LiveGodFlags` mirror and the frame's own gate reads the viewer's
+/// `GodController`, so what the second rule installs here is left to the
+/// object-owner walk. The third is the cached level itself and
 /// not either fold, because 2562 tests the account number alone: on the
 /// shipped section it refuses a freeze for a grid god at level 200, the level
 /// alone putting them outside 2562's `< 200` test where the second fold would
@@ -935,6 +946,16 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     // (`Scene.Permissions.cs` 222–234). The buy's `SetOwner` fold gate and
     // the contents move's removal gate read it (Q711).
     frame.set_bypass_permissions(config.staff_permissions != StaffPermissions::Enforce);
+    // `m_allowedScriptEditors == UserSet.Administrators`
+    // (`PermissionsModule.cs` 102, 177-178), read from `allowed_script_editors`
+    // with the pin's `gods` alias and the parse at 598, which also takes a
+    // decimal integer, so `1` closes the gate as the two words do
+    // (`config.rs` `user_set_is_administrators`, recorded against
+    // `fixtures/permissions/script-editors.json`).
+    // `CanEditScript` (1426-1427) refuses an ordinary owner at the viewer's
+    // script checkbox under it, and the scene's edit gate reads it from the
+    // stored scene (Q846).
+    frame.set_script_editors_admins_only(config.script_editors_admins_only);
     // `TerrainModule.AddRegion`'s `m_baked` (`TerrainModule.cs` 243-250,
     // Q624): the pin's `Scene.Bakedmap` row is the estate-limit baseline and
     // the `Revert` brush's revert map. The store's row goes in before any
@@ -1006,6 +1027,29 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     // and the region installs the resolved flag here.
     frame
         .set_dwell_module(config.dwell_module)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[Messaging]` lure module (Q863): `LureModule.Initialise`
+    // (`LureModule.cs` 48-58) and its `RegionLoaded` transfer leg (74-96)
+    // read the section before the first client, and the region installs the
+    // resolved flag here, so a region that disabled local lures — or that
+    // names no message transfer module — moves no viewer on a
+    // `TeleportLureRequest` (71).
+    frame
+        .set_lure_module(config.lure_module)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `permissionmodules` key (Q851): `PrimLimitsModule.Initialise`
+    // (`PrimLimitsModule.cs` 56-68) reads it before the first client and
+    // `AddRegion` (74-86) subscribes the rez check only when the module is
+    // listed, so the region installs the resolved flag here as it does the
+    // dwell module's.
+    frame
+        .set_prim_limits_module(config.prim_limits_module)
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -1378,7 +1422,6 @@ const MAX_GOD_MARKS: usize = 8;
 /// none apart, so the split eight parameters would want is not one.
 #[derive(Clone)]
 struct GodMarkServices {
-    staff: StaffGate,
     land: ferroan_scene::parcels::god::LandManagementConfig,
     account_uri: String,
     scope: Uuid,
@@ -1407,10 +1450,14 @@ impl Drop for MarkSlot {
 /// The pin's order is the god test (2398), then the parcel (2405-2415), then
 /// the two service calls (2417, 2422), so a mark the region's rule refuses
 /// spends neither a slot nor an outbound call. The rule 2398 reads is
-/// `sp.IsGod`, the `GodController` flag, and not 1731's `Permissions.IsGod`:
-/// [`StaffGate::is_god_mode`] is the predicate, and it is the one the frame's
-/// installed rule carries, so a mark refused here is refused there and the
-/// viewer hears the alert at 2400 and nothing else.
+/// `sp.IsGod`, the `GodController` flag, and not 1731's `Permissions.IsGod`;
+/// since Q858's FIX 3 this reads it off the frame's `LiveGodFlags` mirror, which
+/// the frame publishes from the viewer's own controller at attach and moves at
+/// every toggle, and not off [`StaffGate::is_god_mode`] or the rule installed on
+/// the parcel map. The frame's own gate reads that same controller, so a mark
+/// refused here is refused there and the viewer hears the alert at 2400 and
+/// nothing else. An agent the frame holds no viewer for reads `None` and is
+/// refused here too, which is the divergence `docs/found/Q858.md` records.
 ///
 /// 2417 and 2422 both short-circuit on `IsNotZero()`, so a region whose two
 /// configured ids are zero — every stock region, whose shipped `[LandManagement]`
@@ -1423,7 +1470,14 @@ fn god_mark_post(
     agent: Uuid,
     local_id: i32,
 ) -> SceneAnswer {
-    if !services.staff.is_god_mode(agent, None) {
+    // Q858 FIX 3: read the live god flag from the frame's mirror, not the
+    // settings-based rule. The pin reads `sp.IsGod` at the time of the mark,
+    // which is the controller's current level, not the initial one.
+    let is_god = frame
+        .live_god_flags()
+        .get(agent)
+        .is_some_and(|(is_god, _)| is_god);
+    if !is_god {
         return queued(frame.parcel_god_mark(agent, local_id, services.land.clone(), false, false));
     }
     if services.land.god_parcel_owner.is_nil() && services.land.god_parcel_group.is_nil() {
@@ -2076,7 +2130,7 @@ fn estate_access_delta(
                 Ok(pending) if want_fanout && let Some(sender) = estate_fanout => {
                     ferroan_region::estate_fanout::admit_fanout(
                         sender,
-                        ferroan_region::estate_fanout::EstateFanOutJob { pending },
+                        ferroan_region::estate_fanout::EstateFanOutJob::Access { pending },
                     );
                 }
                 Ok(_) => {}
@@ -2091,17 +2145,157 @@ fn estate_access_delta(
     )
 }
 
+/// The (260) `estateexperiencedelta` Experience lists delta (Q720): the outer
+/// gate and the loop recheck are [`StaffGate::estate_experience_delta`]'s, and
+/// the recheck's alert and the `setexperience` reply go to the frame, which
+/// queues them on the requesting viewer's feed and runs the three lists against
+/// the live estate model. There is no owner drop and no identities commit here,
+/// unlike [`estate_access_delta`]: the pin's second worker
+/// (`EstateManagementModule.cs` 1281–1299) has no counterpart of 816–817 and no
+/// manager list, so this gate answers the question and the frame does the
+/// work, and the posted form's ordering has nothing to order. A stopped frame
+/// warns and drops the delta; the circuit still gets its `Applied`, because the
+/// (260) message has no error reply in the pin and the connection lives.
+///
+/// The fan-out parameter is Q719's and Q720's: when the gate's send carries the
+/// `doOtherEstates` facts (1369), the frame's pending verdict joins the region's
+/// fan-out queue here and the region's worker walks the owner's other estates
+/// (1384–1405 and the six per-estate loops). `None` — no estate store to walk —
+/// leaves the delta to this estate alone, and a full queue drops the walk with
+/// the readout ([`ferroan_region::estate_fanout::admit_fanout`]); either way
+/// this estate is committed and answered. Only a delta the gate gave facts for
+/// takes a queue slot, for the reason [`estate_access_delta`] gives.
+///
+/// The door is Q720's ingress bound and the frame's release. The request channel
+/// it posts into is unbounded and the circuit is free to accept the next packet
+/// the moment it posts, so a permitted viewer can grow the backlog while the
+/// frame is busy; [`ExperienceDoor::admit`] is taken **before** the post, so a
+/// refusal never reaches the channel and no further request is pending behind
+/// it, and the place is given back by the frame's arm through the same door on
+/// every path out — the two dequeue-time discards included — or here, when the
+/// frame refused the post and queued nothing.
+///
+/// `circuit` is the circuit the request arrived on — its session id **and** its
+/// generation — and neither is part of the packet. The pin's request carries
+/// the connection it arrived on
+/// (`EstateExperienceDeltaRequest.remote_client`, `EstateManagementModule.cs`
+/// 1271–1277 at Pin10 `7dbaf74dd6`), so its dequeue liveness test (1359–1360)
+/// and its flush's reply (1344–1345) are both answered against **that
+/// connection** and not against the agent; carrying the circuit here is what
+/// lets a viewer who logs out and back in inside the idle interval leave the
+/// queued edit's work behind instead of handing it to the replacement, and the
+/// generation is what lets a replayed admission that kept the session id do the
+/// same. Nothing is asked of it at ingress — the pin adds to its collection
+/// unconditionally (1283–1289) and asks only at dequeue — so it travels to the
+/// frame and is spent there.
+fn estate_experience_delta(
+    frame: &TerrainFrame,
+    staff: StaffGate,
+    agent: Uuid,
+    circuit: ferroan_scene::EstateExperienceCircuit,
+    delta: ferroan_client::EstateExperienceDeltaMessage,
+    estate_fanout: Option<&mpsc::Sender<ferroan_region::estate_fanout::EstateFanOutJob>>,
+    door: &ferroan_region::estate_experience_door::ExperienceDoor,
+) -> SceneAnswer {
+    let send =
+        staff.estate_experience_delta(agent, delta.invoice, delta.access_type, delta.experience);
+    if send.is_drop() {
+        // The pin's drop: the outer gate (11157), or no bit of the six this
+        // region routes. No alert, no list, no change. The recheck's alert is
+        // not a drop — it is a send carrying the alert and nothing else, and
+        // the frame queues it and writes nothing.
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    // The bound, taken before the post and not after it. The pin bounds nothing
+    // here — its `BlockingCollection` (`EstateManagementModule.cs` 1279 at Pin10
+    // `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) grows without limit — so the
+    // refusal is Ferroan's own and the readout is the only place a viewer's
+    // delta was dropped; the viewer still gets its `Applied`, for the reason
+    // this function's own drop gives.
+    if !door.admit() {
+        ferroan_diag::drop_bound(
+            ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT,
+            ferroan_diag::Kind::Hard,
+            ferroan_region::estate_experience_door::MAX_ESTATE_EXPERIENCE_INFLIGHT as u64,
+            (ferroan_region::estate_experience_door::MAX_ESTATE_EXPERIENCE_INFLIGHT + 1) as u64,
+            "estate experience",
+        );
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    // The gate's facts for the walk (1369, `doOtherEstates`), read before
+    // `send` moves into the frame call.
+    let want_fanout = send.fan_out.is_some();
+    match frame.estate_experience_delta(agent, circuit, send) {
+        Ok(pending) if want_fanout && let Some(sender) = estate_fanout => {
+            ferroan_region::estate_fanout::admit_fanout(
+                sender,
+                ferroan_region::estate_fanout::EstateFanOutJob::Experience { pending },
+            );
+        }
+        Ok(_) => {}
+        Err(error) => {
+            // Nothing was queued, so nothing will settle it: the place goes back
+            // here and not to the frame's arm, or a stopped frame would leave
+            // the bound spent for the life of the region.
+            door.settle();
+            tracing::warn!("ferroan-region: the estate experience delta was not queued: {error}");
+        }
+    }
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
 /// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
 /// With the module off — the shipped config — no group is answered and no 387
 /// goes out. The membership and the account name are looked up per request, as
 /// C# does; a name miss reads as `Unknown`/`Unknown`, C#'s own account-null
 /// branch.
-fn agent_data_update(groups: GroupsClient, names: Arc<dyn NameSource>, agent: Uuid) -> SceneAnswer {
+///
+/// The agent's whole membership list is read beside the active one and posted to
+/// the frame (Q876). The pin needs no second read: the lookup `SendDataUpdate`
+/// makes fills `RemoteConnectorCacheWrapper`'s `memberships-<AgentID>` entry as a
+/// side effect (`RemoteConnectorCacheWrapper.cs` 397, `Put` over the agent's own
+/// key), and the object-permission checks read that entry directly. Ferroan's
+/// frame thread does no I/O (D39) and holds its own copy of the entry, so this
+/// read is that copy's refresh and the post is the cache write — the push door
+/// `Scene::note_group_powers` names, and the one that keeps a role change from
+/// reaching the viewer's 387 while every object check keeps reading the old
+/// role. It is the door a revalidation does not use: nothing in the frame asked
+/// for this post, so it lands whatever generation the copy carries and supersedes
+/// a revalidation in flight, where the worker's answer
+/// (`TerrainFrame::group_powers_revalidated`) lands only on the copy it was asked
+/// for. A read that fails posts nothing and the frame keeps the copy it has,
+/// which is the pin's own answer to a connector that threw: its entry is left
+/// untouched, because the delegate call and the `Put` after it (396-397) sit
+/// inside the `try`, and the `finally` at 400-405 releases the in-flight key
+/// without writing it.
+fn agent_data_update(
+    groups: GroupsClient,
+    names: Arc<dyn NameSource>,
+    frame: Arc<TerrainFrame>,
+    agent: Uuid,
+) -> SceneAnswer {
     if !groups.registered() {
         return SceneAnswer::Ready(Ok(SceneReply::Missing));
     }
     SceneAnswer::wait(async move {
-        let membership = match groups.active_membership(agent).await {
+        // The two group-service reads together: the active row the 387 answers
+        // from, and the whole list the frame's copy is keyed on. `join!` polls
+        // both on this task and starts no second one, so the request's wait is
+        // the slower of the two and not their sum.
+        let (membership, rows) =
+            tokio::join!(groups.active_membership(agent), groups.memberships(agent),);
+        // A read that fails posts nothing and the frame keeps the copy it has,
+        // which is the pin's own answer to a connector that threw: its entry is
+        // left untouched (`RemoteConnectorCacheWrapper.cs` 396-397 inside the
+        // `try`, the `finally` at 400-405 releasing the key without a write).
+        if let Ok(rows) = rows
+            && let Err(error) = frame.group_powers_updated(agent, rows)
+        {
+            tracing::warn!(
+                "ferroan-region: the group-powers copy was not refreshed for {agent}: {error}"
+            );
+        }
+        let membership = match membership {
             Ok(membership) => membership,
             Err(error) => {
                 tracing::error!("ferroan-region: active group membership lookup failed: {error}");
@@ -2418,6 +2612,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::EstateAccessList(packet) => {
                     out.push(ferroan_client::AvatarPacket::EstateAccessList(packet));
                 }
+                // The frame already built the whole `setexperience` reply from
+                // the estate's three Experience lists (Q720); only the circuit's
+                // own session is missing, and `take_avatar_packets` stamps it.
+                ferroan_scene::AvatarPacket::EstateExperienceList(packet) => {
+                    out.push(ferroan_client::AvatarPacket::EstateExperienceList(packet));
+                }
                 // The frame already built this one, from the region's
                 // installed handshake builder and the terrain the write left
                 // behind. It carries no `AgentData`, so unlike `RegionInfo`
@@ -2529,6 +2729,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::ScriptQuestion(packet) => {
                     out.push(ferroan_client::AvatarPacket::ScriptQuestion(packet));
                 }
+                // The frame answered the viewer's own (243) `GetScriptRunning`
+                // (Q846) from the script thread's lifecycle for that item.
+                // Like the two script packets above it carries no `AgentData`,
+                // so there is no session for the circuit to stamp.
+                ferroan_scene::AvatarPacket::ScriptRunningReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ScriptRunningReply(packet));
+                }
                 // Q571d: the ground detach's two viewer replies, already
                 // built by the frame. The session stamp and the coding
                 // override are the circuit's, as they are for `RegionInfo`
@@ -2582,6 +2789,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::XferAbort(packet) => {
                     out.push(ferroan_client::AvatarPacket::XferAbort(packet));
                 }
+                // The task-inventory reply (Q856, P5.103): the frame built it
+                // whole from the part's own inventory and the cache it keeps,
+                // and it carries no `AgentData`, so as the three above there is
+                // no session for the circuit to stamp and the conversion hands
+                // it over as it does `InitiateDownload`.
+                ferroan_scene::AvatarPacket::ReplyTaskInventory(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ReplyTaskInventory(packet));
+                }
                 ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
                     out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
                 }
@@ -2600,6 +2815,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 // no session for the circuit to stamp.
                 ferroan_scene::AvatarPacket::ViewerTime(packet) => {
                     out.push(ferroan_client::AvatarPacket::ViewerTime(packet));
+                }
+                // `SendAdminResponse` (Q858): the level rides as the region's
+                // `GodController` keeps it, and the circuit narrows it to the
+                // packet's one byte and stamps its own two ids
+                // (`LLClientView.cs` 3514-3524).
+                ferroan_scene::AvatarPacket::GrantGodlikePowers { level } => {
+                    out.push(ferroan_client::AvatarPacket::GrantGodlikePowers(level));
                 }
                 // The dialog family's three packets (Q368) reach the one viewer
                 // their handler named, built whole by the frame's dialog seat:
@@ -3031,18 +3253,6 @@ mod tests {
     /// turns it into one.
     fn estate_gate(owner: Uuid) -> StaffGate {
         staff_gate(owner, false)
-    }
-
-    /// A gate whose estate owner is both an administrator and a god, for the
-    /// god mark's own tests: that one agent admitted by each of the two rules
-    /// and nobody else by either. `region_owner_is_god`
-    /// (`PermissionsModule.cs` 622) makes the owner an administrator for 1731,
-    /// and `implicit_gods` (`GodController.cs` 116-120) fills the
-    /// constructor's `m_godlevel` from the rights level, so 2398's `sp.IsGod`
-    /// is true for that owner at the implicit level 220 and false for a
-    /// stranger, who has neither the identity nor an account level.
-    fn god_gate(agent: Uuid) -> StaffGate {
-        staff_gate_with_permissions(agent, "region_owner_is_god=true\nimplicit_gods=true\n")
     }
 
     /// The shipped `[Permissions]` section: `allow_grid_gods` true and both
@@ -3981,6 +4191,288 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    use ferroan_protocol::msgs::{
+        AvatarClassifiedReply, AvatarNotesReply, AvatarPicksReply, GenericMessage, PickInfoReply,
+        generic_message::ParamList,
+    };
+
+    /// The profile service the production route talks to: one route answering
+    /// all four methods, and every answer built out of the ids the request
+    /// carried and not out of a table the stub chose. A reply that comes back
+    /// therefore names the avatar the (261) asked about, which is what separates
+    /// this from the client's canned-reply tests. `calls` records the method
+    /// names in the order the service saw them, so a leg answered from another's
+    /// cache entry, or from nothing at all, is red rather than merely quiet.
+    /// The handle ends the stub when the test does: `docs/TESTING.md` asks a
+    /// test that opens a service to leave no task behind.
+    async fn profile_stub() -> (
+        std::net::SocketAddr,
+        Arc<Mutex<Vec<String>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serve = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |body: String| {
+                let recorded = Arc::clone(&recorded);
+                async move {
+                    let answer = profile_answer(&body, &recorded);
+                    (
+                        axum::http::StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        answer,
+                    )
+                }
+            });
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, calls, serve)
+    }
+
+    /// One answer, read out of the envelope the bridge sent. The four shapes are
+    /// the ones the pin's service answers and `fixtures/profiles/service.json`
+    /// records: a `result` array of rows for the two lists and a `result` map
+    /// for the notes and the pick record. Every id is echoed back and every text
+    /// is built from the avatar it belongs to — the target's last two hex digits
+    /// in the names, its number in the position — so a reply carrying another
+    /// avatar's text, or one a table had chosen, fails here.
+    fn profile_answer(body: &str, calls: &Mutex<Vec<String>>) -> String {
+        let request: Value = serde_json::from_str(body).expect("the envelope");
+        let method = request["method"].as_str().unwrap_or_default().to_owned();
+        calls.lock().expect("the calls").push(method.clone());
+        let params = &request["params"];
+        let id = |member: &str| {
+            params[member]
+                .as_str()
+                .and_then(|text| text.parse::<Uuid>().ok())
+                .unwrap_or(Uuid::nil())
+        };
+        let last_two = |target: Uuid| target.to_string()[34..].to_owned();
+        match method.as_str() {
+            "avatarclassifiedsrequest" => {
+                let target = id("creatorId");
+                let tag = last_two(target);
+                json!({
+                    "result": [{"classifieduuid": target.to_string(), "name": format!("ad-{tag}")}]
+                })
+                .to_string()
+            }
+            "avatarnotesrequest" => {
+                let target = id("TargetId");
+                let tag = last_two(target);
+                json!({"result": {"TargetId": target.to_string(), "Notes": format!("notes-{tag}")}})
+                    .to_string()
+            }
+            "avatarpicksrequest" => {
+                let target = id("creatorId");
+                let tag = last_two(target);
+                json!({"result": [{"pickuuid": target.to_string(), "name": format!("pick-{tag}")}]})
+                    .to_string()
+            }
+            "pickinforequest" => {
+                let pick = id("PickId");
+                let creator = id("CreatorId");
+                let tag = last_two(creator);
+                let n = u32::from_str_radix(&tag, 16).unwrap_or(0);
+                json!({
+                    "result": {
+                        "PickId": pick.to_string(),
+                        "CreatorId": creator.to_string(),
+                        "Name": format!("name-{tag}"),
+                        "ParcelName": format!("parcel-{tag}"),
+                        "GlobalPos": format!("<{n},{n},{n}>"),
+                    }
+                })
+                .to_string()
+            }
+            other => {
+                json!({"error": {"message": format!("the stub answers no {other}")}}).to_string()
+            }
+        }
+    }
+
+    /// One (261) with the method name and the parameters a viewer writes, each
+    /// field NUL-terminated the way `Utils.StringToBytes` leaves it, and the
+    /// asking viewer's own id and session the circuit's packet check matches.
+    fn profile_packet(expect: &CircuitExpect, method: &str, args: &[Uuid]) -> GenericMessage {
+        let mut message = GenericMessage::default();
+        message.agent_data.agent_id = expect.agent_id;
+        message.agent_data.session_id = expect.session_id;
+        let mut name = method.as_bytes().to_vec();
+        name.push(0);
+        message.method_data.method = name;
+        for arg in args {
+            let mut field = arg.to_string().into_bytes();
+            field.push(0);
+            message.param_list.push(ParamList { parameter: field });
+        }
+        message
+    }
+
+    /// The first packet of `id` on `socket` and nothing else: the arrival left
+    /// other datagrams on the wire and the circuit resends a reliable packet
+    /// this socket never acks, so a leg reads forward to the one its method
+    /// names rather than taking whatever comes next. A datagram that will not
+    /// parse is not the one being waited for either, so the read passes it by
+    /// and carries on; the wait itself ends with a message naming what never
+    /// came.
+    async fn only_packet<M: Msg>(socket: &tokio::net::UdpSocket, id: MsgId) -> M {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut bytes = vec![0; 65536];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let Ok(packet) = parse_packet(&bytes[..len]) else {
+                    continue;
+                };
+                if packet.id == id {
+                    return packet.decode::<M>().unwrap();
+                }
+            }
+        })
+        .await
+        .expect("the reply the method names leaves the region")
+    }
+
+    /// The four profile methods on the production route, end to end: a (261)
+    /// datagram on a seated viewer's circuit, the login-scene closure
+    /// `dispatch_circuits` installs, `profile_bridge` holding the packet's own
+    /// arguments, the service `[UserProfiles] ProfileServiceURL` names, and the
+    /// packet each method's answer names coming back with the text the service
+    /// answered for the avatar that request named.
+    ///
+    /// Nothing else in the repository covers that chain. The client's test
+    /// installs canned replies and never reads the request arguments, and the
+    /// bridge's tests enter the bridge directly, so an arm that passed an empty
+    /// argument list would leave both green while every production handler
+    /// answered `SceneReply::Missing` and sent nothing. This sends four requests
+    /// for four different avatars and requires each reply's text to be the one
+    /// built from that avatar's id, so the arguments have to have travelled from
+    /// the packet into the service call and the answer back into the packet; the
+    /// service's own call log is asserted beside them, which is what says the
+    /// configured connector was reached and not a bridge that answered itself.
+    ///
+    /// The mappings are the pin's. `SendAvatarClassifiedReply`
+    /// (`LLClientView.cs` 4411-4435) carries the asking viewer at 4418 and the
+    /// avatar asked about at 4419 with one `Data` block per row (4425-4432); the
+    /// (176)'s target is the one the service deserialized and not the one the
+    /// request named (`UserProfileModule.cs` 1424-1425); `SendAvatarPicksReply`
+    /// (4374-4409) sorts, cuts and widens what the module read; and
+    /// `SendPickInfoReply` (4520-4544) takes thirteen arguments in its own order
+    /// with both call sites passing `ParcelName` as the eighth
+    /// (`UserProfileModule.cs` 1041-1043 and 1122-1124), so the (184)'s `User`
+    /// field carries the parcel's name. The request side is the module's:
+    /// `creatorId` is `OSD.FromUUID(targetID)` (559 and 921), the two list
+    /// method strings are 563 and 924, the notes carry the asker's own id
+    /// (1409) and the pick record two arguments (1026-1030).
+    #[tokio::test]
+    async fn a_261_profile_packet_travels_the_production_route_to_the_service_and_back() {
+        let (addr, calls, serve) = profile_stub().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+            format!("[UserProfiles]\nProfileServiceURL=http://{addr}/\n"),
+        )
+        .await;
+        let (owner, socket) = seated_viewer(&harness).await;
+
+        // One avatar per method, so no leg can be answered from another's cache
+        // entry and the text each reply carries names the leg it belongs to.
+        let classifieds = Uuid::from_u128(0xa1);
+        let notes = Uuid::from_u128(0xb2);
+        let picks = Uuid::from_u128(0xc3);
+        let creator = Uuid::from_u128(0xd4);
+        let pick = Uuid::from_u128(0xe5);
+
+        // The (42), the four in the table's own name order.
+        send(
+            &socket,
+            &profile_packet(&owner, "avatarclassifiedsrequest", &[classifieds]),
+            3,
+        )
+        .await;
+        let reply: AvatarClassifiedReply = only_packet(&socket, AvatarClassifiedReply::ID).await;
+        assert_eq!(
+            reply.agent_data.agent_id, owner.agent_id,
+            "LLClientView.cs 4418"
+        );
+        assert_eq!(reply.agent_data.target_id, classifieds, "4419");
+        assert_eq!(reply.data.len(), 1, "4425-4432, one block per row");
+        assert_eq!(reply.data[0].classified_id, classifieds);
+        assert_eq!(field_str(&reply.data[0].name), "ad-a1");
+
+        // The (176).
+        send(
+            &socket,
+            &profile_packet(&owner, "avatarnotesrequest", &[notes]),
+            4,
+        )
+        .await;
+        let reply: AvatarNotesReply = only_packet(&socket, AvatarNotesReply::ID).await;
+        assert_eq!(
+            reply.data.target_id, notes,
+            "UserProfileModule.cs 1424-1425"
+        );
+        assert_eq!(field_str(&reply.data.notes), "notes-b2");
+
+        // The (178).
+        send(
+            &socket,
+            &profile_packet(&owner, "avatarpicksrequest", &[picks]),
+            5,
+        )
+        .await;
+        let reply: AvatarPicksReply = only_packet(&socket, AvatarPicksReply::ID).await;
+        assert_eq!(
+            reply.agent_data.agent_id, owner.agent_id,
+            "4418's own sender"
+        );
+        assert_eq!(reply.agent_data.target_id, picks);
+        assert_eq!(reply.data.len(), 1);
+        assert_eq!(reply.data[0].pick_id, picks);
+        assert_eq!(field_str(&reply.data[0].pick_name), "pick-c3");
+
+        // The (184): two arguments, and the eighth carrying the parcel's name.
+        send(
+            &socket,
+            &profile_packet(&owner, "pickinforequest", &[creator, pick]),
+            6,
+        )
+        .await;
+        let reply: PickInfoReply = only_packet(&socket, PickInfoReply::ID).await;
+        assert_eq!(reply.agent_data.agent_id, owner.agent_id);
+        assert_eq!(reply.data.pick_id, pick);
+        assert_eq!(reply.data.creator_id, creator);
+        assert_eq!(field_str(&reply.data.name), "name-d4");
+        assert_eq!(field_str(&reply.data.user), "parcel-d4", "1041-1043");
+        assert_eq!(
+            reply.data.pos_global.to_array(),
+            [212.0, 212.0, 212.0],
+            "the position the service answered"
+        );
+
+        let seen: Vec<String> = calls.lock().expect("the calls").clone();
+        assert_eq!(
+            seen,
+            vec![
+                "avatarclassifiedsrequest".to_owned(),
+                "avatarnotesrequest".to_owned(),
+                "avatarpicksrequest".to_owned(),
+                "pickinforequest".to_owned(),
+            ],
+            "the service saw one call per method, in the order the packets went"
+        );
+        serve.abort();
+        harness.finish().await.unwrap();
+    }
+
     /// Seat a viewer in `harness` and hand back its circuit identity and the
     /// socket the region serves it on, arrived: the login this repository's own
     /// admission fixture writes, the circuit code opened over UDP, and the
@@ -3991,6 +4483,551 @@ mod tests {
         movement(&socket, expect, 2).await;
         wait_arrival(&socket).await;
         (expect, socket)
+    }
+
+    /// The avatar-properties recording at `fixtures/profiles/botprofile.json`,
+    /// read as JSON.
+    ///
+    /// The client's copy of this shape is a `#[cfg(test)]` module beside the two
+    /// builders it tests and the region cannot reach it, so the two crates read
+    /// the one file with their own eyes. Only what this leg needs is read here:
+    /// the four bots the pinned handler answers, the text and the picture each
+    /// carries, and each packet's plain body.
+    fn botprofile_recording() -> Value {
+        serde_json::from_str(include_str!("../../../fixtures/profiles/botprofile.json"))
+            .expect("fixtures/profiles/botprofile.json parses")
+    }
+
+    fn recorded_hex(text: &str) -> Vec<u8> {
+        assert!(text.len().is_multiple_of(2), "an odd hex width");
+        (0..text.len() / 2)
+            .map(|index| {
+                u8::from_str_radix(&text[2 * index..2 * index + 2], 16)
+                    .expect("a recorded hex pair")
+            })
+            .collect()
+    }
+
+    /// One recorded packet's plain body: the six-byte wire header and the message
+    /// number removed, and the message number itself checked against the type
+    /// this leg reads.
+    ///
+    /// The plain form is the pin's own un-coded body, held beside the coded one
+    /// because `SendPacketData` codes only while the coded form is not longer.
+    /// Comparing against it needs no encoder on this side: what arrives is
+    /// zero-decoded by [`parse_packet`] and what is compared is bytes the pinned
+    /// assembly wrote.
+    fn recorded_body(packet: &Value, id: MsgId) -> Vec<u8> {
+        use ferroan_protocol::packet::HEADER_SIZE;
+        let whole = recorded_hex(packet["plain_hex"].as_str().expect("the plain form"));
+        let mut number = Vec::new();
+        id.encode(&mut number);
+        let at = whole
+            .get(HEADER_SIZE..HEADER_SIZE + number.len())
+            .expect("the recorded datagram is shorter than its own header and number");
+        assert_eq!(
+            at,
+            &number[..],
+            "the recording's packet number is not the one this leg reads"
+        );
+        whole[HEADER_SIZE + number.len()..].to_vec()
+    }
+
+    /// The span one variable-length field covers inside a body: its length byte,
+    /// the bytes it carries and the NUL that closes them, found by those bytes.
+    ///
+    /// The (171)'s birth field is the one field the production route cannot
+    /// reproduce. The pin stores the formatted string at create
+    /// (`NPCModule.cs` 179 and 232, read back by `NPCAvatar.Born` 631-635);
+    /// Ferroan stores the instant and formats it at read, and stamps the instant
+    /// from the clock, so the reply carries the instant this test ran at and not
+    /// the recording's. The comparison is therefore made on either side of the
+    /// field and the field's own bytes are asserted beside it.
+    ///
+    /// The needle carries the field's length byte, so the same text under a
+    /// different length does not match here, and the body must hold it exactly
+    /// once: a field this route could not tell apart from another byte in the
+    /// body is not evidence of a route. The length must fit one byte, which
+    /// every field read here does — `Variable 1` in the template at 3888-3891.
+    fn field_span(body: &[u8], value: &[u8]) -> (usize, usize) {
+        assert!(
+            value.len() <= u8::MAX as usize,
+            "a field wider than one length byte"
+        );
+        let mut needle = vec![value.len() as u8];
+        needle.extend_from_slice(value);
+        let mut hits = body
+            .windows(needle.len())
+            .enumerate()
+            .filter(|(_, window)| *window == needle)
+            .map(|(start, _)| start);
+        let start = hits
+            .next()
+            .unwrap_or_else(|| panic!("the body holds no field of {} bytes", value.len()));
+        assert!(
+            hits.next().is_none(),
+            "the body holds the field twice, so its span is not evidence of a route"
+        );
+        (start, start + needle.len())
+    }
+
+    /// The two replies of one (169), as the datagrams that arrived, in wire
+    /// order.
+    ///
+    /// `UserProfileModule.cs` 1650 sends the properties and 1653 the interests,
+    /// so the order is part of what the route owes and this reads it off the
+    /// socket rather than off two independent waits: the third element is
+    /// whether the (171) was the first of the two to arrive, and the caller
+    /// asserts it. A datagram that will not parse is passed by, as
+    /// [`only_packet`] passes it by, and the first datagram of each number is
+    /// the one kept: the circuit retransmits a reliable packet this socket never
+    /// acknowledges, so a retransmit must not be read as a second reply and
+    /// must not reorder the pair.
+    async fn reply_pair(socket: &tokio::net::UdpSocket) -> (Vec<u8>, Vec<u8>, bool) {
+        use ferroan_protocol::msgs::{AvatarInterestsReply, AvatarPropertiesReply};
+        let pair = tokio::time::timeout(Duration::from_secs(10), async {
+            let mut properties: Option<Vec<u8>> = None;
+            let mut interests: Option<Vec<u8>> = None;
+            let mut properties_first = false;
+            let mut bytes = vec![0; 65536];
+            while properties.is_none() || interests.is_none() {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let Ok(packet) = parse_packet(&bytes[..len]) else {
+                    continue;
+                };
+                if packet.id == AvatarPropertiesReply::ID && properties.is_none() {
+                    properties = Some(bytes[..len].to_vec());
+                    properties_first = interests.is_none();
+                } else if packet.id == AvatarInterestsReply::ID && interests.is_none() {
+                    interests = Some(bytes[..len].to_vec());
+                }
+            }
+            (properties, interests, properties_first)
+        })
+        .await
+        .expect("the two replies the arm raises leave the region");
+        (
+            pair.0.expect("the (171) arrived"),
+            pair.1.expect("the (172) arrived"),
+            pair.2,
+        )
+    }
+
+    /// How many (171)s and how many (172)s reach a socket in three seconds: the
+    /// negative half of this row's legs, which is the recording's four controls
+    /// sending nothing and the second viewer hearing nothing of the first's
+    /// request. The window is the one [`wait_packet`] and the floater's and the
+    /// alert's stranger rows use, and it is not vacuous here: the same circuit
+    /// answers within ten seconds later in this test, so three seconds of
+    /// silence on a circuit that does answer is the assertion.
+    ///
+    /// A datagram that will not parse is passed by rather than counted, as
+    /// [`only_packet`] passes it by; neither number is a reply the pin's sender
+    /// could have written malformed, so one that arrives is a bug this leg is
+    /// not the one to name.
+    async fn replies_heard(socket: &tokio::net::UdpSocket) -> (usize, usize) {
+        use ferroan_protocol::msgs::{AvatarInterestsReply, AvatarPropertiesReply};
+        let mut properties = 0;
+        let mut interests = 0;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut bytes = [0; 4096];
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => match parse_packet(&bytes[..len]) {
+                    Ok(packet) if packet.id == AvatarPropertiesReply::ID => properties += 1,
+                    Ok(packet) if packet.id == AvatarInterestsReply::ID => interests += 1,
+                    Ok(_) | Err(_) => {}
+                },
+                Ok(Err(error)) => panic!("the region's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        (properties, interests)
+    }
+
+    /// A bot this region holds, owned by `owner`, carrying `about` and `image`.
+    ///
+    /// [`TerrainFrame::create_bot`] is the door that makes both the presence and
+    /// the session record, and [`TerrainFrame::set_bot_profile`] is the only
+    /// writer of the two `INPC` fields the (169) is answered with
+    /// (`NPCAvatar.cs` 101-117, written by `BotManager.cs` 1559-1560 and
+    /// `OSSL_Api.cs` 3251 and 3276). The owner is the asking viewer's own agent
+    /// id, so the record's owner is the same id and the pin's permission
+    /// predicate passes.
+    async fn bot_with(frame: &Arc<TerrainFrame>, owner: Uuid, about: &str, image: Uuid) -> Uuid {
+        let bot = frame
+            .create_bot(ferroan_scene::bot::BotCreate {
+                first_name: "Lane".to_owned(),
+                last_name: "Bot".to_owned(),
+                position: [128.0, 128.0, 25.0],
+                outfit_name: String::new(),
+                script_item: Uuid::nil(),
+                owner,
+                owned: true,
+                sense_as_agent: false,
+                bot_door: false,
+            })
+            .expect("a running frame takes the create")
+            .wait()
+            .await
+            .expect("the frame answered")
+            .expect("the shipped [NPC] section leaves the module on");
+        assert!(
+            frame
+                .set_bot_profile(bot, Some(about), None, Some(image), None, owner)
+                .expect("a running frame takes the write")
+                .wait()
+                .await
+                .expect("the frame answered"),
+            "the bot's own owner passed the pin's permission predicate"
+        );
+        bot
+    }
+
+    /// The (169) for `target` on `expect`'s circuit, carrying the asking
+    /// viewer's own id and session, which is what the circuit's packet check for
+    /// a `NotTrusted` message matches.
+    async fn properties_request(
+        socket: &tokio::net::UdpSocket,
+        expect: &CircuitExpect,
+        target: Uuid,
+        sequence: u32,
+    ) {
+        use ferroan_protocol::msgs::AvatarPropertiesRequest;
+        let mut packet = AvatarPropertiesRequest::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.agent_data.avatar_id = target;
+        send(socket, &packet, sequence).await;
+    }
+
+    /// The (169) for a root bot, through the production route: the viewer's
+    /// `AvatarPropertiesRequest` datagram on a seated circuit, the circuit's
+    /// packet arm for `AvatarPropertiesRequest::ID`, the frame's NPC arm reading
+    /// the bot's three `INPC` fields, the circuit's bridge back on its own
+    /// channel and its own in-flight count, and both replies on the socket that
+    /// asked — the (171) and then the (172), in that order, and to nobody else.
+    ///
+    /// This is the route half of Q885's evidence and
+    /// `the_two_replies_are_the_recorded_bytes_for_every_bot_case` in
+    /// `crates/ferroan-client/src/circuit_avatar_properties.rs` is the packet
+    /// half, and neither alone is enough. The client's test feeds the two
+    /// builders the recording's own field values and never reads a packet, so an
+    /// arm that posted the wrong id, a bridge that answered the wrong circuit or
+    /// a frame that read the wrong bot would leave it green. This test sends real
+    /// datagrams on real circuits and compares the bytes that came back.
+    ///
+    /// The comparison is against the recording's plain body and not against a
+    /// Ferroan re-encode: what arrives is zero-decoded off the socket and what it
+    /// is compared to is bytes the pinned assembly wrote, which is what
+    /// AGENTS.md section 6 asks for. The one field the route cannot reproduce is
+    /// the birth text, because the frame stamps the instant from the clock and
+    /// the pin stores the formatted string at create; that field is compared on
+    /// both its sides and its own bytes are asserted beside them, against the
+    /// frame's own door. The formatter is pinned against all six recorded
+    /// instants in `crates/ferroan-scene/src/npc.rs`, the two widths against the
+    /// recording's cut rows in the client's test, and the (172) below is compared
+    /// whole with no substitution at all: it holds the two ids and
+    /// five fields of its own, two of them masks, and no field the clock owns.
+    ///
+    /// The four controls are the recording's four, sent first while nothing has
+    /// been answered on either circuit and a quiet socket therefore means
+    /// something: a zero id, a presence that is a viewer and not a bot, a bot
+    /// downgraded to a child and a bot removed. All four record `sent: []`.
+    /// Three of them also record `threw: NullReferenceException`, and all three
+    /// throws are one and the same thing — the pin's own harness and not a
+    /// behaviour this leg reproduces. None of the three dereferences a null
+    /// `FindPresence` answer: the NPC arm's two tests are `p is not null` and
+    /// `p.IsNPC` (1648, with `FindPresence` at 1957-1964), so a null presence
+    /// and a presence that is not a bot each fall past the arm rather than
+    /// crash in it, and all three go on to the profile-service path and reach
+    /// `m_userManagementModule.IsLocalGridUser` at 1708 with the module the
+    /// oracle never sets. What their empty captures establish is therefore only
+    /// that the NPC arm emitted neither reply, and that is all this leg asserts:
+    /// no (171) and no (172). The zero id is the one stopped by the pin's own
+    /// early return at 1631-1636, with the bot in the graph beside it.
+    ///
+    /// The viewer control is the row's requirement three. Main does not answer
+    /// the (169) for any id at all — the packet number has no arm on the
+    /// circuit there — so the bot arm is this row's whole and the user arm, which
+    /// the pin answers from the profile service and which `presence-not-an-npc`
+    /// is where the recording shows that path beginning, is a row of its own.
+    #[tokio::test]
+    async fn a_169_for_a_bot_answers_both_packets_to_the_viewer_that_asked() {
+        use ferroan_protocol::msgs::{AvatarInterestsReply, AvatarPropertiesReply};
+        use ferroan_protocol::{PacketFlags, string_to_bytes};
+
+        let recording = botprofile_recording();
+        assert_eq!(
+            recording["pin"]
+                .as_str()
+                .expect("the recording names its pin"),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the recording is from the pin this row's header names"
+        );
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        // Full profiles are on for this route, because at the pin they are the
+        // only thing that puts `RequestAvatarProperties` on the client
+        // (`UserProfileModule.cs` 281-295, 365-378 and 428): a region with no
+        // `[UserProfiles]` section, or with an empty URL in one, has no handler
+        // for the (169) and answers nothing at all, which
+        // `a_169_for_a_bot_sends_nothing_when_the_profiles_url_is_empty` reads.
+        let mut harness =
+            Harness::with_profiles(Some(Arc::clone(&frame)), "http://127.0.0.1:9").await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        // The second root in the region, who never asked: the "nobody else" leg.
+        // Both sends in the arm go to `remoteClient`, the circuit the (169)
+        // arrived on (`UserProfileModule.cs` 1650 and 1653), so this seat must
+        // hear nothing of any of them.
+        let bystander = harness.admit_other().await;
+        let bystander_socket = open(&harness, bystander).await;
+        movement(&bystander_socket, bystander, 2).await;
+        wait_arrival(&bystander_socket).await;
+
+        // The four controls, first.
+        let child = bot_with(&frame, asker.agent_id, "", Uuid::nil()).await;
+        frame
+            .make_child(child)
+            .expect("a running frame takes the downgrade")
+            .wait()
+            .await
+            .expect("the frame answered");
+        let removed = bot_with(&frame, asker.agent_id, "", Uuid::nil()).await;
+        assert!(
+            frame
+                .delete_npc(removed)
+                .expect("a running frame takes the remove")
+                .wait()
+                .await
+                .expect("the frame answered"),
+            "the region held the bot it was asked to remove"
+        );
+        let mut sequence = 3;
+        for target in [Uuid::nil(), bystander.agent_id, child, removed] {
+            properties_request(&socket, &asker, target, sequence).await;
+            sequence += 1;
+        }
+        for (seat, who) in [(&socket, "the asker"), (&bystander_socket, "the bystander")] {
+            assert_eq!(
+                replies_heard(seat).await,
+                (0, 0),
+                "{who} hears a reply to a control it was never entitled to"
+            );
+        }
+
+        // The four bots the recording answers, in its own order.
+        let scenarios = recording["scenarios"].as_array().expect("the scenarios");
+        let answering: Vec<&Value> = scenarios
+            .iter()
+            .filter(|scenario| {
+                scenario["sent"]
+                    .as_array()
+                    .is_some_and(|sent| sent.iter().any(|name| name == "properties"))
+            })
+            .collect();
+        assert_eq!(answering.len(), 4, "the recording answers four bots");
+        assert_eq!(
+            scenarios.len(),
+            8,
+            "and holds the four controls above beside them"
+        );
+        for scenario in answering {
+            let name = scenario["name"].as_str().expect("the scenario is named");
+            let about = scenario["about_kept"]
+                .as_str()
+                .expect("the text the setter kept");
+            let image = Uuid::parse_str(
+                scenario["image_kept"]
+                    .as_str()
+                    .expect("the picture the setter kept"),
+            )
+            .expect("the recorded picture id");
+            let bot = bot_with(&frame, asker.agent_id, about, image).await;
+            properties_request(&socket, &asker, bot, sequence).await;
+            sequence += 1;
+
+            let (raw_properties, raw_interests, properties_first) = reply_pair(&socket).await;
+            assert!(
+                properties_first,
+                "{name}: the (172) reached the viewer before the (171), which is \
+                 not the pin's order — `UserProfileModule.cs` 1650 sends the \
+                 properties and 1653 the interests"
+            );
+            let properties = parse_packet(&raw_properties).expect("the (171) that arrived");
+            let interests = parse_packet(&raw_interests).expect("the (172) that arrived");
+            for (packet, what) in [(&properties, "the (171)"), (&interests, "the (172)")] {
+                assert_eq!(
+                    packet.flags & (PacketFlags::ZEROCODED | PacketFlags::RELIABLE),
+                    PacketFlags::ZEROCODED | PacketFlags::RELIABLE,
+                    "{name}: {what} is not a reliable zero-coded datagram, which \
+                     is what the pin's sender wrote"
+                );
+                assert!(
+                    packet.extra.is_empty(),
+                    "{name}: {what} carried an extra header the pin did not write"
+                );
+            }
+
+            // The (172), whose every field is a literal, a mask or one of the two
+            // ids: compared whole from its `AgentData` on, with no substitution.
+            let reply: AvatarInterestsReply =
+                interests.decode().expect("the (172) that arrived decodes");
+            assert_eq!(reply.agent_data.agent_id, asker.agent_id, "{name}: 13426");
+            assert_eq!(reply.agent_data.avatar_id, bot, "{name}: 13427");
+            assert_eq!(reply.properties_data.want_to_mask, 0, "{name}: 13429");
+            assert_eq!(reply.properties_data.skills_mask, 0, "{name}: 13431");
+            assert_eq!(
+                field_str(&reply.properties_data.skills_text),
+                "Getting into trouble",
+                "{name}: 13432"
+            );
+            assert_eq!(
+                field_str(&reply.properties_data.languages_text),
+                "Droidspeak",
+                "{name}: 13433"
+            );
+            let recorded = recorded_body(&scenario["interests"], AvatarInterestsReply::ID);
+            assert_eq!(
+                interests.body[32..],
+                recorded[32..],
+                "{name}: the (172) is not the recording's past its `AgentData`"
+            );
+
+            // The (171). The frame's own three fields for this bot, read through
+            // the door the scene's NPC arm calls: two are the recording's and are
+            // compared against it below, and the third is the birth text, whose
+            // expected bytes can only come from here.
+            let profile = frame
+                .avatar_properties(bot)
+                .expect("a running frame takes the read")
+                .wait()
+                .await
+                .expect("the frame answered")
+                .expect("the bot this test just seated is a root NPC");
+            let reply: AvatarPropertiesReply =
+                properties.decode().expect("the (171) that arrived decodes");
+            assert_eq!(reply.agent_data.agent_id, asker.agent_id, "{name}: 3385");
+            assert_eq!(reply.agent_data.avatar_id, bot, "{name}: 3386");
+            assert_eq!(reply.properties_data.image_id, image, "{name}: 3393");
+            assert_eq!(
+                field_str(&reply.properties_data.about_text),
+                about,
+                "{name}: 3387, the text the bot's setter kept"
+            );
+            assert_eq!(
+                field_str(&reply.properties_data.charter_member),
+                "Non Player Character (NPC)",
+                "{name}: 3389"
+            );
+            assert_eq!(reply.properties_data.flags, 0x10, "{name}: 3391");
+            // The birth field the sender cut for this bot: `Util.StringToBytes256`
+            // at 3388 through `Util.cs` 2880, whose cap and terminator the
+            // client's width test binds to the recording's own cut rows.
+            let born_field = string_to_bytes(&profile.born, 255);
+            assert!(
+                !born_field.is_empty() && born_field.last() == Some(&0),
+                "{name}: the birth text the frame formatted is not a terminated field"
+            );
+            let recorded_born = recorded_hex(
+                scenario["properties"]["born_on_hex"]
+                    .as_str()
+                    .expect("the recorded birth field"),
+            );
+            let recorded = recorded_body(&scenario["properties"], AvatarPropertiesReply::ID);
+            let (received_at, received_after) = field_span(&properties.body, &born_field);
+            let (recorded_at, recorded_after) = field_span(&recorded, &recorded_born);
+            assert_eq!(
+                properties.body[32..received_at],
+                recorded[32..recorded_at],
+                "{name}: the (171) from its `AgentData` to its birth field is not \
+                 the recording's — the picture, the two zero ids and the text"
+            );
+            assert_eq!(
+                properties.body[received_after..],
+                recorded[recorded_after..],
+                "{name}: the (171) after its birth field is not the recording's — \
+                 the two empty fields, the membership text and the flags"
+            );
+            assert_eq!(reply.properties_data.born_on, born_field, "{name}: 3388");
+        }
+
+        // Nobody else heard any of the four. The bystander was seated, moved and
+        // waited for before the controls ran, so its circuit has been quiet and
+        // open the whole time, and the three seconds below are the window the
+        // controls were held to.
+        assert_eq!(
+            replies_heard(&bystander_socket).await,
+            (0, 0),
+            "the bystander heard a reply that belonged to the viewer that asked"
+        );
+
+        harness.finish().await.unwrap();
+    }
+
+    /// Q885's registration gate, on the pin's second `Enabled = false` return:
+    /// `[UserProfiles]` present with an empty `ProfileServiceURL`
+    /// (`UserProfileModule.cs` 290-295) leaves the module off, `RegionLoaded`
+    /// returns at 365-366 while it is off, and so `OnNewClient` never subscribes
+    /// `RequestAvatarProperties` at 428. `BasicProfileModule` does not take the
+    /// case either — it returns while the section is *present* (56), which is
+    /// the case this region is in — so neither module sends the two replies and
+    /// the viewer hears nothing. What the pin sends when the section is absent
+    /// altogether is a basic reply, and `docs/found/Q885.md` records that as a
+    /// divergence Ferroan does not port.
+    ///
+    /// The bot is seated and readable before the request goes, which is what
+    /// makes this the gate and not a missing bot: the frame's own lookup answers
+    /// the three fields the positive route compares, and the (169) that follows
+    /// it sends nothing.
+    #[tokio::test]
+    async fn a_169_for_a_bot_sends_nothing_when_the_profiles_url_is_empty() {
+        let recording = botprofile_recording();
+        let scenario = recording["scenarios"]
+            .as_array()
+            .expect("the scenarios")
+            .iter()
+            .find(|scenario| scenario["name"].as_str() == Some("bot-text-and-picture"))
+            .expect("the recording answers a bot with text and a picture")
+            .clone();
+        let about = scenario["about_kept"]
+            .as_str()
+            .expect("the text the setter kept");
+        let image = Uuid::parse_str(
+            scenario["image_kept"]
+                .as_str()
+                .expect("the recorded picture id"),
+        )
+        .expect("the recorded picture id");
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_profiles(Some(Arc::clone(&frame)), "").await;
+        let (asker, socket) = seated_viewer(&harness).await;
+        let bot = bot_with(&frame, asker.agent_id, about, image).await;
+
+        let profile = frame
+            .avatar_properties(bot)
+            .expect("a running frame takes the read")
+            .wait()
+            .await
+            .expect("the frame answered")
+            .expect("the bot this test seated is a root NPC the arm answers");
+        assert_eq!(
+            profile.about, about,
+            "the bot holds the recording's text, so the silence below is the \
+             module's and not the bot's"
+        );
+
+        properties_request(&socket, &asker, bot, 3).await;
+        assert_eq!(
+            replies_heard(&socket).await,
+            (0, 0),
+            "the viewer heard a profile reply from a region whose profiles \
+             module is off: an empty `ProfileServiceURL` is `UserProfileModule.cs` \
+             291-295's second `Enabled = false` return, so 365-366 returns before \
+             378 and 428 never subscribes the handler"
+        );
+
+        harness.finish().await.unwrap();
     }
 
     /// One `SessionGroupStart` for `group`, the packet a viewer's ChatterBox
@@ -4297,6 +5334,314 @@ mod tests {
         drop(group_chat);
         drop(groups);
         scratch.assert_removed();
+    }
+
+    /// A region whose estate owner is `owner`, in the permissions world the
+    /// shipped configuration reads: `DefaultPermissionsModule` loaded and
+    /// `serverside_object_permissions` at its default true, so
+    /// [`StaffPermissions::Enforce`] and an owner who is an estate manager of
+    /// its own estate — which is what makes the delta below route instead of
+    /// dropping at the outer gate.
+    fn experience_config(owner: Uuid) -> RegionConfig {
+        let server = Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Estates]\nDefaultEstateOwnerUUID={owner}\n"
+        ))
+        .expect("the fixture server config parses");
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .expect("the fixture region config parses");
+        RegionConfig::from_configs(&server, &regions).expect("the region config reads")
+    }
+
+    /// A session id and a generation for the two bound tests below, which post
+    /// a delta and read the frame's answer to it. Neither seats an agent, so
+    /// the frame's dequeue liveness test (1359–1360) discards both requests and
+    /// the place comes back through the door — the path this test reads is the
+    /// bound's, not the branch's.
+    const EXPERIENCE_SESSION: Uuid = Uuid::from_u128(0x721);
+    const EXPERIENCE_GENERATION: Uuid = Uuid::from_u128(0x722);
+    const EXPERIENCE_CIRCUIT: ferroan_scene::EstateExperienceCircuit =
+        ferroan_scene::EstateExperienceCircuit {
+            session: EXPERIENCE_SESSION,
+            generation: EXPERIENCE_GENERATION,
+        };
+
+    /// One estate Experience delta naming `experience` as a key add — bit 4,
+    /// `EXPERIENCE_KEY_ADD` (`staff.rs`), with neither fan-out bit and the
+    /// 1024 no-reply bit clear, so the gate routes it and owes a reply.
+    fn experience_key_add(
+        invoice: Uuid,
+        experience: Uuid,
+    ) -> ferroan_client::EstateExperienceDeltaMessage {
+        ferroan_client::EstateExperienceDeltaMessage {
+            invoice,
+            access_type: 4,
+            experience,
+        }
+    }
+
+    /// The bound on the estate Experience requests one region may have posted
+    /// to the frame and not yet had consumed (Q720), read at the function the
+    /// login-scene closure's arm calls, and the reason `ExperienceDoor::admit`
+    /// sits **before** the post rather than after it: the fan-out limit it
+    /// replaced applied only to a delta the frame had already accepted, and an
+    /// ordinary local edit bypassed it entirely, so a permitted viewer could
+    /// grow the backlog while the frame was busy.
+    ///
+    /// The sixteenth place is spent here by admissions that posted nothing, the
+    /// next request is refused with its own readout, and the frame's request
+    /// channel is provably empty of it. That last clause is the drain at the
+    /// end and not a cleanup: the channel is FIFO and unbounded, so a request
+    /// the frame answers proves every request queued ahead of it has been
+    /// consumed, and a bound applied after the post would have put this one
+    /// there. The same drain then gives back the place a **posted** request
+    /// takes, which is the release the bound depends on and the half a refusal
+    /// count cannot show — the frame discards it for a session that never
+    /// seated, and giving its place back on that path is the case the pin's own
+    /// `continue` at 1359–1360 leaves behind an unfreed place.
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_estate_experience_request_past_the_ingress_bound_is_refused_and_reports_it() {
+        let owner = Uuid::from_u128(0x720);
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame starts"));
+        let config = experience_config(owner);
+        let caps = CapsRegistry::new("http://127.0.0.1:9").expect("the registry builds");
+        let (sender, _receiver) = mpsc::channel(1);
+        let simulation = SimulationState::new(&config, caps, sender);
+        let door = ferroan_region::estate_experience_door::ExperienceDoor::new(
+            StaffGate::from_config(&config),
+            simulation,
+        );
+        let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        frame
+            .set_experience_door(Some(installed))
+            .expect("the door posts")
+            .wait()
+            .await
+            .expect("the door installs");
+        let staff = StaffGate::from_config(&config);
+        let max = ferroan_region::estate_experience_door::MAX_ESTATE_EXPERIENCE_INFLIGHT;
+        for place in 1..=max {
+            assert!(door.admit(), "place {place} of {max} is inside the bound");
+        }
+        assert_eq!(door.in_flight(), max);
+
+        // The refusal and its readout, under the serial the crate's other
+        // counter tests take: the guard is held only across synchronous
+        // statements, so every await below sits outside it.
+        let (refused, spent) = {
+            let _serial = lock_diag_serial();
+            let before = limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop");
+            let answer = estate_experience_delta(
+                &frame,
+                staff.clone(),
+                owner,
+                EXPERIENCE_CIRCUIT,
+                experience_key_add(Uuid::from_u128(0x11), Uuid::from_u128(0x22)),
+                None,
+                &door,
+            );
+            assert!(
+                matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                "the request past the bound answers as applied, as the pin's dropped packet does"
+            );
+            (
+                limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop") - before,
+                door.in_flight(),
+            )
+        };
+        assert_eq!(
+            refused,
+            1,
+            "exactly one request of the {} was refused, so each of the first {max} took a place",
+            max + 1
+        );
+        assert_eq!(spent, max, "the refusal spent nothing and queued nothing");
+
+        // The drain: the frame answers this install, so everything ahead of it
+        // in the channel has been consumed by now. `None` rather than a second
+        // copy of the door, because the point is the channel's order and not
+        // the door's state.
+        frame
+            .set_experience_door(None)
+            .expect("the drain request posts")
+            .wait()
+            .await
+            .expect("the frame answered the drain");
+        assert_eq!(
+            door.in_flight(),
+            max,
+            "nothing was queued ahead of the drain, so no place came back"
+        );
+
+        // One place released, and the next request is posted and consumed. The
+        // door goes back on first: the drain above took it off, and a frame
+        // with no door settles nothing.
+        door.settle();
+        let reinstated: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        frame
+            .set_experience_door(Some(reinstated))
+            .expect("the door posts again")
+            .wait()
+            .await
+            .expect("the door reinstalls");
+        // The count inside the block is not read: the frame thread is live and
+        // may have consumed the request before the read lands, so the only
+        // sound reading of a posted request's place is the one after the drain.
+        let refused_again = {
+            let _serial = lock_diag_serial();
+            let before = limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop");
+            let answer = estate_experience_delta(
+                &frame,
+                staff.clone(),
+                owner,
+                EXPERIENCE_CIRCUIT,
+                experience_key_add(Uuid::from_u128(0x12), Uuid::from_u128(0x23)),
+                None,
+                &door,
+            );
+            assert!(matches!(
+                answer,
+                SceneAnswer::Ready(Ok(SceneReply::Applied))
+            ));
+            limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop") - before
+        };
+        assert_eq!(refused_again, 0, "a request after a release finds a place");
+        frame
+            .set_experience_door(None)
+            .expect("the second drain posts")
+            .wait()
+            .await
+            .expect("the frame answered the second drain");
+        assert_eq!(
+            door.in_flight(),
+            max - 1,
+            "the frame gave the posted request's place back through the door"
+        );
+    }
+
+    /// The release the bound depends on when the frame **refused the post** - the
+    /// `Err` arm of `estate_experience_delta`, which the test above never reaches
+    /// because it keeps its frame alive - and with it the answer to the question
+    /// Q720's review round raised from the other end: what becomes of the bound
+    /// when the install at `circuit_dispatch.rs` 267 fails, which is the one way a
+    /// region ends up posting deltas to a frame that holds no door.
+    ///
+    /// The install cannot fail while the frame is still serving. `set_experience_door`
+    /// posts through [`TerrainFrame::request`], which fails only once the run loop
+    /// has returned and dropped its receiver (`frame.rs` 12148–12150), and the
+    /// deltas post through that same channel - so once the install failed, the post
+    /// fails too, and the place is given back at the call site instead of by the
+    /// frame's arm. This test walks exactly that state: the frame stopped, the
+    /// install refused with [`TerrainError::Stopped`], and then twenty deltas
+    /// posted - four past the bound of sixteen - each one answered `Applied`, none
+    /// reported under `estate.experience-inflight`, and the count back at zero
+    /// after every one of them.
+    ///
+    /// The test is not vacuous on the path it names: drop the `door.settle()` from
+    /// that arm and it reddens on its **first** delta, because the count then
+    /// climbs toward sixteen and the `in_flight` read below reads one. The delta
+    /// the gate routes is the sibling test's own - `experience_key_add` over
+    /// `EXPERIENCE_CIRCUIT`, which that test shows reaching `admit` - so a gate
+    /// that dropped this delta here could not hide a missing settle either.
+    ///
+    /// The expectation is Ferroan's and not the pin's, for the reason the bound
+    /// itself gives (`main.rs` 2201–2206): the pin's `BlockingCollection`
+    /// (`EstateManagementModule.cs` 1279 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) grows without limit, so it has
+    /// no refusal to witness. What the pin does fix is that a worker which is gone
+    /// takes no request at all, and nothing queues behind the refusal - the clause
+    /// a count at zero asserts here and a refusal count alone could not.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stopped_frame_gives_back_every_place_the_ingress_bound_took() {
+        let owner = Uuid::from_u128(0x721);
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("a frame starts"));
+        let config = experience_config(owner);
+        let caps = CapsRegistry::new("http://127.0.0.1:9").expect("the registry builds");
+        let (sender, _receiver) = mpsc::channel(1);
+        let simulation = SimulationState::new(&config, caps, sender);
+        let door = ferroan_region::estate_experience_door::ExperienceDoor::new(
+            StaffGate::from_config(&config),
+            simulation,
+        );
+        let staff = StaffGate::from_config(&config);
+        let max = ferroan_region::estate_experience_door::MAX_ESTATE_EXPERIENCE_INFLIGHT;
+
+        // Stop the frame, then wait for its worker to be **gone** rather than
+        // draining: a probe that still posts has a live receiver, and only a
+        // refused one says the loop returned and took it with it. The wait is a
+        // bound on tries and not a sleep, so a loaded host is not a failure.
+        frame.stop();
+        let mut gone = false;
+        for _ in 0..400 {
+            if frame.set_experience_door(None).is_err() {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(gone, "the frame's worker never left its run loop");
+
+        // The install's own failure - the arm `circuit_dispatch.rs` 275–279 warns
+        // on - asked with the door it would have installed, and refused with the
+        // one error that channel produces.
+        let installed: Arc<dyn ferroan_scene::EstateExperienceDoor> =
+            Arc::clone(&door) as Arc<dyn ferroan_scene::EstateExperienceDoor>;
+        assert!(
+            matches!(
+                frame.set_experience_door(Some(installed)),
+                Err(ferroan_scene::TerrainError::Stopped)
+            ),
+            "a stopped frame refuses the install with Stopped, and with nothing else"
+        );
+
+        // Twenty deltas, four past the bound. Each takes a place, posts into a
+        // channel that refuses it, and gives the place back at the call site, so
+        // the count never approaches the bound and nothing is ever reported under
+        // it. The count is read inside the loop and not only at the end: a settle
+        // that ran once late would still leave the final read at zero.
+        let reported = {
+            let _serial = lock_diag_serial();
+            let before = limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop");
+            for attempt in 1..=(max + 4) {
+                let answer = estate_experience_delta(
+                    &frame,
+                    staff.clone(),
+                    owner,
+                    EXPERIENCE_CIRCUIT,
+                    experience_key_add(
+                        Uuid::from_u128(0x100 + attempt as u128),
+                        Uuid::from_u128(0x200 + attempt as u128),
+                    ),
+                    None,
+                    &door,
+                );
+                assert!(
+                    matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                    "delta {attempt} answers as applied, as the pin's dropped packet does"
+                );
+                assert_eq!(
+                    door.in_flight(),
+                    0,
+                    "delta {attempt} gave its place back at the call site"
+                );
+            }
+            limit_hits(ferroan_diag::ESTATE_EXPERIENCE_INFLIGHT, "drop") - before
+        };
+        assert_eq!(
+            reported, 0,
+            "no delta was refused by the bound: the frame refused every post and \
+             every place came back, so the count never reached {max}"
+        );
     }
 
     /// The real offline-IM service on a temporary copy of the fixture schema,
@@ -7050,6 +8395,629 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// The presence-module recording `tools/presence-module-oracle` writes from
+    /// the pinned `PresenceModule`
+    /// (`fixtures/presence-module/observations.json`).
+    fn presence_fixture() -> serde_json::Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/presence-module/observations.json");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).expect("the recording"))
+                .expect("it is JSON");
+        // The same guard the other three readers of this recording make, each
+        // covering one test of its own: the two walks in `presence_bridge`, the
+        // circuit's replay in `circuit_tests` and the uuid constructor test in
+        // `presence_module_uuid`. With the four tests that call this helper,
+        // seven tests read the recording and all seven carry the guard. The item's
+        // eighth test reads no fixture, so the oracle note's sentence names
+        // seven and not eight.
+        assert_eq!(
+            fixture["env"]["openmetaverse"].as_str(),
+            Some("1.2.0.0"),
+            "the recording is not the UtopiaSkye.OpenMetaverse 1.2.9 assembly's, whose \
+             uuid constructor the rows measure and which `Uuid::parse_str` only agrees \
+             with on canonical text"
+        );
+        fixture
+    }
+
+    /// One recorded case by name, cloned so the caller holds no borrow of the
+    /// fixture while it waits on a socket.
+    fn presence_case(fixture: &serde_json::Value, name: &str) -> serde_json::Value {
+        fixture["cases"]
+            .as_array()
+            .expect("cases")
+            .iter()
+            .find(|case| case["case"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("the recording carries no {name} case"))
+            .clone()
+    }
+
+    /// Bytes from the hex the recording writes them in.
+    fn hex(text: &str) -> Vec<u8> {
+        assert!(text.len().is_multiple_of(2), "an even number of hex digits");
+        (0..text.len() / 2)
+            .map(|index| {
+                let pair = &text[index * 2..index * 2 + 2];
+                u8::from_str_radix(pair, 16)
+                    .unwrap_or_else(|error| panic!("{pair} is not hex: {error}"))
+            })
+            .collect()
+    }
+
+    /// The framing a presence stub answers in. `Declared` writes a
+    /// `Content-Length`, which `WebUtil.cs` 1280 reads; `Streamed` writes the
+    /// same text with none, which 1280 does not and
+    /// `PresenceServicesConnector.GetAgents` (322-326) answers its `null` on.
+    #[derive(Clone)]
+    enum PresenceFraming {
+        Declared(String),
+        Streamed(String),
+    }
+
+    /// One chunk and then the end: a body whose size the reply cannot declare,
+    /// so hyper frames it with `Transfer-Encoding: chunked` and reqwest reads no
+    /// `Content-Length`. Hand-rolled the way `object_in.rs`'s `FailingBody` is,
+    /// because `futures-core` carries the `Stream` trait and no constructor.
+    struct OneChunk(Option<axum::body::Bytes>);
+
+    impl futures_core::Stream for OneChunk {
+        type Item = Result<axum::body::Bytes, std::io::Error>;
+
+        fn poll_next(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            match self.get_mut().0.take() {
+                Some(chunk) => std::task::Poll::Ready(Some(Ok(chunk))),
+                None => std::task::Poll::Ready(None),
+            }
+        }
+    }
+
+    /// A presence service of the test's own: the endpoint the region's connector
+    /// posts to, every form it posted, and the reply it gave.
+    ///
+    /// It answers `getagents` with the text and the framing the test chose and
+    /// every other method with the success the grid mock answers, because the
+    /// region's own `verify` reads the same URI and a presence reply would not
+    /// be a reply to it. The forms are recorded as the raw text and not as a
+    /// parsed map, because the `[]` `ServerUtils.BuildQueryString` (355-376)
+    /// writes on a list is the part a parsed map erases.
+    struct PresenceStub {
+        uri: String,
+        forms: Arc<Mutex<Vec<String>>>,
+        reply: Arc<Mutex<PresenceFraming>>,
+    }
+
+    impl PresenceStub {
+        /// The row `verify` reads back for the agent every harness admits
+        /// (`fixtures/region-login/create-agent.request.json`), and the success
+        /// every other method gets. Both are the grid mock's own replies, copied
+        /// so this stub standing in for the presence URI changes nothing about
+        /// admission or departure.
+        const VERIFY_ROW: &'static str = concat!(
+            "<ServerResponse><result type=\"List\">",
+            "<UserID>00000000-0000-4000-8000-000000000001</UserID>",
+            "<RegionID>00000000-0000-0000-0000-000000000000</RegionID>",
+            "</result></ServerResponse>",
+        );
+        const SUCCESS: &'static str = "<ServerResponse><result>Success</result></ServerResponse>";
+
+        async fn start(framing: PresenceFraming) -> Self {
+            let forms: Arc<Mutex<Vec<String>>> = Arc::default();
+            let reply = Arc::new(Mutex::new(framing));
+            let seen = Arc::clone(&forms);
+            let answered = Arc::clone(&reply);
+            let app = axum::Router::new().fallback(move |body: String| {
+                let seen = Arc::clone(&seen);
+                let answered = Arc::clone(&answered);
+                async move {
+                    seen.lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .push(body.clone());
+                    // The framing is read under the lock and the lock is not
+                    // held across the response.
+                    let framing = answered
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .clone();
+                    let method = body
+                        .split('&')
+                        .find_map(|term| term.strip_prefix("METHOD="))
+                        .unwrap_or_default();
+                    let payload = match method {
+                        "getagents" => match framing {
+                            PresenceFraming::Declared(text) => axum::body::Body::from(text),
+                            PresenceFraming::Streamed(text) => axum::body::Body::from_stream(
+                                OneChunk(Some(axum::body::Bytes::from(text))),
+                            ),
+                        },
+                        // The region's own `verify` and the departure `logout`
+                        // read the same URI, and a presence reply is not a reply
+                        // to either. They get what the grid mock gives them, so
+                        // admission and departure behave here as they do on every
+                        // other harness and the stub's own claim stays about
+                        // `getagents` alone.
+                        "getagent" => axum::body::Body::from(PresenceStub::VERIFY_ROW),
+                        _ => axum::body::Body::from(PresenceStub::SUCCESS),
+                    };
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                        payload,
+                    )
+                }
+            });
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let uri = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self { uri, forms, reply }
+        }
+
+        /// Switch the framing the next reply goes out in.
+        fn frame_as(&self, framing: PresenceFraming) {
+            *self
+                .reply
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner()) = framing;
+        }
+
+        /// Every form the connector posted, in order, as raw text.
+        fn bodies(&self) -> Vec<String> {
+            self.forms
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone()
+        }
+
+        /// The forms that asked for agents: the term `METHOD=getagents`, the one
+        /// `PresenceServicesConnector.GetAgents` (302-311) posts. `getagent`,
+        /// which the region's own verify reads, is a different term and is not
+        /// counted here.
+        fn agent_queries(&self) -> Vec<String> {
+            self.bodies()
+                .into_iter()
+                .filter(|body| body.split('&').any(|term| term == "METHOD=getagents"))
+                .collect()
+        }
+    }
+
+    /// Wait until the stub has seen `count` agent queries, or five seconds pass,
+    /// and hand back those queries in order.
+    ///
+    /// The count is of `METHOD=getagents` posts and not of every form the stub
+    /// saw. The region's own `PresenceClient::verify` reads the same URI during
+    /// admission and posts `METHOD=getagent`, so a wait on the whole list ends
+    /// before the packet under test has been answered — and a count on it reads
+    /// the verify as one of the module's calls.
+    async fn wait_for_agent_queries(stub: &PresenceStub, count: usize) -> Vec<String> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let queries = stub.agent_queries();
+                if queries.len() >= count {
+                    return queries;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "the presence service saw {} of {} agent query(ies), and {} form(s) \
+                 in all: {:?}",
+                stub.agent_queries().len(),
+                count,
+                stub.bodies().len(),
+                stub.bodies()
+            )
+        })
+    }
+
+    /// The XML a presence service answers with, built from the recording's
+    /// `answer` list in the shape
+    /// `fixtures/http-status/presence-getagents-200.json` records the pinned
+    /// connector's reply taking: one `<presenceN type="List">` element per row,
+    /// each holding a `UserID` and a `RegionID`. The presence-module oracle
+    /// injects its service past the connector (`Program.cs` 949-952) and so
+    /// recorded no XML of its own; the rows, their order and what the module
+    /// made of them are the recording's.
+    fn presence_rows(case: &serde_json::Value) -> String {
+        let mut out = String::from("<?xml version=\"1.0\"?><ServerResponse>");
+        for (index, row) in case["answer"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the case answered rows"))
+            .iter()
+            .enumerate()
+        {
+            out.push_str(&format!(
+                "<presence{index} type=\"List\"><UserID>{}</UserID>\
+                 <RegionID>00000000-0000-4000-8000-000000000002</RegionID></presence{index}>",
+                row.as_str().expect("a UserID is text")
+            ));
+        }
+        out.push_str("</ServerResponse>");
+        out
+    }
+
+    /// One recorded `GenericMessage` (261) datagram, re-addressed to the circuit
+    /// this harness admitted, at `sequence`.
+    ///
+    /// The packet's content is the pin's: `parse_packet` decodes the recording's
+    /// own `in`, and the method text, the parameter texts, the transaction id and
+    /// the block layout are those bytes untouched. The two identity fields are
+    /// the only ones replaced, because `valid_packet_ids` compares them against
+    /// the circuit's own and a circuit built from the recording's ids would drop
+    /// the packet at the door. The offsets they are replaced at are asserted
+    /// against the decoded message rather than assumed, so a layout that moves
+    /// fails here and not silently.
+    ///
+    /// The datagram is then rebuilt with `build_raw` over the patched payload and
+    /// the recording's own flags. That is framing and not content: no byte of
+    /// what a module reads is written by Ferroan's message encoder.
+    fn recorded_generic_datagram(
+        record: &serde_json::Value,
+        expect: &CircuitExpect,
+        sequence: u32,
+    ) -> Vec<u8> {
+        use ferroan_protocol::msgs::GenericMessage;
+        use ferroan_protocol::packet::build_raw;
+        use ferroan_protocol::{PacketFlags, parse_packet};
+
+        let name = record["case"].as_str().unwrap_or("the recorded row");
+        let pinned = hex(record["in"]
+            .as_str()
+            .expect("the record carries a datagram"));
+        let parsed = parse_packet(&pinned).expect("the recording decodes");
+        assert_eq!(parsed.id, GenericMessage::ID, "{name}: the message");
+        assert_eq!(parsed.sequence, 0, "{name}: the recording carries none");
+        assert!(parsed.acks.is_empty(), "{name}: the recording carries none");
+
+        let decoded: GenericMessage = parsed.decode().expect("{name}: the body decodes");
+        let mut payload = Vec::new();
+        parsed.id.encode(&mut payload);
+        payload.extend_from_slice(&parsed.body);
+        // `agent_data` is the message's first block: the agent, then the
+        // session, sixteen bytes each, and those two are what the circuit checks.
+        let agent = 4;
+        let session = agent + 16;
+        assert_eq!(
+            &payload[agent..session],
+            decoded.agent_data.agent_id.as_bytes().as_slice(),
+            "{name}: the agent block is where the patch assumes"
+        );
+        assert_eq!(
+            &payload[session..session + 16],
+            decoded.agent_data.session_id.as_bytes().as_slice(),
+            "{name}: the session block is where the patch assumes"
+        );
+        payload[agent..session].copy_from_slice(expect.agent_id.as_bytes());
+        payload[session..session + 16].copy_from_slice(expect.session_id.as_bytes());
+
+        let mut wire = Vec::new();
+        build_raw(
+            &payload,
+            parsed.flags & PacketFlags::ZEROCODED != 0,
+            sequence,
+            parsed.reliable(),
+            parsed.resent(),
+            &parsed.acks,
+            &mut wire,
+        );
+        wire
+    }
+
+    /// Every `OnlineNotification` (322) and `OfflineNotification` (323) datagram
+    /// on a socket until `count` have been seen, in wire order, as the raw bytes
+    /// a recording's `sent` rows are compared with. Both ride the task outbox
+    /// behind the circuit's throttle like the estate floater reply does, so the
+    /// window is `floater_datagrams`' and every other packet an arrival sends is
+    /// read and dropped.
+    async fn notification_datagrams(socket: &tokio::net::UdpSocket, count: usize) -> Vec<Vec<u8>> {
+        use ferroan_protocol::msgs::{OfflineNotification, OnlineNotification};
+        let mut found = Vec::new();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let mut bytes = [0; 4096];
+            while found.len() < count {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id != OnlineNotification::ID && packet.id != OfflineNotification::ID {
+                    continue;
+                }
+                found.push(bytes[..len].to_vec());
+            }
+        })
+        .await
+        .unwrap();
+        found
+    }
+
+    /// How many (322) and (323) datagrams reach a socket in three seconds. The
+    /// negative half, and it runs before any notification exists on that socket:
+    /// both are reliable and this socket never acknowledges them, so a window
+    /// after a positive run would count the retransmissions instead of the
+    /// refusal. The window is `floater_datagrams_quiet`'s.
+    async fn notification_datagrams_quiet(socket: &tokio::net::UdpSocket) -> usize {
+        use ferroan_protocol::msgs::{OfflineNotification, OnlineNotification};
+        let mut count = 0;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut bytes = [0; 4096];
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => {
+                    let id = parse_packet(&bytes[..len]).unwrap().id;
+                    if id == OnlineNotification::ID || id == OfflineNotification::ID {
+                        count += 1;
+                    }
+                }
+                Ok(Err(error)) => panic!("the socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        count
+    }
+
+    /// Q862's production route, end to end: a recorded `GenericMessage` (261)
+    /// datagram on an admitted circuit, through the login-scene closure
+    /// `dispatch_circuits` installs and `presence_notifications`, to a presence
+    /// service of this test's own, and back as the two notification packets the
+    /// pin's recording says `PresenceModule.OnRequestOnlineNotification` sent.
+    ///
+    /// This is the half of the door no other test reaches, and the half the
+    /// review's own mutation fell through. The client's replay
+    /// (`circuit_tests.rs`) substitutes the recorded lists for the region's
+    /// reply, and `presence_bridge.rs`'s walk test reads the service's answer
+    /// with no circuit at all; changing the outgoing method from `getagents` to
+    /// `getagent` left both green. Here the connector runs for real. The form
+    /// the stub records is the query string `PresenceServicesConnector.GetAgents`
+    /// (`PresenceServicesConnector.cs` 302-311) builds and `ServerUtils
+    /// .BuildQueryString` (355-376) encodes — three constants in that order and
+    /// one `uuids[]=` term per parameter, in packet order — and the packets on
+    /// the socket are compared byte for byte with the recording's `sent` rows,
+    /// flags and all but the four sequence bytes the circuit supplies.
+    ///
+    /// What is the test's own and not the pin's is stated in
+    /// [`recorded_generic_datagram`] and [`presence_rows`]: the datagram is
+    /// re-addressed to this circuit, and the XML is built here from the
+    /// recording's `answer` list. The ids, the order they are answered in, the
+    /// two lists the module built and the compared bytes are the recording's.
+    #[tokio::test]
+    async fn a_recorded_presence_packet_reaches_the_service_and_comes_back_as_the_recorded_notices()
+    {
+        let case = presence_case(&presence_fixture(), "two-of-three");
+        let rows = presence_rows(&case);
+        let stub = PresenceStub::start(PresenceFraming::Declared(rows)).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness =
+            Harness::with_presence_service(Some(frame), stub.uri.clone(), String::new()).await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let datagram = recorded_generic_datagram(&case, &owner, 4);
+        socket.send(&datagram).await.unwrap();
+
+        let queries = wait_for_agent_queries(&stub, 1).await;
+        assert_eq!(
+            queries.len(),
+            1,
+            "one message made {} agent query(ies), and the handler asks once for \
+             the whole list (PresenceModule.cs 124)",
+            queries.len()
+        );
+        let asked: Vec<String> = case["calls"][0]
+            .as_array()
+            .expect("one call per case")
+            .iter()
+            .map(|term| term.as_str().expect("a parameter is text").to_string())
+            .collect();
+        let mut want = String::from("VERSIONMIN=1&VERSIONMAX=1&METHOD=getagents");
+        for id in &asked {
+            want.push_str("&uuids[]=");
+            want.push_str(id);
+        }
+        assert_eq!(
+            queries[0], want,
+            "the form the region posted is not the query string \
+             PresenceServicesConnector.GetAgents builds (302-311) and \
+             BuildQueryString encodes (355-376)"
+        );
+
+        let wanted = case["sent"].as_array().expect("the recorded sends");
+        let sent = notification_datagrams(&socket, wanted.len()).await;
+        assert_eq!(
+            sent.len(),
+            wanted.len(),
+            "{} notification for {} recorded",
+            sent.len(),
+            wanted.len()
+        );
+        for (raw, row) in sent.iter().zip(wanted) {
+            let name = row["name"].as_str().expect("the row names its message");
+            let recorded = hex(row["bytes"].as_str().expect("the row carries bytes"));
+            // The flags and everything after the sequence, on the same
+            // exception the client's replay makes: the circuit's own counter
+            // supplies the four sequence bytes.
+            assert_eq!(raw[0], recorded[0], "{name}: the flags byte");
+            assert_eq!(raw[5..], recorded[5..], "{name}: the id and body");
+        }
+        // Read again after the whole round trip, so a second query that landed
+        // while the packets were being compared is counted and not missed.
+        assert_eq!(
+            stub.agent_queries().len(),
+            1,
+            "the round trip made a second agent query"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The reply rule at the viewer's end: the same XML served chunked sends
+    /// nothing and served with a declared length sends the two packets
+    /// (`WebUtil.cs` 1280, and `PresenceServicesConnector.GetAgents` 322-326
+    /// which answers its `null` on exactly the empty text 1280 leaves).
+    ///
+    /// The chunked half runs first on the circuit, so its quiet window is clean:
+    /// both notifications are reliable and this socket never acknowledges them,
+    /// and a window after a positive run would count the retransmissions instead
+    /// of the refusal. The form is asserted on that half too, because a region
+    /// that posted nothing would also send nothing — the stub having seen the
+    /// query is what makes the silence the reply's and not the request's.
+    #[tokio::test]
+    async fn a_chunked_presence_reply_sends_nothing_and_a_declared_one_sends_both() {
+        let case = presence_case(&presence_fixture(), "two-of-three");
+        let rows = presence_rows(&case);
+        let stub = PresenceStub::start(PresenceFraming::Streamed(rows.clone())).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness =
+            Harness::with_presence_service(Some(frame), stub.uri.clone(), String::new()).await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let datagram = recorded_generic_datagram(&case, &owner, 4);
+        socket.send(&datagram).await.unwrap();
+        let queries = wait_for_agent_queries(&stub, 1).await;
+        assert_eq!(
+            queries.len(),
+            1,
+            "the chunked run posted {} agent query(ies)",
+            queries.len()
+        );
+        assert_eq!(
+            notification_datagrams_quiet(&socket).await,
+            0,
+            "WebUtil.cs 1280 does not read a reply that declares no \
+             Content-Length, GetAgents (322-326) answers its null on that empty \
+             text, and the bridge refuses the post, so neither packet goes out"
+        );
+
+        // The same XML and the same packet, with a declared length.
+        stub.frame_as(PresenceFraming::Declared(rows));
+        let datagram = recorded_generic_datagram(&case, &owner, 5);
+        socket.send(&datagram).await.unwrap();
+        let queries = wait_for_agent_queries(&stub, 2).await;
+        assert_eq!(
+            queries.len(),
+            2,
+            "the declared run posted {} agent query(ies)",
+            queries.len()
+        );
+        assert_eq!(
+            queries[1], queries[0],
+            "the second run asked for the same ids as the first"
+        );
+        assert_eq!(
+            notification_datagrams(&socket, 2).await.len(),
+            2,
+            "the identical XML with a declared length answers one row and the \
+             module sends the (322) and the (323)"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// One region whose `[Modules]` section carries `Setup_PresenceModule =
+    /// <selector>`, one admitted viewer, and the recording's `two-of-three`
+    /// packet posted on that viewer's circuit: the agent queries the presence
+    /// stub saw, the notification datagrams the socket received and every form
+    /// the stub was posted.
+    ///
+    /// The two callers differ in the selector alone, which is what makes the
+    /// pair a gate and not a region that answers nothing.
+    async fn presence_module_selector_gate(selector: &str) -> (Vec<String>, usize, Vec<String>) {
+        let case = presence_case(&presence_fixture(), "two-of-three");
+        let stub = PresenceStub::start(PresenceFraming::Declared(presence_rows(&case))).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_presence_service(
+            Some(frame),
+            stub.uri.clone(),
+            format!("[Modules]\nSetup_PresenceModule={selector}\n"),
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let datagram = recorded_generic_datagram(&case, &owner, 4);
+        socket.send(&datagram).await.unwrap();
+        let notices = notification_datagrams_quiet(&socket).await;
+        // A short wait beside the socket's window, so a post that landed just
+        // after it is still counted.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let posted = stub.bodies();
+        let queries = stub.agent_queries();
+        harness.finish().await.unwrap();
+        (queries, notices, posted)
+    }
+
+    /// `[Modules] Setup_PresenceModule = disabled` and the packet the pin's
+    /// recording carries: zero service calls and zero notices.
+    ///
+    /// `RegionModulesControllerPlugin.cs` 104 asks `CheckModuleEnabled`
+    /// (256-284) about every shared module it discovered, which reads that key at
+    /// 259-260 and skips the module on the one word `disabled` at 267;
+    /// `PresenceModule.OnNewClient` (111-114) registers
+    /// `requestonlinenotification` only from a loaded module, and
+    /// `HandleGenericMessage` returns at `LLClientView.cs` 8985-8986 when the
+    /// table is empty — before it reads the packet. So the service is asked
+    /// nothing and the viewer is sent nothing.
+    ///
+    /// The control is the same packet on a region that names no key, which
+    /// `a_recorded_presence_packet_reaches_the_service_and_comes_back_as_the_recorded_notices`
+    /// runs. Without that pair this test would pass on a region that answered
+    /// nothing at all.
+    #[tokio::test]
+    async fn a_disabled_presence_module_asks_the_service_nothing_and_sends_nothing() {
+        let (queries, notices, posted) = presence_module_selector_gate("disabled").await;
+        assert_eq!(
+            notices, 0,
+            "a region that never loaded the module has the method unregistered, \
+             so HandleGenericMessage returns at 8985-8986 and sends nothing"
+        );
+        assert!(
+            queries.is_empty(),
+            "the presence service was asked for agents by a region whose module \
+             configuration says disabled: {posted:?}"
+        );
+    }
+
+    /// A selector whose class is not the module's, and the same packet: zero
+    /// service calls and zero notices, on the region's own route and not only in
+    /// the config pass.
+    ///
+    /// `CheckModuleEnabled` 271-277 takes the class after the first slash, or the
+    /// whole value when there is none, and 278-280 loads the module only on an
+    /// empty class or on `node.Type.ToString()`, the full type name
+    /// `PluginRegistration.cs` 60 registers. The review of 27 December 2026 found
+    /// this crate carrying neither branch, so any value that was not the one word
+    /// left the module loaded here and unregistered at the pin — the region
+    /// asking the presence service and sending the (322) and (323) for a module
+    /// the pin would not have loaded.
+    ///
+    /// The selector below is the module's own simple name under the namespace
+    /// OpenSim carried before the reorganisation the pin's tree records, which is
+    /// the mistake an operator's older ini makes; the config pass's own table is
+    /// `the_presence_module_gate_carries_the_pins_class_branch`, and the control
+    /// for a region that does load the module is the first of the
+    /// production-route tests.
+    #[tokio::test]
+    async fn a_presence_module_selector_naming_another_class_asks_the_service_nothing() {
+        let (queries, notices, posted) =
+            presence_module_selector_gate("OpenSim.Region.OptionalModules.Presence.PresenceModule")
+                .await;
+        assert_eq!(
+            notices, 0,
+            "a selector whose class is not the module's leaves the method \
+             unregistered, so HandleGenericMessage returns at 8985-8986"
+        );
+        assert!(
+            queries.is_empty(),
+            "the presence service was asked for agents by a region whose module \
+             selector names another class: {posted:?}"
+        );
+    }
+
     /// The (260) `simulatormessage`'s production routing (Q664): a blue-box
     /// packet on an admitted circuit that may issue estate commands reaches
     /// the frame through the login-scene closure `dispatch_circuits`
@@ -7357,7 +9325,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(owner, link).unwrap().blocking_wait().unwrap();
         // The arrival's own packets are not what this test reads.
@@ -7478,7 +9446,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(owner, link).unwrap().blocking_wait().unwrap();
 
@@ -7502,7 +9470,7 @@ mod tests {
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         ));
         assert!(
-            matches!(inbox.try_recv(), Ok(EstateFanOutJob { .. })),
+            matches!(inbox.try_recv(), Ok(EstateFanOutJob::Access { .. })),
             "a delta carrying the facts takes the slot"
         );
 
@@ -7838,7 +9806,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(owner, link).unwrap().wait().await.unwrap();
         // Attach registers the viewer. Edit still needs a seated presence;
@@ -9229,6 +11197,85 @@ mod tests {
         );
     }
 
+    /// The two handles a saved item's two services are asked through (Q857),
+    /// both of them production wiring no test drives. Every test of a save
+    /// builds its own rig and calls `bind_frame` and `bind_staff` on it
+    /// (`fetch_caps.rs` 5573 and 5575), so the shipped region is the only place
+    /// either line runs, and deleting either leaves the suite green while
+    /// `FetchCaps::seated` (`fetch_caps.rs` 1770) answers `false` for every
+    /// agent — every save refused as one whose avatar left the scene, at
+    /// `Scene.Inventory.cs` 745's own lookup, and no alert queued on the
+    /// circuit — and `is_administrator` (`fetch_caps.rs` 1870) answers `false`
+    /// for every agent, so a script saved under
+    /// `allowed_script_editors = Administrators` is refused whatever the
+    /// account's level says. Neither deletion is one the compiler catches: a
+    /// wholesale removal takes the call with the handle it feeds, and the
+    /// source assertion is what reddens on it, in the shape the two tests above
+    /// already use.
+    #[test]
+    fn the_saves_bind_the_frame_and_the_staff_gate() {
+        let source = include_str!("startup.rs");
+        // `serve` is the driver: its body runs to the first brace at column
+        // zero and the stages below it are the moved body. The gate is bound in
+        // the driver's own text and the frame in the stage that builds the cap,
+        // so the two are read from those two slices and nowhere else.
+        let driver = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("\n}\n")
+            .expect("the driver's close")
+            .0;
+        let caps = startup_stage(source, "stage_caps");
+
+        let staff = driver
+            .find("fetch.bind_staff(")
+            .expect("the driver binds the region's staff gate onto the saves");
+        assert!(
+            driver[staff..].starts_with("fetch.bind_staff(simulation.staff_gate())"),
+            "the gate must be the simulation's own live one, which the estate load \
+             and the account levels write through, and not a copy taken from the \
+             config; the call is `{}`",
+            driver[staff..].lines().next().unwrap_or("")
+        );
+        let built = driver
+            .find("stage_caps(")
+            .expect("the driver calls stage_caps");
+        let workers = driver
+            .find("stage_workers(")
+            .expect("the driver calls stage_workers");
+        assert!(
+            built < workers && workers < staff,
+            "the cap the gate binds onto is built at {built} and the simulation that \
+             owns the gate at {workers}, so the bind at {staff} must sit after both"
+        );
+
+        let frame = caps
+            .find("fetch.bind_frame(")
+            .expect("stage_caps binds the frame the two saves read presence from");
+        let guard = caps[..frame]
+            .rfind("if let Some(terrain) = terrain {")
+            .expect("the frame is the terrain the stage was handed");
+        assert!(
+            caps[frame..].starts_with("fetch.bind_frame(Arc::clone(terrain))"),
+            "the handle must be the stage's own frame, the one the parcel caps and \
+             the dynamic-texture cache hold, and not a second one built for the saves"
+        );
+        assert!(
+            !caps[guard + "if let Some(terrain) = terrain {".len()..frame].contains("\n    }\n"),
+            "the bind sits inside the stage's `if let Some(terrain)` and not beside it, \
+             where a region with no frame would bind one"
+        );
+        let handed = caps
+            .find("Ok((\n        fetch,")
+            .expect("stage_caps hands the cap out");
+        assert!(
+            frame < handed,
+            "the frame is bound at {frame} and the cap is handed out at {handed}, so a \
+             driver holding it earlier would hold one with no frame"
+        );
+    }
+
     /// The attachments wiring (Q571b), both halves: `load_terrain` installs
     /// the resolved section and the gate's input — the frame's own door
     /// reads the active state back, on with the gate open and dark with it
@@ -9954,17 +12001,17 @@ mod tests {
         );
         assert!(
             squashed.contains("environment_module,services,email_egress,))"),
-            "the stage hands the strong holder back as the fifth element of its \
-             tuple and the mail worker's end as the sixth; dropping either there \
+            "the stage hands the strong holder back as the fourth element of its \
+             tuple and the mail worker's end as the fifth; dropping either there \
              leaves nothing for the driver to hold"
         );
         let driver_squashed: String = driver.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(
             driver_squashed
-                .contains("environment_module,_services,_email_egress,)=stage_environment("),
-            "the driver binds the fifth element as the named `_services`, which \
+                .contains("environment_module,_services,_email_egress)=stage_environment("),
+            "the driver binds the fourth element as the named `_services`, which \
              holds the `Arc` the installed doors upgrade weakly for the run, and \
-             the sixth as the named `_email_egress`, whose drop ends the mail \
+             the fifth as the named `_email_egress`, whose drop ends the mail \
              worker; `_` in either place drops it at the `let` and the doors \
              answer the pin's missing-store returns from then on (D240), while \
              the mail worker outlives the region"
@@ -10105,6 +12152,17 @@ mod tests {
             body.contains("frame\n        .set_dwell_module(config.dwell_module)"),
             "the terrain load must install the resolved [Dwell] flag, argument whole"
         );
+        // The same for Q863's lure gate (Q863 FIX 1): `LureModule.Initialise`
+        // (`LureModule.cs` 48-58) and its `RegionLoaded` transfer leg (74-96)
+        // resolve the `[Messaging]` section before the first client, and a
+        // frame nothing installs leaves `lure_module` at its false field
+        // initializer — the pin's `m_Enabled` (46) — so a deleted call here
+        // would silently turn every region's local lures off, and the
+        // behavioural test beside it installs its own flag and cannot see that.
+        assert!(
+            body.contains("frame\n        .set_lure_module(config.lure_module)"),
+            "the terrain load must install the resolved [Messaging] lure flag, argument whole"
+        );
         assert!(
             body.contains("frame\n        .set_region_handle(config.handle())"),
             "the terrain load must install the region's own handle, argument whole"
@@ -10145,6 +12203,37 @@ mod tests {
             config.handle(),
             fixture_recorded_handle(),
             "world location 256, 256 packs the fixture's recorded handle"
+        );
+    }
+
+    /// Q851: the region installs the resolved `permissionmodules` flag before
+    /// the first client, as `PrimLimitsModule.Initialise`
+    /// (`PrimLimitsModule.cs` 56-68 at Pin10) runs before the first client and
+    /// `AddRegion` (74-86) subscribes `CanRezObject` (80) only when the module
+    /// is listed. The flag has no read-back getter — `Request::PrimLimitsModule`
+    /// writes `Scene::prim_limits_module` and `Scene::parcel_capacity_allows`
+    /// reads it — so, as for the dwell flag above, the load body's source is
+    /// what pins the wiring: the call is matched whole, argument included, and
+    /// installed once. The verdict the argument carries is pinned on the config
+    /// side by `the_prim_limits_module_follows_the_permission_modules_key`.
+    #[test]
+    fn load_terrain_installs_the_prim_limits_flag() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn load_terrain(")
+            .expect("load_terrain")
+            .1
+            .split_once("fn log_world_map(")
+            .expect("log_world_map")
+            .0;
+        assert!(
+            body.contains("frame\n        .set_prim_limits_module(config.prim_limits_module)"),
+            "the terrain load must install the resolved permissionmodules flag, argument whole"
+        );
+        assert_eq!(
+            body.matches("set_prim_limits_module(").count(),
+            1,
+            "load_terrain installs the prim limits flag once"
         );
     }
 
@@ -12316,7 +14405,7 @@ mod tests {
         DisableSimulator, KickUser, LogoutReply, LogoutRequest, RegionHandshake, SetAlwaysRun,
         StartPingCheck, UseCircuitCode,
     };
-    use ferroan_protocol::{Msg, MsgId, build_packet, parse_packet};
+    use ferroan_protocol::{Msg, MsgId, build_packet, field_str, parse_packet};
     use serde_json::{Value, json};
     use std::sync::{Arc, Mutex};
     use uuid::Uuid;
@@ -12352,7 +14441,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         let local_id = frame.attach(agent, link).unwrap().wait().await.unwrap();
         let pose = Presence {
@@ -12447,7 +14536,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(owner, link).unwrap().wait().await.unwrap();
         let pose = Presence {
@@ -12621,7 +14710,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame
             .attach(owner, link)
@@ -13911,6 +16000,35 @@ mod tests {
             .await
         }
 
+        /// The profiles-module harness (Q885): `[UserProfiles]
+        /// ProfileServiceURL`, the one key `UserProfileModule.Initialise`
+        /// (275-315) reads to decide whether the module is on. A non-empty text
+        /// makes [`ProfilesClient::registered`] answer true, which is what lets
+        /// the login-scene closure answer a (169) for a root bot; the empty one
+        /// is the pin's second `Enabled = false` return (291-295) and answers
+        /// nothing. Neither URI is ever called: the NPC arm reads the frame and
+        /// no service (`UserProfileModule.cs` 1647-1655), and `settle` — the
+        /// DNS half of `Initialise`'s `OSHTTPURI` — runs at `startup.rs` 472,
+        /// which the harness does not reach. `http://127.0.0.1:9` is the
+        /// unreachable stub [`Harness::with_groups`] names for its own
+        /// connector, and nothing dials it here.
+        async fn with_profiles(
+            scene: Option<Arc<TerrainFrame>>,
+            profile_service_url: &str,
+        ) -> Self {
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                GodAccount::plain(),
+                format!("[UserProfiles]\nProfileServiceURL={profile_service_url}\n"),
+            )
+            .await
+        }
+
         /// The avatar-service harness (Q571e): `[AvatarService]`'s
         /// `AvatarServerURI` names a stub that answers `getavatar` at `/avatar`
         /// with the stored `_ap_` rows the test hands it, so `serve_agent` has
@@ -13933,6 +16051,35 @@ mod tests {
                 scene,
                 GodAccount::plain(),
                 format!("[AvatarService]\nAvatarServerURI={uri}\n"),
+            )
+            .await
+        }
+
+        /// The presence-service harness (Q862): `[PresenceService]`'s
+        /// `PresenceServerURI` names a stub the test owns, so the region's
+        /// connector posts to an endpoint whose forms the test reads and whose
+        /// reply the test chooses. The fixed ini points that key at the grid
+        /// mock, which answers `Success` to any method and would leave
+        /// `PresenceClient::get_agents` no row to read; a test that asserts the
+        /// form the connector posted needs its own endpoint. `extra_settings`
+        /// carries whatever else the run needs — `[Modules]
+        /// Setup_PresenceModule=disabled` among them — and is merged into the
+        /// sections the fixed ini already carries, for the reason
+        /// [`Harness::with_group_chat`] gives.
+        async fn with_presence_service(
+            scene: Option<Arc<TerrainFrame>>,
+            presence_uri: String,
+            extra_settings: String,
+        ) -> Self {
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                GodAccount::plain(),
+                format!("[PresenceService]\nPresenceServerURI={presence_uri}\n{extra_settings}"),
             )
             .await
         }
@@ -14429,6 +16576,7 @@ mod tests {
             CircuitExpect {
                 agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
                 session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                generation: Uuid::nil(),
                 circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
                 region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
             }
@@ -14480,6 +16628,7 @@ mod tests {
             CircuitExpect {
                 agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
                 session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                generation: Uuid::nil(),
                 circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
                 region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
             }
@@ -14527,6 +16676,7 @@ mod tests {
             CircuitExpect {
                 agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
                 session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                generation: Uuid::nil(),
                 circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
                 region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
             }
@@ -14579,6 +16729,7 @@ mod tests {
             CircuitExpect {
                 agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
                 session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                generation: Uuid::nil(),
                 circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
                 region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
             }
@@ -14660,7 +16811,7 @@ mod tests {
 
     async fn send<M: Msg>(socket: &tokio::net::UdpSocket, message: &M, sequence: u32) {
         let mut wire = Vec::new();
-        build_packet(message, sequence, true, false, &[], &mut wire);
+        build_packet(message, sequence, true, false, &[], &mut wire).unwrap();
         socket.send(&wire).await.unwrap();
     }
 
@@ -15505,6 +17656,179 @@ mod tests {
             !lifts.contains(&agent.to_string()),
             "nor an appearance lift for an avatar the frame no longer holds: {lifts}"
         );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q855's closing check, and the one the review's mutation reddens: a valid
+    /// packet 284 over a real circuit, through the dispatch `circuit_dispatch`
+    /// installs and the frame's own admission, is spent by a **running** inventory
+    /// worker as the two requests the pin's handler raises.
+    ///
+    /// Every other removal check stops short of one of the legs this walks, and
+    /// Q855's independent review showed what that costs. Changing only
+    /// `inventory_ops_drive.rs`'s `run` — the `OpJob::Remove` arm that discards
+    /// the removal future — left every test of the worker module green, the
+    /// five-case replay among them, `cargo test -p ferroan-region --lib
+    /// inventory_ops_drive` reading 24 passed and 0 failed with the mutation in
+    /// and this test alone reddening at its 20 s deadline. `circuit_tests.rs`'s
+    /// `the_three_removal_packets_post_the_circuits_agent_and_the_packet_ids`
+    /// replaces the login scene, so it witnesses the post and not the dispatch;
+    /// `scene_call.rs`'s arm test takes the job out of the queue itself; and
+    /// `inventory_ops_drive.rs`'s `every_recorded_removal_replays` calls
+    /// `perform_remove` directly. This one holds the whole chain at once: the
+    /// circuit's own id gate, the production `scene_call`, the frame's bound and
+    /// its one receiver, and the worker `ferroan_region::startup` spawns from the
+    /// config's inventory URI.
+    ///
+    /// What it witnesses is the pin's order and the pin's principal. A 284 with
+    /// two folders and two items produces `DELETEFOLDERS` and then `DELETEITEMS`
+    /// — `HandleRemoveInventoryObjects` raises `OnRemoveInventoryFolder` at
+    /// `LLClientView.cs` 10584 and `OnRemoveInventoryItem` at 10589, and
+    /// `Scene.RemoveInventoryFolder` (`Scene.Inventory.cs` 1874) and
+    /// `Scene.RemoveInventoryItem` (1862) make the one call each, folders first —
+    /// each naming the circuit's agent and not any id the packet carried, and
+    /// each carrying the packet's own ids in packet order as one `KEY[]=` term
+    /// per item (`ServerUtils.BuildQueryString`'s `List<string>` arm,
+    /// `Source/OpenSim.Server.Base/ServerUtils.cs` 365-376, the append at 373).
+    /// The service answers `True` to both, which the pin discards
+    /// (`Scene.Inventory.cs` 1862, 1874), so the second request is made whatever
+    /// the first said. The answer is the pinned fake's own
+    /// (`tools/give-oracle/Program.cs` 1257-1264, 1274-1282), and the two bodies
+    /// are compared term for term against what that encoding writes rather than
+    /// against a Ferroan round trip.
+    #[tokio::test]
+    async fn a_packet_284_over_a_real_circuit_is_spent_by_a_running_inventory_worker() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let inbox = frame
+            .inventory_op_inbox()
+            .expect("a fresh frame holds the inventory worker's receiver");
+
+        // The inventory service the worker posts to. It records every body and
+        // answers the `RESULT True` the pin's own recording fake answers, so
+        // neither request is stopped and the order witnessed is the packet's and
+        // not a refusal's.
+        let recorded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let service = axum::Router::new().route(
+            "/xinventory",
+            axum::routing::post({
+                let recorded = Arc::clone(&recorded);
+                move |body: String| {
+                    let recorded = Arc::clone(&recorded);
+                    async move {
+                        recorded
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .push(body);
+                        (
+                            axum::http::StatusCode::OK,
+                            "<?xml version=\"1.0\"?><ServerResponse><RESULT>True</RESULT></ServerResponse>"
+                                .to_owned(),
+                        )
+                    }
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let inventory = ferroan_region::inventory::InventoryClient::new(&base, http)
+            .expect("the stub names an endpoint");
+        // The worker `startup.rs` spawns, on the frame's own receiver and with a
+        // client of the test's own, so the chain below is the production one and
+        // only the service's address differs.
+        let worker =
+            ferroan_region::inventory_ops_drive::spawn(Arc::clone(&frame), inbox, inventory);
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            GodAccount::plain(),
+        )
+        .await;
+        let (expect, socket) = seated_viewer(&harness).await;
+
+        let first_folder = Uuid::from_u128(0x855_0020);
+        let second_folder = Uuid::from_u128(0x855_0021);
+        let first_item = Uuid::from_u128(0x855_0030);
+        let second_item = Uuid::from_u128(0x855_0031);
+        let mut packet = ferroan_protocol::msgs::RemoveInventoryObjects::default();
+        packet.agent_data.agent_id = expect.agent_id;
+        packet.agent_data.session_id = expect.session_id;
+        packet.folder_data = vec![
+            ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+                folder_id: first_folder,
+            },
+            ferroan_protocol::msgs::remove_inventory_objects::FolderData {
+                folder_id: second_folder,
+            },
+        ];
+        packet.item_data = vec![
+            ferroan_protocol::msgs::remove_inventory_objects::ItemData {
+                item_id: first_item,
+            },
+            ferroan_protocol::msgs::remove_inventory_objects::ItemData {
+                item_id: second_item,
+            },
+        ];
+        send(&socket, &packet, 3).await;
+
+        // A deadline and not a bare wait, so a worker that drops the job leaves
+        // an assertion behind and not a test the run has to be interrupted.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let seen = {
+                    let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+                    recorded.clone()
+                };
+                if seen.len() >= 2 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a running worker spent both of packet 284's requests within 20 s");
+        // A settle, because the worker is done when the second body is on the
+        // wire and a third request would be a bug this test has to name rather
+        // than miss by reading the record one poll early.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let bodies = {
+            let recorded = recorded.lock().unwrap_or_else(|poison| poison.into_inner());
+            recorded.clone()
+        };
+
+        assert_eq!(
+            bodies.len(),
+            2,
+            "one folder request and one item request, and no third: {bodies:?}"
+        );
+        assert_eq!(
+            bodies[0],
+            format!(
+                "METHOD=DELETEFOLDERS&PRINCIPAL={}&FOLDERS[]={}&FOLDERS[]={}",
+                expect.agent_id, first_folder, second_folder
+            ),
+            "folders first, as 10584 raises them before 10589, under the circuit's principal"
+        );
+        assert_eq!(
+            bodies[1],
+            format!(
+                "METHOD=DELETEITEMS&PRINCIPAL={}&ITEMS[]={}&ITEMS[]={}",
+                expect.agent_id, first_item, second_item
+            ),
+            "then the items in packet order, and the packet named no agent of its own"
+        );
+
+        worker.abort();
         harness.finish().await.unwrap();
     }
 
@@ -17266,7 +19590,7 @@ mod tests {
             }),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         frame.attach(agent, link).unwrap().wait().await.unwrap();
         // A builder for the fan-out; the test reads the feed, not the builder.
@@ -17397,7 +19721,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -17480,7 +19804,7 @@ mod tests {
                     }),
                     teleport_flags: 0,
                     rights: Default::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -17534,7 +19858,7 @@ mod tests {
                 panic!("camera packet");
             };
             let mut wire = Vec::new();
-            ferroan_protocol::build_packet(&packet, 1, true, false, &[], &mut wire);
+            ferroan_protocol::build_packet(&packet, 1, true, false, &[], &mut wire).unwrap();
             let received = ferroan_protocol::parse_packet(&wire)
                 .unwrap()
                 .decode::<CameraConstraint>()
@@ -17612,7 +19936,7 @@ mod tests {
                     }),
                     teleport_flags: 0,
                     rights: Default::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -17703,7 +20027,7 @@ mod tests {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             };
             let mut wire = Vec::new();
-            ferroan_protocol::build_packet(&packet, 1, true, false, &[], &mut wire);
+            ferroan_protocol::build_packet(&packet, 1, true, false, &[], &mut wire).unwrap();
             let received = ferroan_protocol::parse_packet(&wire)
                 .unwrap()
                 .decode::<CameraConstraint>()
@@ -17758,7 +20082,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -17842,7 +20166,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -18004,7 +20328,7 @@ mod tests {
                         }),
                         teleport_flags: 1 << 7,
                         rights: ferroan_scene::DeleteRights::default(),
-                        viewer_god: false,
+                        god: ferroan_scene::GodController::default(),
                     },
                 )
                 .unwrap()
@@ -18206,7 +20530,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -18371,7 +20695,7 @@ mod tests {
                     }),
                     teleport_flags: 0,
                     rights: Default::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -18472,6 +20796,604 @@ mod tests {
         );
     }
 
+    /// Q856's door in the running region. The post the circuit makes reaches the
+    /// frame as `SceneCall::RequestTaskInventory`, the frame answers with the
+    /// `ReplyTaskInventory` `SendTaskInventory` (`LLClientView.cs` 2964-2988)
+    /// writes by hand, and the `SceneFeed` turns it into the wire message — so a
+    /// dropped arm in either match fails here rather than at a viewer. The file
+    /// that answer named is then downloadable through the same region:
+    /// `Util.FieldToString` (`Util.cs` 1680-1707) drops a field's last byte, so
+    /// the viewer's `RequestXfer` names the string without 1672's terminator, and
+    /// the region's own download engine serves the recording's text back.
+    ///
+    /// The prim is the recording's notecard prim, admitted through `with_objects`
+    /// and found by its uuid rather than by a guessed local id. The gate is the
+    /// stored scene's own, which starts on bypass — the reading the pin's
+    /// no-permissions-module façade answers — so the file carries the asset id
+    /// exactly as `task_inventory_notecard` does. The byte-for-byte comparison of
+    /// every recorded text against the builder is the scene suite's; this one
+    /// walks the region's own legs and holds the served bytes to the recording.
+    #[tokio::test]
+    async fn the_task_inventory_door_answers_in_the_region_and_serves_the_file() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/xfer/observations.json");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let case = fixture["inventory_cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["name"].as_str() == Some("task_inventory_notecard"))
+            .expect("the recording carries the notecard case");
+        let step = &case["steps"][0];
+        let reply = &step["reply"][0];
+        let part_uuid = Uuid::parse_str(case["prim"]["uuid"].as_str().unwrap()).unwrap();
+        let text = step["state"]["files"][0]["text"].as_str().unwrap();
+
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = part_uuid;
+        root.name = "notecard box".to_owned();
+        root.inventory_serial = Some(case["prim"]["inventory_serial"].as_u64().unwrap() as u32);
+        root.items = case["prim"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                let id = |field: &str| Uuid::parse_str(item[field].as_str().unwrap()).unwrap();
+                let word = |field: &str| item[field].as_u64().unwrap() as u32;
+                let code = |field: &str| item[field].as_i64().unwrap() as i32;
+                let mut out = ferroan_scene::blank_item(0);
+                out.item_id = id("item_id");
+                out.asset_id = id("asset_id");
+                out.name = item["name"].as_str().unwrap().to_owned();
+                out.description = item["description"].as_str().unwrap().to_owned();
+                out.asset_type = code("type");
+                out.inv_type = code("inv_type");
+                out.flags = word("flags");
+                out.base_permissions = word("base_permissions");
+                out.current_permissions = word("current_permissions");
+                out.group_permissions = word("group_permissions");
+                out.everyone_permissions = word("everyone_permissions");
+                out.next_permissions = word("next_permissions");
+                out.creator_id = item["creator_id"].as_str().unwrap().to_owned();
+                out.last_owner_id = id("last_owner_id");
+                out.group_id = id("group_id");
+                out.owner_id = id("owner_id");
+                out.creation_date = word("creation_date");
+                out
+            })
+            .collect();
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+        )
+        .unwrap();
+
+        let agent = Uuid::from_u128(0x856);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(true.into()),
+                    circuit_open: Arc::new(true.into()),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Test".into(),
+                        last_name: "User".into(),
+                        title: String::new(),
+                        texture: Vec::new(),
+                        visual_params: Vec::new(),
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 0,
+                    rights: Default::default(),
+                    god: ferroan_scene::GodController::default(),
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let local_id = frame
+            .local_id_of_uuid(part_uuid)
+            .expect("the recorded part is admitted");
+        let adapter = SceneFeed {
+            feed,
+            viewer: agent,
+            region_handle: 7,
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache: false,
+            events: None,
+        };
+
+        let answer = scene_call(&frame, agent, SceneCall::RequestTaskInventory { local_id })
+            .reply()
+            .await
+            .unwrap();
+        assert!(matches!(answer, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+        let packets = adapter.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "one answer rides the feed");
+        let ferroan_client::AvatarPacket::ReplyTaskInventory(reply_packet) = &packets[0] else {
+            panic!("a task-inventory reply");
+        };
+        assert_eq!(
+            reply_packet.inventory_data.task_id, part_uuid,
+            "the part the viewer named"
+        );
+        assert_eq!(
+            reply_packet.inventory_data.serial,
+            reply["serial"].as_i64().unwrap() as i16,
+            "the serial the call answers with"
+        );
+        let filename = &reply_packet.inventory_data.filename;
+        assert_eq!(
+            filename.len(),
+            reply["name_len"].as_u64().unwrap() as usize,
+            "2981 puts the name field's byte count in the packet"
+        );
+        assert_eq!(
+            filename.last(),
+            Some(&0),
+            "1672's `Utils.StringToBytes` appended the terminator"
+        );
+        // The name the viewer sends back with its `RequestXfer`: the field read
+        // the way `HandleRequestXfer` (10351) reads it.
+        let requested = ferroan_protocol::field_str(filename);
+        assert_eq!(
+            requested.len() + 1,
+            filename.len(),
+            "one byte short of the field, as 1707 drops"
+        );
+
+        let download = scene_call(
+            &frame,
+            agent,
+            SceneCall::XferRequest {
+                xfer_id: 1,
+                file_name: requested,
+                task_throttle: 18_500,
+                ping_ms: 20,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        assert!(matches!(download, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+        let packets = adapter.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the file's first chunk");
+        let ferroan_client::AvatarPacket::Xfer(chunk) = &packets[0] else {
+            panic!("an xfer chunk");
+        };
+        assert_eq!(chunk.xfer_id.id, 1);
+        assert_eq!(
+            chunk.xfer_id.packet,
+            ferroan_scene::xfer::LAST_PACKET_BIT,
+            "the recording's {} bytes are under the engine's thousand-byte payload, \
+             so the one packet is also the last and carries the bit XferModule.cs \
+             413-422 or's on",
+            text.len()
+        );
+        let mut want = u32::try_from(text.len())
+            .expect("the recording's text is under four gigabytes")
+            .to_le_bytes()
+            .to_vec();
+        want.extend_from_slice(text.as_bytes());
+        assert_eq!(
+            chunk.data_packet.data, want,
+            "the total length and then the recording's whole text, which is under \
+             the thousand-byte chunk the engine cuts at"
+        );
+    }
+
+    /// One god-powers post through the region binary's own `scene_call`, and
+    /// the frame's tick that carries the answer.
+    async fn god_toggle(frame: &TerrainFrame, agent: Uuid, godlike: bool) {
+        let reply = scene_call(frame, agent, SceneCall::RequestGodlikePowers { godlike })
+            .reply()
+            .await
+            .unwrap();
+        assert!(matches!(reply, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+    }
+
+    /// One drain of a viewer's feed, split into the two shapes this row's
+    /// packets become on the wire. Draining once is the point: a second call
+    /// would find the feed empty and its assertion would pass whatever the
+    /// handler did.
+    fn god_answers(adapter: &SceneFeed) -> (Vec<i32>, Vec<ferroan_client::AvatarPacket>) {
+        let mut levels = Vec::new();
+        let mut alerts = Vec::new();
+        for packet in adapter.take_avatar_packets(usize::MAX) {
+            match packet {
+                ferroan_client::AvatarPacket::GrantGodlikePowers(level) => levels.push(level),
+                other @ ferroan_client::AvatarPacket::AgentAlert(_) => alerts.push(other),
+                _ => {}
+            }
+        }
+        (levels, alerts)
+    }
+
+    /// Q858's region-binary path: `scene_call` hands the circuit's god-powers
+    /// post to the frame, the frame's handler moves the viewer's own
+    /// `GodController`, and the `SceneFeed` turns the answer into the wire
+    /// message. The circuit-side tests walk the request off the pin's datagram
+    /// and the answer onto it through their own feed adapter; this one walks
+    /// the production conversion, so a dropped arm in either match fails here
+    /// rather than at a viewer. What neither of them can witness is the circuit
+    /// forwarding the request at all: this one builds the call by hand, and the
+    /// datagram row below sends the packet and reads the answer off a socket.
+    ///
+    /// Three agents, one region, each with a feed of its own so an answer is
+    /// read off the viewer it belongs to. The first holds the rights level with
+    /// neither key on, so the toggle is the only thing that can make it a god:
+    /// it is answered the level, then zero, then nothing when it asks twice.
+    /// The second holds no rights level at all, so it is told no and hears why.
+    /// The third never arrived, so `GetScenePresence` finds nothing for it and
+    /// neither of the two feeds above gains a packet.
+    #[tokio::test]
+    async fn the_god_powers_toggle_reaches_the_viewer_through_scene_call_and_the_feed() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let god = Uuid::from_u128(858_0001);
+        let mortal = Uuid::from_u128(858_0002);
+        let stranger = Uuid::from_u128(858_0003);
+        let pose = ferroan_scene::Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        let look = Arc::new(ferroan_scene::AvatarLook {
+            first_name: "Test".into(),
+            last_name: "User".into(),
+            title: String::new(),
+            texture: Vec::new(),
+            visual_params: Vec::new(),
+            height: 1.8,
+            hover: 0.0,
+        });
+        let link =
+            |feed: Arc<ferroan_scene::terse::ViewerFeed>, rights: i32| ferroan_scene::ViewerLink {
+                feed,
+                seeds_sent: Arc::new(true.into()),
+                circuit_open: Arc::new(true.into()),
+                look: Arc::clone(&look),
+                teleport_flags: 1 << 7,
+                rights: Default::default(),
+                god: ferroan_scene::GodController::new(rights, false, false),
+            };
+        let god_feed = frame.new_feed();
+        frame
+            .attach(
+                god,
+                link(Arc::clone(&god_feed), ferroan_scene::god_mode::GOD_LEVEL),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .arrive(god, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let mortal_feed = frame.new_feed();
+        frame
+            .attach(mortal, link(Arc::clone(&mortal_feed), 0))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .arrive(mortal, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let adapter = |viewer: Uuid, feed: Arc<ferroan_scene::terse::ViewerFeed>| SceneFeed {
+            feed,
+            viewer,
+            region_handle: 7,
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache: false,
+            events: None,
+        };
+        let god_side = adapter(god, Arc::clone(&god_feed));
+        let mortal_side = adapter(mortal, Arc::clone(&mortal_feed));
+        // The arrival's own packets are not what this test reads.
+        god_side.take_avatar_packets(usize::MAX);
+        mortal_side.take_avatar_packets(usize::MAX);
+
+        // `GodController::new(GOD_LEVEL, false, false)` leaves both levels at
+        // zero and `m_lastLevelToViewer` at zero, so the first request is the
+        // one that makes the viewer a god and the pin reports it (219).
+        god_toggle(&frame, god, true).await;
+        let (levels, alerts) = god_answers(&god_side);
+        assert_eq!(
+            levels,
+            vec![ferroan_scene::god_mode::GOD_LEVEL],
+            "the first on answers the rights level"
+        );
+        assert!(
+            alerts.is_empty(),
+            "a viewer who became a god is not told no"
+        );
+        let (levels, alerts) = god_answers(&mortal_side);
+        assert!(levels.is_empty(), "and the mortal's feed gains nothing");
+        assert!(alerts.is_empty());
+
+        // 215's guard: the viewer is already at the level it was told.
+        god_toggle(&frame, god, true).await;
+        let (levels, alerts) = god_answers(&god_side);
+        assert!(levels.is_empty(), "so the second on is silent");
+        assert!(alerts.is_empty(), "and is not a denial either");
+
+        god_toggle(&frame, god, false).await;
+        let (levels, _) = god_answers(&god_side);
+        assert_eq!(levels, vec![0], "the off step answers zero");
+
+        god_toggle(&frame, god, false).await;
+        let (levels, _) = god_answers(&god_side);
+        assert!(levels.is_empty(), "and is silent again");
+
+        // 169-170: the viewer with no rights level is told no and hears why,
+        // as the alert `SendAlertToUser` builds — the viewer's own agent, not
+        // modal, and the "/" `LLClientView.cs` 3237-3238 prepends.
+        god_toggle(&frame, mortal, true).await;
+        let (levels, alerts) = god_answers(&mortal_side);
+        assert!(levels.is_empty(), "162-170: nothing moved");
+        assert_eq!(alerts.len(), 1, "the denial is the only answer");
+        let ferroan_client::AvatarPacket::AgentAlert(alert) = &alerts[0] else {
+            panic!("an AgentAlertMessage, got {:?}", alerts[0]);
+        };
+        assert_eq!(alert.agent_data.agent_id, mortal);
+        assert!(!alert.alert_data.modal);
+        assert_eq!(
+            ferroan_protocol::field_str(&alert.alert_data.message),
+            "/Request for god powers denied"
+        );
+
+        // 160-162: an agent the region holds no presence for is answered by
+        // nobody, and neither feed above gains a packet.
+        god_toggle(&frame, stranger, true).await;
+        let (levels, alerts) = god_answers(&god_side);
+        assert!(levels.is_empty(), "no presence, no answer");
+        assert!(alerts.is_empty());
+        let (levels, alerts) = god_answers(&mortal_side);
+        assert!(levels.is_empty(), "and the mortal's feed gains nothing");
+        assert!(alerts.is_empty());
+    }
+
+    /// How long `god_wire_answers` listens. Five seconds spans several
+    /// `RESEND_AFTER` periods, which is what keeps the ack honest: if it ever
+    /// stopped clearing the unacked window, the answer would come back more
+    /// than once and the row below would read the duplicate rather than pass
+    /// quietly. The grant itself lands in tens of milliseconds, so the window
+    /// is spent proving the absence and not waiting for the answer.
+    const ANSWER_WINDOW: Duration = Duration::from_secs(5);
+
+    /// The (258) and (135) datagrams that reach a socket inside a window, in
+    /// arrival order, with every reliable packet acknowledged as it lands.
+    ///
+    /// Both halves of a refusal have to be read together and inside one window.
+    /// A collector that stopped at the first alert would drop a grant sent
+    /// before it, and one that waited for the alert alone would not notice a
+    /// grant at all; the window is what makes "no level came with the denial" a
+    /// claim about the wire rather than about the order two readers happened to
+    /// run in. Every other packet is read and dropped, as `recv_alert` does,
+    /// since an arrival's packets share the socket with the answer.
+    ///
+    /// The ack is not optional. `encode_payload` marks every outgoing payload
+    /// reliable, so the region keeps the (258) in its unacked window and
+    /// resends it on `RESEND_AFTER`'s cadence — one copy a second, five inside
+    /// the five-second window — until a viewer acknowledges the sequence, which
+    /// is what `UnackedPacketCollection.GetExpiredPackets` and the pin's
+    /// `LLUDPServer.SendAcks` exist for. A count taken without acking therefore
+    /// reads the resend timer and not the answer: "exactly one grant" would be
+    /// false of a correct region and true of a region that never forwarded
+    /// anything twice.
+    async fn god_wire_answers(
+        socket: &tokio::net::UdpSocket,
+        window: Duration,
+    ) -> (
+        Vec<ferroan_protocol::msgs::GrantGodlikePowers>,
+        Vec<ferroan_protocol::msgs::AgentAlertMessage>,
+    ) {
+        use ferroan_protocol::msgs::{
+            AgentAlertMessage, GrantGodlikePowers, PacketAck, packet_ack,
+        };
+        let mut grants = Vec::new();
+        let mut alerts = Vec::new();
+        let deadline = tokio::time::Instant::now() + window;
+        let mut bytes = [0; 4096];
+        // The ack's own sequence, kept clear of the three this test's viewer
+        // spends on the circuit code, the movement and the request. A
+        // `PacketAck` is answered before the circuit notes a received sequence,
+        // so the two never meet; the counter advances anyway so a later
+        // reordering cannot read one ack as the resend of another.
+        let mut sequence = 100;
+        while let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) {
+            match tokio::time::timeout(remaining, socket.recv(&mut bytes)).await {
+                Ok(Ok(len)) => {
+                    let packet = parse_packet(&bytes[..len]).unwrap();
+                    if packet.reliable() && packet.sequence != 0 {
+                        sequence += 1;
+                        let ack = PacketAck {
+                            omitted_trailing_blocks: 0,
+                            packets: vec![packet_ack::Packets {
+                                id: packet.sequence,
+                            }],
+                        };
+                        send(socket, &ack, sequence).await;
+                    }
+                    if packet.id == GrantGodlikePowers::ID {
+                        grants.push(packet.decode::<GrantGodlikePowers>().unwrap());
+                    } else if packet.id == AgentAlertMessage::ID {
+                        alerts.push(packet.decode::<AgentAlertMessage>().unwrap());
+                    }
+                }
+                Ok(Err(error)) => panic!("the viewer's socket errored: {error}"),
+                Err(_) => break,
+            }
+        }
+        (grants, alerts)
+    }
+
+    /// Q858 FIX 2: the join the two tests above cannot witness. One builds the
+    /// scene call the region binary builds and reads the answer off a feed
+    /// adapter; the other substitutes a recording callback for the scene and
+    /// pushes the outgoing packet in by hand. Either passes with the production
+    /// circuit not forwarding the request at all. This one sends real (257)
+    /// datagrams over real sockets to the `CircuitServer` the harness binds,
+    /// through the production `dispatch_circuits` closure and the `scene_call`
+    /// fallthrough it reaches for a call no arm intercepts, into a real frame,
+    /// and reads the (258) and (135) the region answers back off the same
+    /// sockets.
+    ///
+    /// Two viewers, because the pin's two answers need two rights levels and
+    /// this harness's account service answers 200 for every agent. The first is
+    /// the estate owner the harness's `[Estates]` default names — the agent the
+    /// login fixture admits — so `CalcRightsGodLevel`'s owner branch (145-147)
+    /// gives it 220 and its request is authorized. The second is not, so with
+    /// the grid flag off its rights level is 0, `UpdateGodLevels` (162-170)
+    /// moves nothing and `RequestGodMode`'s guard (215-217) is already closed;
+    /// `GodsModule.cs` 169-170 sends the denial instead of a level.
+    ///
+    /// Neither answer is compared with a literal. The level is what
+    /// `estate-owner-as-admin` recorded for its request step — a case whose grid
+    /// flag and account level differ from this harness's, and neither of which
+    /// reaches the owner branch that sets the 220 both record — and the alert is
+    /// what a rights-zero case records for its own, which is also the case that
+    /// records no level beside it. The recorded text is the one
+    /// `DialogModule.SendAlertToUser` (94-98) hands `SendAgentAlertMessage`, so
+    /// the "/" on the wire is the one `LLClientView.cs` 3237-3238 prepends to a
+    /// non-modal message and is not part of the recording.
+    #[tokio::test]
+    async fn a_god_powers_datagram_answers_the_owner_and_alerts_the_mortal_over_the_circuit() {
+        use ferroan_protocol::msgs::RequestGodlikePowers;
+
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/permissions/objects.json"))
+                .unwrap();
+        assert_eq!(fixture["cases"].as_array().unwrap().len(), 97);
+        let request_step = |name: &str| {
+            fixture["cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|case| case["input"]["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("the fixture carries {name}"))["expected"]["god"]["on"]
+                .clone()
+        };
+        let authorized = request_step("estate-owner-as-admin");
+        let want_level = authorized["sent"][0]["level"].as_i64().unwrap() as u8;
+        assert_eq!(
+            authorized["sent"][0]["token"].as_str().unwrap(),
+            "00000000-0000-0000-0000-000000000000",
+            "the token `SendAdminResponse` carries (219)"
+        );
+        let refused = request_step("grid-gods-disabled");
+        let recorded_alerts = refused["alerts"].as_array().unwrap();
+        assert_eq!(recorded_alerts.len(), 1, "the recording carries one denial");
+        let want_text = recorded_alerts[0]["message"].as_str().unwrap().to_owned();
+        assert!(
+            !recorded_alerts[0]["modal"].as_bool().unwrap(),
+            "and `SendAlertToUser`'s UUID overload sends it non-modally (94-98)"
+        );
+        assert!(
+            refused["sent"].as_array().unwrap().is_empty(),
+            "and no level came with it"
+        );
+
+        let mut harness = Harness::with_scene_and_settings(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::new(TerrainFrame::start_without_map().unwrap())),
+            // The account service has to be reachable: `serve_agent` awaits the
+            // viewer-god fetch before it attaches, and that is where the rights
+            // level comes from.
+            GodAccount {
+                enabled: true,
+                land_owner: None,
+            },
+            // The grid flag off and the estate-owner flag on, which is the pair
+            // that leaves the admitted agent a god at the owner's level and
+            // everyone else at none. `automatic_gods` off keeps both arrivals
+            // silent, so a (258) on a socket can only have come from the
+            // request sent below it.
+            "[Permissions]\nallow_grid_gods=false\nregion_owner_is_god=true\nregion_manager_is_god=false\nforce_grid_gods_only=false\nautomatic_gods=false\nimplicit_gods=false\n"
+                .to_owned(),
+        )
+        .await;
+
+        let (owner, socket) = seated_viewer(&harness).await;
+        let mut request = RequestGodlikePowers::default();
+        request.agent_data.agent_id = owner.agent_id;
+        request.agent_data.session_id = owner.session_id;
+        request.request_block.godlike = true;
+        send(&socket, &request, 3).await;
+
+        let (grants, alerts) = god_wire_answers(&socket, ANSWER_WINDOW).await;
+        assert!(
+            alerts.is_empty(),
+            "169: an authorized request is not a refusal"
+        );
+        assert_eq!(grants.len(), 1, "one (258) for the authorized request");
+        assert_eq!(grants[0].agent_data.agent_id, owner.agent_id);
+        assert_eq!(grants[0].agent_data.session_id, owner.session_id);
+        assert_eq!(
+            grants[0].grant_data.god_level, want_level,
+            "the level the pin recorded for this viewer's rights"
+        );
+        assert_eq!(
+            grants[0].grant_data.token,
+            Uuid::nil(),
+            "and the nil token 219 asks for"
+        );
+
+        let other = harness.admit_other().await;
+        let mortal_socket = open(&harness, other).await;
+        movement(&mortal_socket, other, 2).await;
+        wait_arrival(&mortal_socket).await;
+
+        let mut request = RequestGodlikePowers::default();
+        request.agent_data.agent_id = other.agent_id;
+        request.agent_data.session_id = other.session_id;
+        request.request_block.godlike = true;
+        send(&mortal_socket, &request, 3).await;
+
+        let (grants, alerts) = god_wire_answers(&mortal_socket, ANSWER_WINDOW).await;
+        assert!(
+            grants.is_empty(),
+            "167-170: a refusal sends the alert and no level"
+        );
+        assert_eq!(alerts.len(), 1, "the denial is the whole answer");
+        assert_eq!(alerts[0].agent_data.agent_id, other.agent_id);
+        assert!(!alerts[0].alert_data.modal, "and it is not modal");
+        assert_eq!(
+            ferroan_protocol::field_str(&alerts[0].alert_data.message),
+            format!("/{want_text}"),
+            "the recorded text with the slash 3237 prepends"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// P3.61 (Q181): the feed's `SendAgentAlertMessage` turn — the viewer's
     /// own agent id, the "/" the method prepends (`LLClientView.cs` 3237),
     /// not modal, and the dialog body the frame carried.
@@ -18526,7 +21448,7 @@ mod tests {
             look: Arc::clone(&look),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         let watcher = Uuid::from_u128(91);
         let watcher_link = ferroan_scene::ViewerLink {
@@ -18536,7 +21458,7 @@ mod tests {
             look: Arc::clone(&look),
             teleport_flags: 1 << 7,
             rights: ferroan_scene::DeleteRights::default(),
-            viewer_god: false,
+            god: ferroan_scene::GodController::default(),
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -18789,7 +21711,7 @@ mod tests {
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -19488,6 +22410,27 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         body.contains("METHOD=GETMEMBERSHIP") && !body.contains("ALL=true")
     }
 
+    /// A frame for the (386) handler's group-powers post (Q876).
+    /// `RemoteConnectorCacheWrapper.cs` 385-397 keys the fetch it answers by
+    /// agent and writes the answer into `m_Cache`, so a Ferroan (386) read that
+    /// refreshes the viewer's group powers has to hand that answer to the frame
+    /// the way the arrival walk does (`circuit_dispatch.rs` 766-778) — and a test
+    /// of the handler needs the frame to hand it to.
+    ///
+    /// The frame holds no viewer, so `Scene::note_group_powers`' viewer guard
+    /// drops the copy and the post lands nowhere: the four tests that take
+    /// nothing but this frame drive the handler's own two reads and not the
+    /// frame's half of them, and deleting the post left all four green. The
+    /// fifth attaches a viewer before it drives the handler and reads the copy
+    /// back — `the_386_read_replaces_the_attached_viewer_s_copy` — which is the
+    /// region's own witness of that delivery. The scene crate witnesses the
+    /// frame's handling of the same post as well, where the hand-built `Scene`
+    /// does hold the agent it is asked about
+    /// (`crates/ferroan-scene/src/frame/tests/permission_facts.rs`).
+    fn bridge_frame() -> Arc<TerrainFrame> {
+        Arc::new(TerrainFrame::start_without_map().expect("a frame"))
+    }
+
     /// The shipped config leaves the module off: the bridge answers no group
     /// and no name lookup happens, as the handler table answers the 386 with
     /// no entry (`LLClientView.cs` 8568).
@@ -19496,9 +22439,14 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let names = CountingNames::named(Some(UserName::new("Known", "Resident")));
         let lookups = Arc::clone(&names.lookups);
         let source: Arc<dyn NameSource> = Arc::new(names);
-        let result = agent_data_update(GroupsClient::default(), source, Uuid::from_u128(1))
-            .reply()
-            .await;
+        let result = agent_data_update(
+            GroupsClient::default(),
+            source,
+            bridge_frame(),
+            Uuid::from_u128(1),
+        )
+        .reply()
+        .await;
         assert!(matches!(result, Ok(SceneReply::Missing)));
         assert_eq!(lookups.load(Ordering::SeqCst), 0);
     }
@@ -19514,7 +22462,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let names = CountingNames::named(None);
         let lookups = Arc::clone(&names.lookups);
         let source: Arc<dyn NameSource> = Arc::new(names);
-        let result = agent_data_update(groups.clone(), source, Uuid::from_u128(3))
+        let result = agent_data_update(groups.clone(), source, bridge_frame(), Uuid::from_u128(3))
             .reply()
             .await
             .unwrap();
@@ -19542,7 +22490,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let names = CountingNames::named(Some(UserName::new("First", "Last")));
         let lookups = Arc::clone(&names.lookups);
         let source: Arc<dyn NameSource> = Arc::new(names);
-        let result = agent_data_update(groups.clone(), source, Uuid::from_u128(1))
+        let result = agent_data_update(groups.clone(), source, bridge_frame(), Uuid::from_u128(1))
             .reply()
             .await
             .unwrap();
@@ -19590,11 +22538,108 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let names = CountingNames::named(None);
         let lookups = Arc::clone(&names.lookups);
         let source: Arc<dyn NameSource> = Arc::new(names);
-        let result = agent_data_update(groups.clone(), source, Uuid::from_u128(1))
+        let result = agent_data_update(groups.clone(), source, bridge_frame(), Uuid::from_u128(1))
             .reply()
             .await;
         assert!(matches!(result, Err(SceneRefused)));
         assert_eq!(lookups.load(Ordering::SeqCst), 0);
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
+    /// The (386) read's post reaches the copy the frame holds for an attached
+    /// viewer (Q876).
+    ///
+    /// The four above drive the handler against [`bridge_frame`], which holds
+    /// no viewer, so `Scene::note_group_powers`' viewer guard drops the post
+    /// and they witness the handler's own two reads and nothing of the
+    /// delivery: deleting the post left all four green. This one attaches the
+    /// agent first, the way the arrival does, and reads the copy back through
+    /// [`TerrainFrame::group_powers_seen`]. Before the (386) the entry is the
+    /// arrival's own fetch of the login membership map — empty, on a default
+    /// `DeleteRights` — and after it the entry carries the whole membership
+    /// list the handler read, the group and the powers the 387 answers with
+    /// among them. The second reading is the witness: with the post gone the
+    /// entry is still the arrival's and this case is red.
+    ///
+    /// The read is a later request than the post on the frame's FIFO channel,
+    /// so its answer says the post was served first and the case needs no
+    /// wait of its own.
+    #[tokio::test]
+    async fn the_386_read_replaces_the_attached_viewer_s_copy() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        let names = CountingNames::named(Some(UserName::new("First", "Last")));
+        let source: Arc<dyn NameSource> = Arc::new(names);
+        let agent = Uuid::from_u128(1);
+        let frame = bridge_frame();
+
+        // The arrival's half: a viewer on an open circuit, as `object_in.rs`'s
+        // `attach_viewer` builds one, with the default rights the region hands
+        // an agent whose login fetch has not landed.
+        let feed = frame.new_feed();
+        let link = ferroan_scene::ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "First".to_owned(),
+                last_name: "Last".to_owned(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![4],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+            god: ferroan_scene::GodController::default(),
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        // The arrival's own packets are not what this test reads.
+        feed.take_avatar_packets(usize::MAX);
+
+        // The entry exists and is empty: the viewer guard let the arrival's
+        // fetch through, and a default `DeleteRights` carries no groups.
+        assert_eq!(
+            frame
+                .group_powers_seen(agent)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            Some(std::collections::BTreeMap::new()),
+            "the arrival did not seed an empty copy for the viewer"
+        );
+
+        let result = agent_data_update(groups.clone(), source, Arc::clone(&frame), agent)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::AgentDataUpdate(data) = result else {
+            panic!("the East member was not answered");
+        };
+
+        let seen = frame
+            .group_powers_seen(agent)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap()
+            .unwrap_or_else(|| panic!("the viewer's copy is gone"));
+        assert!(
+            !seen.is_empty(),
+            "the (386) read posted nothing: the copy is still the arrival's"
+        );
+        assert!(
+            seen.contains_key(&data.active_group_id),
+            "the posted list does not carry the group the 387 named: {seen:?}"
+        );
+        assert_eq!(
+            seen.get(&data.active_group_id),
+            Some(&data.group_powers),
+            "the copy does not carry the powers the 387 answered with"
+        );
         groups.close().await;
         scratch.assert_removed();
     }
@@ -19690,8 +22735,9 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             group_titles(off.clone(), agent, east).reply().await,
             Ok(SceneReply::Missing)
         ));
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         assert!(matches!(
-            group_profile(off.clone(), plain_staff(), agent, east)
+            group_profile(off.clone(), plain_staff(), frame, agent, east)
                 .reply()
                 .await,
             Ok(SceneReply::Missing)
@@ -20334,10 +23380,17 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
         let groups = seeded_groups(&scratch).await;
         let east = Uuid::from_u128(10);
-        let result = group_profile(groups.clone(), plain_staff(), Uuid::from_u128(1), east)
-            .reply()
-            .await
-            .unwrap();
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let result = group_profile(
+            groups.clone(),
+            plain_staff(),
+            frame,
+            Uuid::from_u128(1),
+            east,
+        )
+        .reply()
+        .await
+        .unwrap();
         let SceneReply::GroupProfile(profile) = result else {
             panic!("the profile request was not answered");
         };
@@ -20363,10 +23416,17 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
         let groups = seeded_groups(&scratch).await;
         let east = Uuid::from_u128(10);
-        let result = group_profile(groups.clone(), plain_staff(), Uuid::from_u128(3), east)
-            .reply()
-            .await
-            .unwrap();
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let result = group_profile(
+            groups.clone(),
+            plain_staff(),
+            frame,
+            Uuid::from_u128(3),
+            east,
+        )
+        .reply()
+        .await
+        .unwrap();
         let SceneReply::GroupProfile(profile) = result else {
             panic!("the profile request was not answered");
         };
@@ -20385,10 +23445,17 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
     async fn the_profile_of_a_group_with_no_row_is_unanswered() {
         let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
         let groups = seeded_groups(&scratch).await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         for group in [Uuid::from_u128(0x0c), Uuid::nil()] {
-            let result = group_profile(groups.clone(), plain_staff(), Uuid::from_u128(1), group)
-                .reply()
-                .await;
+            let result = group_profile(
+                groups.clone(),
+                plain_staff(),
+                frame.clone(),
+                Uuid::from_u128(1),
+                group,
+            )
+            .reply()
+            .await;
             assert!(
                 matches!(result, Ok(SceneReply::Missing)),
                 "{group:?} has no row and must answer nothing"
@@ -20414,8 +23481,16 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         let member = Uuid::from_u128(1);
         let owner = Uuid::from_u128(2);
         let outsider = Uuid::from_u128(3);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
 
-        let result = group_profile(groups.clone(), plain_staff(), member, east)
+        // Attach the three agents to the frame so the LiveGodFlags mirror can
+        // be set for them. The member and owner are not gods, so their flags
+        // stay false; the outsider is a god, so its flags are set true.
+        for (agent, is_god) in [(member, false), (owner, false), (outsider, true)] {
+            attach_viewer(&frame, agent, is_god).await;
+        }
+
+        let result = group_profile(groups.clone(), plain_staff(), frame.clone(), member, east)
             .reply()
             .await
             .unwrap();
@@ -20425,10 +23500,16 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         assert_eq!(stored.membership_fee, 250, "the stored fee");
         assert!(!stored.open_enrollment, "the stored flag");
 
-        let result = group_profile(groups.clone(), god_staff(outsider), outsider, east)
-            .reply()
-            .await
-            .unwrap();
+        let result = group_profile(
+            groups.clone(),
+            god_staff(outsider),
+            frame.clone(),
+            outsider,
+            east,
+        )
+        .reply()
+        .await
+        .unwrap();
         let SceneReply::GroupProfile(overridden) = result else {
             panic!("the god's profile was not answered");
         };
@@ -20437,7 +23518,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
 
         // Agent two holds East's owners role, so the membership test at 11923
         // is false for a god that holds it.
-        let result = group_profile(groups.clone(), god_staff(owner), owner, east)
+        let result = group_profile(groups.clone(), god_staff(owner), frame.clone(), owner, east)
             .reply()
             .await
             .unwrap();
@@ -20504,6 +23585,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
     /// builds); this is the same refusal at Ferroan's eight, and a bound no
     /// test reads is a bound nobody sees fail.
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn the_god_mark_bound_refuses_past_the_cap_and_reports_it() {
         // The fifth of the five readers, and the only one of them that is
         // async; it holds the guard across synchronous statements only, which is
@@ -20522,17 +23604,20 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             ..Default::default()
         };
         let services = GodMarkServices {
-            // The gate admits this agent, so the mark reaches the cap check
-            // rather than being refused by the pin's first test.
-            staff: god_gate(Uuid::from_u128(1)),
             land,
             account_uri: "http://127.0.0.1:9".to_owned(),
             scope: Uuid::nil(),
             groups,
             marks: Arc::new(AtomicUsize::new(MAX_GOD_MARKS)),
         };
+        // The pre-check reads the mirror and the frame's own gate reads the
+        // controller on the viewer's link; one attach answers both, and the
+        // test reaches the bound check.
+        let agent = Uuid::from_u128(1);
+        attach_viewer(&frame, agent, true).await;
+
         let before = limit_hits(ferroan_diag::PARCEL_GOD_MARKS, "drop");
-        let answer = god_mark_post(frame, &services, Uuid::from_u128(1), 1);
+        let answer = god_mark_post(frame, &services, agent, 1);
         assert!(
             matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
             "a dropped mark answers as applied, as the circuit's own drop does"
@@ -20604,6 +23689,12 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         wait_packet(&socket, RegionHandshake::ID).await;
         movement(&socket, expect, 2).await;
         wait_arrival(&socket).await;
+        // No flag written by hand here. The circuit's own `serve_agent` built
+        // the controller from the shipped gate and the attach published both of
+        // its flags on the mirror the pre-check reads, so what the mark below
+        // takes is the production path's answer and not a fixture's. A hand-set
+        // is what let the two-maps defect below ship: it wrote the handle's map
+        // and the frame wrote the scene's, and this row read the first.
         assert_eq!(
             owners(&frame, agent, &none).await,
             vec![3; 4096],
@@ -20694,6 +23785,280 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             "the presence holds the peer its circuit was reached from, whole and port included"
         );
         harness.finish().await.unwrap();
+    }
+
+    /// Attach `agent` to `frame` as a viewer whose `GodController` reads
+    /// `is_god`, and arrive it on the login pose.
+    ///
+    /// `automatic_gods` fills `m_godlevel` and `m_viewergodlevel` together at
+    /// the rights level (`GodController.cs` 122-126), which is the shape
+    /// `StaffGate::god_controller` builds for a region carrying that key and
+    /// the one both of the region's readers want: the god-mark pre-check takes
+    /// the `is_god` half and the group profile override at
+    /// `LLClientView.cs` 11923-11933 the viewer-ui half. Attach publishes the
+    /// pair off the very controller it stores, in its own `Request::Attach`
+    /// arm, so the mirror carries what the controller answers and nothing here
+    /// restates it — a helper that set the pair by hand could publish a state
+    /// no controller under any settings holds, and the two readers would then
+    /// be proved against a fixture rather than against the flag.
+    ///
+    /// The frame's own `apply_god_mark` gate reads the controller on the
+    /// viewer's link rather than the mirror — the port of
+    /// `LandManagementModule.cs` 2398's `sp.IsGod`, the field
+    /// `GodController.cs` 128 stores on the presence at construction — so a
+    /// mark from an agent the frame holds no viewer for is refused there
+    /// however the mirror reads, and the refusal is the pin's alert at 2399.
+    /// Both halves therefore need a viewer, and this is the one door that
+    /// seats one.
+    async fn attach_viewer(frame: &TerrainFrame, agent: Uuid, is_god: bool) {
+        attach_viewer_with(
+            frame,
+            agent,
+            ferroan_scene::GodController::new(
+                if is_god {
+                    ferroan_scene::god_mode::GOD_LEVEL
+                } else {
+                    0
+                },
+                false,
+                is_god,
+            ),
+        )
+        .await;
+    }
+
+    /// The same attach and arrival for a controller the caller built, which is
+    /// how `a_grid_administrator_who_has_not_toggled_spends_no_slot` seats the
+    /// controller the shipped `[Permissions]` section builds for a grid god at
+    /// level 200 and leaves both flags at zero.
+    async fn attach_viewer_with(
+        frame: &TerrainFrame,
+        agent: Uuid,
+        god: ferroan_scene::GodController,
+    ) {
+        let pose = ferroan_scene::Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        let link = ferroan_scene::ViewerLink {
+            feed: frame.new_feed(),
+            seeds_sent: Arc::new(true.into()),
+            circuit_open: Arc::new(true.into()),
+            look: Arc::new(ferroan_scene::AvatarLook {
+                first_name: "Test".into(),
+                last_name: "User".into(),
+                title: String::new(),
+                texture: Vec::new(),
+                visual_params: Vec::new(),
+                height: 1.8,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: Default::default(),
+            god,
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        frame
+            .arrive(agent, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+    }
+
+    /// The mirror is one map and not two (Q858 FIX 3 and FIX 4).
+    ///
+    /// Every writer of it lives on the frame thread and reaches the flags
+    /// through the `Scene` D39 parks there — attach, the toggle and the
+    /// departure — and every reader lives in the region and reaches them
+    /// through the handle. So `open_scene` has to build one `LiveGodFlags` and
+    /// clone it into both, the way it builds `health` and `time_dilation` for
+    /// the same reason. Two independent `LiveGodFlags::new()` calls leave the
+    /// region reading `None` for every agent: [`god_mark_post`]'s pre-check
+    /// refuses every mark before it spends a slot or resolves either service,
+    /// and the group profile override never fires. Neither crate's own tests
+    /// notice, because the scene's read the scene and the region's read the
+    /// handle, and a region test that wrote the pair by hand — which is what
+    /// the five god-mark rows did before this one — proves the readers against
+    /// its own fixture rather than against the frame.
+    ///
+    /// This walks all three writers and reads back through the handle after
+    /// each, with no flag written by hand in between.
+    #[tokio::test]
+    async fn the_mirror_is_one_map_and_not_two() {
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let agent = Uuid::from_u128(0x858_0101);
+        let mortal = Uuid::from_u128(0x858_0102);
+        attach_viewer(&frame, agent, true).await;
+        attach_viewer(&frame, mortal, false).await;
+        assert_eq!(
+            frame.live_god_flags().get(agent),
+            Some((true, true)),
+            "attach: `automatic_gods` fills both levels, so both halves read on"
+        );
+        assert_eq!(
+            frame.live_god_flags().get(mortal),
+            Some((false, false)),
+            "and a viewer neither mode key admits reads both off"
+        );
+
+        // 5128's toggle. `UpdateGodLevels` 182-195 takes both levels to zero
+        // for a request that does not land on god mode, and the handler
+        // republishes the pair, so the half the pre-check reads is the half
+        // that moves.
+        god_toggle(&frame, agent, false).await;
+        assert_eq!(
+            frame.live_god_flags().get(agent),
+            Some((false, false)),
+            "the toggle republishes the pair the region reads"
+        );
+
+        // The departure removes the entry rather than writing `false` over it,
+        // so a mark from an agent the frame no longer holds is refused by the
+        // `None` and not by a stale yes.
+        let _ = frame.departure(agent).unwrap().wait().await;
+        assert_eq!(
+            frame.live_god_flags().get(agent),
+            None,
+            "and departure takes the agent off the mirror"
+        );
+    }
+
+    /// The mirror's two halves disagree in no other region row, and this is the
+    /// row that says so (Q858's review, check 4).
+    ///
+    /// [`attach_viewer`] builds its controller with `implicit_gods` off —
+    /// `GodController::new(level, false, is_god)` — so every row seating a
+    /// viewer through it publishes a pair whose halves agree, `(true, true)` for
+    /// a god and `(false, false)` for a mortal, and `attach_viewer_with`'s other
+    /// caller seats the shipped section's controller, which is `(false, false)`
+    /// too. Both of this crate's readers then answer the same for a pair that
+    /// never disagrees: a `LiveGodFlags::set` with its two arguments the wrong
+    /// way round, or [`god_mark_post`]'s pre-check reading the viewer-ui half
+    /// while the group profile override reads the `is_god` one, would pass the
+    /// whole suite.
+    ///
+    /// The shape that disagrees is the one FIX 4 exists for. `implicit_gods`
+    /// fixes `m_godlevel` at the rights level and leaves `m_viewergodlevel` at
+    /// zero (`GodController.cs` 116-120, ported at `god_mode.rs` 128-133), so
+    /// the constructor stores `IsGod` true and `IsViewerUIGod` false: the agent
+    /// may be marked a god and has not turned god mode on. It is the pin's own
+    /// `grid-god-implicit` case, and ferroan-scene's
+    /// `the_toggle_moves_the_frame_s_own_reads_of_the_flag` already seats it for
+    /// the four reads taken off the viewer's link — but the mirror is read here
+    /// and not off the link, so nothing in this crate had.
+    ///
+    /// The gate carries `implicit_gods` and not `automatic_gods`, so the seat is
+    /// what [`StaffGate::god_controller`] builds for that section and not a
+    /// controller invented here, and the same gate answers the override's
+    /// `is_administrator`, which 11923's membership test needs beside it.
+    ///
+    /// The observable for the pre-check is the slot, for the reason
+    /// `a_refused_mark_starts_no_resolution` gives: a refused mark and an
+    /// admitted one on a region whose two configured ids are both nil post the
+    /// same call, so only the counter tells them apart. One id is configured
+    /// here, so an admitted mark spends one. The count is read before any await,
+    /// because [`god_mark_post`] spawns on the runtime and a current-thread test
+    /// cannot poll that task until this one does.
+    #[tokio::test]
+    async fn the_mirror_pair_disagrees_and_each_region_reader_takes_its_own_half() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge");
+        let groups = seeded_groups(&scratch).await;
+        set_east_enrolment(&scratch).await;
+        let east = Uuid::from_u128(10);
+        let agent = Uuid::from_u128(0x858_0201);
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+
+        let staff = StaffGate::from_config(&staff_config(
+            "allow_grid_gods=true\nautomatic_gods=false\nimplicit_gods=true\n",
+        ));
+        staff.note_level(agent, ferroan_region::staff::GOD_USER_LEVEL);
+        let god = staff.god_controller(agent, Some(ferroan_region::staff::GOD_USER_LEVEL));
+        assert!(
+            god.is_god() && !god.viewer_ui_god(),
+            "the seat: `implicit_gods` fills the god level alone"
+        );
+        attach_viewer_with(&frame, agent, god).await;
+        assert_eq!(
+            frame.live_god_flags().get(agent),
+            Some((true, false)),
+            "the attach publishes a pair whose two halves disagree"
+        );
+
+        // The override reads the second half, which is false, so East's stored
+        // pair stands. A reader taking the first half would see the override.
+        let profile = group_profile(groups.clone(), staff.clone(), frame.clone(), agent, east)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupProfile(stored) = profile else {
+            panic!("the profile was not answered");
+        };
+        assert_eq!(
+            stored.membership_fee, 250,
+            "the stored fee, and not the override's zero"
+        );
+        assert!(
+            !stored.open_enrollment,
+            "the stored flag, and not the override's true"
+        );
+
+        // The pre-check reads the first half, which is true, so the mark is
+        // admitted and spends a slot. A reader taking the second half would
+        // refuse it and spend none.
+        let marks = Arc::new(AtomicUsize::new(0));
+        let services = GodMarkServices {
+            land: ferroan_scene::parcels::god::LandManagementConfig {
+                god_parcel_owner: Uuid::from_u128(0xc0),
+                ..Default::default()
+            },
+            account_uri: "http://127.0.0.1:9".to_owned(),
+            scope: Uuid::nil(),
+            groups: groups.clone(),
+            marks: Arc::clone(&marks),
+        };
+        god_mark_post(Arc::clone(&frame), &services, agent, 1);
+        assert_eq!(
+            marks.load(Ordering::Acquire),
+            1,
+            "the pre-check admitted the mark on its first half"
+        );
+        assert!(
+            resolution_finished(&marks).await,
+            "and the resolution ended and gave its slot back; the count read {}",
+            marks.load(Ordering::Acquire)
+        );
+
+        // The toggle moves the second half alone — `update_god_levels` fixes
+        // `god_level` at the rights level under `implicit_gods`
+        // (`god_mode.rs` 187-189) — so both halves read on and the override
+        // follows the one it reads.
+        god_toggle(&frame, agent, true).await;
+        assert_eq!(
+            frame.live_god_flags().get(agent),
+            Some((true, true)),
+            "and the toggle moves the viewer-ui half"
+        );
+        let profile = group_profile(groups.clone(), staff, frame.clone(), agent, east)
+            .reply()
+            .await
+            .unwrap();
+        let SceneReply::GroupProfile(overridden) = profile else {
+            panic!("the profile was not answered after the toggle");
+        };
+        assert_eq!(
+            overridden.membership_fee, 0,
+            "the override now zeroes the fee"
+        );
+        assert!(
+            overridden.open_enrollment,
+            "and opens enrolment, on the half that moved"
+        );
+        groups.close().await;
+        scratch.assert_removed();
     }
 
     /// Wait for a spawned god-mark resolution to give its slot back, bounded.
@@ -20793,14 +24158,10 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             parcels.set_administrator(Arc::new(move |agent| agent == god));
             parcels.set_god_mode(Arc::new(move |agent| agent == god));
             let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
-            scene_call(
-                &frame,
-                god,
-                SceneCall::Arrive(login_pose(), [1.0, 0.0, 0.0]),
-            )
-            .reply()
-            .await
-            .unwrap();
+            // The mark's pre-check reads the mirror and the frame's own gate
+            // reads the controller on the viewer's link, so the god is attached
+            // as a viewer and not only flagged on the mirror.
+            attach_viewer(&frame, god, true).await;
             assert_eq!(
                 owners(&frame, god, members).await,
                 vec![3; 4096],
@@ -20809,7 +24170,6 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
 
             let marks = Arc::new(AtomicUsize::new(0));
             let services = GodMarkServices {
-                staff: god_gate(god),
                 // All three fields of the config, spelled out: the struct has
                 // no others, so a `..Default::default()` here is needless.
                 land: ferroan_scene::parcels::god::LandManagementConfig {
@@ -20867,7 +24227,6 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             )
             .unwrap();
             let services = GodMarkServices {
-                staff: god_gate(Uuid::from_u128(1)),
                 land: ferroan_scene::parcels::god::LandManagementConfig {
                     god_parcel_owner,
                     god_parcel_group,
@@ -20879,7 +24238,13 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                 marks: Arc::new(AtomicUsize::new(0)),
             };
             let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
-            let answer = god_mark_post(frame, &services, Uuid::from_u128(1), 1);
+            // The pre-check reads the mirror and the frame's own gate reads the
+            // controller on the viewer's link; one attach answers both, and the
+            // test reaches the slot count check.
+            let agent = Uuid::from_u128(1);
+            attach_viewer(&frame, agent, true).await;
+
+            let answer = god_mark_post(frame, &services, agent, 1);
             assert!(
                 matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
                 "{label}: a mark answers as applied whichever path it took"
@@ -20921,7 +24286,6 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         )
         .unwrap();
         let services = GodMarkServices {
-            staff: god_gate(Uuid::from_u128(1)),
             // One id configured, so the mark resolves instead of taking the
             // fast path; the owner is the configured one and the group is not.
             land: ferroan_scene::parcels::god::LandManagementConfig {
@@ -20934,7 +24298,13 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             marks: Arc::new(AtomicUsize::new(0)),
         };
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
-        god_mark_post(Arc::clone(&frame), &services, Uuid::from_u128(1), 1);
+        // The pre-check reads the mirror and the frame's own gate reads the
+        // controller on the viewer's link; one attach answers both, and the
+        // test reaches the slot check.
+        let agent = Uuid::from_u128(1);
+        attach_viewer(&frame, agent, true).await;
+
+        god_mark_post(Arc::clone(&frame), &services, agent, 1);
         // The count is one from the moment the call returns whichever guard is
         // in place; what the wait tells apart is whether it is still one once
         // the spawned task has started and reached its read. The 200 ms is for
@@ -20969,8 +24339,6 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         )
         .unwrap();
         let services = GodMarkServices {
-            // The gate admits `0xc0`, and the mark is from `0xc1`.
-            staff: god_gate(Uuid::from_u128(0xc0)),
             // Both ids configured, so an ungated mark would resolve.
             land: ferroan_scene::parcels::god::LandManagementConfig {
                 god_parcel_owner: Uuid::from_u128(0xc0),
@@ -20998,14 +24366,24 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
     /// A grid administrator who has not turned god mode on is refused before
     /// the lookup (Q706's review FIX). 2398 reads `sp.IsGod`, the
     /// `GodController` flag, and on the shipped `[Permissions]` section neither
-    /// mode key is on, so the constructor leaves `m_godlevel` at zero
-    /// (`GodController.cs` 116-128); the only thing that moves it is the
-    /// viewer's own toggle — `RequestGodlikePowers` reaches
-    /// `UpdateGodLevels` (161-198) through `RequestGodMode` (213-222) — and
-    /// that packet is not ported. 1731's `Permissions.IsGod` is a different
-    /// rule and still admits this agent, which is the whole of the difference:
+    /// mode key is on, so the constructor leaves both levels at zero
+    /// (`GodController.cs` 116-128); the only thing that moves them is the
+    /// viewer's own toggle — `RequestGodlikePowers` reaches `UpdateGodLevels`
+    /// (161-198) through `RequestGodMode` (213-222), which Q858 ports as
+    /// `apply_request_godlike_powers` — and this agent never asks. 1731's
+    /// `Permissions.IsGod` is a different rule and still admits this agent,
+    /// which is the whole of the difference:
     /// `a_refused_mark_starts_no_resolution` covers a stranger, and this covers
     /// the agent the administrator rule would let through.
+    ///
+    /// The seat is the production one and not a stub, because Q858's FIX 3 moved
+    /// the pre-check onto the frame's mirror and an agent the frame holds no
+    /// viewer for is refused there too — by the divergence
+    /// `docs/found/Q858.md` records, and not by the level. `StaffGate::god_controller`
+    /// over the level the attach path fetched is what `circuit_dispatch.rs`'s
+    /// `serve_agent` carries on the viewer's link, and the attach publishes both
+    /// flags off it, so what the pre-check reads here is the shipped section's
+    /// answer for a grid god and not an empty map.
     ///
     /// The observable is the slot. The alert and the untouched parcel are the
     /// frame's, and `the_mark_refuses_a_grid_administrator_who_has_not_toggled`
@@ -21021,17 +24399,19 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         .unwrap();
         let staff = shipped_permissions_gate();
         let agent = Uuid::from_u128(0xc1);
+        // The level the attach path fetches and hands to `god_controller`, and
+        // the cache the folded rules read; `serve_agent` passes the first.
         staff.note_level(agent, ferroan_region::staff::GOD_USER_LEVEL);
         assert!(
             staff.is_administrator(agent),
             "1731's rule admits a grid god at the level"
         );
+        let god = staff.god_controller(agent, Some(ferroan_region::staff::GOD_USER_LEVEL));
         assert!(
-            !staff.is_god_mode(agent, None),
-            "2398's does not, and it reads the same cached level"
+            !god.is_god() && !god.viewer_ui_god(),
+            "and neither of 2398's flags is on with both mode keys off"
         );
         let services = GodMarkServices {
-            staff,
             // Both ids configured, so an admitted mark would resolve.
             land: ferroan_scene::parcels::god::LandManagementConfig {
                 god_parcel_owner: Uuid::from_u128(0xc0),
@@ -21044,6 +24424,9 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
             marks: Arc::new(AtomicUsize::new(0)),
         };
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        // The seat the pre-check reads: the shipped section's controller for a
+        // grid god at level 200, published on the mirror by the attach.
+        attach_viewer_with(&frame, agent, god).await;
         let answer = god_mark_post(frame, &services, agent, 1);
         assert!(matches!(
             answer,
@@ -21270,14 +24653,9 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         // 2392-2488 with only the group valid: 2473-2474 make the configured
         // group the owner and the group ownership, which is what the second
         // branch of `parcel_byte` reads for a member of it.
-        scene_call(
-            &frame,
-            god,
-            SceneCall::Arrive(login_pose(), [1.0, 0.0, 0.0]),
-        )
-        .reply()
-        .await
-        .unwrap();
+        // The mark's own gate reads the controller on the viewer's link, so the
+        // god is attached as a viewer here and not only flagged on the mirror.
+        attach_viewer(&frame, god, true).await;
         let land = ferroan_scene::parcels::god::LandManagementConfig {
             god_parcel_group: group,
             god_parcel_name: "Admin Parcel".into(),
@@ -21626,7 +25004,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                         }),
                         teleport_flags: 1 << 7,
                         rights: ferroan_scene::DeleteRights::default(),
-                        viewer_god: false,
+                        god: ferroan_scene::GodController::default(),
                     },
                 )
                 .unwrap()
@@ -21775,7 +25153,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -21864,7 +25242,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()
@@ -21986,7 +25364,7 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
                     }),
                     teleport_flags: 1 << 7,
                     rights: ferroan_scene::DeleteRights::default(),
-                    viewer_god: false,
+                    god: ferroan_scene::GodController::default(),
                 },
             )
             .unwrap()

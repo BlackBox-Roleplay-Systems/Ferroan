@@ -306,14 +306,21 @@ fn ad_pair_part() -> ObjectPart {
 /// One resident in the frame's presence map, root or child, from the pinned key
 /// and the pinned two words. This is the rig `name_requests_scene_replay.rs`
 /// runs: the attach with the look whose two words are the presence's `Name`,
-/// `ScenePresence.cs` 1200-1202 formatting first and last, the login, and — for
-/// the child — the frame's own child mark, which is the state
-/// `SceneHelpers.AddChildScenePresence` leaves the presence in at the pin.
+/// `ScenePresence.cs` 1200-1202 formatting first and last, the login, and then
+/// the flag the pin's rig stages either way.
+///
+/// Both marks come from the same place. `SceneHelpers.AddScenePresence` says of
+/// its last stage what it is for — "Stage 3: Complete the entrance into the
+/// region. This converts the child agent into a root agent"
+/// (`SceneHelpers.cs` 546-560) — and the login pose alone is the earlier stage:
+/// the constructor sets `IsChildAgent` at `ScenePresence.cs` 1185 and nothing
+/// clears it until `MakeRootAgent` does at 1484. So `post_login` leaves a child,
+/// and this rig clears the flag for the root cases exactly as it sets it for the
+/// child ones (`SceneHelpers.AddChildScenePresence`, 591-598).
 ///
 /// The mark is read back here, before any call, because a case below cannot get
-/// it from the answer: a child mark staged and never applied by the inbound
-/// drain would turn every child case into a presence-leg case and leave them
-/// green.
+/// it from the answer: a mark staged and never applied by the inbound drain
+/// would leave every case reading the other one's flag and green.
 fn ad_seat(frame: &TerrainFrame, agent: u128, first: &str, last: &str, child: bool) {
     let agent = Uuid::from_u128(agent);
     let feed = frame.new_feed();
@@ -332,15 +339,13 @@ fn ad_seat(frame: &TerrainFrame, agent: u128, first: &str, last: &str, child: bo
         }),
         teleport_flags: 1 << 7,
         rights: DeleteRights::default(),
-        viewer_god: false,
+        god: crate::GodController::default(),
     };
     frame.attach(agent, link).unwrap().blocking_wait().unwrap();
     login(frame, agent, pose_at([14.5, 40.0, 23.0]));
     wait_frames(frame, 1);
-    if child {
-        frame.set_child(agent, true).unwrap();
-        wait_frames(frame, 2);
-    }
+    frame.set_child(agent, child).unwrap();
+    wait_frames(frame, 2);
     let seated = frame
         .seated(agent)
         .unwrap()

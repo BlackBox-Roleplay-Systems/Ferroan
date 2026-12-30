@@ -82,8 +82,6 @@
 // tool, the fixtures and the Rust replay use — `linkinventory` below,
 // `fixtures/script-oracle/linkinventory.txt`.
 
-using System.IO;
-
 namespace Ferroan.ScriptOracle;
 
 internal static partial class Program
@@ -92,10 +90,16 @@ internal static partial class Program
     {
         public override string Name => "linkinventory";
 
-        // The three sections each delete and recreate a fixed directory under
-        // the host's temp directory (IsolateSection below), so two runs on one
-        // computer must take turns over it: the tool holds the one whole-host
-        // lock for the whole of Record (Q840).
+        // Q840 gave this set the one whole-host lock because its three sections
+        // each deleted and recreated a fixed directory under the host's temp
+        // directory (IsolateSection below), and two runs on one computer pulled a
+        // bytecode folder out from under the other. Q853 moved that folder, and the
+        // saved-state database the sections used to remove with it, into the
+        // recording child's own folder under the run root, so no two runs and no
+        // two children of one run share a name. The lock stays: it is the only
+        // thing that keeps a second lane's run of this set from recording at the
+        // same instant as this one, and a set that takes its turn costs a wait and
+        // nothing else.
         public override bool NeedsHostLock => true;
 
         public override string Record(string revision, bool yengine) =>
@@ -565,9 +569,11 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// Gives one section an engine of its own: a bytecode folder no other
-    /// section shares, and no saved script state from another section or from an
-    /// earlier run. Returns the folder for the harness's <c>bytecodeDir</c>.
+    /// Gives one section an engine of its own: a folder no other section shares,
+    /// made and emptied, and no saved script state from another section or from an
+    /// earlier run. Returns it for the harness's <c>bytecodeDir</c>; the sections
+    /// hand the same folder to <see cref="OwnState"/>, so the saved-state database
+    /// is in it too.
     /// </summary>
     /// <remarks>
     /// This set rez's fixed ids on purpose — the recording prints the ids the
@@ -600,37 +606,54 @@ internal static partial class Program
     /// **The saved state**, keyed by the **item id**: a SQLite file under
     /// <c>[InWorldz.Phlox] ScriptEnginesPath</c>, defaulting to the working
     /// directory's <c>ScriptEngines/Phlox</c> (<c>PhloxEngine.cs</c> 150-153,
-    /// 262-267, 365-377; <c>StateDbFile</c> 2356; <c>StateManager.cs</c> 82 and
-    /// 207), which outlives the process. Measured: a row the read section left
+    /// 262-267, 368-374; <c>StateDbFile</c> 2356; <c>StateManager.cs</c> 80-83
+    /// and 207), which outlives the process. Measured: a row the read section left
     /// made a second generate run's read section say nothing at all — "ran 0 of
-    /// them, state Waiting". <c>ScriptEnginesPath</c> would move that file per
-    /// section, but the harness opens the <c>InWorldz.Phlox</c> section before it
-    /// calls <c>configure</c> (<c>SchedulerHarness.cs</c> 78, 101-102) and
-    /// <c>IConfigSource.AddConfig</c> refuses a name that already exists — "An
-    /// IConfig of that name already exists", measured — so the file the resolved
-    /// path names is removed instead. It sits under the build output this run
-    /// writes (<c>Main</c> makes <c>AppContext.BaseDirectory</c> the working
-    /// directory, Program.cs 66), holds only state this run's own sets saved, and
-    /// every <c>generate</c> rewrites it as each set records.
+    /// them, state Waiting". Every section therefore starts from an empty
+    /// database. This one used to remove the file the resolved path named, on the
+    /// reading that the path could not be set per section because the harness
+    /// opens the <c>InWorldz.Phlox</c> section before it calls <c>configure</c>
+    /// (<c>SchedulerHarness.cs</c> 78) and <c>IConfigSource.AddConfig</c> refuses
+    /// a name that already exists. The second half is true and the first does not
+    /// follow: <c>configure</c> is handed the source, so it can reach the section
+    /// the harness added and set a key in it — which is what the harness itself
+    /// does for YEngine's own <c>ScriptEnginesPath</c> (<c>SchedulerHarness.cs</c>
+    /// 92-94), and what <c>ScriptEnginesPathTests.cs</c> 29 reads. So each
+    /// section points the engine at a folder of its own and removes no file.
+    /// </para>
+    /// <para>
+    /// That matters more since Q853, when child processes record the sets: every
+    /// child's working directory is the assembly folder, because the pin's
+    /// <c>SceneHelpers</c> loads its service assemblies by bare dll name from
+    /// there (<c>SceneHelpers.cs</c> 102 and 220, through
+    /// <c>ServerUtils.LoadPlugin</c>'s <c>Assembly.LoadFrom</c>, 240), and the
+    /// database the folder's default names then outlives every run that wrote it.
+    /// The engines no longer open it — the tool's harness wrapper points each one
+    /// at a state folder of the child's own (<c>WorkerState.cs</c>) — and a
+    /// section points its engine at a folder of its own on top of that, so no
+    /// removal between sections ever pulls a file out from under another child's
+    /// open connection; on Windows a removal fails outright on a file another
+    /// process holds. A section's own folder sits under the run root and goes
+    /// with the run.
     /// </para>
     /// </remarks>
-    private static string IsolateSection(string section)
-    {
-        string state = Path.Combine(AppContext.BaseDirectory, "ScriptEngines", "Phlox", "state");
-        if (Directory.Exists(state))
-            foreach (string file in Directory.GetFiles(state, "script_state.db*"))
-                File.Delete(file);
+    private static string IsolateSection(string section) => ChildRun.OwnFolder("linkinventory-" + section);
 
-        // The harness only takes the folder when it is rooted
-        // (SchedulerHarness.cs 103), and the loader creates it
-        // (PhloxScriptLoader.cs 192), so it is made here and emptied.
-        string dir = Path.Combine(Path.GetTempPath(),
-            "ferroan-script-oracle-linkinventory-" + section);
-        if (Directory.Exists(dir))
-            Directory.Delete(dir, true);
-        Directory.CreateDirectory(dir);
-        return dir;
-    }
+    /// <summary>
+    /// Points this engine at <paramref name="folder"/> for its saved state and
+    /// bytecode, so the section's database is a file of its own and not one the
+    /// child's other sets share. The engine resolves
+    /// <c>[InWorldz.Phlox] ScriptEnginesPath</c> at Initialise and appends "Phlox"
+    /// (<c>PhloxEngine.cs</c> 266, 368-374), and the state manager is made at
+    /// RegionLoaded (<c>437</c>) — after both, which is why the harness's hook,
+    /// called before them (<c>SchedulerHarness.cs</c> 78, 104, 109), is the place
+    /// to set it; this section's hook runs after the tool wrapper's own
+    /// (<c>WorkerState.cs</c>), so the section's folder wins. The bytecode cache
+    /// is untouched: the harness gives the loader a rooted folder of its own and
+    /// the seam wins (<c>PhloxScriptLoader.cs</c> 189).
+    /// </summary>
+    private static void OwnState(IConfigSource config, string folder) =>
+        config.Configs["InWorldz.Phlox"].Set("ScriptEnginesPath", folder);
 
     private static string RunOsslLinkInventory(string revision, bool yengine)
     {
@@ -639,8 +662,10 @@ internal static partial class Program
 
         // ── read: the seven getters of every link number ──
         string read = ReadScript();
+        string readFolder = IsolateSection("read");
         using (var h = new SchedulerHarness(
-                   bytecodeDir: IsolateSection("read"),
+                   bytecodeDir: readFolder,
+                   configure: cfg => OwnState(cfg, readFolder),
                    withYEngine: yengine))
         {
             RequireEngines(h, yengine);
@@ -664,8 +689,10 @@ internal static partial class Program
 
         // ── remove: the removal and the lists after it ──
         string remove = LinvRemoveScript();
+        string removeFolder = IsolateSection("remove");
         using (var h = new SchedulerHarness(
-                   bytecodeDir: IsolateSection("remove"),
+                   bytecodeDir: removeFolder,
+                   configure: cfg => OwnState(cfg, removeFolder),
                    withYEngine: yengine))
         {
             RequireEngines(h, yengine);
@@ -693,10 +720,15 @@ internal static partial class Program
 
         // ── disabled: the master switch off ──
         string disabled = DisabledScript();
+        string disabledFolder = IsolateSection("disabled");
         using (var h = new SchedulerHarness(
-                   cfg => cfg.AddConfig("OSSL").Set("AllowOSFunctions", "false"),
+                   cfg =>
+                   {
+                       cfg.AddConfig("OSSL").Set("AllowOSFunctions", "false");
+                       OwnState(cfg, disabledFolder);
+                   },
                    withYEngine: yengine,
-                   bytecodeDir: IsolateSection("disabled")))
+                   bytecodeDir: disabledFolder))
         {
             RequireEngines(h, yengine);
             Line(sb, "engine " + h.Engine.Name);
