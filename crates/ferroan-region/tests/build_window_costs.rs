@@ -158,14 +158,35 @@ fn number(value: &Value) -> f32 {
 }
 
 /// The frame holding the recording's eight parts, grouped exactly as the
-/// recording groups them and carrying exactly the stored fields the three handlers
-/// read.
+/// recording groups them and carrying the stored fields the three handlers read —
+/// every one of them but the sculpt entry, which is named below and which no
+/// recorded number turns on.
 ///
 /// `collidable_prims` is false for the reason the module note gives: the
 /// recording's engine answers no actor, and this frame must read the same road.
 /// `default_jolt_config` is private to `ferroan-scene`, so the ini it carries is
 /// written here — `physics = Jolt` is the production default and the config the
 /// other doors hand the frame.
+///
+/// **One stored field the handlers read is not carried.** `HasMesh`
+/// (`SceneObjectPart.cs` 1847-1854) reads the sculpt entry out of
+/// `Shape.ExtraParams`, and nothing here writes one: `blank_part` leaves
+/// `extra_params` at the empty blob, so `has_mesh` is false for all eight parts
+/// and the mesh root's recorded `sculpt_type` 5 never reaches the frame.
+/// `ferroan_scene` offers no public door that writes an entry — `apply_extra`
+/// and `encode_extras` are both `pub(crate)` — so carrying it would mean typing
+/// the blob's bytes here, which is what this file's own rule forbids. That the
+/// omission changes no recorded answer is measured over the fixture and not
+/// argued: of the eight parts exactly one carries a non-zero `sculpt_type`, the
+/// mesh root, and that part shares its linkset with the `none` child whose
+/// `physics_shape_type` 1 already makes `uses_complex_cost` true, so
+/// `group_sums` — which reads that predicate once over the group's parts and not
+/// per part — takes the complex branch either way, and the six groups holding one
+/// part each are simple either way. The mesh-alone road, a mesh part making a
+/// group complex by itself, is witnessed where the entry can be built through the
+/// crate's own door: `a_mesh_part_alone_makes_the_group_complex` and
+/// `a_none_shape_and_a_mesh_are_the_complex_ones` in
+/// `crates/ferroan-scene/src/frame/scene_build_costs.rs`.
 fn recorded_frame(build: &Value) -> Arc<TerrainFrame> {
     let mut groups: Vec<ObjectGroup> = Vec::new();
     let mut by_name: BTreeMap<&str, usize> = BTreeMap::new();
@@ -573,6 +594,17 @@ fn the_grants_follow_the_recorded_configurations() {
 /// the body's length cannot tell, 784 KiB of request at the bound being well inside
 /// it — so the refusal is measured as a delta on a registry every test in this binary
 /// shares.
+///
+/// **The name's second half is the code's and not this test's measurement.**
+/// Nothing below observes the frame. `id_list` in
+/// `crates/ferroan-region/src/object_costs.rs` refuses a count past the bound and
+/// returns `None` before `physics_data` reaches `frame.object_physics_data`, so a
+/// handler that asked the scene and threw the rows away would answer the same 400,
+/// the same empty body and the same delta. What this test compares is the refusal
+/// and not the work; the witness the bound still owes for the work not having been
+/// done is a count of the frame's reads serving a refused request, and that count
+/// has no seam short of test-only instrumentation in production code, which is
+/// scope this row does not take.
 #[tokio::test]
 async fn a_list_past_the_bound_is_refused_before_the_scene_is_asked() {
     let (_base, urls) = region().await;
