@@ -513,6 +513,7 @@ mod grid_state;
 mod group_memberships;
 mod groups_mysql;
 mod host_names;
+mod host_uri;
 mod http_oracle;
 mod iar_save_crosscheck;
 mod inventory_compare;
@@ -692,6 +693,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask grid service-generate|service-verify
        cargo xtask grid linker-generate|linker-verify
        cargo xtask grid host-names-generate|host-names-verify
+       cargo xtask grid host-uri-generate|host-uri-verify
        cargo xtask world-map generate|verify
        cargo xtask presence cross mysql
        cargo xtask presence cross postgres
@@ -1482,6 +1484,8 @@ fn main() -> ExitCode {
         ["grid", "linker-verify"] => asset_oracle::grid_linker(false),
         ["grid", "host-names-generate"] => host_names::run(true),
         ["grid", "host-names-verify"] => host_names::run(false),
+        ["grid", "host-uri-generate"] => host_uri::run(true),
+        ["grid", "host-uri-verify"] => host_uri::run(false),
         ["world-map", "generate"] => {
             access_oracle::run_into("world-map", "WorldMapOracle", "world-map", true)
         }
@@ -2260,6 +2264,8 @@ mod tests {
             "       cargo xtask live run group-activate grid --physics basicphysics\n",
             "       cargo xtask live run temp-objects grid\n",
             "       cargo xtask live run temp-objects grid --region ferroan\n",
+            "       cargo xtask live run attach grid --physics basicphysics\n",
+            "       cargo xtask live run attach grid --region ferroan --physics basicphysics\n",
             "       cargo xtask live run login grid --region ferroan\n",
             "       cargo xtask live run limits grid --region ferroan\n",
             "       cargo xtask live run caps grid [--region ferroan]\n",
