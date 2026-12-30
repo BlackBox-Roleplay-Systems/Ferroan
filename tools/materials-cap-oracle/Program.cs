@@ -516,8 +516,28 @@ public static class Program
     /// posts, and <c>long-string</c> is a string past the sixteen bytes
     /// <c>new(UUID, byte[], 0)</c> needs, which is the only other element type that
     /// can reach 502's read at all. Both answer bytes and neither throws, so both
-    /// reach the read; what a reader makes of the bytes is the port's own question
-    /// and not this probe's.
+    /// reach the read.
+    /// </para>
+    /// <para>
+    /// <c>id_from_bytes</c> is what 502's own <c>new(elem.AsBinary(), 0)</c> answers
+    /// on the bytes measured above, in the hyphenated form the rest of this fixture
+    /// records a <c>UUID</c> as, and <c>id_threw</c> names that construction's
+    /// exception or is null where it answered. Both are null on the <c>absent</c>
+    /// row, which never reaches 502, and on the <c>map</c> row, whose
+    /// <c>AsBinary</c> threw at 491.
+    /// </para>
+    /// <para>
+    /// What the two together measure is that the construction throws on nothing: it
+    /// reads the array in order and zero-fills to sixteen, so the integer names
+    /// <c>00000007-0000-0000-0000-000000000000</c>, the five-byte string
+    /// <c>73657665-6e00-0000-0000-000000000000</c>, the empty array the nil id, the
+    /// three-byte binary <c>01020300-0000-0000-0000-000000000000</c> and the
+    /// twenty-character string the id of its first sixteen characters. Every
+    /// element but a map and the absent key therefore names an id, and 515-523
+    /// skips the ones the store does not hold. That is the measurement the port's
+    /// element conversion rests on, and it is not what <c>AsBinary</c>'s lengths
+    /// alone say: read as a requirement of sixteen bytes, those lengths describe a
+    /// throw that does not happen.
     /// </para>
     /// </summary>
     static JsonArray ZippedElementRows()
@@ -548,12 +568,31 @@ public static class Program
                     threw = error.GetType().Name;
                 }
             }
+            // 502's construction, on the bytes the call above answered. This is the
+            // half the probe used to leave to the port: whether the read tolerates an
+            // array that is not exactly sixteen bytes, and what it makes of one that
+            // is not a uuid at all.
+            string id = null;
+            string idThrew = null;
+            if (bytes is not null)
+            {
+                try
+                {
+                    id = new UUID(bytes, 0).ToString();
+                }
+                catch (Exception error)
+                {
+                    idThrew = error.GetType().Name;
+                }
+            }
             rows.Add(new JsonObject
             {
                 ["type"] = type,
                 ["as_binary_is_null"] = bytes is null,
                 ["as_binary_length"] = bytes?.Length ?? 0,
                 ["threw"] = threw,
+                ["id_from_bytes"] = id,
+                ["id_threw"] = idThrew,
             });
         }
         return rows;

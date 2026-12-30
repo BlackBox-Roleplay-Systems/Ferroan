@@ -860,49 +860,65 @@
       "type": "integer",
       "as_binary_is_null": false,
       "as_binary_length": 4,
-      "threw": null
+      "threw": null,
+      "id_from_bytes": "00000007-0000-0000-0000-000000000000",
+      "id_threw": null
     },
     {
       "type": "string",
       "as_binary_is_null": false,
       "as_binary_length": 5,
-      "threw": null
+      "threw": null,
+      "id_from_bytes": "73657665-6e00-0000-0000-000000000000",
+      "id_threw": null
     },
     {
       "type": "array",
       "as_binary_is_null": false,
       "as_binary_length": 0,
-      "threw": null
+      "threw": null,
+      "id_from_bytes": "00000000-0000-0000-0000-000000000000",
+      "id_threw": null
     },
     {
       "type": "map",
       "as_binary_is_null": true,
       "as_binary_length": 0,
-      "threw": "InvalidCastException"
+      "threw": "InvalidCastException",
+      "id_from_bytes": null,
+      "id_threw": null
     },
     {
       "type": "binary",
       "as_binary_is_null": false,
       "as_binary_length": 3,
-      "threw": null
+      "threw": null,
+      "id_from_bytes": "01020300-0000-0000-0000-000000000000",
+      "id_threw": null
     },
     {
       "type": "uuid",
       "as_binary_is_null": false,
       "as_binary_length": 16,
-      "threw": null
+      "threw": null,
+      "id_from_bytes": "92392392-3923-9239-2392-392392392393",
+      "id_threw": null
     },
     {
       "type": "long-string",
       "as_binary_is_null": false,
       "as_binary_length": 20,
-      "threw": null
+      "threw": null,
+      "id_from_bytes": "30313233-3435-3637-3839-616263646566",
+      "id_threw": null
     },
     {
       "type": "absent",
       "as_binary_is_null": true,
       "as_binary_length": 0,
-      "threw": null
+      "threw": null,
+      "id_from_bytes": null,
+      "id_threw": null
     }
   ]
 }
