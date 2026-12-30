@@ -878,6 +878,45 @@ pub(super) struct Scene {
     /// region installed runs that way, and the region installs the cache through
     /// [`TerrainFrame::set_experience_allowed`].
     pub(super) experience_allowed: Option<Arc<dyn crate::ExperienceAllowed>>,
+    /// Whether the region's `[Experience]` module is on (Q721's review FIX 1), the
+    /// pin's `m_Enabled` (`ExperienceModule.cs` 35 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, read at 51-57 and tested at
+    /// 70, 85 and 95). `AddRegion` returns at 71 when it is off, so the
+    /// `OnAvatarEnteringNewParcel` subscription at 75 is never made and no parcel
+    /// entry raises the walk; `RegionLoaded` returns at 96 before it registers the
+    /// caps, resolves the service or subscribes `OnNewClient`, so the permission
+    /// cache is never filled either.
+    ///
+    /// `false` is the pin's own initial value and the state a region with no
+    /// `[Experience]` section reaches, so the frame starts unsubscribed and
+    /// [`TerrainFrame::set_experience_module`] installs the subscription the way
+    /// the region installs the cache. Without it a disabled region would still run
+    /// the walk on every parcel entry, read the pin's 664 false branch because no
+    /// cache was ever installed, and clear every persisted grant the avatar gave
+    /// with the module switched off.
+    pub(super) experience_module: bool,
+    /// Denials the script thread's command queue refused temporarily (Q721's
+    /// review FIX 5), oldest first, each one the three arguments 712-715's post
+    /// carries. Bounded by
+    /// [`EXPERIENCE_DENIED_PENDING`](super::scene_experience_revoke::EXPERIENCE_DENIED_PENDING)
+    /// and re-offered on the frame's tick by
+    /// [`Scene::experience_denials_due`](super::scene_experience_revoke::Scene::experience_denials_due).
+    ///
+    /// The pin cannot meet this state and so has no counterpart list: its
+    /// `PostEvent` (`PhloxExecutionScheduler.cs` 754-759 at the same revision)
+    /// enqueues on an unbounded `Queue<PendingEvent>` and never fails, and the
+    /// only depth it tests is the *recipient script's own* runtime queue at
+    /// dequeue -- the count read at 1819 and the test at 1828, against
+    /// `MAX_EVENT_QUEUE_DEPTH` 64 at 75, and again at 1792 on the crossing-wait
+    /// hold -- which drops the event and counts the drop (1830-1832) into the run
+    /// `LogQueueFullRuns` 1938 writes a line for, and never retries. Ferroan's
+    /// frame-to-thread channel is bounded at `COMMAND_QUEUE` 64
+    /// (`ferroan-scripting`), so a post can be refused there for a reason the
+    /// pin's queue never has — and the item was already zeroed at 707-708, so
+    /// nothing would re-qualify it on a later walk. The list is Ferroan's own
+    /// bound and holds the event the pin would have accepted.
+    pub(super) experience_denials:
+        std::collections::VecDeque<super::scene_experience_revoke::DeniedPost>,
     /// The frame's own request channel (Q666), so the off-region hand-off can
     /// give the door a completion that posts back onto this frame from whatever
     /// thread the pin's callback runs on (`MessageTransferModule.cs` 183,

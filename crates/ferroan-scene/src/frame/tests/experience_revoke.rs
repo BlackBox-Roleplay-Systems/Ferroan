@@ -67,8 +67,16 @@ const REVOKE_OWNER: u128 = 0x3333;
 const REVOKE_TRIGGER: i32 = 16;
 
 /// Where the avatar stands when the case does not care which parcel it is in:
-/// the middle of the 256 m region, which is on the line at x = 128 and so inside
-/// neither half of [`split`]'s map.
+/// the middle of the 256 m region. This lands in the **east** half, not on the
+/// border between the two — [`ParcelMap::at_metres`] truncates to a whole metre
+/// and indexes a four-metre cell, so x = 128 is cell 32, and
+/// [`ParcelMap::test_east_west`] fills cell `x < 64 / 2` with local id 1 and every
+/// cell past it with local id 2.
+///
+/// Which half that is cannot change any case's answer today, because every case
+/// that stands here installs [`no_rows`], which carries no access row in either
+/// half. A case that puts a row in one of them must stand on [`WEST`] or [`EAST`]
+/// and not here.
 const STILL: [f32; 3] = [128.0, 128.0, 25.0];
 /// The east half of [`split`]'s map, and the west one 128 m further on.
 const EAST: [f32; 3] = [192.0, 128.0, 25.0];
@@ -173,6 +181,15 @@ fn revoke_scene(
 ) -> Scene {
     let mut scene = scene_with_group(vec![part]);
     scene.parcels = parcels;
+    // The pin's `AddRegion` 70-71 at Pin10 subscribes `OnAvatarEnteringNewParcel`
+    // at 75 only when `m_Enabled` is true, and the rig's region has the module on
+    // — `false` is what a region with no `[Experience]` section reaches, and
+    // `a_disabled_region_revokes_nothing_on_a_parcel_entry` is the case that sets
+    // it. The gate is on the subscription and not on the walk, so the nineteen
+    // cases below that call the walk directly are unaffected either way; setting
+    // it here rather than in the two crossing cases is what stops a third one
+    // from passing through a gate it never chose.
+    scene.experience_module = true;
     scene.experience_allowed = Some(cache);
     let (_feed, _open) = open_viewer_flags(&mut scene, agent, true, 1 << 7);
     arrive_in(&mut scene, agent, where_);
@@ -223,6 +240,21 @@ fn split(rows: (Vec<Uuid>, Vec<Uuid>)) -> Arc<ParcelMap> {
     Arc::new(map)
 }
 
+/// A land map with the walk's own split and no access row in either half: the
+/// parcel under the avatar resolves — 662 reads it — and admits nothing, which
+/// is the state [`split`]'s two halves are in before a case puts a row in one.
+///
+/// Every case that is not about 662 installs one. The pin's `GetLandObject`
+/// answers null for a point the land map holds no parcel for
+/// (`LandManagementModule.cs` 1031-1036 at Pin10) and `ExperienceModule.cs` 662
+/// then throws off `land.LandData`, so a rig with no map at all ends every walk
+/// at 662 with [`RevokeWalk::NoLand`] and witnesses nothing but that — which is
+/// `a_land_lookup_that_finds_no_land_ends_the_walk_before_it_changes_anything`'s
+/// case and not these.
+fn no_rows() -> Arc<ParcelMap> {
+    split((Vec::new(), Vec::new()))
+}
+
 /// One half's access row carrying flags the case names, for 662's equality.
 fn split_with(flags: u32) -> Arc<ParcelMap> {
     let owner = Uuid::from_u128(REVOKE_OWNER);
@@ -242,7 +274,7 @@ fn split_with(flags: u32) -> Arc<ParcelMap> {
 fn an_allowed_experience_keeps_the_grant_it_gave() {
     let mut scene = revoke_scene(
         revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::row(agent_uuid(), vec![experience_uuid()]),
         agent_uuid(),
         STILL,
@@ -267,7 +299,7 @@ fn an_allowed_experience_keeps_the_grant_it_gave() {
 fn a_key_experience_is_allowed_like_an_allowed_one() {
     let mut scene = revoke_scene(
         revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::row(agent_uuid(), vec![experience_uuid()]),
         agent_uuid(),
         STILL,
@@ -355,7 +387,7 @@ fn a_row_carrying_the_allow_bit_with_another_admits_nothing() {
 fn an_experience_the_cache_does_not_hold_is_revoked_and_an_unseen_agent_loses_every_grant() {
     let mut scene = revoke_scene(
         revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::row(agent_uuid(), vec![experience2_uuid()]),
         agent_uuid(),
         STILL,
@@ -370,7 +402,7 @@ fn an_experience_the_cache_does_not_hold_is_revoked_and_an_unseen_agent_loses_ev
 
     let mut unseen = revoke_scene(
         revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::empty(),
         agent_uuid(),
         STILL,
@@ -406,7 +438,7 @@ fn an_experience_the_cache_does_not_hold_is_revoked_and_an_unseen_agent_loses_ev
 fn a_frame_with_no_cache_installed_revokes_every_grant_on_the_next_entry() {
     let mut scene = revoke_scene(
         revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::row(agent_uuid(), vec![experience_uuid()]),
         agent_uuid(),
         STILL,
@@ -446,7 +478,7 @@ fn a_frame_with_no_cache_installed_revokes_every_grant_on_the_next_entry() {
 fn an_avatar_the_scene_does_not_hold_leaves_every_grant_standing() {
     let mut scene = revoke_scene(
         revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::row(other_uuid(), vec![experience_uuid()]),
         agent_uuid(),
         STILL,
@@ -477,7 +509,7 @@ fn an_avatar_the_scene_does_not_hold_leaves_every_grant_standing() {
 fn another_avatars_grant_is_left_alone_on_both_paths() {
     let mut parcel = revoke_scene(
         revoke_part(other_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::empty(),
         agent_uuid(),
         STILL,
@@ -492,7 +524,7 @@ fn another_avatars_grant_is_left_alone_on_both_paths() {
 
     let mut block = revoke_scene(
         revoke_part(other_uuid(), REVOKE_TRIGGER, experience_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::row(agent_uuid(), Vec::new()),
         agent_uuid(),
         STILL,
@@ -514,7 +546,7 @@ fn another_avatars_grant_is_left_alone_on_both_paths() {
 fn an_ordinary_grant_is_left_alone_on_the_parcel_path() {
     let mut scene = revoke_scene(
         revoke_part(agent_uuid(), REVOKE_TRIGGER, experience_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::empty(),
         agent_uuid(),
         STILL,
@@ -532,7 +564,7 @@ fn an_ordinary_grant_is_left_alone_on_the_parcel_path() {
     // stands.
     let mut other = revoke_scene(
         revoke_part(agent_uuid(), REVOKE_TRIGGER, experience2_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::empty(),
         agent_uuid(),
         STILL,
@@ -562,7 +594,7 @@ fn the_block_branch_needs_both_the_cause_and_a_named_experience() {
     // this walk and an ordinary grant ended by a cause that was not a block.
     let mut parcel = revoke_scene(
         revoke_part(agent_uuid(), REVOKE_TRIGGER, experience_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::row(agent_uuid(), vec![experience_uuid()]),
         agent_uuid(),
         STILL,
@@ -581,7 +613,7 @@ fn the_block_branch_needs_both_the_cause_and_a_named_experience() {
     // every such grant ended by a block that named nothing.
     let mut named = revoke_scene(
         revoke_part(agent_uuid(), REVOKE_TRIGGER, Uuid::nil()),
-        None,
+        Some(no_rows()),
         StubCache::row(agent_uuid(), Vec::new()),
         agent_uuid(),
         STILL,
@@ -608,7 +640,7 @@ fn a_block_ends_the_blocked_experience_s_grant_whatever_the_mask() {
     for mask in [REVOKE_TRIGGER, 1, -1] {
         let mut scene = revoke_scene(
             revoke_part(agent_uuid(), mask, experience_uuid()),
-            None,
+            Some(no_rows()),
             StubCache::row(agent_uuid(), vec![experience_uuid()]),
             agent_uuid(),
             STILL,
@@ -628,7 +660,7 @@ fn a_block_ends_the_blocked_experience_s_grant_whatever_the_mask() {
     // runs, 707 nils the granter and the words read `(nil, 0)` instead.
     let mut none = revoke_scene(
         revoke_part(agent_uuid(), 0, experience_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::row(agent_uuid(), vec![experience_uuid()]),
         agent_uuid(),
         STILL,
@@ -658,7 +690,7 @@ fn a_block_ends_the_blocked_experience_s_grant_whatever_the_mask() {
 fn the_block_branch_is_the_else_of_the_mask_equality_and_never_beside_it() {
     let mut beside = revoke_scene(
         revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::row(agent_uuid(), vec![experience_uuid()]),
         agent_uuid(),
         STILL,
@@ -673,7 +705,7 @@ fn the_block_branch_is_the_else_of_the_mask_equality_and_never_beside_it() {
 
     let mut through = revoke_scene(
         revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::row(agent_uuid(), Vec::new()),
         agent_uuid(),
         STILL,
@@ -693,7 +725,7 @@ fn the_block_branch_is_the_else_of_the_mask_equality_and_never_beside_it() {
 fn a_block_leaves_another_experience_s_grant_alone() {
     let mut scene = revoke_scene(
         revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience2_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::row(agent_uuid(), vec![experience2_uuid()]),
         agent_uuid(),
         STILL,
@@ -715,7 +747,7 @@ fn a_block_leaves_another_experience_s_grant_alone() {
 fn two_causes_together_end_the_grant_once_and_the_walk_is_idempotent() {
     let mut scene = revoke_scene(
         revoke_part(agent_uuid(), REVOKE_TRIGGER, experience_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::row(agent_uuid(), vec![experience_uuid()]),
         agent_uuid(),
         STILL,
@@ -855,7 +887,7 @@ fn the_walk_reads_the_cache_through_the_installed_trait() {
     }
     let mut scene = revoke_scene(
         revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
-        None,
+        Some(no_rows()),
         StubCache::empty(),
         agent_uuid(),
         STILL,
@@ -875,4 +907,146 @@ fn the_walk_reads_the_cache_through_the_installed_trait() {
         (agent_uuid(), EXPERIENCE_GRANT_MASK),
         "and the answer it read is the one that keeps the grant"
     );
+}
+
+/// Q721's review FIX 1: a region whose `[Experience]` module is off revokes
+/// nothing on a parcel entry, however stored the grant is.
+///
+/// `AddRegion` (`ExperienceModule.cs` 70-71 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) returns before it subscribes
+/// `OnAvatarEnteringNewParcel` at 75 when `m_Enabled` is false, and
+/// `RegionLoaded` 95-96 returns before it registers the caps, resolves the
+/// service or subscribes `OnNewClient`, so nothing ever fills the permission
+/// cache either. The state around the walk is one that would end the grant
+/// **were it to run** — the parcel under the avatar carries no row, the estate's
+/// two lists are empty, and the cache holds the Experience under another agent,
+/// so 666's intersection is empty and 678 ends it — and the only thing between
+/// that and a resident of a disabled region losing a persisted grant is the
+/// subscription. The case therefore drives the raiser and not the walk: a direct
+/// call cannot see the gate, because the gate is on whether the handler is
+/// subscribed and not on what the handler does.
+#[test]
+fn a_disabled_region_revokes_nothing_on_a_parcel_entry() {
+    let mut scene = revoke_scene(
+        revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
+        Some(no_rows()),
+        StubCache::row(other_uuid(), vec![experience_uuid()]),
+        agent_uuid(),
+        EAST,
+    );
+    estate(&mut scene, Vec::new(), Vec::new());
+    // The one thing the rig does not set for itself: `m_Enabled` false, which is
+    // what a region with no `[Experience]` section reaches (`Initialise` 47-48
+    // returns with the field at its 35 initial value) and what
+    // `experience_caps::enabled` answers off the same config.
+    scene.experience_module = false;
+    let agent = agent_uuid();
+    assert_eq!(
+        grant_of(&scene),
+        (agent, EXPERIENCE_GRANT_MASK),
+        "the grant stands before the entry"
+    );
+    // The same 128 m west the case above walks, into the half that carries no
+    // row, so the crossing is noted and the raiser runs.
+    scene.presences.get_mut(&agent).unwrap().pose.position = WEST;
+    crate::frame::note_parcel_crossings(&mut scene);
+    assert_eq!(
+        grant_of(&scene),
+        (agent, EXPERIENCE_GRANT_MASK),
+        "70-71 return before 75's subscription, so a disabled region has no \
+         handler to run and the grant stands however every read below it would \
+         have ended it"
+    );
+}
+
+/// The same entry with the module on, which is the case above's control and the
+/// reason it is not vacuous: the rig's `experience_module = true` and the same
+/// 128 m west end the grant through the same raiser.
+#[test]
+fn an_enabled_region_revokes_on_the_same_parcel_entry() {
+    let mut scene = revoke_scene(
+        revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
+        Some(no_rows()),
+        StubCache::row(other_uuid(), vec![experience_uuid()]),
+        agent_uuid(),
+        EAST,
+    );
+    estate(&mut scene, Vec::new(), Vec::new());
+    let agent = agent_uuid();
+    scene.presences.get_mut(&agent).unwrap().pose.position = WEST;
+    crate::frame::note_parcel_crossings(&mut scene);
+    assert_eq!(
+        grant_of(&scene),
+        (Uuid::nil(), 0),
+        "the subscription 75 makes is what the case above withholds, and with it \
+         the entry ends the grant exactly as `the_parcel_entry_cause_reaches_the_\
+         walk_through_the_crossing_wiring` records"
+    );
+}
+
+/// Q721's review FIX 2: a walk whose land lookup finds nothing changes nothing,
+/// on either cause, and answers [`RevokeWalk::NoLand`] so its caller can.
+///
+/// The pin's 658 `GetLandObject` answers null for a point the land map holds no
+/// parcel for — `LandManagementModule.cs` 1031-1036 at Pin10, the border
+/// crossing the comment at 1033-1034 names — and for a region that loaded no
+/// land at all (1041-1042) and for a hole in `m_landIDList` (1050-1052). 662's
+/// `land.LandData` then throws before `ForEachSOG` at 668, so no item is visited
+/// and no grant changes; `fixtures/experience/revoke.json`'s missing-land case
+/// records the grant standing and no event posted.
+///
+/// Every read below the walk is one that would end the grant were it to run: the
+/// estate allows the Experience, the cache holds it, 675 matches the mask and the
+/// granter, and the parcel under the avatar carries no row. A walk that carried
+/// on with estate rows alone — which is what continuing past a failed lookup
+/// amounts to, 662's list being empty — ends it here and this case fails.
+#[test]
+fn a_land_lookup_that_finds_no_land_ends_the_walk_before_it_changes_anything() {
+    // The three nulls, in the pin's order: a point outside the region's land,
+    // which is the border crossing, and a region that loaded no land map at all.
+    for parcels in [Some(no_rows()), None] {
+        let mut scene = revoke_scene(
+            revoke_part(agent_uuid(), EXPERIENCE_GRANT_MASK, experience_uuid()),
+            parcels,
+            StubCache::row(agent_uuid(), vec![experience_uuid()]),
+            agent_uuid(),
+            EAST,
+        );
+        estate(&mut scene, vec![experience_uuid()], Vec::new());
+        let agent = agent_uuid();
+        // 658 reads the position off the presence, and the pin's null comes from
+        // the point and not from the agent: the avatar is present and standing
+        // past the region's edge, which is where `LandManagementModule` 1031
+        // answers null.
+        scene.presences.get_mut(&agent).unwrap().pose.position = [300.0, 128.0, 25.0];
+        assert_eq!(
+            scene.update_script_experience_perms(agent, false, Uuid::nil()),
+            RevokeWalk::NoLand,
+            "658 answered null and 662's `land.LandData` threw, so the walk \
+             stopped before 668"
+        );
+        assert_eq!(
+            grant_of(&scene),
+            (agent, EXPERIENCE_GRANT_MASK),
+            "the parcel cause changes nothing, as `fixtures/experience/revoke.json`'s \
+             missing-land case records"
+        );
+        // The block cause reaches the same null through the same read, and the
+        // region turns this answer into the pin's 500
+        // (`SimpleStreamHandler.cs` 98-101). 682's branch is the one a block
+        // runs, so it is walked too on the state that just failed: the grant is
+        // the avatar's, names the blocked Experience and carries a non-zero
+        // mask, and every conjunct holds.
+        assert_eq!(
+            scene.update_script_experience_perms(agent, true, experience_uuid()),
+            RevokeWalk::NoLand,
+            "the block cause meets the same null at the same read"
+        );
+        assert_eq!(
+            grant_of(&scene),
+            (agent, EXPERIENCE_GRANT_MASK),
+            "and it changes nothing either, so the stored block stands and the \
+             grant is ended by the next cause that finds land"
+        );
+    }
 }

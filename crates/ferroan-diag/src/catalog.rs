@@ -905,6 +905,24 @@ pub const EXPERIENCE_UPDATE_BODY: &str = "region.experience-update-body";
 /// content is two ids, so Ferroan charges 16 KiB — the count
 /// `region.object-media-url-bytes` keeps — before the parse.
 pub const EXPERIENCE_METADATA_BODY: &str = "region.experience-metadata-body";
+/// The block walks one region's frame has not answered yet (Q721's review FIX 4),
+/// spent before `ExperienceModule.cs` 382's post is made and given back when the
+/// frame answers it. The pin caps nothing: 382 runs on the CAPS handler's own
+/// thread and the walk is a synchronous `ForEachSOG` inside it, so a block costs
+/// one walk and no queue. Ferroan's walk runs on the frame thread and the post
+/// rides the frame's unbounded request channel, so the number of scans waiting is
+/// a count of its own; 16 is the figure `estate.experience-inflight` gives for
+/// requests the frame has not answered, and one unit here is heavier — a
+/// whole-region scan rather than one viewer packet.
+pub const REGION_EXPERIENCE_REVOKE_INFLIGHT: &str = "region.experience-revoke-inflight";
+/// The `experience_permissions_denied` posts the frame holds while the script
+/// thread's shared command queue is full (Q721's review FIX 5), bounded by
+/// `ferroan_scripting::COMMAND_QUEUE`'s own depth. The pin's `PostEvent`
+/// (`PhloxExecutionScheduler.cs` 757 at Pin10) enqueues on an unbounded queue and
+/// cannot refuse, so it holds nothing and has no bound; the only depth it tests
+/// is the recipient script's own runtime queue at dequeue (1828), which is a
+/// different bound on a different thing.
+pub const REGION_EXPERIENCE_DENIED_PENDING: &str = "region.experience-denied-pending";
 pub const REGION_CHILD_DESTINATIONS: &str = "region.child-destinations";
 pub const REGION_CHILD_NOTICES: &str = "region.child-notices";
 pub const REGION_CHILD_ADMISSIONS: &str = "region.child-admissions";

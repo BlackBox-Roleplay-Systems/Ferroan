@@ -205,6 +205,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use axum::http::StatusCode;
@@ -215,7 +216,7 @@ use ferroan_diag::{
     EXPERIENCE_UPDATE_BODY, HTTP_FIELDS, HTTP_QUERY_BYTES, Kind,
 };
 use ferroan_llsd::{Llsd, from_xml};
-use ferroan_scene::TerrainFrame;
+use ferroan_scene::{RevokeWalk, TerrainError, TerrainFrame};
 use ferroan_services::experience::{ExperienceInfo, ExperiencePermission};
 use ferroan_services::parse_i32;
 use uuid::Uuid;
@@ -527,21 +528,31 @@ impl MetadataScene for FrameMetadataScene {
 /// (`ExperienceModule.cs` 656–699 at Pin10
 /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`).
 ///
-/// No future and no answer. 382 runs before `return updated` (386), so the
-/// CAPS reply the PUT owes the viewer does not wait for the walk, and the frame
-/// never waits for the experience service either — the post rides the frame's own
-/// request channel behind every request posted before it, which is the order two
-/// causes keep when they come together. [`ferroan_scene::TerrainFrame::experience_revoke`]
-/// is the door and it answers as soon as the post is on the channel; `Err` is a
-/// stopped frame or a queue that closed with it, and the caller logs the refusal
-/// and answers the PUT as the pin does.
+/// The answer arrives as a future and not as a post (Q721's review FIX 3), which
+/// is the one thing this row's first cut got wrong. 382 is a plain synchronous
+/// call inside `SetExperiencePermissions`, that method returns at 386, and its
+/// caller builds and sends the HTTP reply after it returns
+/// (`BaseHttpServer.cs` 711-717 at Pin10) — so the pin's block confirmation
+/// follows the walk, the grant clear at 707-708 and the denial post at 712-715,
+/// and a viewer that blocks and then allows in the same breath cannot have its
+/// allow read by a walk that has not run yet. The future carries
+/// [`RevokeWalk`], the walk's own outcome, and `Err` is a stopped frame or a
+/// queue that closed with it.
+///
+/// The frame still never waits for the experience service, and the post still
+/// rides the frame's own request channel behind every request posted before it,
+/// which is the order two causes keep when they come together; what waits is the
+/// CAPS handler, on the tokio side, exactly as the pin's HTTP handler waits on
+/// the frame thread's synchronous call. The shape is [`MetadataScene::item_experience`]'s
+/// and for the same reason.
 pub trait RevokeScene: Send + Sync + 'static {
-    /// Post `agent`'s block of `experience` to the frame's revocation walk.
+    /// Post `agent`'s block of `experience` to the frame's revocation walk and
+    /// answer what the walk made of it.
     fn experience_revoke(
         &self,
         agent: Uuid,
         experience: Uuid,
-    ) -> Result<(), ferroan_scene::TerrainError>;
+    ) -> Pin<Box<dyn Future<Output = Result<RevokeWalk, TerrainError>> + Send + '_>>;
 }
 
 /// The [`RevokeScene`] a running region binds: the frame's own door behind the
@@ -565,8 +576,12 @@ impl RevokeScene for FrameRevokeScene {
         &self,
         agent: Uuid,
         experience: Uuid,
-    ) -> Result<(), ferroan_scene::TerrainError> {
-        self.frame.experience_revoke(agent, experience)
+    ) -> Pin<Box<dyn Future<Output = Result<RevokeWalk, TerrainError>> + Send + '_>> {
+        let frame = Arc::clone(&self.frame);
+        Box::pin(async move {
+            let pending = frame.experience_revoke(agent, experience)?;
+            pending.wait().await
+        })
     }
 }
 
@@ -586,6 +601,56 @@ pub struct ExperienceCaps {
     /// The block cause's hop to the frame (Q721), bound after the region's
     /// startup beside the other two handles.
     revoke: OnceLock<Arc<dyn RevokeScene>>,
+    /// The block walks this chain has posted and the frame has not answered yet
+    /// (Q721's review FIX 4), spent before the post and given back on every path
+    /// out of [`ExperienceCaps::post_block_revoke`] — the returns through and the
+    /// one path that is not a return, a dropped handler, which is [`RevokePlace`]
+    /// and not the method's own `fetch_sub` that covers. An `Arc` and not a plain
+    /// counter because [`ExperienceCaps`] is `Clone` and the region serves the
+    /// same chain from every CAPS task; the figure is
+    /// [`MAX_EXPERIENCE_REVOKE_INFLIGHT`].
+    revoke_inflight: Arc<AtomicUsize>,
+}
+
+/// The block walks one region's chain may have outstanding at once
+/// (Q721's review FIX 4), reported under
+/// [`region.experience-revoke-inflight`](../../../docs/limits/region.experience-revoke-inflight.md).
+///
+/// 16 is the figure [`MAX_ESTATE_EXPERIENCE_INFLIGHT`](crate::estate_experience_door::MAX_ESTATE_EXPERIENCE_INFLIGHT) gives for requests the
+/// frame has not answered, and one unit here is heavier: a block walk is a
+/// whole-region scan of every live root and every item under it
+/// (`ExperienceModule.cs` 668's `ForEachSOG` at Pin10), not one viewer packet.
+/// Sixteen outstanding therefore reads as a frame thread that is not draining
+/// rather than as a busy region, which is what the readout is for.
+pub const MAX_EXPERIENCE_REVOKE_INFLIGHT: usize = 16;
+
+/// A place under [`MAX_EXPERIENCE_REVOKE_INFLIGHT`], given back when it goes out
+/// of scope.
+///
+/// [`ExperienceCaps::post_block_revoke`] spends the place before the post and
+/// then awaits the walk on the frame thread, so whoever spent it is a future the
+/// transport holds and can drop: a viewer that gives up waiting for the reply, or
+/// a shutdown that cancels the connection task. A place given back only on the
+/// method's own returns is never given back at all on that path, and sixteen of
+/// them fill the bound for good — every later block then meets the refusal under
+/// [`region.experience-revoke-inflight`](../../../docs/limits/region.experience-revoke-inflight.md)
+/// with nothing outstanding, and the block cause stays silent for the life of the
+/// region while every PUT still answers its 200.
+///
+/// The sibling bound does not need this because it does not await:
+/// [`MAX_ESTATE_EXPERIENCE_INFLIGHT`](crate::estate_experience_door::MAX_ESTATE_EXPERIENCE_INFLIGHT)'s
+/// place is spent by a synchronous `admit()` and given back by the frame's arm,
+/// which is the only thing that gives one back. Here the frame's arm is behind an
+/// await the handler cannot see, so the guard is what makes the field's claim
+/// true on the path a return cannot cover.
+struct RevokePlace {
+    inflight: Arc<AtomicUsize>,
+}
+
+impl Drop for RevokePlace {
+    fn drop(&mut self) {
+        self.inflight.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl ExperienceCaps {
@@ -596,6 +661,7 @@ impl ExperienceCaps {
             acquire: OnceLock::new(),
             metadata: OnceLock::new(),
             revoke: OnceLock::new(),
+            revoke_inflight: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -641,29 +707,84 @@ impl ExperienceCaps {
     /// the cache at 664, so the `false` row has to be in it before the post goes
     /// and [`ExperienceClient::set_permissions`] puts it there before it answers.
     ///
-    /// No answer is owed and none is waited for. 382 runs before `return updated`
-    /// (386), the post rides the frame's request channel, and the PUT answers the
-    /// viewer with the state document either way. A refused or unbound post is
-    /// logged at debug rather than turned into an error: the pin's own
-    /// `TryGetScenePresence` (380) answers false for an avatar that has gone and
-    /// the walk then does nothing, so a block the frame cannot carry leaves the
-    /// cache — the state the viewer asked to store — standing, which is what the
-    /// pin leaves too.
-    fn post_block_revoke(&self, agent: Uuid, experience: Uuid) {
-        match self.revoke.get() {
-            Some(scene) => {
-                if let Err(error) = scene.experience_revoke(agent, experience) {
-                    tracing::debug!(
-                        "ferroan-region: {agent}'s block of {experience} was not posted to the \
-                         frame: {error}"
-                    );
-                }
+    /// The frame's answer is **waited for** (Q721's review FIX 3), because the
+    /// pin's 382 is synchronous inside `SetExperiencePermissions` and its caller
+    /// sends the HTTP reply after that method returns at 386
+    /// (`BaseHttpServer.cs` 711-717 at Pin10). Nothing is owed the viewer for the
+    /// walk itself — the answer is the state document at 259-263 either way — but
+    /// the grant clear at 707-708 and the denial post at 712-715 have happened
+    /// before the PUT replies, so an `Allow` that lands after this block cannot
+    /// be read by a walk that has not run yet and leave the grant standing.
+    ///
+    /// `None` is the four ways the walk did not run: no scene bound, the bound
+    /// full, the frame refusing the post, or the frame having stopped. All four
+    /// log at debug rather than turn into an error, and the PUT answers the empty
+    /// 200 as it always has, because the pin's own `TryGetScenePresence` (380)
+    /// answers false for an avatar that has gone and the walk then does nothing:
+    /// a block the frame cannot carry leaves the cache — the state the viewer
+    /// asked to store — standing, and the stored block stands with it, so the
+    /// avatar's next parcel entry or its next block re-derives 666's intersection
+    /// and ends the grant that outstands.
+    ///
+    /// [`RevokeWalk::NoLand`] is **not** one of the four (Q721's review FIX 2).
+    /// It is the pin's null `land` at 658 and its `NullReferenceException` at
+    /// 662, which reaches `SimpleStreamHandler.Handle`'s catch (98-101) and
+    /// answers 500 with no body; the caller turns it into that answer and this
+    /// method hands it back.
+    async fn post_block_revoke(&self, agent: Uuid, experience: Uuid) -> Option<RevokeWalk> {
+        let scene = match self.revoke.get() {
+            Some(scene) => scene,
+            None => {
+                tracing::debug!(
+                    "ferroan-region: the revoke scene is not bound, so {agent}'s block of \
+                     {experience} stored and revoked no script grant"
+                );
+                return None;
             }
-            None => tracing::debug!(
-                "ferroan-region: the revoke scene is not bound, so {agent}'s block of \
-                 {experience} stored and revoked no script grant"
-            ),
+        };
+        // The bound, taken before the post and not after it, as
+        // `estate_experience_delta` takes its own: a refusal never reaches the
+        // frame's channel and no further scan is pending.
+        let waiting = self.revoke_inflight.fetch_add(1, Ordering::AcqRel);
+        if waiting >= MAX_EXPERIENCE_REVOKE_INFLIGHT {
+            self.revoke_inflight.fetch_sub(1, Ordering::AcqRel);
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_EXPERIENCE_REVOKE_INFLIGHT,
+                Kind::Hard,
+                MAX_EXPERIENCE_REVOKE_INFLIGHT as u64,
+                (MAX_EXPERIENCE_REVOKE_INFLIGHT + 1) as u64,
+                "experience block",
+            );
+            tracing::debug!(
+                "ferroan-region: {MAX_EXPERIENCE_REVOKE_INFLIGHT} block walks are already \
+                 outstanding, so {agent}'s block of {experience} stored and revoked no script \
+                 grant until the next cause"
+            );
+            return None;
         }
+        // Held by the guard from here and not by the returns below, because the
+        // await is the one place a future can be dropped and a `fetch_sub` on the
+        // returns cannot reach.
+        let place = RevokePlace {
+            inflight: Arc::clone(&self.revoke_inflight),
+        };
+        let walked = match scene.experience_revoke(agent, experience).await {
+            Ok(walked) => Some(walked),
+            Err(error) => {
+                tracing::debug!(
+                    "ferroan-region: {agent}'s block of {experience} was not posted to the \
+                     frame: {error}"
+                );
+                None
+            }
+        };
+        // Given back here rather than left to the guard's `Drop`, so a place spent
+        // by a walk that never ran leaves together with the debug line that says
+        // it never ran. The path this method does not return through -- a dropped
+        // handler -- is [`RevokePlace`]'s, and it is the one a `fetch_sub` on the
+        // returns below cannot cover.
+        drop(place);
+        walked
     }
 
     /// `CanAcquireExperience` 342–351 over the bound context.
@@ -903,9 +1024,27 @@ impl ExperienceCaps {
         // gave to that Experience. The pin reaches it inside `if(updated)` (370)
         // and after its cache write (372-375), so a `false` the service did not
         // store revokes nothing and the walk reads the row this method just
-        // wrote. No answer is owed for it: 382 runs before `return updated` (386).
+        // wrote. No answer is owed the viewer for the walk itself — 386's
+        // `return updated` reaches 259-263's state document either way — but the
+        // walk is **finished** before this method answers (Q721's review FIX 3),
+        // which is the pin's own order: 382 is synchronous inside
+        // `SetExperiencePermissions` and `BaseHttpServer.cs` 711-717 sends the
+        // reply after it returns.
         if !allowed && updated {
-            self.post_block_revoke(exchange.agent_id, experience_id);
+            let walked = self
+                .post_block_revoke(exchange.agent_id, experience_id)
+                .await;
+            // Q721's review FIX 2: the walk found no land under the avatar and
+            // stopped before `ForEachSOG` (668), which is the pin's null `land`
+            // at 658 and its `NullReferenceException` at 662. That throw is not
+            // caught inside the module — it leaves `SetExperiencePermissions` at
+            // 382, past the cache write at 372-375 and the service write at 369,
+            // and reaches `SimpleStreamHandler.Handle`'s catch (98-101 at Pin10),
+            // which sets the 500 and writes no body. The stored block stands, as
+            // it does in the pin, and the avatar's next cause re-derives from it.
+            if matches!(walked, Some(RevokeWalk::NoLand)) {
+                return server_error();
+            }
         }
         let state = if allowed {
             ExperiencePermission::Allowed
@@ -4325,14 +4464,30 @@ mod tests {
     /// runs it, and `frame/tests/experience_revoke.rs` drives the walk itself —
     /// so what this records is the one fact the region owns: that the hop fired,
     /// for whom, and for which Experience.
-    #[derive(Default)]
     struct RecordingRevoke {
         posts: std::sync::Mutex<Vec<(Uuid, Uuid)>>,
+        /// What the next post answers (Q721's review FIX 2), so a case can drive
+        /// the walk's own outcomes through the real PUT and not through a
+        /// hand-built frame.
+        answer: std::sync::Mutex<RevokeWalk>,
+    }
+
+    impl Default for RecordingRevoke {
+        fn default() -> Self {
+            Self {
+                posts: std::sync::Mutex::new(Vec::new()),
+                answer: std::sync::Mutex::new(RevokeWalk::Walked),
+            }
+        }
     }
 
     impl RecordingRevoke {
         fn take(&self) -> Vec<(Uuid, Uuid)> {
             std::mem::take(&mut *self.posts.lock().unwrap())
+        }
+
+        fn answer_with(&self, answer: RevokeWalk) {
+            *self.answer.lock().unwrap() = answer;
         }
     }
 
@@ -4341,10 +4496,66 @@ mod tests {
             &self,
             agent: Uuid,
             experience: Uuid,
-        ) -> Result<(), ferroan_scene::TerrainError> {
+        ) -> Pin<Box<dyn Future<Output = Result<RevokeWalk, TerrainError>> + Send + '_>> {
             self.posts.lock().unwrap().push((agent, experience));
-            Ok(())
+            let answer = *self.answer.lock().unwrap();
+            Box::pin(std::future::ready(Ok(answer)))
         }
+    }
+
+    /// The service's reply to a stored write, from
+    /// `fixtures/experience/connector.json`'s `allow first` row: the `<result>`
+    /// is what `UpdateExperiencePermissions` (99-110) reads, so a block the
+    /// service stored is a block the pin recorded and not a synthesised one.
+    const STORED: &str = concat!(
+        "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Success</result>\n",
+        "</ServerResponse>"
+    );
+
+    /// The same reply with a refused write, from the capture's `forget missing`
+    /// row: 370's `if(updated)` false, so 377 is never reached.
+    const REFUSED: &str = concat!(
+        "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Failure</result>\n",
+        "</ServerResponse>"
+    );
+
+    /// The PUT the viewer sends: one key, the Experience, and a map whose
+    /// `permission` 255 compares ordinally with `"Allow"`.
+    async fn put(
+        caps: &Arc<ExperienceCaps>,
+        agent: Uuid,
+        experience: Uuid,
+        permission: &str,
+    ) -> CapAnswer {
+        let body = format!(
+            "<llsd><map><key>{experience}</key><map><key>permission</key>\
+             <string>{permission}</string></map></map></llsd>"
+        )
+        .into_bytes();
+        (caps.service())(CapExchange {
+            name: EXPERIENCE_PREFERENCES.to_owned(),
+            path: format!("/caps/{EXPERIENCE_PREFERENCES}"),
+            method: "PUT".to_owned(),
+            query: String::new(),
+            range: None,
+            body,
+            agent_id: agent,
+            peer: None,
+        })
+        .await
+    }
+
+    /// The `ferroan_limit_hits_total` count for one limit id under one action,
+    /// read off [`ferroan_diag::metrics`] the way `experience.rs`'s and
+    /// `create_region.rs`'s own readers do. A bound that refuses has to leave a
+    /// readout, so a case that asserts a refusal asserts the counter beside the
+    /// answer and not the answer alone.
+    fn limit_hits(limit: &str, action: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"{action}\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.trim().parse().ok())
+            .unwrap_or(0)
     }
 
     /// Q721's region half through the real `ExperiencePreferences` PUT and not
@@ -4367,41 +4578,6 @@ mod tests {
     /// gets a `RevokeScene` at all.
     #[tokio::test]
     async fn the_block_cause_posts_only_for_a_block_the_service_stored() {
-        const STORED: &str = concat!(
-            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Success</result>\n",
-            "</ServerResponse>"
-        );
-        const REFUSED: &str = concat!(
-            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Failure</result>\n",
-            "</ServerResponse>"
-        );
-
-        /// The PUT the viewer sends: one key, the Experience, and a map whose
-        /// `permission` 255 compares ordinally with `"Allow"`.
-        async fn put(
-            caps: &Arc<ExperienceCaps>,
-            agent: Uuid,
-            experience: Uuid,
-            permission: &str,
-        ) -> CapAnswer {
-            let body = format!(
-                "<llsd><map><key>{experience}</key><map><key>permission</key>\
-                 <string>{permission}</string></map></map></llsd>"
-            )
-            .into_bytes();
-            (caps.service())(CapExchange {
-                name: EXPERIENCE_PREFERENCES.to_owned(),
-                path: format!("/caps/{EXPERIENCE_PREFERENCES}"),
-                method: "PUT".to_owned(),
-                query: String::new(),
-                range: None,
-                body,
-                agent_id: agent,
-                peer: None,
-            })
-            .await
-        }
-
         let agent =
             Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("the capture's agent");
         let blocked =
@@ -4470,10 +4646,6 @@ mod tests {
     /// `None` arm stands between that and a panic.
     #[tokio::test]
     async fn an_unbound_revoke_scene_lets_a_stored_block_answer_without_panicking() {
-        const STORED: &str = concat!(
-            "<?xml version=\"1.0\"?>\n<ServerResponse>\n  <result>Success</result>\n",
-            "</ServerResponse>"
-        );
         // The reply never changes here, so the stub is held only for its port
         // and its task; the other case moves the reply mid-test.
         let (_stub, port, task) = RevokeStub::spawn(STORED.as_bytes()).await;
@@ -4516,6 +4688,479 @@ mod tests {
             caps.blocked_experiences(agent),
             vec![experience],
             "the refused post left the cache's own row behind"
+        );
+        task.abort();
+    }
+
+    /// Q721's review FIX 2: the walk's third outcome is the pin's throw, and the
+    /// viewer is answered the pin's 500 for it.
+    ///
+    /// `ExperienceModule.cs` 658 at Pin10 asks the land channel for the parcel
+    /// under `avatar.AbsolutePosition` and 662 dereferences `land.LandData` with
+    /// no null test, so a block whose avatar stands where the land map holds no
+    /// parcel throws a `NullReferenceException`. Nothing inside the module catches
+    /// it: it leaves `SetExperiencePermissions` at 382 — past the service write at
+    /// 368 and the cache write at 372-375 — and reaches
+    /// `SimpleStreamHandler.Handle`'s catch (98-101), which sets the 500 and writes
+    /// no body.
+    ///
+    /// The other two outcomes are not throws and answer the state document
+    /// 259-263 builds. `NoPresence` is 380's `TryGetScenePresence` answering
+    /// false, an avatar that has gone between the service write and the walk; the
+    /// walk read nothing and changed nothing, and the viewer is owed the shape its
+    /// body asked for either way.
+    ///
+    /// The mutation this reddens is the `matches!(walked, Some(RevokeWalk::NoLand))`
+    /// arm: dropping it answers the 200 for a walk the pin threw on, and every
+    /// other case in this file stays green because none of them drives the third
+    /// outcome.
+    #[tokio::test]
+    async fn a_walk_that_finds_no_land_answers_the_five_hundred_the_pin_s_catch_sets() {
+        let (_stub, port, task) = RevokeStub::spawn(STORED.as_bytes()).await;
+        let config = Config::parse(&format!(
+            "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+             [ExperienceService]\nExperienceServerURI = http://127.0.0.1:{port}\n"
+        ))
+        .expect("the config parses");
+        let client = ExperienceClient::open(&config)
+            .await
+            .expect("the remote connector opens");
+        let caps = Arc::new(ExperienceCaps::new(client, GroupsClient::default()));
+        let recorder = Arc::new(RecordingRevoke::default());
+        caps.bind_revoke_scene(recorder.clone());
+
+        let agent =
+            Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("the capture's agent");
+        let blocked =
+            Uuid::parse_str("77777777-7777-4777-8777-777777777777").expect("a recorded id");
+
+        // The two outcomes that are not the pin's throw, each answered the state
+        // document the body asked for.
+        for (walked, what) in [
+            (RevokeWalk::Walked, "a walk that ran to 698"),
+            (
+                RevokeWalk::NoPresence,
+                "a walk that found no presence at 658",
+            ),
+        ] {
+            recorder.answer_with(walked);
+            let answer = put(&caps, agent, blocked, "Block").await;
+            assert_eq!(
+                answer.status.as_u16(),
+                200,
+                "{what} is not a throw, so the handler answered the state document"
+            );
+            assert!(
+                !answer.body.is_empty(),
+                "{what} answered a 200 with no body, and 259-263's document is the \
+                 block the body asked for"
+            );
+        }
+
+        // The throw.
+        recorder.answer_with(RevokeWalk::NoLand);
+        let answer = put(&caps, agent, blocked, "Block").await;
+        assert_eq!(
+            answer.status.as_u16(),
+            500,
+            "662's NullReferenceException reaches SimpleStreamHandler.Handle's catch \
+             (98-101), which sets the 500"
+        );
+        assert!(
+            answer.body.is_empty(),
+            "the pin's catch writes no body, and a caps reply here would be a document \
+             the pin never sent"
+        );
+        // The cache write at 372-375 precedes 382, so the stored block stands
+        // through the throw exactly as it stands in the pin, and the avatar's next
+        // cause re-derives 666's intersection from it.
+        assert_eq!(
+            caps.blocked_experiences(agent),
+            vec![blocked],
+            "the 500 left the cache's own row behind, as 372-375 put it there before 382"
+        );
+        // And the hop fired for all three, which is what makes the difference
+        // between them the walk's answer and not a second guard at 377.
+        assert_eq!(
+            recorder.take(),
+            vec![(agent, blocked); 3],
+            "every stored block posted the hop, so the 500 is the walk's answer and \
+             not another guard"
+        );
+        task.abort();
+    }
+
+    /// The block cause's hop that does not answer until the case lets it
+    /// (Q721's review FIX 4). The bound counts places held *while* a walk runs,
+    /// and [`RecordingRevoke`] answers at once, so it gives the place straight
+    /// back and no case can fill them.
+    struct HoldingRevoke {
+        posts: std::sync::Mutex<Vec<(Uuid, Uuid)>>,
+        /// One sender per held post, pushed **before** the post is recorded, so a
+        /// reader that sees `n` posts also sees `n` senders and can release them.
+        gates: std::sync::Mutex<Vec<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    impl HoldingRevoke {
+        /// How many walks reached the hop over the whole case. `posts` is never
+        /// cleared — `release_all` takes the **gates** and leaves the record — so
+        /// the figure counts an admitted walk twice over only in the sense that
+        /// matters here: sixteen held walks read sixteen, and one more admitted
+        /// walk reads seventeen. A place still spent would refuse that seventeenth
+        /// before it posted and the figure would stay at sixteen.
+        fn held(&self) -> usize {
+            self.posts.lock().unwrap().len()
+        }
+
+        /// Let every held post answer, counting the ones that could. A send to a
+        /// dropped receiver means the case cancelled that walk's future, which
+        /// exactly one below does: `a_block_whose_handler_was_dropped_gives_its_place_back`
+        /// aborts the PUT it holds so the bound's guard is what gives the place
+        /// back, and the count it returns is one short of the posts for that
+        /// reason and says so.
+        fn release_all(&self) -> usize {
+            let gates = std::mem::take(&mut *self.gates.lock().unwrap());
+            gates
+                .into_iter()
+                // `send` takes the sender by value, so the count is taken first and
+                // the sends collected into an iterator that owns each one.
+                .map(|gate| gate.send(()).is_ok())
+                .filter(|sent| *sent)
+                .count()
+        }
+    }
+
+    impl RevokeScene for HoldingRevoke {
+        fn experience_revoke(
+            &self,
+            agent: Uuid,
+            experience: Uuid,
+        ) -> Pin<Box<dyn Future<Output = Result<RevokeWalk, TerrainError>> + Send + '_>> {
+            let (gate, held) = tokio::sync::oneshot::channel();
+            self.gates.lock().unwrap().push(gate);
+            self.posts.lock().unwrap().push((agent, experience));
+            Box::pin(async move {
+                let _ = held.await;
+                Ok(RevokeWalk::Walked)
+            })
+        }
+    }
+
+    /// How long a case waits for a block to reach the hop, for a held walk to
+    /// answer its gate, and for the seventeenth to be refused instead of queueing
+    /// behind one. Thirty seconds is `changed_flags.rs`'s own figure for a section
+    /// whose remaining work is parked; nothing here parks, and the wait is a bound
+    /// and not an expectation.
+    const HOLD_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Q721's review FIX 4: the bound, its refusal, and the place given back.
+    ///
+    /// [`MAX_EXPERIENCE_REVOKE_INFLIGHT`] is 16, the figure
+    /// `MAX_ESTATE_EXPERIENCE_INFLIGHT` gives for requests the frame has not
+    /// answered, and a unit here is heavier: a block walk is a whole-region scan of
+    /// every live root and every item under it (`ExperienceModule.cs` 668's
+    /// `ForEachSOG` at Pin10), not one viewer packet. The place is taken **before**
+    /// the post and given back on every path out, including the walk's own, so a
+    /// place spent by a walk that never ran is not a place the next viewer's block
+    /// waits for.
+    ///
+    /// The three things this witnesses, in order: sixteen outstanding walks fill
+    /// it; the seventeenth block is refused — answered the state document like any
+    /// of the four ways a walk does not run, never reaching the frame, and reported
+    /// through `ferroan_diag::refuse` under
+    /// [`ferroan_diag::REGION_EXPERIENCE_REVOKE_INFLIGHT`]; and the sixteen
+    /// answers give their places back, so the next block is admitted.
+    ///
+    /// The mutation this reddens is [`RevokePlace`]'s `Drop` with its body emptied:
+    /// the place is then given back on no path at all, the outstanding count drifts
+    /// upward on every block a region serves, the block behind the sixteen answers
+    /// is refused instead of admitted so `held()` stays at sixteen and the wait runs
+    /// out, and after sixteen blocks the region stops revoking anything at all while
+    /// every PUT still answers its 200. The case beside it,
+    /// `a_block_whose_handler_was_dropped_gives_its_place_back`, names the one path
+    /// a return cannot cover and is reddened by the same mutation.
+    #[tokio::test]
+    async fn the_sixteenth_outstanding_walk_fills_the_bound_and_the_answer_gives_the_place_back() {
+        let (_stub, port, task) = RevokeStub::spawn(STORED.as_bytes()).await;
+        let config = Config::parse(&format!(
+            "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+             [ExperienceService]\nExperienceServerURI = http://127.0.0.1:{port}\n"
+        ))
+        .expect("the config parses");
+        let client = ExperienceClient::open(&config)
+            .await
+            .expect("the remote connector opens");
+        let caps = Arc::new(ExperienceCaps::new(client, GroupsClient::default()));
+        let holder = Arc::new(HoldingRevoke {
+            posts: std::sync::Mutex::new(Vec::new()),
+            gates: std::sync::Mutex::new(Vec::new()),
+        });
+        caps.bind_revoke_scene(holder.clone());
+
+        let agent =
+            Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("the capture's agent");
+        let refused_experience = Uuid::from_u128(0x7210_0300);
+        let admitted_experience = Uuid::from_u128(0x7210_0400);
+        let before = limit_hits(ferroan_diag::REGION_EXPERIENCE_REVOKE_INFLIGHT, "refuse");
+
+        // Sixteen blocks, none answered. Each is its own task, because a held walk
+        // does not answer and the seventeenth must be sent while all sixteen are
+        // still held.
+        let mut held = Vec::new();
+        for index in 0..MAX_EXPERIENCE_REVOKE_INFLIGHT {
+            let caps = Arc::clone(&caps);
+            let experience = Uuid::from_u128(0x7210_0200 + index as u128);
+            held.push(tokio::spawn(async move {
+                put(&caps, agent, experience, "Block").await
+            }));
+        }
+
+        // The sixteen reach the hop one service round trip at a time — 368's write
+        // precedes 382's post — so the fill is waited for and not assumed.
+        let deadline = std::time::Instant::now() + HOLD_WAIT;
+        while holder.held() < MAX_EXPERIENCE_REVOKE_INFLIGHT && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            holder.held(),
+            MAX_EXPERIENCE_REVOKE_INFLIGHT,
+            "only {} of the {} blocks reached the hop within the wait",
+            holder.held(),
+            MAX_EXPERIENCE_REVOKE_INFLIGHT
+        );
+
+        // The seventeenth. It must answer rather than wait on a held walk, which
+        // is what makes the refusal a refusal and not a queue.
+        let refused =
+            tokio::time::timeout(HOLD_WAIT, put(&caps, agent, refused_experience, "Block"))
+                .await
+                .expect("the seventeenth block waited on a held walk instead of meeting the bound");
+        assert_eq!(
+            refused.status.as_u16(),
+            200,
+            "the refusal is one of the four ways a walk does not run, and the pin \
+             answers the state document for all four"
+        );
+        assert_eq!(
+            holder.held(),
+            MAX_EXPERIENCE_REVOKE_INFLIGHT,
+            "the refused block reached the frame, so the bound is taken after the \
+             post and not before it"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::REGION_EXPERIENCE_REVOKE_INFLIGHT, "refuse"),
+            before + 1,
+            "the refusal left no readout under the limit id its row names"
+        );
+
+        // The sixteen answers, and then the places back.
+        assert_eq!(
+            holder.release_all(),
+            MAX_EXPERIENCE_REVOKE_INFLIGHT,
+            "a held walk had no gate left to release it"
+        );
+        for (index, handle) in held.into_iter().enumerate() {
+            let answer = handle.await.expect("a held walk's PUT panicked");
+            assert_eq!(
+                answer.status.as_u16(),
+                200,
+                "held walk {index} answered {}",
+                answer.status
+            );
+        }
+
+        // The place is given back, so the next block is **admitted** rather than
+        // refused. The admission is observed by spawning the PUT and watching the
+        // holder take it, and not by awaiting it: the walk it reaches is held by
+        // the same gate as the sixteen before it, nothing in this case releases
+        // that gate, and an await on it would wait for a release that is never
+        // coming. Reaching the holder at all is the witness — a place still spent
+        // would refuse the PUT before it posted, the holder would stay at sixteen,
+        // and the wait below would run out and fail.
+        let admitted = tokio::spawn({
+            let caps = Arc::clone(&caps);
+            async move { put(&caps, agent, admitted_experience, "Block").await }
+        });
+        let deadline = std::time::Instant::now() + HOLD_WAIT;
+        while holder.held() < MAX_EXPERIENCE_REVOKE_INFLIGHT + 1
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            holder.held(),
+            MAX_EXPERIENCE_REVOKE_INFLIGHT + 1,
+            "a walk that answered gave its place back, so the next block was admitted \
+             rather than refused"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::REGION_EXPERIENCE_REVOKE_INFLIGHT, "refuse"),
+            before + 1,
+            "the admitted block was refused too, so the place was not given back"
+        );
+
+        // Let the admitted walk answer, so nothing is outstanding when the test
+        // ends and a case that leaves one cannot pass by finishing first.
+        assert_eq!(
+            holder.release_all(),
+            1,
+            "the admitted walk reached the hop and had no gate to release it"
+        );
+        let admitted = tokio::time::timeout(HOLD_WAIT, admitted)
+            .await
+            .expect("the admitted block never answered")
+            .expect("the admitted block's PUT panicked");
+        assert_eq!(
+            admitted.status.as_u16(),
+            200,
+            "the block past the bound answered {}",
+            admitted.status
+        );
+        task.abort();
+    }
+
+    /// The bound's fifth path, and the one a `fetch_sub` on the returns cannot
+    /// cover: a handler the transport drops while its walk is still held.
+    ///
+    /// `post_block_revoke` spends its place **before** the post and then awaits,
+    /// so whoever spent it is a future the transport can cancel — a viewer that
+    /// gives up waiting for the reply, or a shutdown that cancels the connection
+    /// task. Sixteen such drops fill [`MAX_EXPERIENCE_REVOKE_INFLIGHT`] for good
+    /// and the block cause goes silent for the life of the region while every PUT
+    /// still answers its 200; the guard at [`RevokePlace`] is what gives the place
+    /// back instead. The sibling bound does not await and so does not need one.
+    ///
+    /// The mutation this reddens is removing that `impl Drop`. The aborted walk's
+    /// place stays spent, the count reads sixteen where fifteen are outstanding,
+    /// and the block behind it is refused before it posts, so `held()` never
+    /// reaches seventeen and the wait runs out. The absent refusal readout is
+    /// asserted beside it: a case watching only `held()` would also pass on a
+    /// bound something else had filled.
+    #[tokio::test]
+    async fn a_block_whose_handler_was_dropped_gives_its_place_back() {
+        let (_stub, port, task) = RevokeStub::spawn(STORED.as_bytes()).await;
+        let config = Config::parse(&format!(
+            "[Modules]\nExperienceServices = RemoteExperienceServicesConnector\n\
+             [ExperienceService]\nExperienceServerURI = http://127.0.0.1:{port}\n"
+        ))
+        .expect("the config parses");
+        let client = ExperienceClient::open(&config)
+            .await
+            .expect("the remote connector opens");
+        let caps = Arc::new(ExperienceCaps::new(client, GroupsClient::default()));
+        let holder = Arc::new(HoldingRevoke {
+            posts: std::sync::Mutex::new(Vec::new()),
+            gates: std::sync::Mutex::new(Vec::new()),
+        });
+        caps.bind_revoke_scene(holder.clone());
+
+        let agent =
+            Uuid::parse_str("11111111-1111-4111-8111-111111111111").expect("the capture's agent");
+        let dropped_experience = Uuid::from_u128(0x7210_0500);
+        let admitted_experience = Uuid::from_u128(0x7210_0600);
+        let before = limit_hits(ferroan_diag::REGION_EXPERIENCE_REVOKE_INFLIGHT, "refuse");
+        // Fifteen, so the walk whose handler is dropped is the sixteenth and the
+        // count reads full at the moment of the drop rather than before it.
+        let held_count = MAX_EXPERIENCE_REVOKE_INFLIGHT - 1;
+
+        let mut held = Vec::new();
+        for index in 0..held_count {
+            let caps = Arc::clone(&caps);
+            let experience = Uuid::from_u128(0x7210_0700 + index as u128);
+            held.push(tokio::spawn(async move {
+                put(&caps, agent, experience, "Block").await
+            }));
+        }
+        let dropped = tokio::spawn({
+            let caps = Arc::clone(&caps);
+            async move { put(&caps, agent, dropped_experience, "Block").await }
+        });
+
+        // The sixteen reach the hop one service round trip at a time — 368's write
+        // precedes 382's post — so the fill is waited for and not assumed.
+        let deadline = std::time::Instant::now() + HOLD_WAIT;
+        while holder.held() < MAX_EXPERIENCE_REVOKE_INFLIGHT && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            holder.held(),
+            MAX_EXPERIENCE_REVOKE_INFLIGHT,
+            "only {} of the {} blocks reached the hop within the wait, so the bound was \
+             not full when the handler was dropped",
+            holder.held(),
+            MAX_EXPERIENCE_REVOKE_INFLIGHT
+        );
+
+        // The drop, and the witness that it landed: the task is cancelled where it
+        // is parked on the walk's gate, a cancelled task's join handle answers
+        // `is_cancelled`, and the future tokio dropped carried the gate receiver
+        // with it.
+        dropped.abort();
+        assert!(
+            match dropped.await {
+                Ok(answer) => panic!(
+                    "the dropped block answered {} instead of being cancelled, so this case \
+                     never exercised the path it names",
+                    answer.status
+                ),
+                Err(error) => error.is_cancelled(),
+            },
+            "the dropped block's task ended some other way than cancellation"
+        );
+
+        // The place is back, so the next block is **admitted** and nothing in the
+        // case is refused.
+        let admitted = tokio::spawn({
+            let caps = Arc::clone(&caps);
+            async move { put(&caps, agent, admitted_experience, "Block").await }
+        });
+        let deadline = std::time::Instant::now() + HOLD_WAIT;
+        while holder.held() < MAX_EXPERIENCE_REVOKE_INFLIGHT + 1
+            && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            holder.held(),
+            MAX_EXPERIENCE_REVOKE_INFLIGHT + 1,
+            "the dropped walk's place was still spent, so the block behind it met the \
+             bound and never reached the hop"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::REGION_EXPERIENCE_REVOKE_INFLIGHT, "refuse"),
+            before,
+            "the admitted block was refused too, so the guard did not give the place back"
+        );
+
+        // Every gate released. The count is one short of the posts and the
+        // shortfall is the second witness the drop landed: the dropped walk's
+        // receiver went with its future, so its send fails.
+        assert_eq!(
+            holder.release_all(),
+            MAX_EXPERIENCE_REVOKE_INFLIGHT,
+            "the released gates do not account for the posts, so the dropped walk's \
+             receiver did not go with it"
+        );
+        for (index, handle) in held.into_iter().enumerate() {
+            let answer = handle.await.expect("a held walk's PUT panicked");
+            assert_eq!(
+                answer.status.as_u16(),
+                200,
+                "held walk {index} answered {}",
+                answer.status
+            );
+        }
+        let admitted = tokio::time::timeout(HOLD_WAIT, admitted)
+            .await
+            .expect("the admitted block never answered")
+            .expect("the admitted block's PUT panicked");
+        assert_eq!(
+            admitted.status.as_u16(),
+            200,
+            "the block behind a dropped handler answered {}",
+            admitted.status
         );
         task.abort();
     }

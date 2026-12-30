@@ -109,6 +109,77 @@ fn denial_reason(via_agent: bool) -> i32 {
     }
 }
 
+/// What the walk made of itself (Q721's review FIX 3), the three states
+/// `UpdateScriptExperiencePerms` (656-699 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) can end in and the one the
+/// region's block caller has to tell apart from the others.
+///
+/// The pin answers no value here — 656-699 is `void` — because its two callers
+/// already know which of the three they are in: the block path tested
+/// `TryGetScenePresence` at 380 before it called, and the third state is a throw
+/// out of 662 rather than a return. The enum is Ferroan's, and it carries the
+/// three states back to the one caller that can act on a difference, which is
+/// the region's `ExperiencePreferences` PUT: [`RevokeWalk::NoLand`] is the pin's
+/// `NullReferenceException` and the only one of the three that changes what the
+/// viewer is answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevokeWalk {
+    /// The walk ran to 698: every item the region holds was tested against 675's
+    /// and 682-683's conditions and every grant that failed them ended.
+    Walked,
+    /// 658 found no presence for the agent, so nothing was read and nothing
+    /// changed. This is the pin's 380 `TryGetScenePresence` answering false on
+    /// the block path — an avatar that has gone between the service write and
+    /// the walk — and the parcel path's raiser cannot meet it at all, its own
+    /// walk of the presence map having produced the avatar.
+    NoPresence,
+    /// 658's `GetLandObject` answered null, so 662's `land.LandData` threw and
+    /// the walk stopped **before** `ForEachSOG` at 668. Nothing was read past
+    /// 660 and nothing changed.
+    ///
+    /// The pin's null has three sources, all of them
+    /// `LandManagementModule.GetLandObject` (1029-1055 at Pin10, reached from
+    /// 658 through `LandChannel.cs` 121-124's `Vector3` overload into 103-106's
+    /// float one, and from there into `LandManagementModule.cs` 972-975, which is
+    /// the overload that passes `returnNullIfLandObjectOutsideBounds: true`): a
+    /// point outside the region, which is the border crossing the comment at
+    /// 1033-1034 names, an empty `m_landList` (1041-1042), and an
+    /// `IndexOutOfRangeException` off a hole in `m_landIDList` (1050-1052).
+    /// Ferroan's counterparts are
+    /// [`ParcelMap::at_metres`](crate::parcels::ParcelMap::at_metres) answering
+    /// `None` for the first and the third and `Scene::parcels` being `None` for
+    /// the second.
+    NoLand,
+}
+
+/// One `experience_permissions_denied` the frame could not hand to the script
+/// thread because the thread's shared command queue was full, held for the next
+/// tick (Q721's review FIX 5).
+///
+/// The three fields are the three 712-715's post carries and nothing else: the
+/// item the grant ended on, the agent whose block or entry ended it, and the
+/// reason 704 chose. The pin holds no such list and needs none — its `PostEvent`
+/// (`PhloxExecutionScheduler.cs` 757 at Pin10) enqueues on an unbounded
+/// `Queue<PendingEvent>` and cannot refuse — so this is Ferroan's own state and
+/// its own bound, and [docs/found/Q721.md](../../../../docs/found/Q721.md)
+/// records the difference.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DeniedPost {
+    pub(crate) item: Uuid,
+    pub(crate) agent: Uuid,
+    pub(crate) reason: i32,
+}
+
+/// [`EXPERIENCE_DENIED_PENDING`]'s figure: the denials the frame holds while the
+/// script thread's shared command queue is full, oldest first.
+///
+/// 64 is [`ferroan_scripting::COMMAND_QUEUE`](ferroan_scripting::COMMAND_QUEUE)'s
+/// own depth, so the frame can hold one full queue's worth of denials and re-offer
+/// them as the thread drains it. A second consecutive saturation past that is a
+/// thread that is not running, and the newest denial is then refused and reported
+/// under `region.experience-denied-pending` rather than held.
+pub(super) const EXPERIENCE_DENIED_PENDING: usize = 64;
+
 impl Scene {
     /// `UpdateScriptExperiencePerms` (656-699 at Pin10
     /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), in the pin's order.
@@ -126,6 +197,16 @@ impl Scene {
     /// (380). The parcel path has no re-check of its own and needs none, its
     /// raiser walking the presence map.
     ///
+    /// A land lookup that answers nothing ends the walk the same way and for the
+    /// same reason (Q721's review FIX 2): the pin reads `land.LandData` at 662
+    /// and a null `land` throws there, before `ForEachSOG` at 668, so no item is
+    /// visited and no grant changes. [`RevokeWalk::NoLand`] carries that back to
+    /// the caller, which is the only place the difference is observable — the
+    /// parcel entry's raiser swallows the pin's throw per subscriber
+    /// (`EventManager.cs` 2069-2078 at Pin10) and logs and carries on, while the
+    /// block caller's throw reaches `SimpleStreamHandler.Handle`'s catch
+    /// (98-101) and answers 500 with no body.
+    ///
     /// The four reads at 658-664 are the pin's and in its order, and 666's
     /// intersection is where the estate's and the parcel's lists meet the
     /// avatar's own cache. [`ExperienceAllowed`](crate::ExperienceAllowed) is
@@ -136,7 +217,7 @@ impl Scene {
         agent: Uuid,
         via_agent: bool,
         blocked: Uuid,
-    ) {
+    ) -> RevokeWalk {
         // 658: `m_scene.LandChannel.GetLandObject(avatar.AbsolutePosition)`. The
         // avatar's own position is the presence's, which is what the pin reads
         // off the `ScenePresence` it was handed.
@@ -145,9 +226,15 @@ impl Scene {
             .get(&agent)
             .map(|avatar| avatar.pose.position)
         else {
-            return;
+            return RevokeWalk::NoPresence;
         };
-        let allowed = self.experience_allowed_set(agent, position);
+        // 662's `land.LandData`, whose null is the pin's throw. The lookup is
+        // answered before anything is mutated: 668's walk is the first writer in
+        // the method and 707-708's clear is the first write inside it, so
+        // stopping here leaves the stored scene exactly as the walk found it.
+        let Some(allowed) = self.experience_allowed_set(agent, position) else {
+            return RevokeWalk::NoLand;
+        };
         // 668-698: `m_scene.ForEachSOG(sog => sog.ForEachPart(part => ...))`.
         //
         // The pin's walk catches each group's throw and logs it
@@ -212,6 +299,7 @@ impl Scene {
                 }
             }
         }
+        RevokeWalk::Walked
     }
 
     /// 658-666's four reads and their intersection, as one list.
@@ -230,20 +318,28 @@ impl Scene {
     /// ([`EXPERIENCE_BLOCK`](crate::parcels::access::EXPERIENCE_BLOCK)), which is
     /// Q662's and P5.54's and not this walk's. The pin tests no row's `Expires`,
     /// and neither does this.
-    fn experience_allowed_set(&self, agent: Uuid, position: [f32; 3]) -> Vec<Uuid> {
+    ///
+    /// `None` is the pin's null `land` at 658 and its throw at 662
+    /// (Q721's review FIX 2), and it is answered **before** the intersection is
+    /// built rather than after: 662's `land.LandData` dereference is the first
+    /// statement in the method that can fail, and a walk that carried on with
+    /// estate rows alone would decide 677 against a set 662 had emptied by an
+    /// absence rather than by a row. The three `None`s are the pin's three nulls
+    /// — see [`RevokeWalk::NoLand`].
+    fn experience_allowed_set(&self, agent: Uuid, position: [f32; 3]) -> Option<Vec<Uuid>> {
         // 660.
         let mut allowed = self.region_info.estate.allowed_experiences.clone();
         allowed.extend(self.region_info.estate.key_experiences.iter().copied());
-        // 662: the parcel under the avatar, and nothing for one outside the
-        // region's land — the pin's `GetLandObject` answers a land object whose
-        // `LandData` has no rows, and an empty list is the same answer.
-        if let Some(parcels) = self.parcels.as_ref()
-            && let Some(parcel) = parcels.at_metres(position[0], position[1])
-        {
-            for entry in &parcel.access {
-                if entry.flags == EXPERIENCE_ALLOW {
-                    allowed.push(entry.agent);
-                }
+        // 662: the parcel under the avatar. A region that loaded no land at all
+        // is the pin's `m_landList.Count == 0` (1041-1042) and a position the
+        // map holds no parcel for is its out-of-bounds (1031-1036) or its
+        // `IndexOutOfRangeException` (1050-1052); all three answer null there and
+        // throw here, so all three stop the walk.
+        let parcels = self.parcels.as_ref()?;
+        let parcel = parcels.at_metres(position[0], position[1])?;
+        for entry in &parcel.access {
+            if entry.flags == EXPERIENCE_ALLOW {
+                allowed.push(entry.agent);
             }
         }
         // 664, through the installed cache. No handle installed is the pin's
@@ -258,7 +354,7 @@ impl Scene {
         // 666: `estate_experiences.Union(parcel_experiences).Where(x =>
         // agent_allowed.Contains(x))`.
         allowed.retain(|id| agent_allowed.contains(id));
-        allowed
+        Some(allowed)
     }
 
     /// `EndExperienceGrant` (701-719), in the pin's order.
@@ -345,17 +441,125 @@ impl Scene {
     /// `key` parameter is and what
     /// [`Scene::scene_link_object_message`]'s sender key does for the same
     /// conversion.
-    fn post_experience_denied(&self, item: Uuid, agent: Uuid, reason: i32) {
+    ///
+    /// A refusal from the script thread's **shared** command queue is temporary
+    /// and the denial is held for the next tick (Q721's review FIX 5), because
+    /// 707-708 have already cleared the item and a cleared item no longer
+    /// qualifies on a later walk: dropping it here would lose the event for good.
+    /// The pin cannot meet the state and so has no counterpart — its `PostEvent`
+    /// (`PhloxExecutionScheduler.cs` 757 at Pin10) enqueues on an unbounded
+    /// `Queue<PendingEvent>` and answers nothing — and the only depth the pin
+    /// tests is the **recipient script's own** runtime queue, at dequeue
+    /// (`PhloxExecutionScheduler.cs` 1828, `MAX_EVENT_QUEUE_DEPTH` 64), where a
+    /// dropped `experience_permissions_denied` is logged and the event is lost.
+    /// Ferroan's shared channel is a different bound on a different thing, so
+    /// its refusal is retried rather than copied into a drop. Any other refusal
+    /// — `ScheduleError::Closed`, the thread gone — is permanent and is logged as
+    /// it always was, since nothing can re-deliver to a thread that has closed.
+    fn post_experience_denied(&mut self, item: Uuid, agent: Uuid, reason: i32) {
+        let posted = self.script_clock.thread.as_ref().map(|thread| {
+            thread.post_experience_permissions_denied(item, *agent.as_bytes(), reason)
+        });
+        match posted {
+            None => {}
+            Some(Ok(())) => {}
+            Some(Err(ferroan_scripting::ScheduleError::Backlog)) => {
+                self.hold_experience_denial(item, agent, reason);
+            }
+            Some(Err(error)) => {
+                log::warn!(
+                    "ferroan-scene: an experience_permissions_denied event did not reach the script \
+                     thread: {error}"
+                );
+            }
+        }
+    }
+
+    /// Hold one denied post the script thread's command queue refused
+    /// temporarily, oldest first, bounded by
+    /// [`EXPERIENCE_DENIED_PENDING`](super::scene_experience_revoke::EXPERIENCE_DENIED_PENDING)
+    /// (Q721's review FIX 5).
+    ///
+    /// The **newest** is refused past the bound and not the oldest: everything
+    /// already held is a denial whose grant has been cleared and whose script
+    /// may still be running, so evicting the head would trade a certain delivery
+    /// for a probable one, and the readout then names the count the list would
+    /// have reached exactly as `estate.experience-inflight` names its own. The
+    /// refusal is reported and not only logged, because a denied post that never
+    /// reaches a script is invisible to the viewer and to the region log alike
+    /// otherwise, and the grant is already gone.
+    fn hold_experience_denial(&mut self, item: Uuid, agent: Uuid, reason: i32) {
+        if self.experience_denials.len() >= EXPERIENCE_DENIED_PENDING {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_EXPERIENCE_DENIED_PENDING,
+                ferroan_diag::Kind::Hard,
+                EXPERIENCE_DENIED_PENDING as u64,
+                (self.experience_denials.len() + 1) as u64,
+                "experience denied",
+            );
+            log::warn!(
+                "ferroan-scene: the script thread's command queue is full and \
+                 {}/EXPERIENCE_DENIED_PENDING denials are already held, so the \
+                 experience_permissions_denied for {item} and {agent} was refused",
+                self.experience_denials.len()
+            );
+            return;
+        }
+        self.experience_denials.push_back(DeniedPost {
+            item,
+            agent,
+            reason,
+        });
+    }
+
+    /// Re-offer the denials [`Scene::post_experience_denied`] held while the
+    /// script thread's command queue was full (Q721's review FIX 5), once per
+    /// frame tick from [`frame`](super)'s `tick`.
+    ///
+    /// Front to back, stopping at the first refusal: a queue that is full again
+    /// cannot take the next one either, and re-offering past it would spend the
+    /// tick's work on a channel that has not drained. A held denial that posts is
+    /// removed; one the closed thread refuses is removed and logged, since
+    /// nothing re-delivers to a thread that has closed.
+    ///
+    /// The bound is the list's own length and not a per-tick count, so a tick
+    /// offers at most [`EXPERIENCE_DENIED_PENDING`] posts and the queue's own
+    /// depth bounds how many of them can succeed. The pin has no counterpart to
+    /// this method: its `PostEvent` (757) cannot refuse, so there is no state in
+    /// which an event waits for a later offer.
+    pub(super) fn experience_denials_due(&mut self) {
+        if self.experience_denials.is_empty() {
+            return;
+        }
         let Some(thread) = self.script_clock.thread.as_ref() else {
+            // No thread is the pin's empty `m_ScriptModules` and the state a
+            // hand-built scene is in; the held denials stay held rather than
+            // being dropped, since a thread installed later would take them.
             return;
         };
-        if let Err(error) =
-            thread.post_experience_permissions_denied(item, *agent.as_bytes(), reason)
-        {
-            log::warn!(
-                "ferroan-scene: an experience_permissions_denied event did not reach the script \
-                 thread: {error}"
-            );
+        // The head, and nothing past it: a queue full again refuses the next one
+        // too, so the walk stops and the rest wait for the tick after. Removing
+        // the head slides the next one into its place, which is why the loop reads
+        // one index and never advances it.
+        while !self.experience_denials.is_empty() {
+            let held = self.experience_denials[0];
+            match thread.post_experience_permissions_denied(
+                held.item,
+                *held.agent.as_bytes(),
+                held.reason,
+            ) {
+                Ok(()) => {
+                    self.experience_denials.pop_front();
+                }
+                Err(ferroan_scripting::ScheduleError::Backlog) => break,
+                Err(error) => {
+                    log::warn!(
+                        "ferroan-scene: a held experience_permissions_denied event did not reach \
+                         the script thread: {error}"
+                    );
+                    self.experience_denials.pop_front();
+                }
+            }
         }
     }
 }

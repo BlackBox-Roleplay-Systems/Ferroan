@@ -527,6 +527,12 @@ impl TerrainFrame {
             experience_door: None,
             experience_batch: super::scene_estate_experiences::ExperienceBatch::default(),
             experience_allowed: None,
+            // Q721's review FIX 1: the pin's `AddRegion` (70-71) returns before
+            // the parcel subscription at 75 when `[Experience] Enabled` is not
+            // the literal "true", so the frame starts unsubscribed and the
+            // region installs it through `set_experience_module`.
+            experience_module: false,
+            experience_denials: std::collections::VecDeque::new(),
             // Q666's hand-off seat: the frame's own request channel, so a door
             // can post the pin's callback answer back onto this loop.
             frame_tx: tx.clone(),

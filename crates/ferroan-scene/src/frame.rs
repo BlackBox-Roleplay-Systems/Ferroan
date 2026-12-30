@@ -508,13 +508,21 @@ mod scene_estate_experiences;
 // no banner group to this file, so the revocation walk `UpdateScriptExperiencePerms`
 // is and the grant end `EndExperienceGrant` is live in their own `impl Scene`
 // from the start. This file carries the declaration, the `experience_allowed`
-// field `scene_state.rs` declares and `scene_open.rs` builds, the two request
-// variants and their dispatch arms below — `ExperienceRevoke`, which the region's
-// `ExperiencePreferences` PUT raises for the block cause, and `ExperienceAllowed`,
-// which installs the cache the walk reads — and the two `TerrainFrame` doors the
-// region reaches. The pin's subscription at `AddRegion` 75 and its handler at
-// 78–81 are the parcel-entry cause, and this file's call beside
-// `avatar_entering_new_parcel` in `note_parcel_crossings` is where it fires.
+// field `scene_state.rs` declares and `scene_open.rs` builds, the three request
+// variants and their dispatch arms below, in the order the list carries them —
+// `ExperienceAllowed`, which installs the cache the walk reads, `ExperienceModule`,
+// which records whether the pin's `AddRegion` 70-71 would have subscribed at all,
+// and `ExperienceRevoke`, which the region's `ExperiencePreferences` PUT raises
+// for the block cause — and the three `TerrainFrame` doors the region reaches. The pin's subscription at
+// `AddRegion` 75 and its handler at 78–81 are the parcel-entry cause, and this
+// file's call beside `avatar_entering_new_parcel` in `note_parcel_crossings` is
+// where it fires.
+//
+// `RevokeWalk` is re-exported because `Request` is `pub(crate)` and
+// `TerrainFrame::experience_revoke` is `pub`, so the type the block cause's
+// answer carries has to be reachable from both; `DeniedPost` is held only inside
+// `Scene` and stays `pub(crate)`.
+pub use scene_experience_revoke::RevokeWalk;
 mod scene_experience_revoke;
 // Q703's own module, beside the join's as the same rule asks: the `land clear`
 // door and the frame's reset behind it, while this file is being split
@@ -3973,20 +3981,34 @@ pub(crate) enum Request {
     ExperienceFlush {
         reply: oneshot::Sender<()>,
     },
+    /// Whether the region's `[Experience]` module is on (Q721's review FIX 1), the
+    /// pin's `AddRegion` 70-75 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`
+    /// returning before its `OnAvatarEnteringNewParcel` subscription when
+    /// `m_Enabled` is false. [`TerrainFrame::set_experience_module`] is the door
+    /// and [`Self::ExperienceAllowed`] the shape it rides beside.
+    ExperienceModule {
+        enabled: bool,
+        reply: oneshot::Sender<()>,
+    },
     /// The block cause of the revocation walk (Q721): the region's
     /// `ExperiencePreferences` PUT stored a `false`, the experience service
     /// answered, and the pin's `SetExperiencePermissions` reaches
     /// `UpdateScriptExperiencePerms` at 382 inside `if(updated)` (370) and
     /// `if (!allow)` (377) with `via_agent` true and the blocked Experience named.
-    /// No reply and no error: 382 runs before `return updated` (386), so the
-    /// CAPS answer does not wait for the walk and neither does the frame wait for
-    /// the experience service — the request rides this frame's own channel behind
-    /// every request posted before it, which is the order the pin's two causes
-    /// keep when they come together, and [`Self::AccountFetched`] is the same
-    /// shape for the worker's delivery.
+    ///
+    /// The reply carries the walk's outcome (Q721's review FIX 3), and the region
+    /// awaits it before the CAPS PUT answers: the pin's 382 is a plain synchronous
+    /// call inside `SetExperiencePermissions`, which returns at 386 and whose
+    /// caller builds and sends the HTTP reply after it returns
+    /// (`BaseHttpServer.cs` 711-717 at Pin10), so the viewer's block confirmation
+    /// follows the walk and not the post. The frame still never waits for the
+    /// experience service, and the request still rides this frame's own channel
+    /// behind every request posted before it, which is the order the pin's two
+    /// causes keep when they come together.
     ExperienceRevoke {
         agent: Uuid,
         experience: Uuid,
+        reply: oneshot::Sender<scene_experience_revoke::RevokeWalk>,
     },
     /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
     /// forwarded to the worker, in call order. Test-only: the seam stores the
@@ -7959,17 +7981,51 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Install or remove the region's `[Experience]` module subscription (Q721's
+    /// review FIX 1), the pin's `AddRegion` 70-75 at Pin10
+    /// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`, which returns before it
+    /// subscribes `OnAvatarEnteringNewParcel` when `m_Enabled` is false. `false`
+    /// leaves the parcel-entry cause unraised however the cache stands, which is
+    /// the state a disabled region is in: its `RegionLoaded` (95-96) returns
+    /// before it registers the caps, resolves the service or subscribes
+    /// `OnNewClient`, so nothing ever fills the permission cache and a walk that
+    /// ran would read 664's false branch and clear every grant the avatar gave.
+    ///
+    /// The region calls this before it serves a login, beside
+    /// [`TerrainFrame::set_experience_allowed`], and the install rides the frame's
+    /// own request channel so it cannot race a revocation behind it. A stopped
+    /// frame refuses it, as it refuses every request.
+    pub fn set_experience_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ExperienceModule { enabled, reply })?;
+        Ok(answer)
+    }
+
     /// Raise the block cause of the revocation walk (Q721), the
     /// `UpdateScriptExperiencePerms` call `SetExperiencePermissions` makes at 382
-    /// when the avatar blocked an Experience from the experience profile. No
-    /// `Pending` and no answer: 382 runs before `return updated` (386), so the
-    /// CAPS reply does not wait for the walk, and the frame never waits for the
+    /// when the avatar blocked an Experience from the experience profile.
+    ///
+    /// The `Pending` answers what the walk made of it (Q721's review FIX 3) and
+    /// the region awaits it before the CAPS PUT replies, which is the pin's own
+    /// order: 382 is synchronous inside `SetExperiencePermissions`, that method
+    /// returns at 386, and its caller sends the HTTP reply after it returns
+    /// (`BaseHttpServer.cs` 711-717 at Pin10). The frame never waits for the
     /// experience service either. The request rides the frame's own channel behind
     /// every request posted before it, which is the order two causes keep when
     /// they come together; a stopped frame refuses the post and the caller logs
     /// the refusal, as [`TerrainFrame::item_experience`] and the estate doors do.
-    pub fn experience_revoke(&self, agent: Uuid, experience: Uuid) -> Result<(), TerrainError> {
-        self.request(Request::ExperienceRevoke { agent, experience })
+    pub fn experience_revoke(
+        &self,
+        agent: Uuid,
+        experience: Uuid,
+    ) -> Result<Pending<scene_experience_revoke::RevokeWalk>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ExperienceRevoke {
+            agent,
+            experience,
+            reply,
+        })?;
+        Ok(answer)
     }
 
     /// Run the estate Experience batch's idle flush now (Q720), answering once
@@ -14396,7 +14452,22 @@ fn answer(
             );
             let _ = reply.send(());
         }
-        Request::ExperienceRevoke { agent, experience } => {
+        Request::ExperienceModule { enabled, reply } => {
+            // Q721's review FIX 1, the pin's `AddRegion` 70-75 at Pin10: the
+            // subscription is made only when `[Experience] Enabled` is the literal
+            // "true", so the region tells the frame which of the two states it is
+            // in and the parcel-entry call site below reads it. Rides the same
+            // channel as the cache and the doors, installed before the first login,
+            // so a revocation can never be queued behind an install that had not
+            // landed yet.
+            scene.experience_module = enabled;
+            let _ = reply.send(());
+        }
+        Request::ExperienceRevoke {
+            agent,
+            experience,
+            reply,
+        } => {
             // Q721's block cause, `ExperienceModule.cs` 382 at Pin10: the
             // region's PUT stored the `false`, the service answered, and the
             // walk runs here on the frame thread (D39) with `via_agent` true and
@@ -14404,9 +14475,20 @@ fn answer(
             // is the one that can reach a grant of that Experience whatever mask
             // the engine recorded. The avatar the scene holds no presence for ends
             // the walk at 658's read, which is the pin's 380
-            // `TryGetScenePresence` and not a new refusal: the request carries no
-            // reply, so there is nothing to answer it with.
-            scene.update_script_experience_perms(agent, true, experience);
+            // `TryGetScenePresence` and not a new refusal.
+            //
+            // The reply carries what the walk made of it (Q721's review FIX 3).
+            // The pin's 382 is a plain synchronous call inside
+            // `SetExperiencePermissions`, which returns at 386 and whose caller
+            // builds and sends the HTTP reply after it returns
+            // (`BaseHttpServer.cs` 711-717 at Pin10), so the viewer's block
+            // confirmation is sent strictly after the revocation walk has run.
+            // Answering here is what puts Ferroan's PUT in that order: the region
+            // awaits this reply before it replies, and a second `Allow` that
+            // landed after the block cannot be read by a walk that has not run
+            // yet and leave the grant standing.
+            let walked = scene.update_script_experience_perms(agent, true, experience);
+            let _ = reply.send(walked);
         }
         #[cfg(test)]
         Request::FloatOnWaterForwarded { reply } => {
@@ -42950,7 +43032,16 @@ fn note_parcel_crossings(scene: &mut Scene) {
         // presence's position and writes the grant words, and neither the notify
         // nor the refresh reads either, so the two `AddRegion` subscribers' order
         // is not observable here and the walk runs before the provably-last one.
-        scene.update_script_experience_perms(agent, false, Uuid::nil());
+        //
+        // And it runs only when the region's `[Experience]` module is on
+        // (Q721's review FIX 1): `AddRegion` (70-71 at Pin10) returns before the
+        // subscription at 75 when `m_Enabled` is false, so a disabled region has
+        // no handler subscribed and this call site has no subscriber to be. The
+        // gate is on the subscription and not on the walk, which is why a
+        // hand-built scene that calls the walk directly is unaffected.
+        if scene.experience_module {
+            scene.update_script_experience_perms(agent, false, Uuid::nil());
+        }
         scene.avatar_entering_new_parcel(agent);
     }
     // `CheckForSignificantMovement` 4738 and 4743: the pin read the position
@@ -43067,12 +43158,29 @@ mod tests {
     mod estate_experiences;
     mod estate_flag_write;
     mod estate_groups;
+    // Q721's review FIX 5: the `experience_permissions_denied` post the script
+    // thread's shared command queue refused, held for the next tick and re-offered.
+    // Neither of this feature's other two rigs meets that arm —
+    // `experience_revoke` holds a hand-built scene with no thread at all, and
+    // `experience_revoke_frame` drives a running frame whose thread is taking
+    // commands and whose queue is nowhere near full — so the hold, the bound and
+    // the re-offer are driven here through a real `ScriptThread` whose worker is
+    // parked inside one command and whose queue is then filled.
+    mod experience_denied_backlog;
     // Q721's revocation walk's own cases: the branches of
     // `UpdateScriptExperiencePerms` (656–699) read off the grant they leave, and
     // the one link between the parcel-entry cause and the walk that no other run
     // witnesses. Named for the row and not for a fixture, as Q532's `ossl_health`
     // and Q809's `permissions_state` set.
     mod experience_revoke;
+    // Q721's review FIX 6: the same walk raised through a **running frame**, where
+    // the denial can actually be delivered. The rig above holds a hand-built scene
+    // whose script clock has no thread, so `post_experience_denied` answers at its
+    // guard without posting and the grant is read back instead; this one starts a
+    // region on the frame's own script thread and reads the granter, the mask, the
+    // recipient and the reason off the sink the region start was handed, compared
+    // against the same recording's `events[0]` row.
+    mod experience_revoke_frame;
     mod forced_link_refusals;
     mod forced_link_replay;
     mod forces;
@@ -43434,6 +43542,8 @@ mod tests {
             experience_door: None,
             experience_batch: scene_estate_experiences::ExperienceBatch::default(),
             experience_allowed: None,
+            experience_module: false,
+            experience_denials: std::collections::VecDeque::new(),
             frame_tx,
             dialog_door: None,
             dialog_seats: Arc::new(crate::dialog_seats::ViewerSeats::default()),
@@ -68801,6 +68911,8 @@ mod tests {
             experience_door: None,
             experience_batch: scene_estate_experiences::ExperienceBatch::default(),
             experience_allowed: None,
+            experience_module: false,
+            experience_denials: std::collections::VecDeque::new(),
             frame_tx,
             dialog_door: None,
             dialog_seats: Arc::new(crate::dialog_seats::ViewerSeats::default()),
