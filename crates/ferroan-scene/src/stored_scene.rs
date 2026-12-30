@@ -4129,9 +4129,9 @@ impl StoredScene {
             for item in &part.items {
                 if item.inv_type == crate::region_start::INV_TYPE_LSL && item.owner_changed {
                     // `part.local_id` is the key [`Self::view`] and
-                    // [`Self::clear_item_owner_changed`] take, as
-                    // `Self::root_local` and the `by_local_id` insert already
-                    // read it: a stored part carries its own store id.
+                    // [`Self::clear_item_owner_changed`] take: a stored part
+                    // carries its own store id, the reading the `by_local_id`
+                    // insert and `EditBack::root_local` already make.
                     items.push((part.local_id, item.item_id));
                 }
             }
