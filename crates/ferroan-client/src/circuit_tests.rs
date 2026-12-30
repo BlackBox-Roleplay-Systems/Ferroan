@@ -8683,10 +8683,15 @@ async fn a_group_members_request_reaches_the_bridge_with_its_own_group_and_rows(
 
 /// The lock the two `udp.group-member-hold` tests below take. Its counters are
 /// process-wide and not per-test — `limit_hits` reads the registry
-/// `ferroan-diag` publishes — and each test writes both an action, so the two
+/// `ferroan-diag` publishes — and each test writes both an action, so the three
 /// run one after the other and their assertions on the counts are exact rather
-/// than relative. Neither test awaits, so the guard crosses no yield point.
-static HOLD_COUNTS: Mutex<()> = Mutex::new(());
+/// than relative. The guard is tokio's and not std's, because the third of the
+/// three drives its resume through `State::maintain` and so awaits under it: a
+/// std guard held across an await is neither `Send` nor await-safe, which is the
+/// reason `SimulationState::environment` carries a tokio guard for the same
+/// shape. It does not poison, so a test that fails under the guard does not
+/// refuse the next one.
+static HOLD_COUNTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Every block of one very large member list reaches the viewer, and the count
 /// each one carries is the whole list's — the two claims
@@ -8715,9 +8720,7 @@ static HOLD_COUNTS: Mutex<()> = Mutex::new(());
 async fn a_large_member_list_loses_no_block_to_the_task_outbox() {
     use ferroan_protocol::msgs::GroupMembersReply;
 
-    let _counters = HOLD_COUNTS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let _counters = HOLD_COUNTS.lock().await;
     let expect = distinct_expect();
     let group = DISTINCT_GROUP;
     let request_id = DISTINCT_REQUEST;
@@ -8828,6 +8831,129 @@ async fn a_large_member_list_loses_no_block_to_the_task_outbox() {
     );
 }
 
+/// The resume the hold exists for, driven through the maintenance pass and not
+/// through [`State::take_member_blocks`] from the test's own loop.
+///
+/// The two tests above call the method directly, which witnesses the method and
+/// leaves its wiring unwitnessed. `maintain` is the one production caller that
+/// resumes a tail after the outbox has emptied (`circuit.rs` 3549); the other is
+/// the answering call itself (`circuit_groups.rs` 516), which a full outbox
+/// cannot satisfy. Deleting the former leaves both of them green while a circuit
+/// whose viewer stopped acknowledging never resumes its list, and every block
+/// that did queue keeps advertising the whole `MemberCount` — the exact shape
+/// Q884's outbox bound produced before the hold, with the tail moved from the
+/// floor to the hold.
+///
+/// The outbox is filled by hand, as `a_second_member_list_past_the_hold_is_refused_with_a_readout`
+/// fills it, and the list is 60 rows and not 30,000: the claim here is that one
+/// pass resumes the hold, and 60 rows cut to three blocks keeps those three
+/// nameable without the task drip's some 57 s of clock the 1,200-block list
+/// would need. The drip is `release_throttled`'s claim and not this one's, so the
+/// pass is read across both queues — `maintain` drains after it resumes — and the
+/// blocks are reassembled in the order they left.
+#[tokio::test(start_paused = true)]
+async fn the_maintenance_pass_resumes_a_held_member_list() {
+    use ferroan_protocol::msgs::GroupMembersReply;
+
+    let _counters = HOLD_COUNTS.lock().await;
+    let expect = distinct_expect();
+    let group = DISTINCT_GROUP;
+    let request_id = DISTINCT_REQUEST;
+    let rows = 60_usize;
+    let member_at = |index: usize| Uuid::from_u128(0x10_0000 + u128::from(index as u32));
+    let members: Vec<SceneGroupMember> = (0..rows)
+        .map(|index| SceneGroupMember {
+            agent_id: member_at(index),
+            contribution: index as i32,
+            online_status: "Online".to_string(),
+            agent_powers: 33554440,
+            title: "Member".to_string(),
+            is_owner: false,
+        })
+        .collect();
+
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    while state.pending_task.len() < MAX_TASK_OUTBOX {
+        state.pending_task.push_back(Payload {
+            bytes: vec![0xff, 0xff, 0x00, 0x01, 1],
+            coding: Coding::Plain,
+            reliable: true,
+        });
+    }
+    state
+        .send_group_members(&expect, group, request_id, members)
+        .unwrap();
+    let blocks = rows.div_ceil(GROUP_MEMBERS_BLOCK);
+    assert_eq!(blocks, 3, "the list is not the size this documents");
+    assert_eq!(
+        state
+            .held_members
+            .iter()
+            .map(|hold| hold.rows.len())
+            .sum::<usize>(),
+        rows,
+        "a full outbox holds the whole list and drops none of it"
+    );
+    // `drain_task` having sent them, the stand-in the two tests above make by
+    // hand. This is the room the tail waits for.
+    state.pending_task.clear();
+
+    // One maintenance pass, and the resume inside it.
+    state.maintain(&io).await.unwrap();
+
+    assert!(
+        state.held_members.is_empty(),
+        "one maintenance pass did not resume the hold, so a circuit whose viewer \
+         stopped acknowledging never lets the tail leave"
+    );
+    let mut seen: Vec<(i32, Option<Uuid>, Option<Uuid>)> = Vec::new();
+    for bytes in io.sent.lock().unwrap().iter() {
+        if let Ok(packet) = parse_packet(bytes)
+            && packet.id == GroupMembersReply::ID
+            && let Ok(reply) = packet.decode::<GroupMembersReply>()
+        {
+            seen.push((
+                reply.group_data.member_count,
+                reply.member_data.first().map(|row| row.agent_id),
+                reply.member_data.last().map(|row| row.agent_id),
+            ));
+        }
+    }
+    for payload in state.pending_task.iter() {
+        let raw = super::wire(payload, 0, payload.reliable, false);
+        let packet = parse_packet(&raw).expect("the send path's own framing");
+        let reply = packet
+            .decode::<GroupMembersReply>()
+            .expect("the block decodes");
+        seen.push((
+            reply.group_data.member_count,
+            reply.member_data.first().map(|row| row.agent_id),
+            reply.member_data.last().map(|row| row.agent_id),
+        ));
+    }
+    assert_eq!(
+        seen.len(),
+        blocks,
+        "the pass resumed the hold and every block of it left in order: {seen:?}"
+    );
+    assert!(
+        seen.iter().all(|(count, _, _)| *count == rows as i32),
+        "every block advertises the whole list and not its own cut: {seen:?}"
+    );
+    assert_eq!(
+        seen.first().map(|block| block.1),
+        Some(Some(member_at(0))),
+        "the block that left first starts at the first member"
+    );
+    assert_eq!(
+        seen.last().map(|block| block.2),
+        Some(Some(member_at(rows - 1))),
+        "the block that left last ends at the last member"
+    );
+}
+
 /// The hold's own bound, and the readout its refusal leaves: the sum across the
 /// lists a circuit holds at once, and not a count on one list.
 ///
@@ -8847,9 +8973,7 @@ async fn a_large_member_list_loses_no_block_to_the_task_outbox() {
 /// encode the 1,024 blocks this test is not about.
 #[tokio::test]
 async fn a_second_member_list_past_the_hold_is_refused_with_a_readout() {
-    let _counters = HOLD_COUNTS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let _counters = HOLD_COUNTS.lock().await;
     let expect = distinct_expect();
     let group = DISTINCT_GROUP;
     let request_id = DISTINCT_REQUEST;
