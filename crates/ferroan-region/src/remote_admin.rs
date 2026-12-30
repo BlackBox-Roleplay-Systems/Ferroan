@@ -3105,7 +3105,10 @@ impl RemoteAdmin {
         let Some(frame) = frame else {
             return Ok(Vec::new());
         };
-        let rows = match frame.presence_rows() {
+        // No bound rides this read: the agent list is one frame round trip and
+        // no delivery follows it, so there is nothing for a slot to travel to
+        // (`im.grid-inflight` counts the grid message handler's, Q868).
+        let read = match frame.presence_rows(None) {
             Ok(pending) => pending.wait().await,
             Err(error) => {
                 tracing::warn!(
@@ -3115,8 +3118,8 @@ impl RemoteAdmin {
                 return Err(Throw::new(SCENE_NOT_RUNNING));
             }
         };
-        match rows {
-            Ok(rows) => Ok(rows),
+        match read {
+            Ok(read) => Ok(read.rows),
             Err(error) => {
                 tracing::warn!(
                     target: "ferroan::remote-admin",

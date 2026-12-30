@@ -2958,6 +2958,23 @@ pub struct MovedAway {
     pub known_by: Vec<Uuid>,
 }
 
+/// A presence read's answer and the slot it was posted with (Q868).
+///
+/// The two travel together because the slot stands for this round trip and not
+/// for the caller waiting on it: a caller that stops waiting before the frame
+/// answers drops this value and frees the slot once the frame has done the read,
+/// and a caller that goes on holds the slot until it hands the value to whatever
+/// the read earned — the grid instant message handler hands it to the delivery
+/// its presence search finds, and the frame then frees it when it consumes that.
+#[derive(Debug)]
+pub struct PresenceRead {
+    /// Every presence the frame held, as [`PresenceRow`].
+    pub rows: Vec<PresenceRow>,
+    /// The slot the question was posted with, which is [`None`] for a caller
+    /// that posted no bound.
+    pub slot: Option<FramePermit>,
+}
+
 /// One answer from the frame thread. The call was already made.
 #[derive(Debug)]
 pub struct Pending<T>(oneshot::Receiver<T>);
@@ -4817,8 +4834,16 @@ pub(crate) enum Request {
     /// pin walks, root and child together. The frame answers the whole list and
     /// the caller holds the pin's `IsChildAgent` filter, so the ported body is
     /// the one a recording compares against.
+    ///
+    /// `slot` is the caller's bound on its own outstanding round trips (Q868),
+    /// posted with the question and answered with it. The frame holds it for
+    /// the length of the read: a caller that stops waiting drops the answer and
+    /// the slot with it, and a frame that stops drops the queued question and
+    /// the slot with it, so the bound counts the reads the frame has taken up
+    /// and not the callers still watching for them.
     PresenceRows {
-        reply: oneshot::Sender<Vec<PresenceRow>>,
+        reply: oneshot::Sender<PresenceRead>,
+        slot: Option<FramePermit>,
     },
     /// The resolved `permissionmodules` key, installed before logins (Q851):
     /// `PrimLimitsModule.Initialise` (`PrimLimitsModule.cs` 56-68) reads it and
@@ -7004,9 +7029,20 @@ impl TerrainFrame {
     /// lookup both read this one answer, so the filter and the name match stay
     /// in the ported body beside the C# they follow. A stopped frame refuses
     /// the question.
-    pub fn presence_rows(&self) -> Result<Pending<Vec<PresenceRow>>, TerrainError> {
+    ///
+    /// `slot` is a caller's bound on the frame round trips it has outstanding
+    /// (Q868), and it travels inside the question rather than beside it: the
+    /// frame hands it back in [`PresenceRead::slot`] with the answer, so a
+    /// caller that stops waiting before the answer arrives does not free the
+    /// slot while the frame is still doing the work it stands for. A caller
+    /// with no bound passes `None`, which is every caller but the grid
+    /// instant message handler.
+    pub fn presence_rows(
+        &self,
+        slot: Option<FramePermit>,
+    ) -> Result<Pending<PresenceRead>, TerrainError> {
         let (reply, answer) = pending();
-        self.request(Request::PresenceRows { reply })?;
+        self.request(Request::PresenceRows { reply, slot })?;
         Ok(answer)
     }
 
@@ -15184,8 +15220,11 @@ fn answer(
             };
             let _ = reply.send(offered);
         }
-        Request::PresenceRows { reply } => {
-            let _ = reply.send(scene.presence_rows());
+        Request::PresenceRows { reply, slot } => {
+            let _ = reply.send(PresenceRead {
+                rows: scene.presence_rows(),
+                slot,
+            });
         }
         Request::PrimLimitsModule { enabled, reply } => {
             scene.prim_limits_module = enabled;

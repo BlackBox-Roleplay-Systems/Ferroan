@@ -2348,24 +2348,33 @@ pub const IM_GRID_ATTEMPTS: &str = "im.grid-attempts";
 /// remaining scalars answer `im.field-bytes`. A body past the cap is refused
 /// before it is parsed, and answered 413 with no body.
 pub const IM_GRID_INBOUND_BODY: &str = "im.grid-inbound-body";
-/// Deliveries and presence reads one inbound `grid_instant_message` handler
-/// holds at the frame at once (`im.grid-inflight`, Q868). The pin has no
+/// Grid instant messages one inbound `grid_instant_message` handler holds at the
+/// frame at once, one slot each (`im.grid-inflight`, Q868). The pin has no
 /// equivalent: `MessageTransferModule.processXMLRPCGridInstantMessage` 402-411
 /// raises `EventManager.OnIncomingInstantMessage` on the scene's own thread and
 /// the event manager holds one subscription list with no queue, so the work is
 /// done where the caller stands. Ferroan's HTTP task raises the event instead and
 /// posts the delivery to the frame's request channel, which is unbounded
 /// (`TerrainFrame::request`), so a per-body byte limit leaves the number of
-/// outstanding deliveries and presence reads unrestricted and a caller faster
+/// outstanding frame round trips unrestricted and a caller faster
 /// than the frame grows that channel without bound. 256 is the depth
 /// `SCENE_INBOUND` gives the frame's own bounded inbound channel and for the same
 /// reason: a frame that runs at its own tick clears this in well under a second.
-/// A slot is held by a `FramePermit` and given back where the frame consumes the
-/// request, so no slot outlives its work. A delivery whose slot cannot be taken
-/// is not posted, is reported here and answers a warning that no longer calls it
-/// delivered; the XML-RPC reply is unaffected, because `EventManager.cs`
-/// 2136-2140 catches what a subscription does and continues, so the pin's own
-/// `successful` does not watch a delivery.
+/// A slot is held by a `FramePermit`, and one request holds one rather than one
+/// per round trip: the presence read takes it and `Request::PresenceRows` carries
+/// it into the frame, which answers with the rows and the slot together, and the
+/// post that follows carries the same slot to the frame, which drops it where it
+/// applies the packet. So no slot outlives its work — a stopped channel, a request
+/// `TerrainFrame::stop` dropped without an answer and a caller that stopped
+/// waiting after the frame had queued the question all drop it with the request or
+/// with the answer that holds it. A request the bound turns away before its read is
+/// answered `FALSE`, and so is a message a subscription took and did not get into
+/// the frame, the frame having stopped or the post having been refused. That second
+/// answer is Ferroan's and not the pin's: `EventManager.cs` 2136-2140 catches what
+/// a subscription does and continues and `MessageTransferModule.cs` 409's
+/// `successful` comes from the presence search, so the pin answers `"TRUE"` for a
+/// delivery that never happened, where Ferroan answers `"FALSE"` because the reply
+/// is the sending region's only signal that the text arrived.
 pub const IM_GRID_INFLIGHT: &str = "im.grid-inflight";
 /// `fromAgentName` in an `ImprovedInstantMessage` the region writes to a
 /// viewer (`im.viewer-name-bytes`).

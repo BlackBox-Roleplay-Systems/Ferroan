@@ -74,14 +74,19 @@
 //! this handler makes a second unbounded post of its own: the presence read at
 //! 402-411 is `TerrainFrame::presence_rows`, which posts the same way as
 //! `send_instant_message_inbound`. Both count against `im.grid-inflight`, one
-//! counter the handler and its text subscription share, so the slots held are the
-//! frame round trips this handler has outstanding and nothing else. A slot goes
-//! back where the frame consumes the request: when the read answers, and when the
-//! packet is applied. A request the bound refuses before the read is answered
-//! `FALSE`, which is what the pin answers when its search finds nobody or its
-//! `m_Scenes[0]` throws (421-429); a delivery the bound refuses keeps the pin's
-//! `"TRUE"`, because 409 sets `successful` from the presence loop and
-//! `EventManager.cs` 2136-2140 swallows a subscriber's failure.
+//! counter the handler and its text subscription share — and one *request* holds
+//! one slot, not one per round trip. The read takes the `FramePermit` and carries
+//! it into `Request::PresenceRows`, the frame answers with the rows and the slot
+//! together as a `PresenceRead`, and the subscription hands that same slot to the
+//! post, which carries it to the frame and drops it where the packet is applied.
+//! Giving the place back when the read answered left a window in which another
+//! request took it and the delivery that search had earned had none, so the sender
+//! was told `"TRUE"` for text that never entered the frame. A request the bound
+//! refuses before the read is answered `FALSE`, which is what the pin answers when
+//! its search finds nobody or its `m_Scenes[0]` throws (421-429); a message a
+//! subscription took and did not post answers the same `FALSE` rather than the pin's
+//! `"TRUE"`, the reply being the sending region's only signal that the text
+//! arrived.
 //!
 //! Not here, and recorded in the crate's entry: the outbound send
 //! (`SendGridInstantMessageViaXMLRPC` 455-464 and
@@ -106,7 +111,7 @@ use axum::{Router, body::Body, body::HttpBody};
 
 use ferroan_diag::{IM_GRID_INBOUND_BODY, Kind, refuse};
 use ferroan_http::control_plane::{ControlPlaneAccess, normalize_address};
-use ferroan_scene::TerrainFrame;
+use ferroan_scene::{FramePermit, PresenceRead, TerrainFrame};
 
 use crate::incoming_message::{Admission, Dispatch, TextSubscriber};
 use crate::instant_message::{InboundFields, MessageTransfer, RemoteCaller, SceneAgent};
@@ -217,10 +222,7 @@ impl Handler {
         let mut dispatch = Dispatch::new();
         let admission = Arc::new(Admission::new());
         if text_subscriber {
-            dispatch.subscribe(Arc::new(TextSubscriber::new(
-                frame.clone(),
-                Arc::clone(&admission),
-            )));
+            dispatch.subscribe(Arc::new(TextSubscriber::new(frame.clone())));
         }
         Self {
             frame,
@@ -343,20 +345,23 @@ impl Handler {
         // That read is a post on the frame's unbounded request channel exactly as
         // a delivery is (`TerrainFrame::presence_rows` reaches it the same way
         // `send_instant_message_inbound` does), so it takes an `im.grid-inflight`
-        // slot and gives it back when the frame answers. A request the bound
-        // refuses is answered `FALSE` without the post: the pin reaches the same
-        // answer when its search finds nobody and falls through to 412, and when
-        // `m_Scenes[0]` throws and 425-429 catches it.
+        // slot. A request the bound refuses is answered `FALSE` without the post:
+        // the pin reaches the same answer when its search finds nobody and falls
+        // through to 412, and when `m_Scenes[0]` throws and 425-429 catches it.
+        //
+        // The slot travels inside the question and comes back with the answer
+        // (Q868's ruling 2), so the message holds its one place at the frame from
+        // here to the delivery and not twice over: releasing it when the read
+        // answered left a window in which another request took the place and the
+        // delivery this search earned had none, and the sender was told `TRUE`
+        // for text that never entered the frame.
         let Some(permit) = self.admission.admit() else {
             return refusal();
         };
-        let scenes = match self.scenes().await {
-            Ok(scenes) => scenes,
+        let (scenes, slot) = match self.scenes(Some(permit)).await {
+            Ok(pair) => pair,
             Err(()) => return refusal(),
         };
-        // The read answered, so the slot is free. The delivery this presence
-        // search earns takes its own in `crate::incoming_message`.
-        drop(permit);
         // 303 hands the dialog and the endpoint to
         // `ControlPlaneAccess.AuthorizePrivilegedInstantMessage` 221-227, which
         // returns true before any address is compared for a dialog
@@ -418,8 +423,24 @@ impl Handler {
         // `InstantMessageModule.cs` 146-156 is the text subscription's own. The
         // reply is the presence search's either way, which is why a message no
         // subscription took still answers `"TRUE"` here as it does at 409.
+        //
+        // The one case that answers otherwise is a message a subscription took
+        // and did not hand over: the frame stopped, or the slot was gone. The
+        // pin has no delivery of its own to fail — `MessageTransferModule.cs`
+        // 402-411 raises and 409 answers from the presence search — so `FALSE`
+        // is Ferroan's, and it is the answer the pin's own catch at 425-429 gives
+        // a request it could not finish. The sending region is then told to look
+        // the recipient up again rather than to believe the text arrived.
         if report.raises() > 0 {
-            let triggered = self.dispatch.trigger(&mut message);
+            let triggered = self.dispatch.trigger(&mut message, slot);
+            if triggered.taken && !triggered.delivered {
+                tracing::warn!(
+                    target: TARGET,
+                    dialog = message.dialog,
+                    "A grid instant message to a recipient here reached the frame and was not posted; the sending region is answered FALSE"
+                );
+                return refusal();
+            }
             if !triggered.taken {
                 // One line, with the dialog number, because the two subscribers
                 // this tree has not built take dialogs the text one refuses:
@@ -440,14 +461,26 @@ impl Handler {
     }
 
     /// The pin's `m_Scenes`, as one scene holding every presence the frame
-    /// reports. An error is the frame stopped, which the pin has no case for;
-    /// the answer is false, which tells the sending region to look up the
-    /// recipient's location again rather than to believe the message arrived.
-    async fn scenes(&self) -> Result<Vec<Vec<SceneAgent>>, ()> {
+    /// reports, and the slot the question was posted with (Q868's ruling 2).
+    ///
+    /// `slot` goes into the question and not beside it, so a caller that stops
+    /// waiting does not free the frame's place while the frame is still reading
+    /// for it: the frame answers with the rows and the slot together, and the
+    /// slot is dropped only when that answer is dropped or handed on. An error is
+    /// the frame stopped, which the pin has no case for; the answer is false,
+    /// which tells the sending region to look up the recipient's location again
+    /// rather than to believe the message arrived, and the refused post has
+    /// already dropped the slot with the request it built.
+    async fn scenes(
+        &self,
+        slot: Option<FramePermit>,
+    ) -> Result<(Vec<Vec<SceneAgent>>, Option<FramePermit>), ()> {
         let Some(frame) = self.frame.as_ref() else {
-            return Ok(Vec::new());
+            // No frame, no read and no delivery to post, so the slot comes back
+            // for the raise to drop.
+            return Ok((Vec::new(), slot));
         };
-        let rows = match frame.presence_rows() {
+        let read = match frame.presence_rows(slot) {
             Ok(pending) => pending.wait().await,
             Err(error) => {
                 tracing::warn!(
@@ -457,8 +490,8 @@ impl Handler {
                 return Err(());
             }
         };
-        let rows = match rows {
-            Ok(rows) => rows,
+        let read = match read {
+            Ok(read) => read,
             Err(error) => {
                 tracing::warn!(
                     target: TARGET,
@@ -467,17 +500,21 @@ impl Handler {
                 return Err(());
             }
         };
-        Ok(vec![
-            rows.iter()
-                .map(|row| SceneAgent {
-                    agent: row.uuid,
-                    child: row.child,
-                    // A presence the frame has dropped is absent from the list, so
-                    // nothing here is deleted.
-                    deleted: false,
-                })
-                .collect(),
-        ])
+        let PresenceRead { rows, slot } = read;
+        Ok((
+            vec![
+                rows.iter()
+                    .map(|row| SceneAgent {
+                        agent: row.uuid,
+                        child: row.child,
+                        // A presence the frame has dropped is absent from the list, so
+                        // nothing here is deleted.
+                        deleted: false,
+                    })
+                    .collect(),
+            ],
+            slot,
+        ))
     }
 }
 

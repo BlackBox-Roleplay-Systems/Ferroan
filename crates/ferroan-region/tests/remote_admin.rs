@@ -1951,11 +1951,12 @@ async fn assert_seated(region: &Value, host: &AgentsHost) {
     let block = region["presences"].as_array().expect("presences");
     let rows = host
         .frame
-        .presence_rows()
+        .presence_rows(None)
         .expect("the rows post")
         .wait()
         .await
-        .expect("the rows answer");
+        .expect("the rows answer")
+        .rows;
     assert_eq!(
         rows.len(),
         block.len(),
