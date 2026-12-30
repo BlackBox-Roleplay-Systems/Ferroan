@@ -769,6 +769,18 @@ pub(crate) fn work_for(
             flying,
         });
     }
+    // Q909's second FIX: the record's per-step capture rides this post, so the
+    // worker captures the steps of a heartbeat that carries characters and not
+    // the steps of one that does not. The key is the region's own
+    // `[Startup] PhysicsStepLog` and the same one [`apply`] writes the lines
+    // under, so a region that writes no line captures nothing.
+    //
+    // [`work_is_idle`] does not read this field, and must not: it decides which
+    // door a frame posts through, and a frame with no characters to carry has no
+    // job, no drain and no line whatever the record asks for. The push above is
+    // what keeps the course's frames off that door, because every placed stepping
+    // seat is pushed on every post.
+    work.record = scene.physics_step_log;
     work
 }
 
@@ -840,15 +852,21 @@ pub(crate) fn step_log_from(region_ini: bool, config: &Config) -> bool {
 /// `tracing` registry [`PoseOwner::log_resolved`] writes to, so it lands where
 /// the harness reads a Ferroan region's evidence and nowhere else.
 ///
-/// `step` is this region's character-drain count and not a clock: [`apply`] runs
-/// once per region frame, at `FRAME_TIME`, so the number rises at the frame rate
-/// and not at the 45 Hz the physics worker steps at. The C# side numbers its own
-/// line the same way, from `JoltScene._stepCount`, which counts `Simulate` calls.
-/// Neither count starts at the other's start, so a reader pairs the two logs by
-/// the order of the lines within a run and not by equality of the numbers.
+/// `step` is this region's count of backend physics steps and not a clock:
+/// [`apply`] advances it by the steps a heartbeat ran, so on a region that
+/// substeps the number rises at the step rate and not at the frame rate. The C#
+/// side numbers its own last line from `JoltScene._stepCount`, which counts
+/// heartbeats, and the lines it writes for the steps before that one number them
+/// from a count of its own backend steps. Neither count starts at the other's
+/// start, so a reader pairs the two logs by the order of the lines within a run
+/// and not by equality of the numbers.
 /// `pos` is the pose the wire carries — clamped by `KeepInRegion` exactly as
 /// [`apply`] clamps it — and not the worker's raw drained position, because the
 /// raw one is never what a viewer sees and the comparator reads the clamped one.
+/// A line for a step that is not the last of its heartbeat is the one exception
+/// and carries the raw pose, because `KeepInRegion` runs inside the drain on both
+/// servers and a mid-step read never reaches it; `ferroan_physics::StepRecord`
+/// records the split and why it is symmetric.
 /// `want` is the held command, the counterpart of `rec.DesiredVelocity`
 /// (`JoltPhysicsBackend.cs` 5565 at Pin10, stored by `SetCharacterMovement`
 /// 3935 from `JoltCharacter.DesiredVelocity()`), which is the same quantity the
@@ -989,6 +1007,7 @@ pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer, now_ms: u64) {
         && answer.refused.is_empty()
         && answer.states.is_empty()
         && answer.planes.is_empty()
+        && answer.step_records.is_empty()
     {
         return;
     }
@@ -1047,18 +1066,43 @@ pub(crate) fn apply(scene: &mut Scene, answer: &CharacterAnswer, now_ms: u64) {
     }
     let (extent_x, extent_y) = scene.character_extent;
     // Q909's per-step record, read before the two disjoint borrows below take
-    // `scene`. The count advances once per drain that carries a state and not
-    // once per call, so a frame whose answer is only a collision plane does not
-    // spend a number, and every line of one drain carries the same number, which
-    // is what groups one region's own lines by drain. It does not pair the two
-    // servers' logs: [`log_step`] gives the reason the two counts do not start at
-    // the same number, and a reader pairs them by the order of the lines within a
-    // run and not by equality of the numbers.
+    // `scene`. The count advances by the backend steps this heartbeat ran and not
+    // by the one drain, because the record writes a line per step and a line per
+    // step carries a number per step; a frame whose answer is only a collision
+    // plane still spends nothing, because such a frame carries no states and so
+    // no steps were asked of the worker. It does not pair the two servers' logs:
+    // [`log_step`] gives the reason the two counts do not start at the same
+    // number, and a reader pairs them by the order of the lines within a run and
+    // not by equality of the numbers.
     let step_log = scene.physics_step_log;
     if !answer.states.is_empty() {
-        scene.physics_steps = scene.physics_steps.wrapping_add(1);
+        scene.physics_steps = scene
+            .physics_steps
+            .wrapping_add(answer.steps_run.max(0) as u64);
     }
     let step = scene.physics_steps;
+    // The steps before this heartbeat's last one, written before the drain's own
+    // lines so the log reads in the order the steps ran. `step` is the number the
+    // drain's lines carry and it is the last step of this heartbeat, so the
+    // captured ones are the `steps_run - 1` before it.
+    //
+    // Written as the worker captured them and with no seat lookup: a line here is
+    // evidence of what the physics did to a character, and filtering it through
+    // the presence map below would hide exactly the anomaly the record is read
+    // for — including a pose that is not finite, which the drain refuses to write
+    // onto a presence and which a record has to show.
+    if step_log {
+        let spent = answer.steps_run.max(0) as u64;
+        let first = step.saturating_add(1).saturating_sub(spent);
+        for record in &answer.step_records {
+            log_step(
+                first.saturating_add(record.step.max(0) as u64),
+                record.state.user_data,
+                record.state.position,
+                &record.state,
+            );
+        }
+    }
     // Two disjoint fields of one scene, borrowed at once so the loop below can
     // read a seat and write its presence. `character_extent` is copied out
     // before either.

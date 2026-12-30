@@ -110,7 +110,7 @@ mod shapes;
 
 pub use shapes::{CompoundChild, ShapeId, ShapeStore};
 
-pub use avatar::SceneCharacterState;
+pub use avatar::{SceneCharacterState, StepRecord};
 
 use std::cell::Cell;
 use std::error::Error;
@@ -3195,6 +3195,18 @@ pub(crate) struct RegionScene {
     /// shorter than the heartbeat (3116). 1 while the region does not
     /// substep — the single-step path (2818) never writes it.
     push_force_scale: f32,
+    /// Q909's second FIX: whether [`Self::advance`] captures each step it runs
+    /// for the per-step record. Set by [`Self::set_step_record`] before every
+    /// advance, so it never outlives the heartbeat that asked for it.
+    step_record: bool,
+    /// The steps the last recording advance captured, in step order. Emptied by
+    /// [`Self::take_step_records`] and by the top of every advance, and bounded
+    /// by the two bounds the record already lives under — `physics.steps-per-frame`
+    /// (`substep.rs` 30, hard, 16) and `physics.scene-characters`
+    /// (`docs/limits/physics.scene-characters.md`, hard, 256) — so at most 4096
+    /// readouts and, on a heartbeat that records one step, nothing at all: the
+    /// capture skips the last step, whose readout is the drain's.
+    step_records: Vec<StepRecord>,
     deterministic: bool,
     calls: Vec<String>,
 }
@@ -3333,6 +3345,8 @@ impl RegionScene {
             // `0.0909f` is the field's literal, not `float(1/11)`.
             last_time_step: 0.0909,
             push_force_scale: 1.0,
+            step_record: false,
+            step_records: Vec::new(),
             deterministic: created.deterministic,
             calls: Vec::new(),
         };
@@ -3605,6 +3619,11 @@ impl RegionScene {
         dt: f32,
         collision_steps: i32,
     ) -> Result<(), NativeError> {
+        // The record's buffer holds this advance's steps and nothing before
+        // them. An advance that failed answered its heartbeat a refusal, so
+        // nothing took what it captured, and the next advance must not number
+        // its own steps after those.
+        self.step_records.clear();
         self.drain_dirty_linksets();
         self.activate_more();
         // Q195 (P3.75): the moving supports take the poses their parts last
@@ -3613,7 +3632,7 @@ impl RegionScene {
         // step that consumes the moves (`JoltScene.cs` 2806–2834): the pin's
         // `timeStep` at rate 0, `n * dt` on the substepping path (3119).
         self.step_supports(steps as f32 * dt);
-        for _ in 0..steps {
+        for index in 0..steps {
             // `Simulate`'s order (`JoltScene.cs` 2818–2822, Pin9): the
             // script forces arm and apply once per heartbeat, after the drains
             // and before the backend step, so the provider runs in every
@@ -3621,6 +3640,15 @@ impl RegionScene {
             // body before `Update2` accumulates it.
             self.step_script_forces(dt);
             self.update(dt, collision_steps)?;
+            // Q909's second FIX: a heartbeat that runs more than one backend
+            // step records each of them but the last, which is the one
+            // `SimulateSubsteps` gives the character buffer and therefore the one
+            // the drain reports (`JoltScene.cs` 3288 and 3300 at Pin10). The
+            // last step's readout is taken after this returns, so capturing it
+            // here too would write one character twice under two numbers.
+            if self.step_record && index + 1 < steps {
+                self.capture_step_record(index);
+            }
         }
         Ok(())
     }

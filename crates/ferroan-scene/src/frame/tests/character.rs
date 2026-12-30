@@ -37,8 +37,8 @@ use crate::motion::{CONTROL_AT_POS, CONTROL_FAST_AT, CONTROL_FLY, MotionUpdate};
 use ferroan_config::Config;
 use ferroan_physics::{
     AvatarTuning, CharacterAnswer, CharacterOp, CharacterRefusal, DEFAULT_AVATAR_SIZE, Intent,
-    JoltConfig, Physics, REQUEST_QUEUE, Refusal, SceneCharacterState, desired_velocity,
-    stand_half_for,
+    JoltConfig, Physics, REQUEST_QUEUE, Refusal, SceneCharacterState, StepRecord,
+    desired_velocity, stand_half_for,
 };
 
 /// The frame clock the answers in this module that set no delayed stop hand to
@@ -125,6 +125,8 @@ fn answer_created(scene: &mut Scene, agent: Uuid, local_id: u32, handle: u32) {
             refused: Vec::new(),
             states: Vec::new(),
             planes: Vec::new(),
+            steps_run: 1,
+            step_records: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -958,6 +960,8 @@ fn a_state_that_is_not_finite_does_not_reach_the_pose() {
             refused: Vec::new(),
             states: Vec::new(),
             planes: Vec::new(),
+            steps_run: 1,
+            step_records: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -978,6 +982,8 @@ fn a_state_that_is_not_finite_does_not_reach_the_pose() {
                 state(good_id, [40.0, 50.0, 60.0], [0.0, 0.0, 0.0], true),
             ],
             planes: Vec::new(),
+            steps_run: 1,
+            step_records: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -1328,6 +1334,8 @@ fn the_apply_writes_the_pose_the_velocity_and_the_ground_from_one_state() {
             refused: Vec::new(),
             states: vec![state(local_id, [128.0, 64.0, 9.0], [1.0, -2.0, 0.5], false)],
             planes: Vec::new(),
+            steps_run: 1,
+            step_records: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -1350,6 +1358,8 @@ fn the_apply_writes_the_pose_the_velocity_and_the_ground_from_one_state() {
             refused: Vec::new(),
             states: vec![state(local_id, [128.0, 64.0, 9.0], [0.0, 0.0, 0.0], true)],
             planes: Vec::new(),
+            steps_run: 1,
+            step_records: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -1366,6 +1376,8 @@ fn the_apply_writes_the_pose_the_velocity_and_the_ground_from_one_state() {
             refused: Vec::new(),
             states: vec![state(local_id, [400.0, -20.0, 9.0], [0.0; 3], true)],
             planes: Vec::new(),
+            steps_run: 1,
+            step_records: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -1442,6 +1454,8 @@ fn the_character_leg_runs_the_delayed_stop_the_stand_in_leg_runs() {
             refused: Vec::new(),
             states: vec![state(local_id, [12.0, 20.0, 30.0], [2.0, 0.0, 0.0], true)],
             planes: Vec::new(),
+            steps_run: 1,
+            step_records: Vec::new(),
         },
         past_deadline,
     );
@@ -1488,6 +1502,8 @@ fn the_stand_in_does_not_write_a_presence_that_holds_a_seat() {
             refused: Vec::new(),
             states: vec![state(local_id, [10.0, 20.0, 7.5], [0.0; 3], true)],
             planes: Vec::new(),
+            steps_run: 1,
+            step_records: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -2496,6 +2512,8 @@ fn an_answered_plane_that_is_not_finite_is_refused() {
                 refused: Vec::new(),
                 states: Vec::new(),
                 planes: vec![(local_id, bad)],
+                steps_run: 1,
+                step_records: Vec::new(),
             },
             APPLY_NOW_MS,
         );
@@ -2514,6 +2532,8 @@ fn an_answered_plane_that_is_not_finite_is_refused() {
             refused: Vec::new(),
             states: Vec::new(),
             planes: vec![(local_id, [f32::NAN; 4]), (local_id, [0.0, 0.0, 1.0, 3.0])],
+            steps_run: 1,
+            step_records: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -2541,6 +2561,8 @@ fn the_seat_going_puts_the_plane_back() {
             refused: Vec::new(),
             states: Vec::new(),
             planes: vec![(local_id, [-0.0, -0.0, 1.0, 30.0])],
+            steps_run: 1,
+            step_records: Vec::new(),
         },
         APPLY_NOW_MS,
     );
@@ -3631,6 +3653,8 @@ fn the_step_and_spawn_lines_carry_the_numbers_that_were_just_written() {
                 refused: Vec::new(),
                 states: vec![answered],
                 planes: Vec::new(),
+                steps_run: 1,
+                step_records: Vec::new(),
             },
             APPLY_NOW_MS,
         );
@@ -3710,6 +3734,8 @@ fn the_step_and_spawn_lines_carry_the_numbers_that_were_just_written() {
                 refused: Vec::new(),
                 states: vec![state(placed, [128.0, 64.0, 9.0], [0.0; 3], true)],
                 planes: Vec::new(),
+                steps_run: 1,
+                step_records: Vec::new(),
             },
             APPLY_NOW_MS,
         );
@@ -3723,6 +3749,127 @@ fn the_step_and_spawn_lines_carry_the_numbers_that_were_just_written() {
         quiet.physics_steps, 1,
         "the count runs whether or not the record is on, so the number a \
          switched-on run starts at is this region's own drain count"
+    );
+}
+
+/// Q909's second FIX on the scene side: a heartbeat that ran more than one
+/// backend step writes a line for each of them, in the order the steps ran, and
+/// the numbers are the heartbeat's own and not one per drain.
+///
+/// The worker half is `a_heartbeat_of_four_steps_records_each_step_but_the_last`
+/// in `crates/ferroan-physics/src/thread.rs`, which witnesses that the captures
+/// are taken between the steps and that the answer carries the count. What only
+/// the frame can witness is the two things it does with them: the order the lines
+/// are written in and the arithmetic that numbers them, so that the drain's line
+/// is the last of the heartbeat and the captured ones are the steps before it.
+///
+/// There is no captured line on the C# side to compare against — that is the gap
+/// — so the expectation here is the arithmetic the FIX states and nothing taken
+/// from a recording: three steps, two captured, three lines, numbered 2, 3 and 4
+/// after a heartbeat that spent 1.
+///
+/// The second half of the claim is the pose. A captured line carries the raw
+/// pose and the drain's carries the clamped one, because `KeepInRegion` runs
+/// inside the drain on both servers and a mid-step read never reaches it; the
+/// step at 400 m is outside the region and says so on its own line, and the
+/// drain's step at 300 m is clamped to the same edge the clamp test above reads.
+#[test]
+fn a_heartbeat_that_ran_three_steps_writes_three_lines_numbered_in_order() {
+    let agent = Uuid::from_u128(910);
+    let mut scene = character_scene(agent, [128.0, 64.0, 9.0]);
+    scene.physics_step_log = true;
+    let mut local_id = 0;
+    let high = crate::walk::DEFAULT_EXTENT - ferroan_physics::EDGE_MARGIN;
+
+    // Two heartbeats, captured apart so the second one's three lines are the
+    // whole of what is judged and not three lines among four.
+    let first = capture_lines(|| {
+        local_id = place(&mut scene, agent, 7);
+        // One step, so the counter stands at 1 and the next heartbeat's three
+        // steps are the numbers 2, 3 and 4.
+        apply(
+            &mut scene,
+            &CharacterAnswer {
+                created: Vec::new(),
+                refused: Vec::new(),
+                states: vec![state(local_id, [128.0, 64.0, 9.0], [0.0; 3], true)],
+                planes: Vec::new(),
+                steps_run: 1,
+                step_records: Vec::new(),
+            },
+            APPLY_NOW_MS,
+        );
+    });
+    assert!(
+        first.contains("[PHYSICS STEP] ferroan step=1 "),
+        "the first heartbeat did not spend the first number; captured:\n{first}"
+    );
+
+    let lines = capture_lines(|| {
+        // Three steps: the worker captured the first two and the drain carries
+        // the third. Each is a different pose, so a line that repeated another's
+        // reddens, and the second captured one is outside the region on purpose.
+        let captured = |step: i32, x: f32| StepRecord {
+            step,
+            state: state(local_id, [x, 64.0, 9.0], [0.0; 3], true),
+        };
+        apply(
+            &mut scene,
+            &CharacterAnswer {
+                created: Vec::new(),
+                refused: Vec::new(),
+                states: vec![state(local_id, [300.0, 64.0, 9.0], [0.0; 3], true)],
+                planes: Vec::new(),
+                steps_run: 3,
+                step_records: vec![captured(0, 128.5), captured(1, 400.0)],
+            },
+            APPLY_NOW_MS,
+        );
+    });
+    let id = local_id.to_string();
+
+    let steps: Vec<&str> = lines
+        .lines()
+        .filter(|line| line.contains("[PHYSICS STEP] ferroan step="))
+        .collect();
+    assert_eq!(
+        steps.len(),
+        3,
+        "a heartbeat that ran three steps wrote neither two lines nor four; \
+         captured:\n{lines}"
+    );
+    let numbered = [2, 3, 4];
+    let expected_pos = [
+        "pos=128.5000 64.0000 9.0000",
+        // Raw: the clamp is inside the drain and a mid-step read never reaches
+        // it, on this server and on the pin's.
+        "pos=400.0000 64.0000 9.0000",
+    ];
+    let expected = numbered
+        .iter()
+        .zip(expected_pos)
+        .map(|(number, pos)| (*number, pos.to_string()))
+        .chain(std::iter::once((
+            4,
+            // Clamped: the drain's own line carries the pose the wire tells the
+            // viewer about.
+            format!("pos={high:.4} 64.0000 9.0000"),
+        )));
+    for (line, (number, pos)) in steps.iter().zip(expected) {
+        assert!(
+            line.contains(&format!("step={number} id={id}")),
+            "the line the step numbered {number} did not carry it, and the id \
+             with it: {line}"
+        );
+        assert!(
+            line.contains(pos.as_str()),
+            "the step numbered {number} did not carry the pose it read: {line}"
+        );
+    }
+    assert_eq!(
+        scene.physics_steps, 4,
+        "the counter advanced by the steps the two heartbeats ran and not by \
+         the drains they answered"
     );
 }
 

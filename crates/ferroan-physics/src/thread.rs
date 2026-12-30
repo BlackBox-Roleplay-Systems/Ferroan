@@ -429,6 +429,18 @@ pub struct CharacterWork {
     /// The movement each live character reads on this heartbeat's step, by
     /// handle.
     pub movement: Vec<CharacterMovement>,
+    /// Whether the worker captures the steps this heartbeat runs, one readout
+    /// per character per step, for the per-step physics record (Q909's second
+    /// FIX). The frame sets it from the region's own `[Startup] PhysicsStepLog`
+    /// key, the same key that decides whether the record is written at all, so
+    /// a region that writes no line pays no capture and a region that writes one
+    /// gets a line per step and not one per heartbeat.
+    ///
+    /// It rides the work and not a setter of its own because the frame is the
+    /// only reader of the record and the only owner of the region's ini, and
+    /// because the work is already one post: a second channel for the same
+    /// heartbeat would be a second thing to keep in step with it.
+    pub record: bool,
 }
 
 /// One character operation the physics thread refused, and the id it names. A
@@ -475,6 +487,19 @@ pub struct CharacterAnswer {
     /// (`JoltScene.cs` 3203-3215 at Pin10, called from `Simulate` at 3300).
     /// Empty when the scene refused the drain.
     pub states: Vec<crate::SceneCharacterState>,
+    /// How many backend steps this heartbeat ran (Q909's second FIX), the count
+    /// `JoltScene.cs` 3148 marks the region as having stepped on and the number
+    /// the record's `step=` now advances by. Zero when the answer carries no
+    /// character job, which is also when the record writes nothing.
+    pub steps_run: i32,
+    /// The steps before this heartbeat's last one, in step order, each with
+    /// every character's readout (Q909's second FIX). Empty unless
+    /// [`CharacterWork::record`] asked for the capture, and empty for a
+    /// one-step heartbeat, whose only step is [`Self::states`]. The pin leaves
+    /// these out entirely — `SimulateSubsteps` hands `Span<CharacterState>.Empty`
+    /// to every backend step but the last (`JoltScene.cs` 3288 at Pin10) — which
+    /// is the gap this closes.
+    pub step_records: Vec<crate::StepRecord>,
     /// The collision plane each avatar this heartbeat told now carries, as
     /// `(local_id, plane)` pairs sorted by local id (Q153e).
     ///
@@ -3652,6 +3677,13 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             // back carries the creates' handles with the states, so the owner
             // learns both from the one wait (Q153c).
             let character_job = characters;
+            // Q909's second FIX: the record's per-step capture is asked for on
+            // the character job, because the frame that owns the record is the
+            // only reader of it. A heartbeat with no character job leaves the
+            // scene's flag off, so nothing is captured for nobody to read.
+            let record_steps = character_job
+                .as_ref()
+                .is_some_and(|job| job.work.record);
             let mut character_answer = match character_job.as_ref() {
                 Some(job) => match engine.scene.as_mut() {
                     Some(scene) => scene.apply_character_work(&job.work),
@@ -3742,9 +3774,15 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
                 .as_ref()
                 .map_or(frame_seconds as f32, SubstepAccumulator::step_seconds);
             let result = match engine.scene.as_mut() {
-                Some(scene) if dt.is_finite() && dt > 0.0 => scene
-                    .advance(step.count, dt, engine.collision_steps)
-                    .map_err(|_| Refusal::Simulation),
+                Some(scene) if dt.is_finite() && dt > 0.0 => {
+                    // Set before every advance and to `false` on every heartbeat
+                    // that carries no character job, so the scene's flag never
+                    // outlives the heartbeat that asked for it.
+                    scene.set_step_record(record_steps);
+                    scene
+                        .advance(step.count, dt, engine.collision_steps)
+                        .map_err(|_| Refusal::Simulation)
+                }
                 _ => Ok(()),
             };
             engine.remember_stock_box();
@@ -3761,6 +3799,21 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             // the characters leaves it alone, so the readouts the crate's own
             // tests take after a step are untouched.
             if character_job.is_some() {
+                // Q909's second FIX, first half: the count the record's `step=`
+                // advances by, which is the number of backend steps this
+                // heartbeat ran and not the number of drains. It is set whether
+                // or not the record is on, because the counter is counted
+                // whether or not the record is on, and a run that switches the
+                // record on mid-life starts at the steps this region already
+                // ran.
+                character_answer.steps_run = step.count;
+                // The steps before the last one, taken before the drain so the
+                // two halves of one heartbeat's record arrive in the order they
+                // were captured.
+                character_answer.step_records = match engine.scene.as_mut() {
+                    Some(scene) => scene.take_step_records(),
+                    None => Vec::new(),
+                };
                 character_answer.states = match engine.scene.as_mut() {
                     Some(scene) => scene.drain_characters().unwrap_or_default(),
                     None => Vec::new(),
@@ -5102,6 +5155,7 @@ mod tests {
                         jump: false,
                         flying: false,
                     }],
+                    record: false,
                 },
             )
             .expect("the second post");
@@ -5241,6 +5295,136 @@ mod tests {
             stepped.position[0] > spawn[0],
             "the character did not move on the intent: {stepped:?}"
         );
+    }
+
+    /// Q909's second FIX: a heartbeat that runs more than one backend step
+    /// records every step but the last, and the count it answers is the number of
+    /// steps and not the number of drains.
+    ///
+    /// The pin leaves the steps in between out entirely. `SimulateSubsteps`
+    /// (`JoltScene.cs` 3288 at Pin10) hands `Span<CharacterState>.Empty` to every
+    /// backend step but the last and requests the character buffer only when
+    /// `k == n - 1`, then drains once at 3300 — while `_stepCount`, the number
+    /// the record writes, is incremented once per heartbeat at `k == 0` (3296).
+    /// Ferroan advanced the whole count in one [`crate::native::RegionScene::advance`]
+    /// and drained once after it, for the same result: the review measured C# leg 1
+    /// reporting 45 Hz at `region.log` 163 while consecutive walker records at 296
+    /// and 298 are 87 ms apart, which is four steps and not one.
+    ///
+    /// Four steps at the shipped 45 Hz on an 11 Hz frame, one avatar walking with a
+    /// forward command, so the pose really moves between the captures and a record
+    /// that read the same state four times cannot pass. The second post asks for
+    /// no capture and is the half that says the count is not the capture's: a run
+    /// that switches the record on mid-life has to start at the steps this region
+    /// already ran, and a region that never asked must still count them.
+    #[test]
+    fn a_heartbeat_of_four_steps_records_each_step_but_the_last() {
+        let config =
+            Config::parse("[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n").expect("ini");
+        let physics = Physics::start(&config, 1.0 / 11.0).expect("thread");
+        let cells = crate::native::REGION_METRES.pow(2);
+        physics
+            .set_scene_terrain(&vec![25.0f32; cells])
+            .expect("the terrain");
+        let (local_id, command) = (4242u32, [3.2f32, 0.0, 0.0]);
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let spawn = [170.0f32, 60.0, 25.0 + stand_half + 0.01];
+        let (pose, answer) = physics
+            .frame_tick_held_characters(
+                1.0 / 11.0,
+                Vec::new(),
+                CharacterWork {
+                    create: vec![CharacterCreate {
+                        desc: crate::marker_descriptor(crate::MarkerRequest {
+                            position: spawn,
+                            orientation: [0.0, 0.0, 0.0, 1.0],
+                            size: crate::DEFAULT_AVATAR_SIZE,
+                            jump_speed: 4.0,
+                            subscribed_ms: 100,
+                            user_data: local_id,
+                        }),
+                        desired: command,
+                        jump: false,
+                        flying: false,
+                    }],
+                    record: true,
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the post");
+
+        assert_eq!(pose.last_count, 4, "the frame did not run four steps");
+        assert_eq!(
+            answer.steps_run, 4,
+            "the answer does not carry the count the record numbers its lines by"
+        );
+        assert_eq!(answer.created.len(), 1, "refused: {:?}", answer.refused);
+        assert_eq!(
+            answer.step_records.iter().map(|record| record.step).collect::<Vec<_>>(),
+            vec![0, 1, 2],
+            "the steps before the last one, in the order they ran"
+        );
+        assert_eq!(
+            answer.states.len(),
+            1,
+            "the drain answered neither this character nor another: {answer:?}"
+        );
+        let mut readouts = answer
+            .step_records
+            .iter()
+            .map(|record| &record.state)
+            .chain(std::iter::once(&answer.states[0]));
+        assert!(
+            readouts.all(|state| state.user_data == local_id),
+            "a step of another character reached this record: {answer:?}"
+        );
+        // The four readouts are four different poses on the way along +x, which is
+        // what says each capture ran after its own step and not all of them after
+        // the last one.
+        let mut travelled: Vec<f32> = answer
+            .step_records
+            .iter()
+            .map(|record| record.state.position[0])
+            .collect();
+        travelled.push(answer.states[0].position[0]);
+        assert!(
+            travelled.windows(2).all(|pair| pair[0] < pair[1]),
+            "the steps did not move the character between their readouts: {travelled:?}"
+        );
+        assert!(
+            travelled[0] > spawn[0],
+            "the first captured step had not moved yet: {travelled:?}"
+        );
+
+        // The same heartbeat shape with the capture asked off: the count still
+        // answers, and the record is empty because nothing was captured.
+        let handle = answer.created[0].1;
+        let (_, quiet) = physics
+            .frame_tick_held_characters(
+                1.0 / 11.0,
+                Vec::new(),
+                CharacterWork {
+                    movement: vec![CharacterMovement {
+                        handle,
+                        desired: command,
+                        jump: false,
+                        flying: false,
+                    }],
+                    record: false,
+                    ..CharacterWork::default()
+                },
+            )
+            .expect("the second post");
+        assert_eq!(
+            quiet.steps_run, 4,
+            "a heartbeat that asked for no record stopped counting its steps"
+        );
+        assert!(
+            quiet.step_records.is_empty(),
+            "a heartbeat that asked for no record captured steps anyway: {:?}",
+            quiet.step_records
+        );
+        assert_eq!(quiet.states.len(), 1, "the second post drained nothing");
     }
 
     #[test]
