@@ -20713,10 +20713,16 @@ mod tests {
     /// The speech is witnessed here and nowhere else. The circuit suite walks
     /// the pin's datagram to a `SceneCall` and the scene suite replays the four
     /// recorded cases through the frame's arm, but neither of them runs a
-    /// script, and the pin's own recording cannot: `CreateScriptInstance` needs
-    /// the default script asset in the asset service and an engine in the scene,
-    /// and the recorded region has neither, so all four cases record
-    /// `script_engines` 0 and `active_scripts` 0 (`fixtures/xfer/README.md`).
+    /// script, and the pin's own recording cannot either: `CreateScriptInstance`
+    /// needs an engine in the scene and the recorded scene loaded none, so all
+    /// four cases record `script_engines` 0 and `running_script_count` 0
+    /// (`fixtures/xfer/README.md`). What the recording does carry is the callback
+    /// 557-558 raises, which is reached before an engine is wanted: the oracle
+    /// stores the pin's default script asset as `LuaDefaultScriptTests.cs` 85-89
+    /// does, so `start` holds start parameter 0, `postOnRez` false and state
+    /// source 1 on the two cases that store a row and `calls` 0 on the two that
+    /// do not, and the scene suite compares that callback against the arrival
+    /// `NEW_SCRIPT_ARRIVAL` builds.
     ///
     /// The row's shape is not re-asserted. The start door re-reads the item
     /// through the live layers and answers `Stopped` for a part or an item it no

@@ -63,11 +63,28 @@
 //! and the fork's own read of `InventoryBlock.ItemID` are the circuit's, and
 //! `crates/ferroan-client/src/circuit_tests.rs` compares the decode against the
 //! recording. The run is not here either: `CreateScriptInstance`
-//! (`SceneObjectPartInventory.cs` 454-564) needs the default asset in the asset
-//! service and an engine in the scene, and the pin's test region has neither, so
-//! the recording says so — `default_script_asset` false, `script_engines` 0,
-//! `running_script_count` 0 — and the run in which a script put in with
-//! `RezScript` speaks is proved on the region's side, where both exist.
+//! (`SceneObjectPartInventory.cs` 454-564) needs an engine in the scene and the
+//! pin's test scene loaded none, so all four cases record `script_engines` 0 and
+//! `running_script_count` 0, and the run in which a script put in with
+//! `RezScript` speaks is proved on the region's side, where an engine exists.
+//!
+//! What the recording does carry now is the callback the run reaches before an
+//! engine is wanted. `PrepareRezScript` stores the pin's default script asset the
+//! way the pin's own `LuaDefaultScriptTests.cs` 85-89 does — whose comment says a
+//! test region has none until something stores it — so 533 answers instead of
+//! returning false at 542, the trigger at 557-558 fires, 561 counts the script
+//! and `default_script_asset` reads true on all four while `active_scripts` reads
+//! 1 on the two that store. `start` holds the arguments the trigger passed, and
+//! its `engine` is null and that is the pin's figure and not a missing one:
+//! `m_defaultScriptEngine` is a `readonly` field with no initializer (`Scene.cs`
+//! 432) assigned only at 1077, inside `if (m_config.Configs["Startup"] is not
+//! null)` at 970, and `SceneHelpers.SetupScene` builds its scene over a bare
+//! `IniConfigSource` (`SceneHelpers.cs` 119) that holds no `Startup` section, so
+//! every `TestScene` hands `CreateScriptInstance` a null engine name;
+//! `ResolveScriptEngine` answers null with no engine loaded and 556's `?? engine`
+//! leaves it there. A production region reads `YEngine` from 1077 and this
+//! recording does not, which is why the start's own test below compares against
+//! the arrival this crate builds and not against an engine name.
 //!
 //! Two cases at the foot of the file are not fixture expectations and each says
 //! so at its own head, because the recording's four all carry a nil item id and
@@ -81,6 +98,19 @@ use crate::rez_script::{DEFAULT_SCRIPT_ASSET, RezScriptJob};
 /// The revision the recording was made at, and the only one
 /// [REFERENCES.md](../../../../../REFERENCES.md) names for this row.
 const PIN10: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The prim's local id in the recording, which is the trigger's first argument at
+/// 557. `Scene` seeds `m_lastAllocatedLocalId` from `Random.Shared` (`Scene.cs`
+/// 870) and `AllocateLocalId` (`SceneBase.cs` 290-292) counts up from it, so the
+/// oracle puts the field back at its own declared default (`SceneBase.cs` 104,
+/// the oracle's `TiLocalIdBase` 720000) before a case stores its prim and the prim
+/// is the first id counted.
+const PRIM_LOCAL_ID: u32 = 720_001;
+
+/// `Constants.DefaultScriptText`'s length in characters (`Constants.cs` 74, whose
+/// escapes decode to 77) and the length of `Constants.DefaultScriptData` (75),
+/// which 533 fetches and 553 turns back into the string the trigger carries.
+const DEFAULT_SCRIPT_LEN: i32 = 77;
 
 /// `PrimFlags.Scripted` (`SceneObjectPart.cs` 47-65's flags word): the bit
 /// `CreateScriptInstance` sets at `SceneObjectPartInventory.cs` 492 and
@@ -110,7 +140,9 @@ fn interest() -> crate::culling::CullSettings {
 // one of the thirteen is asserted somewhere below: a field nothing reads is a
 // `dead_code` warning, and `cargo xtask check` runs clippy with `-D warnings`.
 // The case that stops before the gate carries the two counters alone, so it reads
-// as the absence it is.
+// as the absence it is. `start` is declared the same way and for the same reason —
+// its `calls` is the witness on the two cases that store nothing, and the seven
+// arguments beside it are the callback the two that store do fire.
 
 #[derive(serde::Deserialize)]
 struct Fixture {
@@ -124,6 +156,7 @@ struct Case {
     prim_before: Prim,
     state: State,
     gate: Gate,
+    start: Start,
     steps: Vec<Step>,
 }
 
@@ -148,6 +181,18 @@ struct State {
     item_count: usize,
     scripted_flag: bool,
     item_ids_distinct: bool,
+    /// Whether the asset service held `Constants.DefaultScriptID` when the act
+    /// ran, which `PrepareRezScript` now fills the way the pin's own
+    /// `LuaDefaultScriptTests.cs` 85-89 does. True on all four, including the two
+    /// that store nothing: the store happens before the act, so it is a figure
+    /// about the scene and not about the outcome.
+    default_script_asset: bool,
+    /// `SceneObjectGroup.ActiveScriptCount`, which `CreateScriptInstance` raises
+    /// at 561 only after the trigger at 557-558 returned. One on the two cases
+    /// that stored, zero on the two that did not, and zero on all four before the
+    /// asset was stored — which is what makes the pair a witness of the fetch at
+    /// 533 rather than of the count itself.
+    active_scripts: u32,
     items: Vec<Item>,
 }
 
@@ -212,6 +257,40 @@ struct Gate {
     perms: Option<u32>,
     /// 944's predicate, the arm ahead of 958.
     administrator: Option<bool>,
+}
+
+/// The `EventManager.OnRezScript` callback `CreateScriptInstance` raises at
+/// 557-558, recorded by a handler the oracle subscribes beside the pin's own
+/// subscribers. The delegate is `EventManager.cs` 304's seven arguments; the
+/// trigger's eighth is the task item, which carries no figure the case does not
+/// already state.
+#[derive(serde::Deserialize)]
+struct Start {
+    /// How many times the callback fired. Zero on the two cases that store
+    /// nothing: neither reaches 557, one at 2686 and the other at 2672-2678.
+    calls: u32,
+    /// `m_part.LocalId`, the figure the trigger passes first (557).
+    local_id: Option<u32>,
+    /// `startParam`, which `RezNewScript` hands 2732 as the literal 0.
+    start_param: Option<i32>,
+    /// `postOnRez`, which 2732 hands false — the one boolean that tells this
+    /// door's start apart from an agent-inventory rez's, at
+    /// `InventoryAccessModule.cs` 1114.
+    post_on_rez: Option<bool>,
+    /// `stateSource`, which 2732 hands 1: `StateSource.NewRez`
+    /// (`IScriptInstance.cs` 41).
+    state_source: Option<i32>,
+    /// `engine`, the name the trigger passes. Null on every case, for the reason
+    /// the module doc gives: `Scene.DefaultScriptEngine` is null on a scene built
+    /// over an ini with no `Startup` section.
+    engine: Option<String>,
+    /// `script.Length` in characters, which is `Constants.DefaultScriptText`'s
+    /// own 77 (`Constants.cs` 74) and the length of the asset 533 fetched.
+    script_len: Option<i32>,
+    /// Whether the text the trigger passed is `Constants.DefaultScriptText`, the
+    /// pair of 77 and true that says the fetch at 533 returned the default asset
+    /// and not something else of the same length.
+    script_is_default: Option<bool>,
 }
 
 #[derive(serde::Deserialize)]
@@ -606,6 +685,148 @@ fn the_new_script_lands_the_row_the_recording_carries() {
         row.group_id,
         uuid(&step.group_id),
         "the part's nil group and not the packet's, which is what 1081 reads"
+    );
+}
+
+/// The start callback the pin's own scene raised, read on all four cases and
+/// compared against the arrival this crate posts for the same door.
+///
+/// `RezNewScript` hands `CreateScriptInstance` the four literals `0, false,
+/// DefaultScriptEngine, 1` at 2732, and 557-558 passes three of them on to
+/// `EventManager.OnRezScript` (`EventManager.cs` 304's delegate, whose eighth
+/// argument is the task item and carries no figure a case does not already state).
+/// The recording says the callback fired once on the two cases that stored a row,
+/// with start parameter 0, `postOnRez` false and state source 1, and never fired
+/// on the two that returned null at 2672-2678 and 2686 — so `start.calls` is the
+/// witness on those two and the seven arguments are the witness on the other two.
+/// The text it carried is `Constants.DefaultScriptText`'s, at 77 characters
+/// (`Constants.cs` 74), which is what says the fetch at 533 returned the default
+/// asset the oracle stored and not an empty string of the same shape.
+///
+/// The comparison against [`NEW_SCRIPT_ARRIVAL`] is the half that fails a
+/// mutation. Reversing `post_on_rez` at `region_start.rs` 263 — which the review
+/// did in its own checkout, and both new-script region tests still passed, because
+/// the region's test asset then implemented only `state_entry` and a source with
+/// no `on_rez` handler says the same words either way — leaves the region's side
+/// silent and this side loud: the arrival this crate posts no longer matches the
+/// callback the pin's scene posted. The sibling agent-inventory rez's arrival is
+/// the contrast that makes the figure worth holding, since it differs from this
+/// one on `post_on_rez` and on nothing else (`InventoryAccessModule.cs` 1114
+/// passes the same parameter 0).
+#[test]
+fn the_recorded_start_callback_is_the_one_this_crate_posts() {
+    let fixture = fixture();
+    let mut storing = 0usize;
+
+    for case in &fixture.rez_script_cases {
+        let name = case.name.as_str();
+        assert!(
+            case.state.default_script_asset,
+            "{name}: the oracle stored the default asset before the act, as the \
+             pin's own LuaDefaultScriptTests 85-89 does, so 533 answers and not \
+             the null at 534"
+        );
+
+        if case.start.calls == 0 {
+            assert_eq!(
+                case.state.active_scripts, 0,
+                "{name}: the callback never fired, so 561 never counted one"
+            );
+            assert_eq!(
+                case.state.item_count, 0,
+                "{name}: nothing was stored, which is why 533 was never reached"
+            );
+            continue;
+        }
+
+        storing += 1;
+        assert_eq!(
+            case.state.active_scripts, 1,
+            "{name}: 561 raised the group's active-script count once the trigger \
+             at 557-558 returned"
+        );
+        assert_eq!(
+            case.start.local_id,
+            Some(PRIM_LOCAL_ID),
+            "{name}: the trigger named the prim it started, and the oracle fixes \
+             that figure through SceneBase.cs 104's own default rather than the \
+             Random.Shared seed Scene.cs 870 puts in"
+        );
+        assert_eq!(
+            case.start.start_param,
+            Some(0),
+            "{name}: 2732 passes the literal 0 as the start parameter"
+        );
+        assert_eq!(
+            case.start.post_on_rez,
+            Some(false),
+            "{name}: 2732 passes PostOnRez false, so this door's start does not \
+             post an on_rez the way an agent-inventory rez's does"
+        );
+        assert_eq!(
+            case.start.state_source,
+            Some(1),
+            "{name}: 2732 passes 1, StateSource.NewRez (IScriptInstance.cs 41)"
+        );
+        assert_eq!(
+            case.start.script_len,
+            Some(DEFAULT_SCRIPT_LEN),
+            "{name}: the text the trigger carried is Constants.DefaultScriptText, \
+             which is 77 characters (Constants.cs 74)"
+        );
+        assert_eq!(
+            case.start.script_is_default,
+            Some(true),
+            "{name}: and it is that string and not another of the same length"
+        );
+        assert_eq!(
+            case.start.engine, None,
+            "{name}: Scene.DefaultScriptEngine is null on a scene built over an \
+             ini with no Startup section (Scene.cs 432, 970, 1077 over \
+             SceneHelpers.cs 119), so 556 leaves the trigger's engine null; a \
+             production region reads YEngine from 1077 and this recording does not"
+        );
+    }
+
+    assert_eq!(
+        storing, 2,
+        "the recording's four cases split two and two on the callback, and a \
+         split that moves is a change in what the gate or the folder resolved"
+    );
+
+    let allowed = rez_script_case(&fixture, "rez_script_new_lsl");
+    let (recorded_post, recorded_param) =
+        match (allowed.start.post_on_rez, allowed.start.start_param) {
+            (Some(post), Some(param)) => (post, param),
+            _ => panic!("the allowed case fired the callback and recorded both figures"),
+        };
+    let posted = crate::region_start::NEW_SCRIPT_ARRIVAL;
+    assert_eq!(
+        posted.post_on_rez, recorded_post,
+        "the arrival this crate posts carries the PostOnRez the pin's scene \
+         recorded, so reversing region_start.rs 263 fails here and not only in \
+         the region's own suite"
+    );
+    assert_eq!(
+        posted.start_parameter, recorded_param,
+        "and the parameter it carries is the one 2732 passed"
+    );
+    assert_eq!(
+        posted.change, 0,
+        "no arrival change: ArrivalChange has no NewRez arm and answers its \
+         default 0 (PhloxExecutionScheduler.cs 619-638)"
+    );
+
+    let inventory_rez = crate::region_start::rez_arrival(posted.start_parameter);
+    assert_ne!(
+        inventory_rez.post_on_rez, posted.post_on_rez,
+        "the agent-inventory rez's arrival differs on the post and on nothing \
+         else, which is the whole of what tells the two doors apart"
+    );
+    assert_eq!(
+        (inventory_rez.change, inventory_rez.start_parameter),
+        (posted.change, posted.start_parameter),
+        "same state source, same parameter, same absence of a changed"
     );
 }
 
