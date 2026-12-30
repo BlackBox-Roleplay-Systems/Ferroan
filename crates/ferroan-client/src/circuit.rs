@@ -3120,6 +3120,22 @@ struct State {
     /// `GroupMemberData` cap reads is the narrower word and is published at the
     /// pinned transition by [`Self::apply_hop`] instead (Q762).
     in_transit: bool,
+    /// `ScenePresence.IsInTransit` itself — the presence half of the pair, and
+    /// the only one of the two a forwarded `AgentUpdate` may carry. Raised here
+    /// and nowhere else but [`Self::apply_hop`], at the pinned transition
+    /// (`EntityTransferModule.cs` 1007) beside [`Self::in_local_transit`], and
+    /// cleared at the settle (1103) however the transfer ended.
+    ///
+    /// The frame writes the word an `AgentUpdate` carries onto the presence on
+    /// every update it forwards (`frame/inbound.rs`, `Body::apply`'s caller), so
+    /// sampling [`Self::in_transit`] here put the presence into
+    /// `IsInTransit && !IsInLocalTransit` — a pair the pin's movement path never
+    /// produces, because 795-815 returns on a destination-lookup miss without
+    /// touching either flag and 1006-1007 raises both together — and the
+    /// `GroupMemberData` cap's guard at `BunchOfCaps.cs` 2188-2189 then refused
+    /// a member request for as long as an offline destination's lookup was
+    /// pending (Q762).
+    presence_in_transit: bool,
     /// `ScenePresence.IsInLocalTransit` for the hop this circuit is running,
     /// sent by the region code with the start at the pinned transition
     /// (`EntityTransferModule.cs` 1006, `reg` being the destination base region
@@ -3200,9 +3216,11 @@ struct State {
     /// a refused `SetAlwaysRun`, so it is never applied with the old value, and
     /// its crossing word is read off this circuit when it posts and not when the
     /// packet arrived, so an update held across a hop never carries the word
-    /// from before it. An update that *arrived* during a hop never enters this
-    /// hold at all: [`Self::forward_agent_update`] drops it where the pin drops
-    /// it, at receipt (Q511c).
+    /// from before it. The word it carries is the presence's
+    /// ([`Self::presence_in_transit`]) and not the circuit's wider mark, because
+    /// the frame writes it onto the presence (Q762). An update that *arrived*
+    /// during a hop never enters this hold at all: [`Self::forward_agent_update`]
+    /// drops it where the pin drops it, at receipt (Q511c).
     pending_update: Option<(Uuid, AgentMotionUpdate)>,
     /// The latest crossing state the frame has not taken yet, raised at the
     /// pinned transition and cleared when the hop settles (Q511c, Q762). Only
@@ -3210,8 +3228,8 @@ struct State {
     /// [`Self::pending_update`], and
     /// it is posted behind any update the circuit is still holding, so the
     /// region's own transition is the later of the two; the held update carries
-    /// [`Self::in_transit`] when it drains, so the two cannot disagree, and not
-    /// [`Self::in_local_transit`], which no packet carries (Q762).
+    /// [`Self::presence_in_transit`] when it drains, so the two cannot disagree,
+    /// and not [`Self::in_local_transit`], which no packet carries (Q762).
     pending_transit: Option<(Uuid, bool, bool)>,
     /// The latest session active-group cache write the frame has not taken yet,
     /// held beside the (387) it travels with (Q762).
@@ -3369,6 +3387,10 @@ impl State {
             landmark_source: None,
             landmark_reads: Arc::new(AtomicUsize::new(0)),
             in_transit: false,
+            // 1112's `m_inTransit` carries no initialiser, so a fresh presence
+            // starts at `false` and the pair the cap reads starts unraised
+            // here as it does there (Q762).
+            presence_in_transit: false,
             in_local_transit: true,
             leave: false,
             hop_agent: Uuid::nil(),
@@ -8097,7 +8119,22 @@ impl State {
             // `Body::apply` returns on the word the same way, so the movement
             // waits for the next update instead of landing behind the crossing it
             // belongs to (Q511c).
-            update.in_transit = self.in_transit;
+            //
+            // The word sampled is the **presence** word and not this circuit's
+            // wider mark, because the frame writes it onto the presence
+            // (`frame/inbound.rs`, `avatar.in_transit = update.in_transit`) and
+            // the two windows are not the pin's one word. `EntityTransferModule`
+            // raises the state machine at 894 when the request is made and the
+            // presence pair at 1006-1007 only after `GetTeleportDestinationRegion`
+            // (793) resolved the destination and every precondition between them
+            // passed; 795-815 returns on a lookup miss leaving both flags alone.
+            // A queue that drains inside that window therefore carried `true`
+            // onto a presence whose `IsInLocalTransit` was still `false`, which
+            // is the pair the `GroupMemberData` cap's guard reads at
+            // `BunchOfCaps.cs` 2188-2189 and the one state the pin's movement
+            // path cannot produce: it refused a member request for as long as an
+            // offline destination's lookup was pending (Q762).
+            update.in_transit = self.presence_in_transit;
             if !scene(agent, SceneCall::AgentUpdate(update)).refused() {
                 self.pending_update = None;
             }
@@ -9531,6 +9568,10 @@ impl State {
         match command {
             HopCommand::Settle => {
                 self.in_transit = false;
+                // The presence word comes down with it, the pin's settle writing
+                // `IsInTransit = false` at 1103 and leaving `IsInLocalTransit`
+                // where the raise put it (Q762).
+                self.presence_in_transit = false;
                 self.note_slot_transit(false);
                 // The frame hears the clear as it hears the raise. This is the
                 // one clear path and it covers a failure too: `SettleOnDrop`
@@ -9570,6 +9611,10 @@ impl State {
                 // `osLocalTeleportAgent`'s guard at `LSLSystemAPI.cs` 13127 has
                 // to read the word (Q511c).
                 self.in_local_transit = local_transit;
+                // Held beside it, because a movement update this circuit drains
+                // from its hold carries this word onto the presence and not the
+                // circuit's wider mark (Q762).
+                self.presence_in_transit = true;
                 self.forward_transit(self.hop_agent, true, self.in_local_transit);
                 let sent = self
                     .send_reliable(sock, &teleport::start_packet(flags))

@@ -17050,6 +17050,138 @@ async fn a_refused_always_run_holds_the_update_but_not_the_crossing_word() {
     );
 }
 
+/// A queue that drains while the destination lookup is pending carries no transit
+/// word onto the presence, and the same hold drained after the pinned transition
+/// carries it (Q762, FIX 1).
+///
+/// The two windows are not the pin's one word. `EntityTransferModule.DoTeleport`
+/// raises its transfer state machine at 894 when the viewer's request is made,
+/// and `DoTeleportInternal` raises the presence pair — `IsInLocalTransit` at 1006
+/// and `IsInTransit` at 1007 — only *after* `GetTeleportDestinationRegion` (793)
+/// resolved the destination and after every precondition between the two passed;
+/// a lookup miss returns at 795-815 leaving both flags alone, and so does a
+/// refused access query or a refused demotion. The frame writes the word an
+/// `AgentUpdate` carries onto the presence on every update it forwards
+/// (`crates/ferroan-scene/src/frame/inbound.rs`,
+/// `avatar.in_transit = update.in_transit`), so a hold that drained inside the
+/// lookup window put the presence into `IsInTransit && !IsInLocalTransit` — the
+/// pair `BunchOfCaps.GroupMemberData` reads at 2188-2189 to refuse a member list
+/// — and left it there for as long as an offline destination's lookup was
+/// pending. That pair is not one the pin's movement path can produce either:
+/// `LLClientView.HandleAgentUpdate` takes its own drop off the same presence word
+/// at 8833-8835.
+///
+/// The expectation is the pin's ordering and not a Ferroan round trip: 795-815,
+/// 1006-1007 and 1103 at Pin10 `7dbaf74dd6`, the cap's guard at
+/// `BunchOfCaps.cs` 2188-2189. Both halves below run the same hold and differ
+/// only in whether the region code reached 1006 before the drain.
+#[tokio::test(start_paused = true)]
+async fn a_held_update_carries_the_presence_word_and_not_the_circuits_wider_mark() {
+    // `false` is the window the review reached: the request has raised the
+    // circuit's own mark and the destination has not answered. `true` is the same
+    // hold drained after the region code reached 1006.
+    for reached_transition in [false, true] {
+        let expect = identity(Uuid::from_u128(1));
+        let hop = crate::source_hop::SourceHop::new(|_request, _out| Box::pin(async {}));
+        let mut state = State::new(
+            captured_config(),
+            ArrivalConfig {
+                teleport: Some(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0])),
+                source_hop: Some(hop),
+                ..ArrivalConfig::default()
+            },
+        );
+        state.peer = Some(peer());
+        // The movement post is the one held, and it is what keeps the update off
+        // the frame past the request. Nothing else is refused, so the drain below
+        // is the only thing that can move it.
+        let refuse_update = Arc::new(AtomicBool::new(true));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (store, refuse) = (Arc::clone(&seen), Arc::clone(&refuse_update));
+        state.login_scene = Some(Arc::new(move |_agent, call| {
+            if matches!(call, SceneCall::AgentUpdate(_)) && refuse.load(Ordering::Relaxed) {
+                return Err(crate::circuit::SceneRefused).into();
+            }
+            store
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(call);
+            Ok(SceneReply::Applied).into()
+        }));
+        let io = FakeIo::default();
+        // The update arrives and is refused *before* the request, so it stands in
+        // the hold with its packet's own word on it and the word the packet
+        // carried is not the word that goes out.
+        let mut message = ferroan_protocol::msgs::AgentUpdate::default();
+        message.agent_data.agent_id = expect.agent_id;
+        message.agent_data.session_id = expect.session_id;
+        let bytes = wire(&message, 5, &[]);
+        state
+            .handle(
+                &io,
+                peer(),
+                &expect,
+                &parse_packet(&bytes).unwrap(),
+                bytes.len(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            state.pending_update.is_some(),
+            "the refused movement stands in the hold"
+        );
+        // The viewer's request: 894's state machine goes up here and the
+        // departure posts, and 793's destination lookup is now pending.
+        let region = state.arrival.teleport.clone().unwrap();
+        state.begin_hop_for(
+            &expect,
+            256,
+            [10.0, 10.0, 30.0],
+            [1.0, 0.0, 0.0],
+            crate::teleport::VIA_LOCATION,
+            peer(),
+            &region,
+        );
+        assert!(
+            matches!(
+                seen.lock().unwrap_or_else(|poison| poison.into_inner()).as_slice(),
+                [SceneCall::Departure]
+            ),
+            "the request posted its departure and raised the wider mark only"
+        );
+        if reached_transition {
+            // Still refused, so the transition's own flush cannot drain the hold
+            // and the drain below stays the only thing that moves it.
+            apply_pinned_transition(&mut state, &io, true).await;
+        }
+        refuse_update.store(false, Ordering::Relaxed);
+        state.maintain(&io).await.unwrap();
+        let drained = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        let Some(SceneCall::AgentUpdate(update)) =
+            drained
+                .iter()
+                .find(|call| matches!(call, SceneCall::AgentUpdate(_)))
+        else {
+            panic!("the hold never drained: {drained:?}");
+        };
+        assert_eq!(update.sequence, 5, "the update that was held is the one posted");
+        assert_eq!(
+            update.in_transit, reached_transition,
+            "reached_transition = {reached_transition}: the word a drained hold \
+             carries is the presence's and not this circuit's wider mark, because \
+             the frame writes it onto the presence"
+        );
+        assert_eq!(
+            drained
+                .iter()
+                .filter(|call| matches!(call, SceneCall::InTransit(_, _)))
+                .count(),
+            usize::from(reached_transition),
+            "the presence pair goes out at 1006 and nowhere else: {drained:?}"
+        );
+    }
+}
+
 /// A movement update the viewer sends inside the transfer window is dropped, and
 /// the crossing's own two notifications still go out (Q511c).
 ///
