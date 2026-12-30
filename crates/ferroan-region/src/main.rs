@@ -12350,6 +12350,71 @@ mod tests {
         (base, traffic, serving)
     }
 
+    /// One service that answers a `getaccount` with `answer` **once** and every
+    /// `getaccount` after it with HTTP 503 (Q694d's FIX 1).
+    ///
+    /// The refusal is what makes a second post observable. The pin's connector
+    /// catches a failed call and hands its caller a null account
+    /// (`UserAccountServicesConnector.cs` 364–400), and so does
+    /// [`crate::grid`]'s by-name read: a non-2xx status is an `Err`, which the
+    /// update body's `_` arm at 1406–1407 turns into `avatar … does not exist`
+    /// before the password step and before the home write. A connector that
+    /// keeps its name cache across requests therefore answers the second request
+    /// from the cache and never sees the 503, while one that builds a fresh cache
+    /// per request posts again, is refused, and replies with the throw instead of
+    /// the recording's bytes.
+    ///
+    /// Every request is still recorded, so the post count this returns is the
+    /// whole traffic the service took and not only the part it answered.
+    async fn service_stub_first_then_unavailable(
+        answer: String,
+    ) -> (String, StubTraffic, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback port");
+        let base = format!(
+            "http://{}",
+            listener.local_addr().expect("the bound address")
+        );
+        let traffic: StubTraffic = Arc::new(Mutex::new(Vec::new()));
+        let serving_traffic = Arc::clone(&traffic);
+        let served = Arc::new(AtomicUsize::new(0));
+        let counting = Arc::clone(&served);
+        let serving = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(move |path: axum::http::Uri, body: String| {
+                let traffic = Arc::clone(&serving_traffic);
+                let served = Arc::clone(&counting);
+                let answer = answer.clone();
+                async move {
+                    let fields = decode_form(&body);
+                    traffic
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .push((path.path().to_owned(), fields.clone()));
+                    let asked = fields
+                        .iter()
+                        .any(|(key, value)| key == "METHOD" && value == "getaccount");
+                    let first = served.fetch_add(1, Ordering::SeqCst) == 0;
+                    if asked && !first {
+                        (
+                            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                            [(axum::http::header::CONTENT_TYPE, "text/plain")],
+                            "the account service is unavailable".to_owned(),
+                        )
+                    } else {
+                        (
+                            axum::http::StatusCode::OK,
+                            [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                            answer,
+                        )
+                    }
+                }
+            });
+            axum::serve(listener, app).await.expect("the stub serves");
+        });
+        (base, traffic, serving)
+    }
+
     /// One posted `sethome` form and the recorded call it must carry: the
     /// principal, the home, and the two fixed vectors the pin passes at 1435.
     fn assert_sethome(fields: &[(String, String)], written: &str, want: &str) {
@@ -12405,10 +12470,11 @@ mod tests {
     /// region itself holds, FIX 1's local destination, so the grid service must
     /// receive nothing at all and the home written must be the region the ini
     /// names. Case 22 carries a password and asks for a position only the grid
-    /// holds, so FIX 2's second name lookup is answered from the memo and the
-    /// account service receives one form and not two, and FIX 3's `SetPassword`
-    /// runs through the production client, which answers the pin's bare false
-    /// over no socket and so leaves the authentication service undialed.
+    /// holds, so FIX 2's second name lookup is answered from the connector's cache
+    /// and the account service receives one form and not two, and FIX 3's
+    /// `SetPassword` runs through the production client, which answers the pin's
+    /// bare false over no socket and so leaves the authentication service
+    /// undialed.
     ///
     /// Case 22's `SetHome` is the one the grid-user service refuses in the
     /// recording and the stub here answers every `sethome` as a success. The
@@ -12464,14 +12530,41 @@ mod tests {
             .as_str()
             .expect("the recording's avatar")
             .to_owned();
+        let avatar_first = recorded["avatar"]["first"]
+            .as_str()
+            .expect("the recording's avatar first name")
+            .to_owned();
+        let avatar_last = recorded["avatar"]["last"]
+            .as_str()
+            .expect("the recording's avatar last name")
+            .to_owned();
 
         // The four services, each on its own port and each answering what the
         // recording's own connector answers: the account row, the region the grid
         // holds at the asked position, an accepted home, and nothing dialled.
-        let (accounts_base, accounts_posts, accounts_serving) = service_stub(format!(
-            "<ServerResponse><result type=\"List\"><PrincipalID>{avatar}</PrincipalID></result></ServerResponse>"
-        ))
-        .await;
+        //
+        // The account row is answered **once**. Both recorded cases ask about the
+        // same avatar, so the second request's lookup is the pin's cache hit at
+        // `RemoteUserAccountServiceConnector.cs` 149–151 and posts nothing; a
+        // connector that rebuilt its cache per request would post again and be
+        // handed the 503 below, which the body answers `avatar Alpha Avatar does
+        // not exist` and which stops the request before its home write.
+        //
+        // The row carries the three cells the pin's own loopback server answers a
+        // seeded case with (`UpdateUserAccountRow()`,
+        // `tools/remote-admin-oracle/Program.cs` 5380-5389) and not the principal
+        // alone, for the reason its own comment at 5369-5379 gives: the cache keys
+        // on `UserAccount.Name`, which is `FirstName + " " + LastName`
+        // (`IUserAccountService.cs` 102-105) lowercased into the key
+        // (`UserAccountCache.cs` 86, 91, read back at 116), so a row with no name
+        // cells stores under a single space and every lookup misses it. The two
+        // names here are the fixture's own avatar block, the values the oracle's
+        // constants hold.
+        let (accounts_base, accounts_posts, accounts_serving) =
+            service_stub_first_then_unavailable(format!(
+                "<ServerResponse><result type=\"List\"><PrincipalID>{avatar}</PrincipalID><FirstName>{avatar_first}</FirstName><LastName>{avatar_last}</LastName></result></ServerResponse>"
+            ))
+            .await;
         let grid_region = cell(
             &recorded_call(remote, "GetRegionByPosition "),
             "region ",
@@ -12629,12 +12722,21 @@ mod tests {
             cell(&asked, " y=", " -> ", "the grid lookup")
         );
 
-        // FIX 2 through the production mount: one posted form per request. The
-        // pin's connector answers the second name lookup from its own cache and
-        // posts nothing for it, and a stub keyed by path and method alone would
-        // answer a zero-scope form all the same.
+        // FIX 1 through the production mount: **one** posted form for the two
+        // requests between them. Case 22 asks the same name twice and case 8
+        // asked it before, so both of case 22's lookups are the pin's cache reads
+        // at `RemoteUserAccountServiceConnector.cs` 149–151 — 2643's inside this
+        // request and 1404's across the two — and the wire carries neither. The
+        // stub answers the first `getaccount` and 503s every one after it, so a
+        // connector that kept no cache across requests is refused here and not
+        // merely counted: the second request then replies `avatar Alpha Avatar
+        // does not exist` and never reaches its home write.
         let lookups = posted_method(&accounts_posts, "/accounts", "getaccount");
-        assert_eq!(lookups.len(), 2, "the two cases each posted one form");
+        assert_eq!(
+            lookups.len(),
+            1,
+            "the two updates share the connector's cache and post one form between them"
+        );
         assert_eq!(
             recorded_calls(remote, "GetUserAccount ")
                 .iter()
@@ -12644,7 +12746,6 @@ mod tests {
             "the recording's second name lookup is the cache hit FIX 2 answers"
         );
         assert_lookup(&lookups[0], &posted_lookup(local), local_label);
-        assert_lookup(&lookups[1], &posted_lookup(remote), remote_label);
 
         // FIX 3 through the production mount: case 22 carries a password, the
         // configured authentication service is the one `build_admin_services`

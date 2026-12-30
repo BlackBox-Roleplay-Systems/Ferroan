@@ -43,7 +43,7 @@ use ferroan_region::config::RemoteAdminSettings;
 use ferroan_region::grid::{GridClient, GridUserClient};
 use ferroan_region::inventory::InventoryClient;
 use ferroan_region::map_upload::MapImageService;
-use ferroan_region::remote_admin::{AdminServices, RemoteAdmin, Reply};
+use ferroan_region::remote_admin::{AccountNameCache, AdminServices, RemoteAdmin, Reply};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
@@ -833,6 +833,12 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
                 // `admin_refresh_map`. `XmlRpcCreateUserMethod` reads no module,
                 // so this body carries the off one and no recorded reply moves.
                 map_image: MapImageService::off(),
+                // The name-keyed account cache the configured connector carries
+                // across requests (Q694d). This body's own by-name read goes
+                // straight to the post and never reaches it, so the cache is
+                // carried here unread; the fixture it belongs to holds no
+                // `(cached)` line, which is the witness the read stays off it.
+                accounts_cache: Arc::new(AccountNameCache::new()),
             });
         // The pin's logger, captured: this thread's default, set before the
         // request runs. A guard dropped at the end of the case lets the next one

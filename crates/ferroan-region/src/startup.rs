@@ -1003,6 +1003,15 @@ pub(crate) fn build_admin_services(
         // worker for; a configuration that turns the module off leaves it
         // disabled and the body answers the pin's null-module `success` false.
         map_image: config.map_image.clone(),
+        // The name-keyed account cache the configured connector carries across
+        // requests (Q694d). The pin's `RemoteUserAccountServiceConnector` builds
+        // one `UserAccountCache` in `Initialise` (`RemoteUserAccountServiceConnector.cs`
+        // 79) and consults it before it posts a name lookup (149), so a second
+        // update of the same avatar never reaches the accounts service. The
+        // cache is built with the services and not per request, and handed over
+        // as an `Arc` because `AdminServices` is `Clone`: one region's listener,
+        // its router and any clone of it share these entries.
+        accounts_cache: Arc::new(ferroan_region::remote_admin::AccountNameCache::new()),
     }
 }
 

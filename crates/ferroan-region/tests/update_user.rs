@@ -62,7 +62,7 @@ use ferroan_region::authentication::{AuthClient, AuthenticationService};
 use ferroan_region::config::RemoteAdminSettings;
 use ferroan_region::grid::{GridClient, GridUserClient};
 use ferroan_region::map_upload::MapImageService;
-use ferroan_region::remote_admin::{AdminServices, RemoteAdmin, Reply};
+use ferroan_region::remote_admin::{AccountNameCache, AdminServices, RemoteAdmin, Reply};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
@@ -417,9 +417,13 @@ fn after_arrow<'a>(text: &'a str, label: &str, line: &str) -> &'a str {
 /// 145-158 over `UserAccountCache.cs` 86-95), so a case that runs the password
 /// step makes two interface calls and posts one form: the recording carries both
 /// calls, marks the second `(cached)` and counts the form beside them in
-/// `account_posts`. Ferroan's `NameMemo` answers the second call the same way, so
-/// a `Cached` line is one the replay must post *nothing* for and still reach the
-/// principal the line names.
+/// `account_posts`. Ferroan's `AdminServices::account_named` answers the second
+/// call the same way — the cache it reads is the configured connector's own and
+/// holds the row the first lookup stored, keyed on the reply's name and not on the
+/// requested one — so a `Cached` line is one the replay must post *nothing* for and
+/// still reach the principal the line names. The post count below is the witness:
+/// a Ferroan whose cache keyed on anything the reply did not carry would post a
+/// second form and fail on the number the pin counted.
 ///
 /// `SetPassword` is not a call to any service on the wire at all. 2648 hands the
 /// principal the lookup at 2643 returned and the password the request carried to
@@ -499,8 +503,19 @@ fn parse_call(line: &str, label: &str) -> Call {
         let reply = if outcome == "missing" {
             MISS.to_owned()
         } else if let Some(found) = outcome.strip_prefix("found principal ") {
+            // The three cells the pin's own loopback server answers a seeded case
+            // with (`UpdateUserAccountRow()`, `tools/remote-admin-oracle/Program.cs`
+            // 5380-5389), and not the principal alone. `UserAccount.Name` spells
+            // `FirstName + " " + LastName` (`IUserAccountService.cs` 102-105) and
+            // `UserAccountCache.Cache` lowercases that spelling into the name cache's
+            // key (`UserAccountCache.cs` 86, 91), which the by-name override then
+            // reads back lowercased (116) — so a reply carrying no name cells caches
+            // the row under a single space and the second lookup of the same name
+            // misses it, posting a form the recording counts as cached. The oracle's
+            // own comment at 5369-5379 names this as the one thing the fixture exists
+            // to witness. The two names here are the ones the recorded line carries.
             format!(
-                "<ServerResponse><result type=\"List\"><PrincipalID>{found}</PrincipalID></result></ServerResponse>"
+                "<ServerResponse><result type=\"List\"><PrincipalID>{found}</PrincipalID><FirstName>{first}</FirstName><LastName>{last}</LastName></result></ServerResponse>"
             )
         } else {
             panic!("{label}: a GetUserAccount outcome this test does not read: {outcome:?}");
@@ -776,6 +791,15 @@ async fn the_recorded_update_user_cases_answer_what_the_pin_answers() {
                 // `admin_refresh_map`. This body reads no module, so it carries the
                 // off one.
                 map_image: MapImageService::off(),
+                // The name-keyed account cache the configured connector carries
+                // across requests (Q694d). The pin builds its one `UserAccountCache`
+                // when the connector starts (`RemoteUserAccountServiceConnector.cs`
+                // 79) and the oracle's `UpdateAccounts` seeds one connector per case
+                // (`Program.cs` 5352), so one cache per case is the reading this
+                // replay reproduces: the two lookups a password case makes share it
+                // and post one form between them, which is what the case's
+                // `account_posts` and its `(cached)` line record.
+                accounts_cache: Arc::new(AccountNameCache::new()),
             });
         // The pin's logger, captured: this thread's default, set before the
         // request runs. A guard dropped at the end of the case lets the next one
@@ -952,7 +976,7 @@ async fn the_recorded_update_user_cases_answer_what_the_pin_answers() {
             account_forms + cached.len()
         );
         // FIX 2's cache half: every call the pin answered from its own cache named the
-        // seeded principal, which is the principal the run's memo has to reach for the
+        // seeded principal, which is the principal the run's own cache has to answer for the
         // same name without posting. Asserted against the fixture's seeded row and not
         // against the run, because for the one case whose scene carries no
         // authentication service there is no invocation below to read it back out of.
@@ -1190,6 +1214,11 @@ async fn through_the_region_s_own_listener(recorded: &Value, cases: &[Value]) {
             region_id: scene_region,
             region_handle: scene_handle,
             map_image: MapImageService::off(),
+            // The connector's name cache, one for this run as the pin builds one per
+            // connector (`RemoteUserAccountServiceConnector.cs` 79). This test posts
+            // one request, so the cache serves the request's own second lookup and
+            // nothing across runs.
+            accounts_cache: Arc::new(AccountNameCache::new()),
         });
 
     // The listener the region mounts: the same router and the same `ConnectInfo`

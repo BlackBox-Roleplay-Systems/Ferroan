@@ -80,7 +80,6 @@
 use uuid::Uuid;
 
 use crate::create_region::{NULL_REFERENCE, cast_string, check_strings, convert_to_u32, member};
-use crate::grid::account_principal_by_name;
 use crate::remote_admin::{AdminServices, Value};
 
 /// The tracing target the listener and its methods log under.
@@ -136,84 +135,6 @@ fn home_region(services: &AdminServices, world_x: i32, world_y: i32) -> Option<U
     let key = ((world_x as u32 as u64) & HANDLECOORDMASK) << 32
         | (world_y as u32 as u64 & HANDLECOORDMASK);
     (key == services.region_handle & HANDLEMASK).then_some(services.region_id)
-}
-
-/// The name-keyed memo the configured connector's account cache is reproduced by
-/// for this request (Q694d).
-///
-/// `Grid.ini` 19 selects `RemoteUserAccountServicesConnector`, whose by-name
-/// override (`RemoteUserAccountServiceConnector.cs` 145–158) consults
-/// `m_Cache.Get(firstName + " " + lastName)` at 149 and returns on a hit at
-/// 150–151 **without calling the base**, so a scoped lookup and a zero-scope
-/// lookup for one name make one post between them. The cache writes under the
-/// account's own name — `UserAccountCache.Cache` stores at
-/// `account.Name.ToLowerInvariant()` (`UserAccountCache.cs` 86 and 91), and
-/// `UserAccount.Name` is `FirstName + " " + LastName`
-/// (`IUserAccountService.cs` 102–105) — and reads it lowercased too (116). The
-/// scope is not part of the key and neither is the principal id.
-///
-/// A miss is not cached: 154–155 guards the write on the account being non-null,
-/// and within this body a miss cannot reach the second lookup anyway, because
-/// 1406–1407 throws before 1412. So the memo holds at most the one row this
-/// request found, keyed by the one name it asked for, and its size is bounded by
-/// the request rather than by anything outside it — which is why it adds no bound
-/// and no `docs/limits/` row. The key is built from the two names the request
-/// carried and is therefore bounded by
-/// `remote-admin.request-body` (`docs/limits/remote-admin.request-body.md`), the
-/// same limit the request's own text is under.
-///
-/// What it does **not** reproduce is the cache living on the connector across
-/// requests: the pin's is an `ExpiringCacheOS<UserAccount>` whose entries expire
-/// after 3600 s — 172800 for an account off this grid and 600 for a null, swept
-/// every 300 s (`UserAccountCache.cs` 37–39, 44–45) — so a repeat request for a
-/// name looked up moments earlier posts nothing there and one post here.
-/// [docs/found/Q694d.md] records that divergence and the reason: a shared cache
-/// would need a bound, a limit id and an expiry this body has no read of.
-#[derive(Default)]
-struct NameMemo {
-    /// The key the pin's cache reads and writes, lowercased.
-    key: String,
-    /// The principal the first lookup found, or `None` while nothing is cached.
-    principal: Option<Uuid>,
-}
-
-impl NameMemo {
-    /// The memo for the one name this request asks about.
-    fn new(first: &str, last: &str) -> Self {
-        Self {
-            key: format!("{first} {last}").to_lowercase(),
-            principal: None,
-        }
-    }
-}
-
-/// [`crate::grid::account_principal_by_name`] behind [`NameMemo`], so the two
-/// interface calls at 1404 and 2643 are both made and only the first reaches the
-/// wire. `scope` is the cell the body posts and the memo does not read: the
-/// pin's cache is not scoped either, which is why the two lookups agree.
-async fn account_named(
-    services: &AdminServices,
-    memo: &mut NameMemo,
-    scope: Uuid,
-    first: &str,
-    last: &str,
-) -> Result<Option<Uuid>, crate::grid::GridError> {
-    let key = format!("{first} {last}").to_lowercase();
-    // 149–151: the hit returns the cached account and the base is never called,
-    // so nothing is posted. Both halves are read together because the cache is
-    // keyed on the name alone: a principal stored under another name is not this
-    // request's, and one this request stored as a miss is `None`.
-    let cached = (key == memo.key).then_some(memo.principal).flatten();
-    if let Some(principal) = cached {
-        return Ok(Some(principal));
-    }
-    let found = account_principal_by_name(&services.accounts_uri, scope, first, last).await?;
-    // 153–155: a null is not cached, and a name other than this request's is not
-    // the one this memo is keyed on.
-    if let (Some(principal), true) = (found, key == memo.key) {
-        memo.principal = Some(principal);
-    }
-    Ok(found)
 }
 
 /// `XmlRpcUpdateUserAccountMethod` (1345–1459), with the `ChangeUserPassword`
@@ -297,16 +218,18 @@ async fn update_user_body(
         return Err(NULL_REFERENCE.to_owned());
     };
     let scope = services.scope_id;
-    // The memo the configured connector's account cache is reproduced by, keyed on
-    // the one name this request asks about and shared with the password step's
-    // second lookup at 2643 below (Q694d).
-    let mut memo = NameMemo::new(first, last);
     // 1404–1407: the account, or null when no row holds the name. A failed call
     // reads as the same null — the connector's catch answers it
     // (`UserAccountServicesConnector.cs` 382–400) — so a name no account holds and
     // an account service that does not answer are one face here, as Q694a recorded
     // for the exists body, and both throw.
-    let account = match account_named(services, &mut memo, scope, first, last).await {
+    //
+    // The lookup is the connector's override and not the bare post:
+    // [`AdminServices::account_named`] reads the cache `Grid.ini` 19's connector
+    // builds when it starts and posts only on a miss, so a repeat update of a name
+    // looked up moments earlier — inside this request at 2643 or across two
+    // requests — reaches the home write instead of throwing here (Q694d).
+    let account = match services.account_named(scope, first, last).await {
         Ok(Some(principal)) => principal,
         _ => return Err(format!("avatar {first} {last} does not exist")),
     };
@@ -317,7 +240,7 @@ async fn update_user_body(
             target: LOG,
             "UpdateUserAccount: updating password for avatar {first} {last}"
         );
-        change_user_password(services, &mut memo, first, last, password).await;
+        change_user_password(services, first, last, password).await;
     }
     // 1428–1438: the home, asked for only when both halves of the position are
     // there. The pin never compares the region it is given with the position it was
@@ -405,7 +328,9 @@ async fn update_user_body(
 /// (`RemoteUserAccountServiceConnector.cs` 145–158), and that cache is keyed on
 /// the account's name and not on any scope (`UserAccountCache.cs` 86, 91 and 116)
 /// — so the two lookups return the same principal and the second posts nothing.
-/// [`NameMemo`] reproduces that for this request, and
+/// [`AdminServices::account_named`] is that override, and its cache lives on the
+/// configured connector and not on this request, so the hit is the one 1404's own
+/// lookup stored however long before;
 /// [`fixtures/remote-admin/update-user.json`] records the post count beside the
 /// two interface calls so the replay can tell the two readings apart (Q694d).
 ///
@@ -413,7 +338,7 @@ async fn update_user_body(
 /// base would post (`UserAccountServicesConnector.cs` 97): an accounts service
 /// reached directly, or one whose reply name is not the requested one and so keys
 /// the cache differently, can answer the two differently. For this caller it cannot
-/// get there. The memo holds the row 1404 found under the name 2643 asks for, and a
+/// get there. The cache holds the row 1404 found under the name 2643 asks for, and a
 /// body whose first lookup answered null throws at 1406–1407 before the step runs,
 /// so the `LogError` at 2660 has no path from [`admin_update_user`] under the
 /// shipped configuration and no recorded case draws it. The line is kept because the
@@ -426,20 +351,14 @@ async fn update_user_body(
 ///
 /// Its answer is discarded at 1412, so nothing here can fail the request: the two
 /// failures it has are a log line and a `false` the caller never reads.
-async fn change_user_password(
-    services: &AdminServices,
-    memo: &mut NameMemo,
-    first: &str,
-    last: &str,
-    password: &str,
-) {
-    // 2643: the lookup at the zero scope, through the memo the body's own lookup
-    // filled. A null is the `LogError` at 2660 — a name no row holds at this
-    // scope, or a call that never reached a server, which the connector answers
-    // the same null from (382–400). This caller cannot draw it: the memo holds
+async fn change_user_password(services: &AdminServices, first: &str, last: &str, password: &str) {
+    // 2643: the lookup at the zero scope, through the connector's cache the body's
+    // own lookup filled. A null is the `LogError` at 2660 — a name no row holds at
+    // this scope, or a call that never reached a server, which the connector answers
+    // the same null from (382–400). This caller cannot draw it: the cache holds
     // 1404's row under the name asked here, and a null there throws at
     // 1406–1407 before the step runs. The pin's line is kept as the pin's.
-    let found = match account_named(services, memo, Uuid::nil(), first, last).await {
+    let found = match services.account_named(Uuid::nil(), first, last).await {
         Ok(Some(principal)) => Some(principal),
         _ => None,
     };

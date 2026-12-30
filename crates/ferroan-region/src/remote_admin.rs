@@ -109,9 +109,9 @@
 //! sorted order.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::Router;
 use axum::body::Body;
@@ -126,10 +126,11 @@ use flate2::read::GzDecoder;
 use std::future::poll_fn;
 use std::io::Read;
 use std::pin::Pin;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ferroan_diag::{
-    self, Kind, REMOTE_ADMIN_ALERT_COUNT, REMOTE_ADMIN_REQUEST_BODY, REMOTE_ADMIN_SCENE_XML_BYTES,
+    self, Kind, REMOTE_ADMIN_ACCOUNT_CACHE_ENTRIES, REMOTE_ADMIN_ALERT_COUNT,
+    REMOTE_ADMIN_REQUEST_BODY, REMOTE_ADMIN_SCENE_XML_BYTES, drop_bound,
 };
 use ferroan_http::xmlrpc::XmlValue;
 use ferroan_llsd::xml::{self, Element};
@@ -558,6 +559,195 @@ pub struct AdminServices {
     /// module's `m_enabled` (124), and a listener built without services is a
     /// scene holding none.
     pub map_image: crate::map_upload::MapImageService,
+    /// The account-name cache the configured connector carries across requests
+    /// (Q694d): `RemoteUserAccountServiceConnector`'s `m_Cache`, which its
+    /// `Initialise` builds when the connector starts
+    /// (`RemoteUserAccountServiceConnector.cs` 79) and its by-name override
+    /// consults before every post (149–151). [`Self::account_named`] is the whole
+    /// of the override.
+    ///
+    /// An `Arc` and not the cache itself because [`AdminServices`] is `Clone` and
+    /// [`RemoteAdmin`] with it: the pin holds one connector for the scene, so two
+    /// clones of these services must share the one cache and not start a second
+    /// behind the listener's router.
+    pub accounts_cache: Arc<AccountNameCache>,
+}
+
+/// Entries [`AccountNameCache`] keeps (`remote-admin.account-cache-entries`).
+/// The pin caps nothing: its cache is an `ExpiringCacheOS` over a dictionary
+/// (`UserAccountCache.cs` 44–45), so it holds however many distinct names the
+/// region's remote admin looked up. Four thousand and ninety-six is the count
+/// `presence.cache-entries` and `griduser.cache-entries` keep.
+pub const ACCOUNT_CACHE_ENTRIES: usize = 4096;
+
+/// `UserAccountCache.CACHE_EXPIRATION_SECONDS` (38 at Pin10 `7dbaf74dd6`): the
+/// hour an entry for an account on this grid lives.
+pub const ACCOUNT_CACHE_LOCAL: Duration = Duration::from_secs(3600);
+
+/// `UserAccountCache.CACHE_ALIEN_EXPIRATION_SECONDS` (37): the two days an entry
+/// for an account off this grid lives.
+pub const ACCOUNT_CACHE_ALIEN: Duration = Duration::from_secs(172_800);
+
+/// One entry's principal and the instant it expires.
+struct AccountEntry {
+    principal: Uuid,
+    expires_at: Instant,
+}
+
+/// The name-keyed account cache the configured connector carries across requests
+/// (Q694d), reproducing `UserAccountCache`'s name half at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
+///
+/// `Grid.ini` 19 ships `RemoteUserAccountServicesConnector`, whose by-name
+/// override (`RemoteUserAccountServiceConnector.cs` 145–158) reads
+/// `m_Cache.Get(firstName + " " + lastName)` at 149 and returns on a hit at
+/// 150–151 **without calling the base**, so a scoped lookup and a zero-scope
+/// lookup for one name make one post between them however far apart in time the
+/// two requests are. The cache writes under the account's own name —
+/// `UserAccountCache.Cache` stores at `account.Name.ToLowerInvariant()` (86 and
+/// 91), and `UserAccount.Name` is `FirstName + " " + LastName`
+/// (`IUserAccountService.cs` 102–105) — and reads it lowercased too (116). The
+/// scope is not part of the key and neither is the principal id.
+///
+/// Two of the pin's three lifetimes belong to this half and both are carried: an
+/// hour for an account whose `LocalToGrid` is true and two days for one that is
+/// not (37–39, 86–91). The third, `CACHE_NULL_EXPIRATION_SECONDS` (39), belongs to
+/// the UUID half and is **not** carried: a null reaches the name cache never, 154–155
+/// guarding the write on the account, and no body in this row looks an account up
+/// by id. A miss therefore posts every time, as at the pin.
+///
+/// The pin's sweep is a `Timer` the connector owns, firing every 300 000 ms
+/// (44–45). Ferroan starts no task per call and holds no worker of its own here,
+/// so expiry runs where the entries are read and written: every [`get`] and every
+/// [`put`] retains the entries that have not reached their own lifetime and drops
+/// the rest. What a caller observes is the same — an expired name reads as a miss
+/// and posts — and what differs is only how long a dead entry's bytes stay
+/// allocated, which [`ACCOUNT_CACHE_ENTRIES`] caps.
+#[derive(Default)]
+pub struct AccountNameCache {
+    entries: Mutex<HashMap<String, AccountEntry>>,
+}
+
+impl AccountNameCache {
+    /// An empty cache.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// `UserAccountCache.Get(string name, out inCache)` (111–124): the principal
+    /// under the name, or none when the entry is gone or has expired.
+    pub fn get(&self, name: &str) -> Option<Uuid> {
+        let mut entries = self.lock();
+        let now = Instant::now();
+        entries.retain(|_, entry| now < entry.expires_at);
+        entries
+            .get(&name.to_lowercase())
+            .map(|entry| entry.principal)
+    }
+
+    /// `UserAccountCache.Cache(UUID, UserAccount)` (78–96) for its name half: the
+    /// principal under the account's own name, `ttl` long. Past
+    /// [`ACCOUNT_CACHE_ENTRIES`] the soonest-to-expire entry goes and this limit is
+    /// reported; the evicted name's next read posts again, which is the miss the
+    /// pin answers once its own entry has expired.
+    pub fn put(&self, name: &str, principal: Uuid, ttl: Duration) {
+        let key = name.to_lowercase();
+        let mut entries = self.lock();
+        let now = Instant::now();
+        entries.retain(|_, entry| now < entry.expires_at);
+        if !entries.contains_key(&key)
+            && entries.len() >= ACCOUNT_CACHE_ENTRIES
+            && let Some(victim) = soonest_to_expire(&entries)
+        {
+            entries.remove(&victim);
+            let configured = u64::try_from(ACCOUNT_CACHE_ENTRIES).unwrap_or(u64::MAX);
+            drop_bound(
+                REMOTE_ADMIN_ACCOUNT_CACHE_ENTRIES,
+                Kind::Hard,
+                configured,
+                configured.saturating_add(1),
+                "remote-admin",
+            );
+        }
+        entries.insert(
+            key,
+            AccountEntry {
+                principal,
+                // `Instant + Duration` panics past the clock's own range. A two-day
+                // lifetime cannot reach it on a monotonic clock, and the fallback
+                // keeps the entry the shortest-lived one rather than panicking a
+                // request that is already being answered from the wire.
+                expires_at: now.checked_add(ttl).unwrap_or(now),
+            },
+        );
+    }
+
+    /// The lock, recovered from a poison rather than answered with a panic. Both
+    /// methods are synchronous and hold the guard across no `await`, so no panic
+    /// can leave it poisoned; the recovery keeps the crate's no-`unwrap` rule.
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, AccountEntry>> {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// The entry whose lifetime ends first, the one [`AccountNameCache::put`] drops
+/// past the cap; ties break on the key so the choice is the same every run.
+fn soonest_to_expire(entries: &HashMap<String, AccountEntry>) -> Option<String> {
+    entries
+        .iter()
+        .min_by(|(left_key, left), (right_key, right)| {
+            left.expires_at
+                .cmp(&right.expires_at)
+                .then_with(|| left_key.cmp(right_key))
+        })
+        .map(|(key, _)| key.clone())
+}
+
+impl AdminServices {
+    /// `RemoteUserAccountServiceConnector.GetUserAccount(scopeID, firstName,
+    /// lastName)` (145–158), the override `Grid.ini` 19 ships: the connector's
+    /// cache first and the base post only on a miss.
+    ///
+    /// A hit returns before [`crate::grid::account_row_by_name`] runs, so nothing
+    /// is posted — 150–151 — and the entry's lifetime is the pin's: an hour for an
+    /// account on this grid, two days for one off it
+    /// (`UserAccountCache.cs` 86–91). A miss posts and stores under the **reply's**
+    /// own name (153–155), so a service that answers a different name from the one
+    /// asked for keys the entry somewhere the next read never looks and the next
+    /// request posts again, exactly as the pin does. A null is not stored and the
+    /// caller reads it as the pin's null account.
+    ///
+    /// `scope` is the cell the base would post and the key does not carry, which is
+    /// why [`crate::update_user`]'s lookup at 1404 and the `ChangeUserPassword`
+    /// helper's at 2643 — made at the zero scope — agree on one principal from one
+    /// post.
+    pub async fn account_named(
+        &self,
+        scope: Uuid,
+        first: &str,
+        last: &str,
+    ) -> Result<Option<Uuid>, crate::grid::GridError> {
+        let asked = format!("{first} {last}").to_lowercase();
+        // 149–151: the hit answers the interface call and the base is never called.
+        if let Some(principal) = self.accounts_cache.get(&asked) {
+            return Ok(Some(principal));
+        }
+        // 153–155: the base post, and the write guarded on the account being there.
+        let Some(row) =
+            crate::grid::account_row_by_name(&self.accounts_uri, scope, first, last).await?
+        else {
+            return Ok(None);
+        };
+        let ttl = if row.local_to_grid {
+            ACCOUNT_CACHE_LOCAL
+        } else {
+            ACCOUNT_CACHE_ALIEN
+        };
+        self.accounts_cache.put(&row.name_key(), row.principal, ttl);
+        Ok(Some(row.principal))
+    }
 }
 
 /// Bytes in one remote-admin XML-RPC request body (`remote-admin.request-body`).

@@ -48,7 +48,9 @@ use ferroan_region::config::RemoteAdminSettings;
 use ferroan_region::create_region::{CreateContext, SceneRegistry};
 use ferroan_region::grid::{GridClient, GridUserClient};
 use ferroan_region::map_upload::MapImageService;
-use ferroan_region::remote_admin::{AdminRegion, AdminServices, RemoteAdmin, Reply, StopSlot};
+use ferroan_region::remote_admin::{
+    AccountNameCache, AdminRegion, AdminServices, RemoteAdmin, Reply, StopSlot,
+};
 use ferroan_scene::{EstateInfo, StoredEstate, TerrainFrame};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -725,6 +727,10 @@ fn services(scope: Uuid, accounts_uri: String, map_image: MapImageService) -> Ad
         // other remote-admin body reads it, and no body this file drives writes a
         // home, so the nil region above pairs with a zero handle.
         region_handle: 0,
+        // The name-keyed account cache the configured connector carries across
+        // requests (Q694d). None of the seven bodies this file drives reads a by-name
+        // account row through it, so the cache is carried here unread.
+        accounts_cache: Arc::new(AccountNameCache::new()),
     }
 }
 
