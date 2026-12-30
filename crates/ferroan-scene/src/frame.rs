@@ -4450,14 +4450,6 @@ pub(crate) enum Request {
         job: NotecardJob,
         fetch: NotecardFetch,
     },
-    /// One transfer read's answer, posted by the region's transfer worker with
-    /// the job it took (Q939). The frame gates the item answer and sends the
-    /// asset answer. No answer: the worker does not wait on the delivery, as
-    /// [`Self::NotecardFetched`] does not.
-    TransferFetched {
-        job: TransferJob,
-        fetch: TransferFetch,
-    },
     /// `NPCModule.Say`, `Shout` and `Whisper` (`NPCModule.cs` 294–362) with
     /// `NPCAvatar.SendOnChatFromClient` (255–278) for one NPC (Q630). The
     /// answer is the module's verdict and the line the send raised, or the
@@ -5751,6 +5743,14 @@ pub(crate) enum Request {
         agent: Uuid,
         lure_id: Uuid,
         flags: u32,
+    },
+    /// One transfer read's answer, posted by the region's transfer worker with
+    /// the job it took (Q939). The frame gates the item answer and sends the
+    /// asset answer. No answer: the worker does not wait on the delivery, as
+    /// [`Self::NotecardFetched`] does not.
+    TransferFetched {
+        job: TransferJob,
+        fetch: TransferFetch,
     },
     /// The region's URL source (Q844a): the region's URL module behind one
     /// bridge per session, held as scene state so every start after it boxes
@@ -14817,9 +14817,6 @@ fn answer(
         Request::NotecardFetched { job, fetch } => {
             scene.notecard_fetched(job, fetch);
         }
-        Request::TransferFetched { job, fetch } => {
-            scene.transfer_fetched(job, fetch);
-        }
         Request::NpcChat {
             agent,
             kind,
@@ -15329,12 +15326,15 @@ fn answer(
             // the id the arrival reuses.
             scene.group_powers.remove(&agent);
             // Q939: the two transfer figures die with their viewer, as
-            // `docs/limits/transfer.bytes.md` records. `transfer.inflight` is
-            // already zero here — a departure drops the read the viewer held
-            // open, and the worker's answer for it lands on a frame that no
-            // longer seats the viewer — so what goes is the session's byte
-            // figure, and a re-arrival is charged afresh rather than against
-            // the id the arrival reuses.
+            // `docs/limits/transfer.bytes.md` records. Nothing cancels a read
+            // the viewer held open — the queue is a channel with no
+            // cancellation, and an abort leaves the read answerable too — so
+            // the in-flight count goes with the seat rather than being
+            // released, and the session's byte figure goes too, so a re-arrival
+            // is charged afresh rather than against the id the arrival reuses.
+            // The abandoned read's answer still lands, and `transfer_fetched`
+            // drops it for want of a seat instead of charging a tally for an
+            // agent the region no longer seats.
             scene.transfers.remove(&agent);
             // Q571e: a departure takes the stored rows an arrival never drained
             // with the viewer and the presence beside it, so the map holds one
@@ -16411,6 +16411,11 @@ fn answer(
             // subscription. The body is `frame/scene_lure.rs`, beside the
             // gate it reads.
             scene.lure_request(agent, lure_id, flags);
+        }
+        Request::TransferFetched { job, fetch } => {
+            // Q939: the region's transfer worker's answer for one read. The
+            // body is `frame/scene_asset_transfer.rs`, beside the gate it reads.
+            scene.transfer_fetched(job, fetch);
         }
 
         Request::UrlSource { source, reply } => {

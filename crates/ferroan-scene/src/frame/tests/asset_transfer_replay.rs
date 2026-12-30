@@ -40,7 +40,7 @@
 //! every scene call on its own loop (D6, D39), so both reads go to the region's
 //! worker and come back through [`Scene::transfer_fetched`] the way Q375's
 //! notecard fetch does. A scene built by hand has no worker behind it
-//! (`frame.rs` 43303-43307 says why), so [`Rig::seated`] takes the receiver out
+//! (`frame.rs` 43308-43312 says why), so [`Rig::seated`] takes the receiver out
 //! and wraps it in the same [`TransferInbox`] the region's
 //! `asset_transfer_drive.rs` holds. [`Rig::answer_queued`] then stands in for the
 //! worker's loop: it takes each admitted job, answers it with what the recorded
@@ -2096,5 +2096,65 @@ fn the_estate_covenant_answers_with_the_source_two_parameters_and_a_nil_request(
         info.transfer_info.size, 130,
         "3755's Size, the asset's own length, and the viewer is told nothing about which asset it got \
          beyond the type"
+    );
+}
+
+/// A departure while a read is in flight. The recording cannot stage this — its
+/// one viewer is present for every answer — so the departure is staged here the
+/// way `frame.rs` stages it: the seat at 15311 and the tally at 15338 go
+/// together, and the queued read is **not** cancelled, which is what an abort
+/// leaves behind too and what
+/// [`an_abort_sends_nothing_changes_nothing_and_leaves_a_pending_read_alone`]
+/// witnesses.
+///
+/// What the drop in `transfer_fetched` buys is the tally, and the feed
+/// assertion is weaker than it looks: `Scene::send` reads the same seat, so an
+/// answer for a departed agent reaches nobody either way. Without the drop,
+/// `charge_transfer_bytes` would create an entry carrying the 130 bytes and
+/// nothing would remove it again, which makes `docs/limits/transfer.bytes.md`'s
+/// "the map therefore holds one entry per live viewer and no more" false and
+/// charges a returning viewer against the figure the abandoned read left.
+#[test]
+fn a_departure_while_a_read_is_in_flight_leaves_no_tally_and_sends_nothing() {
+    let mut rig = Rig::seated(Vec::new(), AGENT, true).with_asset(TEXTURE_ASSET, 0, 130);
+
+    rig.post_request(SOURCE_ASSET, asset_request_params(TEXTURE_ASSET));
+    assert_eq!(rig.waiting(), 1, "the read is queued and not yet answered");
+    assert_eq!(rig.inflight(), 1, "and it holds an in-flight slot");
+
+    // The departure, as `frame.rs` 15311 and 15338 stage it.
+    rig.scene.viewers.remove(&rig.agent);
+    rig.scene.transfers.remove(&rig.agent);
+
+    let seen = rig.answer_queued();
+    assert!(
+        seen.is_empty(),
+        "and the answer reaches nobody, because `Scene::send` at `frame.rs` 20951 reads the seat the \
+         departure took"
+    );
+    assert!(
+        !rig.scene.transfers.contains_key(&rig.agent),
+        "and no tally is left behind. This is the assertion the drop buys: `charge_transfer_bytes` \
+         charges an entry it *creates*, so without the drop the 130-byte answer writes one, and \
+         `release_transfer` has already run ahead of the match and cannot run a second time to take \
+         it off"
+    );
+    assert_eq!(
+        rig.bytes(),
+        0,
+        "so the figure a re-arrival is charged against starts at nothing, as \
+         `docs/limits/transfer.bytes.md` promises"
+    );
+    assert_eq!(
+        rig.inflight(),
+        0,
+        "and the in-flight count goes with it, though here by the departure's own removal rather \
+         than by `release_transfer`"
+    );
+    assert_eq!(
+        rig.waiting(),
+        0,
+        "and the queue's slot is freed by the drain's own `try_recv`, which is the same slot the \
+         worker's loop frees: a departure does not cancel the read and does not give the slot back"
     );
 }

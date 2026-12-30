@@ -714,6 +714,30 @@ impl Scene {
         let agent = match &job {
             TransferJob::Item { claim, .. } | TransferJob::Asset { claim } => claim.agent,
         };
+        // A viewer who left while the read was in flight takes their seat and
+        // their tally with it — `frame.rs` 15311 removes the seat and 15338 the
+        // tally beside the group-service copy — and nothing cancels the queued
+        // read, which is what an abort leaves behind too
+        // (`an_abort_sends_nothing_changes_nothing_and_leaves_a_pending_read_alone`).
+        // So the answer can land on a frame that no longer seats the agent, and
+        // it is dropped here rather than charged: `charge_transfer_bytes`
+        // charges an entry it *creates*, so a late answer would write a tally
+        // for an agent the region no longer seats and nothing would remove it
+        // again — `release_transfer` runs below, ahead of the match, and cannot
+        // run a second time. `docs/limits/transfer.bytes.md` promises the map
+        // holds one entry per live viewer and no more, and a viewer who left
+        // mid-read and came back would otherwise be charged against the figure
+        // the abandoned read left.
+        //
+        // The seat is the predicate `Scene::send` reads at `frame.rs` 20951, so
+        // the drop and the silence it replaces are one condition and not two:
+        // an answer that would have reached nobody is the answer that is not
+        // charged. Attach writes the seat and departure takes it beside the
+        // tally, so for an agent that ever held a read the two never part
+        // company and the replay test stages the two together.
+        if !self.viewers.contains_key(&agent) {
+            return;
+        }
         // The read is answered or refused, so the viewer holds one fewer open
         // whatever the answer says. This runs ahead of the match so that no arm
         // can forget it and hold a slot for a read that has landed.
@@ -867,8 +891,10 @@ mod answers {
     use ferroan_protocol::msgs;
 
     /// `SendAssetNotFound` (3810-3821) and `SendAsset` (3726-3808) are
-    /// `asset_transfer.rs`'s; this module exists so a test can drive
-    /// [`Scene::transfer_fetched`] over both without a whole scene.
+    /// `asset_transfer.rs`'s, and the two are built here with no scene so the
+    /// figures each carries are read off the packet and not off a walk. The
+    /// frame's road to them, and the gate in front of them, is what
+    /// `frame/tests/asset_transfer_replay.rs` drives.
     #[test]
     fn the_not_found_answer_is_the_pins() {
         let claim = TransferClaim {
