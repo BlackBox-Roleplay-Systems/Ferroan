@@ -6097,10 +6097,10 @@ impl State {
                     );
                 } else if dialog == crate::friends::DIALOG_FRIENDSHIP_OFFERED {
                     // Q914: `FriendsModule.OnInstantMessage` (667-696), which
-                    // `OnNewClient` subscribes at 354 — the first of its five —
+                    // `OnNewClient` subscribes at 354 — the first of its six —
                     // and which acts on this one dialog and no other. The pin
                     // reaches it from the same `HandlerImprovedInstantMessage`
-                    // (9126-9149) the four arms above are reached from, on the
+                    // (9126-9149) the three arms above are reached from, on the
                     // same async registration (8546), so the post rides this
                     // circuit's one engine.
                     //
