@@ -679,12 +679,14 @@ pub fn string_to_bytes_uncapped_len(text: &str) -> usize {
 ///   record — and nothing wider. An input whose *first* character is a NUL and
 ///   which has characters after it is not among them: `\0a` answers three zero
 ///   bytes, sized from the whole text with nothing copied into it, because the
-///   copy stops at a NUL it has not passed. The recording holds no row for that
-///   shape, so this one rests on the source reading and not on a measured one:
-///   `UtilsConversions.cs` 1982-1984 at `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`
-///   answers `Array.Empty<byte>()` when `nbytes == 0` and otherwise allocates
-///   `new byte[nbytes + 1]`, the count being the whole text's and not what the
-///   copy will carry;
+///   copy stops at a NUL it has not passed. The recording holds a row for that
+///   shape with a NUL for its tail and none with any other character: `two-nuls`
+///   answers two bytes and not the empty array, which is the measurement, and
+///   the tail's own kind is what the source reading carries and not the
+///   measurement -- `UtilsConversions.cs` 1982-1984 at
+///   `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b` answers `Array.Empty<byte>()`
+///   when `nbytes == 0` and otherwise allocates `new byte[nbytes + 1]`, the
+///   count being the whole text's and not what the copy will carry;
 /// * otherwise the array is the **whole input's** UTF-8 length plus one,
 ///   zero-filled, with the input's UTF-8 bytes copied in up to — not
 ///   including — the first NUL (`a600` is 601 bytes, `nul-mb` 603 where a
@@ -712,6 +714,13 @@ pub fn string_to_bytes_uncapped_len(text: &str) -> usize {
 /// wants [`string_to_bytes_uncapped_within`] instead: the array it answers is
 /// as long as the caller's whole text, and a field that keeps 255 bytes of it
 /// on the wire does not need the rest allocated to carry it.
+///
+/// A caller that narrows the array reads this count and not the input's own
+/// length, because the two differ for a name ending in a NUL:
+/// `dialog_wire::teleport_name` for the two teleport names and
+/// `circuit_avatar_picker::picker_name` for the (28)'s name field both size the
+/// cut against [`string_to_bytes_uncapped_len`] plus one, so a readout says what
+/// the rule would have allocated and not what the text measured.
 pub fn string_to_bytes_uncapped(text: &str) -> Vec<u8> {
     let whole = string_to_bytes_uncapped_len(text);
     if whole == 0 {
