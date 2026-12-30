@@ -514,7 +514,9 @@ pub(crate) async fn add_inventory_item(
     // object type 6 this module's own items carry is defined, so a take and a
     // buy ask exactly as they asked before.
     let typed = if folder_type_defined(item.asset_type as i8) {
-        inventory.folder_for_type(item.owner, item.asset_type).await?
+        inventory
+            .folder_for_type(item.owner, item.asset_type)
+            .await?
     } else {
         None
     };

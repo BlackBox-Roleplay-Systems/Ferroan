@@ -781,7 +781,9 @@ mod tests {
             creation_date: 1_700_000_002,
             ..link_item
         };
-        add_inventory_item(inventory, &mut normal_item).await.unwrap();
+        add_inventory_item(inventory, &mut normal_item)
+            .await
+            .unwrap();
         (link_item_id, normal_item_id, link_asset)
     }
 
