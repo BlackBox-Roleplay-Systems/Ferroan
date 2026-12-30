@@ -1,18 +1,23 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q922: judge the two first-hour recordings against the expected-gap list.
+//! Q922: judge the two first-hour recordings against the two expected lists.
 //!
 //! Each side runs alone and writes its own recording beside its region's log;
 //! this arm reads that recording back, checks it is the side it says it is, and
-//! reports what the walk got. `live compare first-hour` runs both sides in turn
-//! and judges the two recordings together, which is the only place the brief's
-//! one table with both servers side by side can be written: a step is a gap
-//! only when the reference region answers it and Ferroan does not.
+//! reports the verdict counts the walk got. It writes no table: the run leg has
+//! no second side to put beside the first, and a table with one column in it is
+//! not the brief's table. `live compare first-hour` runs both sides in turn and
+//! judges the two recordings together, which is the only place the brief's one
+//! table with both servers side by side can be written: a step is a gap only
+//! when the reference region answers it and Ferroan does not.
 //!
-//! The gap list is read from the repository, not from a run directory, so a run
-//! cannot edit its own expectations. The list can only shrink: a step it names
-//! that begins to pass on the Ferroan side fails the compare.
+//! Both lists are read from the repository, not from a run directory, so a run
+//! cannot edit its own expectations. `fixtures/first-hour/gaps.txt` holds the
+//! steps the walk did and the server did not answer, each with the item that
+//! closes the server's door; `fixtures/first-hour/untried.txt` holds the steps
+//! the walk does not do yet, each with the item that teaches it. Both can only
+//! shrink: a listed step that begins to work fails the compare.
 
 use std::path::{Path, PathBuf};
 
@@ -23,9 +28,13 @@ use ferroan_bot::first_hour::{self, Observed};
 /// the same way, and the two halves have to name the same string.
 const RECORDING: &str = first_hour::RECORD_NAME;
 
-/// The expected-gap list. One line per step whose door does not exist yet, and
-/// the item that closes it.
+/// The expected-gap list. One line per step the walk did and the server did not
+/// answer, and the item that closes the server's door.
 const GAPS: &str = include_str!("../../fixtures/first-hour/gaps.txt");
+
+/// The untried list. One line per step the walk does not do yet, and the item
+/// that teaches it to the walk.
+const UNTRIED: &str = include_str!("../../fixtures/first-hour/untried.txt");
 
 /// The table, written into the run directory beside the two recordings.
 const TABLE: &str = "first-hour-table.txt";
@@ -47,6 +56,13 @@ const SCAN_ROUTE: &str = "live compare first-hour";
 /// with no gaps: every step would then be an unlisted missing one.
 fn gaps() -> Result<Vec<first_hour::Gap>, String> {
     first_hour::parse_gaps(GAPS)
+}
+
+/// The untried list, parsed, for the reason [`gaps`] gives. A list that does not
+/// parse is a refusal too: every step would then be untried with no line naming
+/// it, which is the same lie read the other way.
+fn untried() -> Result<Vec<first_hour::Untried>, String> {
+    first_hour::parse_untried(UNTRIED)
 }
 
 /// `live compare first-hour`.
@@ -217,25 +233,39 @@ pub(crate) fn side(home_log: &Path, ferroan: bool) -> Result<String, String> {
     Ok(summary(&record.rows))
 }
 
-/// Both sides: judge the two recordings against the gap list, write the table
+/// Both sides: judge the two recordings against the two lists, write the table
 /// into `root`, and report the failures, if any.
 pub(crate) fn compare_two(root: &Path, csharp: &Path, ferroan: &Path) -> Result<String, String> {
-    compare_with(root, csharp, ferroan, &gaps()?)
+    compare_with(root, csharp, ferroan, &lists()?)
+}
+
+/// The two expected lists, read together so a compare cannot judge the recordings
+/// against one and forget the other.
+struct Lists {
+    gaps: Vec<first_hour::Gap>,
+    untried: Vec<first_hour::Untried>,
+}
+
+fn lists() -> Result<Lists, String> {
+    Ok(Lists {
+        gaps: gaps()?,
+        untried: untried()?,
+    })
 }
 
 fn compare_with(
     root: &Path,
     csharp: &Path,
     ferroan: &Path,
-    gaps: &[first_hour::Gap],
+    lists: &Lists,
 ) -> Result<String, String> {
     let left = record_at(&recording_of(csharp))?;
     let right = record_at(&recording_of(ferroan))?;
     check_sides(&left, csharp, "csharp")?;
     check_sides(&right, ferroan, "ferroan")?;
 
-    let failures = first_hour::judge(&left.rows, &right.rows, gaps);
-    let table = first_hour::render_table(&left.rows, &right.rows, gaps);
+    let failures = first_hour::judge(&left.rows, &right.rows, &lists.gaps, &lists.untried);
+    let table = first_hour::render_table(&left.rows, &right.rows, &lists.gaps, &lists.untried);
     let path = root.join(TABLE);
     std::fs::write(&path, &table)
         .map_err(|error| format!("could not write {}: {error}", path.display()))?;
@@ -273,18 +303,24 @@ fn check_sides(record: &Recording, home_log: &Path, wanted: &str) -> Result<(), 
     Ok(())
 }
 
-/// One side's own line, so a single run reports what it walked without having a
-/// second side to compare against. Gated with the only function that calls it.
+/// One side's own line, so a single run reports what it recorded without having
+/// a second side to compare against. Gated with the only function that calls it.
+///
+/// The count is of rows and not of steps walked: the walk writes a row for every
+/// step of the first hour, the untried ones included, so a run that did six of
+/// the thirty-nine still says thirty-nine and says how many of them it did not
+/// do.
 #[cfg(target_os = "linux")]
 fn summary(observed: &[Observed]) -> String {
     let count =
         |verdict: first_hour::Verdict| observed.iter().filter(|row| row.verdict == verdict).count();
     format!(
-        "first-hour: {} steps walked, {} answered, {} refused, {} missing",
+        "first-hour: {} steps recorded, {} answered, {} refused, {} missing, {} untried",
         observed.len(),
         count(first_hour::Verdict::Pass),
         count(first_hour::Verdict::Fail),
         count(first_hour::Verdict::Missing),
+        count(first_hour::Verdict::Untried),
     )
 }
 
@@ -292,7 +328,10 @@ fn summary(observed: &[Observed]) -> String {
 mod tests {
     #[cfg(target_os = "linux")]
     use super::summary;
-    use super::{RECORDING, SCAN_ENTRIES, collect, compare_with, gaps, record_at, recording_of};
+    use super::{
+        Lists, RECORDING, SCAN_ENTRIES, collect, compare_with, gaps, lists, record_at,
+        recording_of, untried,
+    };
     use ferroan_bot::first_hour::{self, Observed, Verdict, recording_text};
 
     /// A scratch directory this test owns and removes, named for the test so two
@@ -314,9 +353,24 @@ mod tests {
             .collect()
     }
 
+    /// Both shipped lists parse, and both are read by the same call a compare
+    /// makes, so a compare cannot judge the recordings against one and forget the
+    /// other.
     #[test]
-    fn the_shipped_gap_list_parses() {
+    fn the_shipped_lists_parse() {
         assert!(gaps().is_ok());
+        assert!(untried().is_ok());
+        let Lists { gaps, untried } = lists().expect("the two lists read");
+        assert!(!gaps.is_empty() || !untried.is_empty());
+        for step in first_hour::STEPS {
+            let in_gaps = gaps.iter().any(|gap| gap.step == step.id);
+            let in_untried = untried.iter().any(|line| line.step == step.id);
+            assert!(
+                !(in_gaps && in_untried),
+                "{} is named as both a gap and an untried step",
+                step.id
+            );
+        }
     }
 
     #[test]
@@ -424,52 +478,105 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Every step but `walk`, so a test that records only `walk` leaves the
-    /// rest of the first hour excused.
-    fn list_everything_but(taken: &str) -> Vec<ferroan_bot::first_hour::Gap> {
+    /// A walk that does `taken` and nothing else of the thirty-nine, and the two
+    /// lists that say the same thing: `taken` answered, every other step recorded
+    /// untried. The judge covers every step, so a recording holding one row is not
+    /// a recording that passes.
+    fn lists_doing(taken: &str) -> Lists {
+        Lists {
+            gaps: Vec::new(),
+            untried: ferroan_bot::first_hour::STEPS
+                .iter()
+                .filter(|step| step.id != taken)
+                .map(|step| ferroan_bot::first_hour::Untried {
+                    step: step.id.to_owned(),
+                    teaches: "Q935".to_owned(),
+                    why: "the walk does not do it yet".to_owned(),
+                })
+                .collect(),
+        }
+    }
+
+    fn all_steps_doing(taken: &str) -> Vec<Observed> {
         ferroan_bot::first_hour::STEPS
             .iter()
-            .filter(|step| step.id != taken)
-            .map(|step| ferroan_bot::first_hour::Gap {
+            .map(|step| Observed {
                 step: step.id.to_owned(),
-                closes: "Q922 part 2".to_owned(),
-                why: "not bounded yet".to_owned(),
+                verdict: if step.id == taken {
+                    Verdict::Pass
+                } else {
+                    Verdict::Untried
+                },
+                note: "a note".to_owned(),
             })
             .collect()
     }
 
+    /// One missing step on Ferroan and no gaps line for it is the failure the
+    /// whole command exists to report, and it names the step.
     #[test]
     fn a_compare_that_agrees_writes_the_table_and_a_compare_that_differs_says_which() {
         let dir = std::env::temp_dir().join(format!("q922-compare-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a scratch directory");
         let left = dir.join("csharp.log");
         let right = dir.join("ferroan.log");
-        let walk_only = observed(&[("walk", Verdict::Pass)]);
+        let lists = lists_doing("walk");
 
         std::fs::write(
             left.with_extension(RECORDING),
-            recording_text("csharp", &walk_only),
+            recording_text("csharp", &all_steps_doing("walk")),
         )
         .expect("the csharp recording");
         std::fs::write(
             right.with_extension(RECORDING),
-            recording_text("ferroan", &walk_only),
+            recording_text("ferroan", &all_steps_doing("walk")),
         )
         .expect("the ferroan recording");
 
-        let agreed =
-            compare_with(&dir, &left, &right, &list_everything_but("walk")).expect("the two agree");
+        let agreed = compare_with(&dir, &left, &right, &lists).expect("the two agree");
         assert!(agreed.contains("first-hour-table.txt"), "{agreed}");
         assert!(dir.join("first-hour-table.txt").exists());
+        let table = std::fs::read_to_string(dir.join("first-hour-table.txt")).expect("the table");
+        assert!(
+            table.contains("walk") && table.contains("UNTRIED"),
+            "the table holds both columns and both verdicts"
+        );
 
+        let mut differ = all_steps_doing("walk");
+        differ[0].verdict = Verdict::Missing;
         std::fs::write(
             right.with_extension(RECORDING),
-            recording_text("ferroan", &observed(&[("walk", Verdict::Missing)])),
+            recording_text("ferroan", &differ),
         )
         .expect("the ferroan recording");
-        let error = compare_with(&dir, &left, &right, &list_everything_but("walk"))
-            .expect_err("a missing step is a gap");
+        let error = compare_with(&dir, &left, &right, &lists).expect_err("a missing step is a gap");
         assert!(error.contains("walk"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A recording that holds one row covers one step of thirty-nine, and the
+    /// compare says so rather than reporting an agreement on the steps neither
+    /// run reached.
+    #[test]
+    fn a_recording_that_holds_one_row_fails_the_compare() {
+        let dir = std::env::temp_dir().join(format!("q922-partial-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        let left = dir.join("csharp.log");
+        let right = dir.join("ferroan.log");
+        std::fs::write(
+            left.with_extension(RECORDING),
+            recording_text("csharp", &all_steps_doing("walk")),
+        )
+        .expect("the csharp recording");
+        std::fs::write(
+            right.with_extension(RECORDING),
+            recording_text("ferroan", &observed(&[("walk", Verdict::Pass)])),
+        )
+        .expect("the ferroan recording");
+
+        let error = compare_with(&dir, &left, &right, &lists_doing("walk"))
+            .expect_err("a one-row recording covers one step");
+        assert!(error.contains("fly"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -489,17 +596,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The count is of rows recorded and of the four verdicts, not of steps the
+    /// walk did: a run that walked six of the thirty-nine still says thirty-nine,
+    /// and says how many of the rest it left to the items that teach them.
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_summary_counts_the_three_verdicts() {
+    fn the_summary_counts_the_four_verdicts() {
         let line = summary(&observed(&[
             ("walk", Verdict::Pass),
             ("chat", Verdict::Fail),
             ("sit", Verdict::Missing),
+            ("fly", Verdict::Untried),
+            ("hover", Verdict::Untried),
         ]));
-        assert!(line.contains("3 steps walked"), "{line}");
+        assert!(line.contains("5 steps recorded"), "{line}");
         assert!(line.contains("1 answered"), "{line}");
         assert!(line.contains("1 refused"), "{line}");
         assert!(line.contains("1 missing"), "{line}");
+        assert!(line.contains("2 untried"), "{line}");
     }
 }

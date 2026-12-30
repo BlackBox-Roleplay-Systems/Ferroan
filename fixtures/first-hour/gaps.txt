@@ -1,42 +1,28 @@
-# Q922 the expected gaps: one line per step whose door does not exist yet,
-# and the item that closes it. Tab separated: step, closes, why.
+# Q922 the expected gaps: one line per step the walk knocked on and a server did
+# not answer, and the item that closes that server's door. Tab separated: step,
+# closes, why.
+#
+# A step the walk does not do at all is not a gap and is not named here: it is a
+# line of `untried.txt`, with the item that teaches it to the walk. The two lists
+# are disjoint and a step named in both fails the compare.
 #
 # A step named here that is MISSING on the Ferroan side does not fail the run.
 # A step named here that begins to PASS on the Ferroan side does, so this list
 # can only shrink. A step not named here that is MISSING on either side fails
-# the run, so a new gap cannot arrive unnoticed.
+# the run, so a new gap cannot arrive unnoticed -- with one exception, and it is
+# the row's one open question: a MISSING step on the *reference* side is never
+# excused by any line, because the reference region is the ground truth and a step
+# it does not answer is a step to look at again rather than a door to wait for.
 #
-# "Q922 part N" is a part of this same item, listed in the Open questions of
-# its lane report. "seeded-sit", "set-appearance" and "Q931" are other rows.
-fly	Q922 part 2	the viewer's fly control bit is not bounded from the pin yet
-sit	seeded-sit	sitting needs a seeded sit target, which the seeded-sit row owns
-change-clothes	set-appearance	the appearance blob belongs to the set-appearance row
-wear-attachment	Q922 part 2	the attachment answer is not bounded from the pin yet
-take-off-attachment	Q922 part 2	the attachment answer is not bounded from the pin yet
-create-folder	Q922 part 3	an inventory write answers by a later inventory fetch
-create-notecard	Q922 part 3	an inventory write answers by a later inventory fetch
-create-script	Q922 part 3	an inventory write answers by a later inventory fetch
-rename-item	Q922 part 3	an inventory write answers by a later inventory fetch
-copy-item	Q922 part 3	an inventory write answers by a later inventory fetch
-move-item	Q922 part 3	an inventory write answers by a later inventory fetch
-delete-item	Q922 part 3	an inventory write answers by a later inventory fetch
-teleport-map	Q922 part 4	a teleport leaves the region the rest of the walk needs
-teleport-landmark	Q922 part 4	a teleport leaves the region the rest of the walk needs
-teleport-home	Q922 part 4	a teleport leaves the region the rest of the walk needs
-teleport-offer	Q922 part 4	a teleport leaves the region the rest of the walk needs
-make-friendship	Q922 part 5	the door's answer is not bounded from the pin yet
-end-friendship	Q922 part 5	the door's answer is not bounded from the pin yet
-find-person	Q922 part 5	the door's answer is not bounded from the pin yet
-create-group	Q922 part 5	the door's answer is not bounded from the pin yet
-join-group	Q922 part 5	the door's answer is not bounded from the pin yet
-leave-group	Q922 part 5	the door's answer is not bounded from the pin yet
-take-object	Q922 part 2	taking an object answers by an inventory fetch
-rez-object	Q922 part 2	the door's answer is not bounded from the pin yet
-script-into-object	Q922 part 2	the door's answer is not bounded from the pin yet
-script-out-of-object	Q922 part 2	the door's answer is not bounded from the pin yet
-open-object-contents	Q922 part 2	the door's answer is not bounded from the pin yet
-select-land	Q922 part 2	the door's answer is not bounded from the pin yet
-upload-texture	Q922 part 6	an upload is a CAPS exchange, not a circuit packet
-upload-mesh	Q922 part 6	an upload is a CAPS exchange, not a circuit packet
-log-out-in	Q922 part 7	logging out ends the walk; the run's teardown does it
-edit-shirt-save	Q931	Q931 owns editing a shirt and saving it
+# `look-at-profile` is that exception, and it is named here for the Ferroan half
+# only. The reference region does not answer a (169) at all with the configuration
+# the pin ships: `RegionServerDefaults.ini` 660 carries `[UserProfiles]` with
+# every key commented and no `ProfileServiceURL`, so `UserProfileModule.Initialise`
+# (275-315) leaves the module off at 290-295 and `BasicProfileModule.Initialise`
+# (54-61) declines while the section is present, `RegionLoaded` (363-380) returns
+# at 365-366 before it subscribes at 378, and
+# `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064) invokes an empty
+# delegate. Q860 is the viewer's profile reads and is the item that closes the
+# door on both sides; the whole determination, with the run's own log witnesses,
+# is in `docs/found/Q922.md`.
+look-at-profile	Q860	neither region answers a (169) with the configuration the pin ships, so there is no profile service on the grid to ask

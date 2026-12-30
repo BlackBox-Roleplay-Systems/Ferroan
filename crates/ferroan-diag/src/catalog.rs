@@ -1949,15 +1949,23 @@ pub const BOT_PENDING_ACKS: &str = "bot.pending-acks";
 pub const BOT_DROPPED_NOTICES: &str = "bot.dropped-notices";
 /// The bytes of one Q922 first-hour expected-gap list, read back from
 /// `fixtures/first-hour/gaps.txt` before a single line of it is parsed. The
-/// list holds one line per step and the item that closes it, so its size is a
-/// function of the step count and not of anything a region sends; a file past
-/// the bound is a file that is not this list, and the read stops.
+/// list holds one line per step the walk did and the server did not answer, and
+/// the item that closes the server's door, so its size is a function of the step
+/// count and not of anything a region sends; a file past the bound is a file
+/// that is not this list, and the read stops.
 ///
 /// There is no row id beside it, and the absence is deliberate: a list may name
 /// at most one line per step of the first hour because an unknown or a repeated
 /// step is refused, so the step list is the row bound and a count above it could
 /// never be reached.
 pub const BOT_FIRST_HOUR_GAPS_BYTES: &str = "bot.first-hour-gaps-bytes";
+/// The bytes of one Q922 first-hour untried list, read back from
+/// `fixtures/first-hour/untried.txt` before a single line of it is parsed. The
+/// list is the second of the pair: the gaps list holds the steps the walk did
+/// and the server did not answer, and this one holds the steps the walk does not
+/// do yet with the item that teaches them. Same shape, same bound and the same
+/// reason for having no row id beside it.
+pub const BOT_FIRST_HOUR_UNTRIED_BYTES: &str = "bot.first-hour-untried-bytes";
 /// The bytes of one Q922 first-hour recording, read back from a run directory
 /// before a single line of it is parsed. A recording is written by the bot on
 /// one leg of the harness and read by the comparator on the other, so it is

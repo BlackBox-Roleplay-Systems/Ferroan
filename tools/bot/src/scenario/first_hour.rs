@@ -5,18 +5,20 @@
 //!
 //! Two viewers log in and do the steps of [`crate::first_hour::STEPS`] one at a
 //! time. Each step knocks on one door, waits [`crate::first_hour::STEP_WAIT`]
-//! for the region's answer on either circuit, and records PASS, FAIL or MISSING
-//! in this run's own recording. A step that fails does not stop the walk: the
-//! brief asks for one table at the end, and a run that dies at step three says
-//! nothing about the other thirty-six.
+//! for the region's answer on either circuit, and records PASS, FAIL, MISSING or
+//! UNTRIED in this run's own recording. A step that fails does not stop the walk:
+//! the brief asks for one table at the end, and a run that dies at step three
+//! says nothing about the other thirty-six.
 //!
 //! What counts as an answer is bounded per step by [`answers`], and only for a
 //! step whose reply this crate can name from the region's own dispatch. A step
-//! with no bounded answer is not knocked: it records MISSING with a note saying
-//! why, and [`crate::first_hour::GAPS_PATH`] names the item that closes it.
-//! Nothing here decides whether a step is allowed to be missing. That is
-//! [`crate::first_hour::judge`]'s job, on the xtask side, where the two
-//! servers' recordings meet.
+//! with no bounded answer is not knocked and not tried: it records UNTRIED with a
+//! note saying why, on both servers alike, and [`crate::first_hour::UNTRIED_PATH`]
+//! names the item that teaches it to the walk. MISSING belongs to a step the walk
+//! did and the server did not answer, which is a different fact and a different
+//! list. Nothing here decides whether either is allowed. That is
+//! [`crate::first_hour::judge`]'s job, on the xtask side, where the two servers'
+//! recordings meet.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -86,13 +88,39 @@ static MESSAGE_ANSWERS: [MsgId; 1] = [InstantMessagePacket::ID];
 
 /// What one step did to the circuits.
 enum Knock {
-    /// The viewer's packet went out; these are the messages that answer it.
+    /// The viewer's packet went out; [`wait_for_answer`] looks for what answers
+    /// it.
     Sent,
-    /// This crate has no builder for the door, or the door's answer is not
-    /// bounded yet, so nothing went out.
-    Unbuilt(&'static str),
+    /// The viewer's packet went out and the region answered it already, inside a
+    /// wait the step needed anyway. The object steps learn a prim's local id off
+    /// the update that carries it, and for `build-object` that update *is* the
+    /// step's answer, so a wait after this would be waiting a second time for an
+    /// answer in hand and would record MISSING for a step that passed.
+    Witnessed(String),
+    /// This walk does not do the step: it has no builder for the door, or the
+    /// door's answer is not bounded yet. Nothing went out, on either server.
+    Untried(&'static str),
+    /// This walk does do the step, but an earlier one left it nothing to work
+    /// with, so the packet never went out.
+    Unready(&'static str),
     /// The circuit would not carry the packet.
     Refused(String),
+}
+
+/// What [`built_local`] found: the local id the region gave the prim this step
+/// rezzed, and the message that carried it when that message is one of the
+/// messages [`answers`] lists for the step being walked.
+struct Rez {
+    /// The local id the region allocated.
+    local: u32,
+    /// The name of the message that carried the prim, for a step whose answer
+    /// *is* that message.
+    ///
+    /// `None` for a step that rezzes a prim on the way to something else:
+    /// `link-objects` learns the second box's id off its own rez and then still
+    /// waits for the link's answer, because that rez went out before `ObjectLink`
+    /// did and cannot answer it.
+    answer: Option<String>,
 }
 
 /// The state the object steps share: the local id the build step left behind,
@@ -132,11 +160,13 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
     let observed = read_recording(harness);
     let count = |verdict: Verdict| observed.iter().filter(|row| row.verdict == verdict).count();
     Ok(format!(
-        "first-hour: {} steps walked, {} answered, {} refused, {} missing\nlive: run passed",
+        "first-hour: {} steps recorded, {} answered, {} refused, {} missing, {} untried\n\
+         live: run passed",
         observed.len(),
         count(Verdict::Pass),
         count(Verdict::Fail),
         count(Verdict::Missing),
+        count(Verdict::Untried),
     ))
 }
 
@@ -144,12 +174,13 @@ pub async fn run(http: &reqwest::Client, harness: &Harness) -> Result<String, St
 /// failed halfway still leaves a file the xtask half can judge.
 async fn walk(harness: &Harness, owner: &mut Session, chat: &mut Session) -> Result<(), String> {
     let gaps = read_gaps();
+    let untried = read_untried();
     let mut built = Built::default();
     seed_known(owner, &mut built);
     seed_known(chat, &mut built);
     let mut observed = Vec::with_capacity(first_hour::STEPS.len());
     for step in first_hour::STEPS {
-        let row = step_once(harness, owner, chat, step, &gaps, &mut built).await;
+        let row = step_once(harness, owner, chat, step, &gaps, &untried, &mut built).await;
         observed.push(row);
     }
 
@@ -174,48 +205,75 @@ fn read_recording(harness: &Harness) -> Vec<Observed> {
 
 /// The expected-gap list, read from the repository. An unreadable list is not a
 /// run failure: the walk records every step and the xtask half refuses the run
-/// there, where both servers' recordings are in one place.
+/// there, where both servers' recordings are in one place. The list only feeds
+/// the note a row carries; the verdicts are the circuits' own.
 fn read_gaps() -> Vec<first_hour::Gap> {
+    read_fixture_list(first_hour::GAPS_PATH, first_hour::read_gaps_file)
+}
+
+/// The untried list, read from the repository, for the reason [`read_gaps`]
+/// gives.
+fn read_untried() -> Vec<first_hour::Untried> {
+    read_fixture_list(first_hour::UNTRIED_PATH, first_hour::read_untried_file)
+}
+
+/// One list fixture, read from the repository beside the crate.
+fn read_fixture_list<T>(
+    route: &str,
+    read: fn(&std::path::Path) -> Result<Vec<T>, String>,
+) -> Vec<T> {
     // `CARGO_MANIFEST_DIR` is this crate's own folder, `tools/bot`, and the
     // fixtures folder is the repository's, so the climb is two levels and not one.
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
-        .join(first_hour::GAPS_PATH);
-    first_hour::read_gaps_file(&path).unwrap_or_default()
+        .join(route);
+    read(&path).unwrap_or_default()
 }
 
-/// One step: knock, wait, and say what came back.
+/// One step: knock, wait, and say what came back. Every step gets a row, the
+/// steps the walk does not do included, so the two recordings carry the same
+/// thirty-nine steps and a hole in one of them is visible.
 async fn step_once(
     harness: &Harness,
     owner: &mut Session,
     chat: &mut Session,
     step: &'static Step,
     gaps: &[first_hour::Gap],
+    untried: &[first_hour::Untried],
     built: &mut Built,
 ) -> Observed {
     let (verdict, note) = match knock(harness, owner, chat, step, built).await {
-        Knock::Sent => match wait_for_answer(owner, chat, answers(step.id), witness(step.id)).await
-        {
+        Knock::Witnessed(name) => (Verdict::Pass, format!("the region answered {name}")),
+        Knock::Sent => match wait_for_answer(owner, chat, step.id).await {
             Some(name) => (Verdict::Pass, format!("the region answered {name}")),
             None => (
                 Verdict::Missing,
                 format!("no answer within {} s", first_hour::STEP_WAIT.as_secs()),
             ),
         },
-        Knock::Unbuilt(how) => (Verdict::Missing, format!("not knocked: {how}")),
+        Knock::Untried(how) => (
+            Verdict::Untried,
+            format!("the walk does not do this step yet: {how}"),
+        ),
+        Knock::Unready(how) => (Verdict::Missing, format!("not knocked: {how}")),
         Knock::Refused(error) => (Verdict::Fail, format!("the circuit refused: {error}")),
     };
 
-    // A missing step says which line of the list closes it, so a reader of the
-    // recording alone can tell an expected gap from one that arrived unnoticed.
-    let note = if verdict == Verdict::Missing {
-        match gaps.iter().find(|gap| gap.step == step.id) {
+    // A step says which line of the list holds it, so a reader of the recording
+    // alone can tell an expected gap from one that arrived unnoticed. The two
+    // verdicts read two different lists, because a step the walk did not do has
+    // no server door to close.
+    let note = match verdict {
+        Verdict::Untried => match untried.iter().find(|line| line.step == step.id) {
+            Some(line) => format!("{note}; {} teaches it", line.teaches),
+            None => format!("{note}; no untried line names it"),
+        },
+        Verdict::Missing => match gaps.iter().find(|gap| gap.step == step.id) {
             Some(gap) => format!("{note}; {} closes it", gap.closes),
             None => format!("{note}; no gaps line names it"),
-        }
-    } else {
-        note
+        },
+        _ => note,
     };
 
     Observed {
@@ -238,12 +296,12 @@ async fn knock(
     built: &mut Built,
 ) -> Knock {
     // One authority for "is this step knocked on": a step whose answer is not
-    // bounded is not knocked, whatever the match below says. A step added to
-    // [`answers`] without an arm here therefore records MISSING with the note
-    // `no reason recorded for this step`, which the judge refuses as an
-    // unlisted gap rather than letting it pass quietly.
+    // bounded is not tried, whatever the match below says. A step added to
+    // [`answers`] without an arm here therefore records UNTRIED with the note
+    // `no reason recorded for this step`, which the judge refuses as an unlisted
+    // step rather than letting it pass quietly.
     if answers(step.id).is_empty() {
-        return Knock::Unbuilt(no_builder(step));
+        return Knock::Untried(no_builder(step));
     }
     let agent = owner.agent();
     match step.id {
@@ -279,34 +337,53 @@ async fn knock(
                 .send(&world::box_at(agent, placed, Vec3::splat(1.0)), true)
                 .await
             {
-                Ok(()) => {
-                    let first = built_local(owner, built, placed).await;
-                    built.first = first;
-                    Knock::Sent
-                }
+                Ok(()) => match built_local(owner, built, placed, step.id).await {
+                    // The update that named the prim is also the update that
+                    // answers the build, so it is the step's answer and the wait
+                    // behind [`Knock::Sent`] would look for it a second time.
+                    Some(Rez {
+                        local,
+                        answer: Some(name),
+                    }) => {
+                        built.first = Some(local);
+                        Knock::Witnessed(name)
+                    }
+                    Some(Rez {
+                        local,
+                        answer: None,
+                    }) => {
+                        built.first = Some(local);
+                        Knock::Sent
+                    }
+                    None => Knock::Sent,
+                },
                 Err(error) => Knock::Refused(error.to_string()),
             }
         }
         "link-objects" => {
-            if built.first.is_none() {
-                return Knock::Unbuilt("the build step left no object to link");
-            }
+            let Some(root) = built.first else {
+                return Knock::Unready("the build step left no object to link");
+            };
             let placed = HERE + Vec3::Y * 4.0;
             let second = world::box_at(agent, placed, Vec3::splat(1.0));
             if let Err(error) = owner.send(&second, true).await {
                 return Knock::Refused(error.to_string());
             }
-            let Some(second) = built_local(owner, built, placed).await else {
-                return Knock::Unbuilt("the second box came back with no local id");
+            // The wait behind [`Knock::Sent`] is for the link and not for this
+            // rez: the rez went out before `ObjectLink` did, so the update that
+            // carries it cannot answer the link however well it names the child.
+            let Some(Rez { local: child, .. }) = built_local(owner, built, placed, step.id).await
+            else {
+                return Knock::Unready("the second box came back with no local id");
             };
-            match owner.send(&link_of(agent, second), true).await {
+            match owner.send(&link_of(agent, root, child), true).await {
                 Ok(()) => Knock::Sent,
                 Err(error) => Knock::Refused(error.to_string()),
             }
         }
         "copy-object" => {
             let Some(local) = built.first else {
-                return Knock::Unbuilt("the build step left no object to copy");
+                return Knock::Unready("the build step left no object to copy");
             };
             match owner.send(&duplicate_of(agent, local), true).await {
                 Ok(()) => Knock::Sent,
@@ -333,7 +410,7 @@ async fn knock(
                 Err(error) => Knock::Refused(error.to_string()),
             }
         }
-        _ => Knock::Unbuilt(NO_REASON),
+        _ => Knock::Untried(NO_REASON),
     }
 }
 
@@ -342,8 +419,8 @@ async fn knock(
 /// the bottom of this file refuses.
 const NO_REASON: &str = "no reason recorded for this step";
 
-/// Why a step was not knocked. One sentence per reason, so the recording says
-/// which of them it is without a reader having to open this file.
+/// Why the walk does not do a step. One sentence per reason, so the recording
+/// says which of them it is without a reader having to open this file.
 fn no_builder(step: &Step) -> &'static str {
     match step.id {
         "fly" => "the viewer's fly control bit is not bounded from the pin yet",
@@ -395,11 +472,27 @@ fn answers(id: &str) -> &'static [MsgId] {
 /// What makes an arriving packet this step's answer rather than traffic that
 /// happened to be in flight, or `None` when the message alone is enough.
 ///
-/// The walk is the one step that needs it. Both of its answers are object
-/// updates, and an object update is also what the region sends for anything
-/// else that moves or changes, so a walk recorded PASS on a prim update would
-/// witness nothing about walking. The avatar-carrying update is the witness the
-/// pin's own `walk` scenario takes.
+/// Every one of the six object-shaped steps needs it, and for two opposite
+/// reasons. The walk answers with an object update carrying an *avatar*, and an
+/// object update is also what the region sends for anything else that moves or
+/// changes, so a walk recorded PASS on a prim update would witness nothing about
+/// walking; the avatar-carrying update is the witness the pin's own `walk`
+/// scenario takes. The three object steps answer with an object update carrying
+/// a *prim*, and the region sends one for every presence in the region moving,
+/// so without the witness the build, the link and the copy would each record
+/// PASS on the other agent's avatar update arriving inside the wait -- which is
+/// not a hypothetical: `is_answer` asked that question directly and an avatar
+/// update is an `ObjectUpdate`, so the message alone accepted it.
+///
+/// What the witness does *not* say is which prim answered. It rules out the
+/// avatar and nothing else, and a step whose answer is a different message
+/// altogether -- `Scene.LinkObjects` hands the reply to
+/// `SceneObjectPart.SendPropertiesToClient` (2094-2097), which enqueues an
+/// entity update at `LLClientView.SendObjectPropertiesReply` (6202-6205) and
+/// writes it from `ProcessEntityPropertyRequests` (6221) and not from an object
+/// update -- keeps recording MISSING until its answer list is bounded from that
+/// path. That is the direction this predicate errs in, and it is the direction a
+/// gate has to err in.
 fn witness(id: &str) -> Option<fn(&IncomingPacket) -> bool> {
     match id {
         "walk" => Some(|packet| {
@@ -413,17 +506,45 @@ fn witness(id: &str) -> Option<fn(&IncomingPacket) -> bool> {
                 false
             }
         }),
+        "build-object" | "link-objects" | "copy-object" => Some(|packet| {
+            if packet.id == ObjectUpdate::ID {
+                world::objects_in(packet)
+                    .iter()
+                    .any(|object| object.pcode == world::PCODE_PRIM)
+            } else if packet.id == ImprovedTerseObjectUpdate::ID {
+                world::terse_in(packet)
+                    .iter()
+                    .any(|(_, avatar, _)| !*avatar)
+            } else {
+                false
+            }
+        }),
         _ => None,
     }
 }
 
+/// Whether an arriving packet is the answer one step waits for: one of the
+/// messages [`answers`] lists for it, and one its [`witness`] accepts.
+///
+/// [`wait_for_answer`] and [`built_local`] both ask this and nothing else does,
+/// so the two cannot come apart: a packet the walk takes as a build's answer is
+/// the same packet the wait for that answer would have taken, and a region that
+/// answers a build with one object update no longer records MISSING for a step
+/// that passed.
+fn is_answer(packet: &IncomingPacket, id: &str) -> bool {
+    answers(id).contains(&packet.id) && witness(id).is_none_or(|holds| holds(packet))
+}
+
+/// The name the recording prints for an arriving packet, taken from the message
+/// template and not from a list that could drift from it.
+fn name_of(packet: &IncomingPacket) -> String {
+    message_info(packet.id)
+        .map(|info| info.name.to_string())
+        .unwrap_or_else(|| "an unnamed message".to_string())
+}
+
 /// Drive both circuits until an answer arrives, and name the first one.
-async fn wait_for_answer(
-    owner: &mut Session,
-    chat: &mut Session,
-    answers: &[MsgId],
-    witness: Option<fn(&IncomingPacket) -> bool>,
-) -> Option<String> {
+async fn wait_for_answer(owner: &mut Session, chat: &mut Session, id: &str) -> Option<String> {
     let deadline = Instant::now() + first_hour::STEP_WAIT;
     while Instant::now() < deadline {
         for session in [&mut *owner, &mut *chat] {
@@ -431,12 +552,8 @@ async fn wait_for_answer(
                 continue;
             }
             while let Some(packet) = session.poll_inbox() {
-                if answers.contains(&packet.id) && witness.is_none_or(|holds| holds(&packet)) {
-                    return Some(
-                        message_info(packet.id)
-                            .map(|info| info.name.to_string())
-                            .unwrap_or_else(|| "an unnamed message".to_string()),
-                    );
+                if is_answer(&packet, id) {
+                    return Some(name_of(&packet));
                 }
             }
         }
@@ -482,14 +599,19 @@ fn built_in(built: &mut Built, packet: &IncomingPacket, at: Vec3) -> Option<u32>
 }
 
 /// Drive one circuit until the region answers with the prim this step rezzed,
-/// and return its local id, or `None` inside [`first_hour::STEP_WAIT`].
+/// and return its local id and the message that carried it, or `None` inside
+/// [`first_hour::STEP_WAIT`].
 ///
 /// The circuit is driven and not merely drained: the previous step's wait
 /// returns on the first answer it finds and the box this step rezzes has not been
 /// sent yet when the wait begins, so a loop that only read the inbox would find
 /// nothing and report no object -- which is what made the link and copy steps
 /// say "the build step left no object" while the build had in fact answered.
-async fn built_local(session: &mut Session, built: &mut Built, at: Vec3) -> Option<u32> {
+///
+/// Only this circuit is driven, while [`wait_for_answer`] drives both, so the
+/// packet this returns is not always a packet the wait for the same step would
+/// have found. [`Rez::answer`] says which of the two it is for.
+async fn built_local(session: &mut Session, built: &mut Built, at: Vec3, id: &str) -> Option<Rez> {
     let deadline = Instant::now() + first_hour::STEP_WAIT;
     while Instant::now() < deadline {
         if session.drive(SLICE).await.is_err() {
@@ -497,24 +619,38 @@ async fn built_local(session: &mut Session, built: &mut Built, at: Vec3) -> Opti
         }
         while let Some(packet) = session.poll_inbox() {
             if let Some(local) = built_in(built, &packet, at) {
-                return Some(local);
+                let answer = is_answer(&packet, id).then(|| name_of(&packet));
+                return Some(Rez { local, answer });
             }
         }
     }
     None
 }
 
-/// The `ObjectLink` the link step sends: the second box's local id, which the
-/// region links to the root of the current selection.
-fn link_of(agent: Agent, second: u32) -> ObjectLink {
+/// The `ObjectLink` the link step sends: the root the build step reported, then
+/// the child, in the order the pin reads them.
+///
+/// The order is the whole of it. `LLClientView.HandleObjectLink` (9623-9639 at
+/// Pin10 `7dbaf74dd6`) reads `ObjectData[0]` as the parent and the rest as the
+/// children **only when the block holds more than one entry**; with one entry the
+/// parent stays zero and the child list stays empty, `Scene.LinkObjects` then
+/// looks for a root prim 0, finds none, logs `[LINK]: Can't find linkset root prim
+/// 0` (`Scene.Inventory.cs` 3694-3700) and returns sending nothing at all. A
+/// one-entry block therefore links nothing and is answered with nothing.
+fn link_of(agent: Agent, root: u32, child: u32) -> ObjectLink {
     ObjectLink {
         agent_data: object_link::AgentData {
             agent_id: agent.agent_id,
             session_id: agent.session_id,
         },
-        object_data: vec![object_link::ObjectData {
-            object_local_id: second,
-        }],
+        object_data: vec![
+            object_link::ObjectData {
+                object_local_id: root,
+            },
+            object_link::ObjectData {
+                object_local_id: child,
+            },
+        ],
         omitted_trailing_blocks: 0,
     }
 }
@@ -566,8 +702,8 @@ fn instant_message(agent: Agent, to: Uuid) -> InstantMessagePacket {
 #[cfg(test)]
 mod tests {
     use super::{
-        Built, HERE, NO_REASON, answers, built_in, duplicate_of, link_of, no_builder, read_gaps,
-        witness,
+        Built, HERE, NO_REASON, answers, built_in, duplicate_of, is_answer, link_of, no_builder,
+        read_gaps, read_untried, witness,
     };
     use crate::session::Agent;
     use crate::world;
@@ -576,23 +712,64 @@ mod tests {
     use glam::Vec3;
     use uuid::Uuid;
 
-    /// The runtime path and not `include_str!`. The two xtask halves read the
-    /// same file with `include_str!` from the repository root, and a climb one
-    /// level short here yields an empty list that turns every missing step into
-    /// "no gaps line names it" while the compare beside it still sees the real
-    /// list -- so the walk and the judge would disagree about the same file.
+    /// Both lists are read from the runtime path and not from `include_str!`.
+    /// The two xtask halves read the same two files with `include_str!` from the
+    /// repository root, and a climb one level short here yields an empty list
+    /// that turns every missing step into "no gaps line names it" while the
+    /// compare beside it still sees the real list -- so the walk and the judge
+    /// would disagree about the same file.
+    #[test]
+    fn read_untried_reaches_the_shipped_list() {
+        let untried = read_untried();
+        assert!(
+            !untried.is_empty(),
+            "the untried list did not parse from the runtime path"
+        );
+        let named: Vec<&str> = untried.iter().map(|line| line.step.as_str()).collect();
+        let unknocked: Vec<&str> = crate::first_hour::STEPS
+            .iter()
+            .map(|step| step.id)
+            .filter(|id| !crate::first_hour::KNOCKED.contains(id))
+            .collect();
+        assert_eq!(
+            named.len(),
+            unknocked.len(),
+            "the list names every step this walk does not do, and no other"
+        );
+        for step in &unknocked {
+            assert!(
+                named.contains(step),
+                "{step} is walked nowhere and named in no list"
+            );
+        }
+        for line in &untried {
+            assert!(
+                crate::first_hour::Step::find(&line.step).is_some(),
+                "{} is not a step of the first hour",
+                line.step
+            );
+            assert!(
+                !line.teaches.is_empty(),
+                "{} names nothing that teaches it",
+                line.step
+            );
+            assert!(
+                !crate::first_hour::KNOCKED.contains(&line.step.as_str()),
+                "{} is knocked on, so it cannot also be untried",
+                line.step
+            );
+        }
+    }
+
+    /// The gaps list is the other half of the same split, and it holds MISSING
+    /// steps only: a step the walk does not do is UNTRIED and belongs to
+    /// [`read_untried_reaches_the_shipped_list`]'s list, never to this one. The
+    /// list may be empty -- an empty one is a walk where every knocked step was
+    /// answered -- so what is witnessed here is its shape and not its size.
     #[test]
     fn read_gaps_reaches_the_shipped_list() {
         let gaps = read_gaps();
-        assert!(
-            !gaps.is_empty(),
-            "the gaps list did not parse from the runtime path"
-        );
-        assert_eq!(
-            gaps.len(),
-            crate::first_hour::STEPS.len() - crate::first_hour::KNOCKED.len(),
-            "the list names every step this part does not knock"
-        );
+        let untried = read_untried();
         for gap in &gaps {
             assert!(
                 crate::first_hour::Step::find(&gap.step).is_some(),
@@ -602,6 +779,16 @@ mod tests {
             assert!(
                 !gap.closes.is_empty(),
                 "{} names nothing that closes it",
+                gap.step
+            );
+            assert!(
+                crate::first_hour::KNOCKED.contains(&gap.step.as_str()),
+                "{} is a step the walk does not do, so it is untried and not a gap",
+                gap.step
+            );
+            assert!(
+                untried.iter().all(|line| line.step != gap.step),
+                "{} is named as both a gap and an untried step",
                 gap.step
             );
         }
@@ -687,10 +874,10 @@ mod tests {
     /// region: the build's packet goes to the same matcher the walk feeds it, and
     /// the two packets the link and copy steps send are built from what the
     /// matcher reported. What this does **not** witness is the circuit -- driving
-    /// it needs a region, and the live clause stays pending -- but the defect it
-    /// was written for was that the matcher never ran, so the build left no id
-    /// and the link and copy steps said "the build step left no object" while the
-    /// build had in fact answered.
+    /// it needs a region, and the row's own live legs do that on both servers --
+    /// but the defect it was written for was that the matcher never ran, so the
+    /// build left no id and the link and copy steps said "the build step left no
+    /// object" while the build had in fact answered.
     #[test]
     fn the_object_steps_share_the_id_the_build_reports() {
         let agent = Agent {
@@ -761,7 +948,62 @@ mod tests {
                 .object_local_id,
             local
         );
-        assert_eq!(link_of(agent, other).object_data[0].object_local_id, other);
+        // The link block names the root and then the child, in that order and
+        // both of them: `LLClientView.HandleObjectLink` reads `ObjectData[0]` as
+        // the parent only when the block holds more than one entry, so a block of
+        // one leaves the parent at zero and `Scene.LinkObjects` logs
+        // `[LINK]: Can't find linkset root prim 0` and sends nothing. The first
+        // live leg of this row recorded `link-objects PASS` on that empty block,
+        // and the pin's own log says what it did instead.
+        let link = link_of(agent, local, other);
+        assert_eq!(link.object_data.len(), 2);
+        assert_eq!(link.object_data[0].object_local_id, local);
+        assert_eq!(link.object_data[1].object_local_id, other);
+    }
+
+    /// The packet [`built_in`] matched is asked of the same predicate the step's
+    /// wait uses, so "did the region answer this build" and "is this the build's
+    /// answer" cannot come apart. Before they were one predicate they were two:
+    /// the walk consumed the update that named the prim and then waited a second
+    /// time for another one, which a region answering a build with a single
+    /// object update would never send, so the step recorded MISSING after it had
+    /// passed.
+    #[test]
+    fn the_build_answer_is_the_packet_the_build_matched() {
+        let prim = prim_update(4, Uuid::from_u128(0x11), world::PCODE_PRIM, HERE);
+        let avatar = object_update_with(crate::world::PCODE_AVATAR);
+        assert!(
+            is_answer(&prim, "build-object"),
+            "the update that named the prim is the build's answer"
+        );
+        assert!(
+            is_answer(&prim, "link-objects") && is_answer(&prim, "copy-object"),
+            "all three object steps answer with an update carrying a prim"
+        );
+        assert!(
+            !is_answer(&prim, "walk"),
+            "a prim update in flight is not the walk's answer, witness or no witness"
+        );
+        assert!(
+            is_answer(&avatar, "walk"),
+            "an avatar update is the walk's answer"
+        );
+        assert!(
+            !is_answer(&avatar, "build-object"),
+            "an avatar update is not a built prim, though the message is on the list"
+        );
+        assert!(
+            !is_answer(&avatar, "link-objects") && !is_answer(&avatar, "copy-object"),
+            "the other agent moving is not the link's answer and not the copy's"
+        );
+        assert!(
+            !is_answer(&prim, "nothing-like-this"),
+            "a step with no answer list takes no answer"
+        );
+        assert!(
+            !is_answer(&avatar, "nothing-like-this"),
+            "and none for a step that is not walked at all"
+        );
     }
 
     /// The set of steps [`answers`] knocks on is the set [`crate::first_hour`]
