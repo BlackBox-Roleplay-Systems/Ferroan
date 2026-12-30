@@ -1713,9 +1713,9 @@ async fn a_small_declaration_hides_the_bytes_behind_it_from_the_streaming_cap() 
 async fn a_rest_written_behind_the_declaration_goes_out_and_is_left_unread() {
     // The same witness as the test above, with the rest given a write of its own
     // so the helper can record it: the server writes the head and the document,
-    // then the 200 KiB behind the declaration, then waits for the client's end.
+    // then the 16 KiB behind the declaration, then waits for the client's end.
     // The console line is the document's own, the cap saw no byte over the
-    // allowance, and the 200 KiB behind the declaration went out on the wire and
+    // allowance, and the 16 KiB behind the declaration went out on the wire and
     // were left unread.
     //
     // The rest is written straight after the head, with no pause, and that is the
@@ -1731,13 +1731,27 @@ async fn a_rest_written_behind_the_declaration_goes_out_and_is_left_unread() {
     // kernel took is what tells a rest that went out and was left unread from one
     // that never went out at all.
     //
+    // The rest is 16 KiB and not the sibling test's 200 KiB, and the size is part
+    // of the witness. The bytes have to fit the accepted socket's send buffer
+    // while the client is still connected, and Linux doubles a requested
+    // `SO_SNDBUF`: 16 KiB asks for 32 KiB, where a default socket carries
+    // `wmem_default`'s 208 KiB. 200 KiB fits the default and not the small one,
+    // so on a small buffer the write blocks, loses the race against the client's
+    // close and records a zero — the failure the review reproduced, over a
+    // document, a refusal count and an end that were all still green. 16 KiB goes
+    // out at both. What it gives up is this test's own cap assertion, which can
+    // only catch a decoder reading past the declaration when the body and the
+    // rest together pass the 64 KiB allowance: the sibling test's 200 KiB keeps
+    // that witness, and a decoder that read to the end reddens this one at
+    // `out.len()`, on the console's silence over a document it could not parse.
+    //
     // Both figures are read after the guard's join and so are final: a server that
     // closes at once records no end, and a rest that never went out records no
     // write, and both go red on that helper and not on this one.
     let body = served_document();
     let mut declared = ok_declaring(body.len() as u64);
     declared.extend_from_slice(&body);
-    let behind = vec![b'x'; 200 * 1024];
+    let behind = vec![b'x'; 16 * 1024];
     let server = Loopback::start(Answer::BytesThenRest(declared, behind));
     let (console, _store) = rig();
     let _diag = diag().await;
@@ -1763,7 +1777,7 @@ async fn a_rest_written_behind_the_declaration_goes_out_and_is_left_unread() {
     );
     assert_eq!(
         record.rest, 1,
-        "the kernel took the 200 KiB behind the declaration, so they went out and \
+        "the kernel took the 16 KiB behind the declaration, so they went out and \
          were left unread rather than never sent at all"
     );
 }
