@@ -3675,3 +3675,18 @@ pub const MATERIALS_ZIPPED_BYTES: &str = "materials.zipped-bytes";
 /// than answering the first N ids, because a short reply would tell the viewer
 /// its materials were absent.
 pub const MATERIALS_REQUEST_IDS: &str = "materials.request-ids";
+
+/// The most distinct `osmaterial` assets one region start reads into the
+/// materials store (Q923): `EventManager_OnObjectAddedToScene` (212-219 at Pin10
+/// `7dbaf74dd6`) walks every part of every group the scene admits and
+/// `GetStoredMaterialInFace` (377-435) fetches the asset each face's
+/// `MaterialID` names, so the count is whatever the region's stored objects
+/// reference. The pin counts nothing and blocks its scene-load thread for every
+/// fetch; here the start would block too, so the walk stops collecting at this
+/// many distinct ids and the fill also runs under a wall-time ceiling, and a hit
+/// on either drops the rest rather than failing the start — a region that comes
+/// up with fewer legacy materials is degraded, and one that never comes up is
+/// not. The configured value is the bound and the observed value is the number of
+/// distinct ids the walk named, which is the count that crossed or the count the
+/// ceiling was reached at.
+pub const MATERIALS_STARTUP_ASSETS: &str = "materials.startup-assets";

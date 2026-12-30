@@ -98,7 +98,7 @@ use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget}
 use ferroan_config::Config;
 use ferroan_llsd::Llsd;
 use ferroan_scene::materials::parse_request;
-use ferroan_scene::materials_store::{MaterialsStore, request_ids_within_bound};
+use ferroan_scene::materials_store::{DecodedAsset, MaterialsStore, request_ids_within_bound};
 
 use crate::config::RegionConfigError;
 use crate::service_door::{Now, region_clock};
@@ -385,29 +385,42 @@ impl MaterialsCaps {
 /// `AsBinary` does **not** throw on an element that is not a binary, and it does
 /// **not** answer only for one. The `zipped_element` probe in
 /// `fixtures/materials-cap/cases.json` measures it on the pin: four bytes for an
-/// integer, five for a string, zero for an array, three for a short binary, a
-/// null for an absent key, and a **map** the one kind that throws, with an
-/// `InvalidCastException`. What skips those elements is the sixteen-byte read
-/// that follows: `new(UUID, byte[], 0)` throws on fewer than sixteen bytes and
-/// the `catch` at 526-530 logs and carries on. An element therefore contributes
-/// an id only when its binary form reaches sixteen bytes, and the request
-/// carries on past all the rest.
+/// integer, five for a string, zero for an empty array, three for a short binary,
+/// sixteen for a uuid, twenty for a twenty-character string, a null for an absent
+/// key, and a **map** the one kind that throws, with an `InvalidCastException`.
 ///
-/// Two kinds reach sixteen bytes, and the probe measures both. A **binary** of
-/// sixteen or more is read from its first sixteen, as the offset argument says;
-/// Ferroan's `Uuid::from_slice` would refuse a longer slice, so the slice is
-/// taken here instead. A **`<uuid>`** element answers its own sixteen bytes —
-/// the `uuid` row — and so names the id it carries, which is what the
-/// `post-uuid-id` verb row posts and what this arm exists for: reading the
-/// element as a binary alone dropped it, and a viewer that spells an id as a
-/// uuid was answered with an empty array and a 200. [`Llsd::as_binary`] is the
-/// port's model of the call and already answers a string's bytes, so a string of
-/// sixteen or more reaches the same read and the pin makes the same id of it;
-/// the probe's `long-string` row measures that the call answers the whole
-/// string and not a prefix of it. The two fixed-width kinds the probe does not
-/// name — a real and a date — get no bytes from [`Llsd::as_binary`], so the same
-/// read skips them here; what the pin's own call answers for those two is not
-/// measured and not claimed.
+/// The same rows record what 502's own construction makes of those bytes,
+/// and it **throws on none of them**: it reads the array in order and zero-fills
+/// to sixteen, so the integer names `00000007-0000-0000-0000-000000000000`, the
+/// five-byte string `73657665-6e00-0000-0000-000000000000`, the empty array the
+/// nil id and the three-byte binary `01020300-0000-0000-0000-000000000000`.
+/// Every element but a map and the absent key therefore names an id, and
+/// 515-523 skips the ones the store does not hold.
+///
+/// [`Llsd::as_binary`] models that call for the three spellings a viewer writes
+/// an id in and answers nothing for the fixed-width kinds, so this reads those
+/// three and skips the rest. A **binary** of sixteen or more is read from its
+/// first sixteen, as the offset argument says; Ferroan's `Uuid::from_slice` would
+/// refuse a longer slice, so the slice is taken here instead. A **`<uuid>`**
+/// element answers its own sixteen bytes — the `uuid` row — and so names the id
+/// it carries, which is what the `post-uuid-id` verb row posts and what this arm
+/// exists for: reading the element as a binary alone dropped it, and a viewer
+/// that spells an id as a uuid was answered with an empty array and a 200. A
+/// **string** of sixteen or more reaches the same read and answers the id of its
+/// first sixteen bytes, which the `long-string` row measures on the pin as
+/// `30313233-3435-3637-3839-616263646566`.
+///
+/// The kinds this skips are not a divergence in any reply. What the pin makes of
+/// a fixed-width kind's few bytes, and of a short binary or a short string, is an
+/// id whose bytes are those and zeros — and no `osmaterial` a grid handed out
+/// carries one, so 515-523 skips it there too and the two sides answer the same
+/// array. The probe's `id_from_bytes` and `id_threw` columns are that
+/// measurement, and
+/// `the_element_conversion_agrees_where_it_claims_and_differs_where_it_does_not`
+/// in `crates/ferroan-region/tests/materials_cap.rs` compares the two on every
+/// row it can: agreement on the two whose bytes reach sixteen and the recorded
+/// divergence on the rest. Past the integer the fixed-width kinds are not
+/// measured, and nothing here claims them.
 ///
 /// This is called once per element and its results are handed to
 /// [`MaterialsStore::reply_array`], which appends one row per id the store
@@ -447,6 +460,197 @@ fn poisoned() -> CapAnswer {
     tracing::warn!("the materials store lock was poisoned");
     status(StatusCode::INTERNAL_SERVER_ERROR, Vec::new())
 }
+
+/// The most distinct `osmaterial` assets one region start reads into the store
+/// (Q923).
+///
+/// A Ferroan bound and not a port. The pin counts nothing: `EventManager_OnObjectAddedToScene`
+/// (212-219 at Pin10 `7dbaf74dd6`) walks every part of every group the scene
+/// admits and [`GetStoredMaterialInFace`](377-435) fetches the asset each face's
+/// `MaterialID` names, on the scene-load thread and one after another, so a region
+/// whose stored objects reference a thousand materials reads a thousand assets
+/// before it answers its first request. This is the count AGENTS.md §6 asks for
+/// instead, and it bounds the walk and the fetches together: the walk stops
+/// collecting at it and the fetch loop then has no more than that many to do.
+pub const MAX_STARTUP_MATERIAL_ASSETS: usize = 256;
+
+/// The wall time one start's fill may take, [`MAX_STARTUP_MATERIAL_ASSETS`]'s
+/// second bound.
+///
+/// Every fetch carries its own thirty-second timeout (`remote_asset.rs` 104), so
+/// a count bound alone still leaves the start waiting on an asset service that
+/// accepts and never answers: two and a half hours at the bound above. The
+/// ceiling is checked between fetches and not inside one, so the worst case is
+/// the ceiling plus that one in-flight timeout.
+pub const MAX_STARTUP_FILL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Why one start's fill stopped before it ran out of groups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FillStop {
+    /// The walk named [`MAX_STARTUP_MATERIAL_ASSETS`] distinct ids.
+    Count,
+    /// [`MAX_STARTUP_FILL`] elapsed before the fetches were done.
+    Time,
+}
+
+/// What one start's fill of the store found and did with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MaterialsFill {
+    /// Distinct non-nil material ids the walk named, in the order it met them.
+    pub named: usize,
+    /// How many of those the asset service answered with an asset
+    /// (`GetStoredMaterialInFace` 392-397).
+    pub answered: usize,
+    /// How many of those decoded to a record the store now holds (422-432).
+    pub stored: usize,
+    /// How many decoded to an ordinary diffuse face, which 413-420 clears the
+    /// face's id for and stores nothing.
+    pub cleared: usize,
+    /// [`None`] when the walk ran to the end of the groups.
+    pub stopped: Option<FillStop>,
+}
+
+/// The region start's fill of the store, and the half of the pin's first fill
+/// Ferroan has a path for.
+///
+/// `AddRegion` (99) hangs `EventManager_OnObjectAddedToScene` on the scene and
+/// 212-219 walks every part of every group it admits, so a region that restores
+/// its stored objects fills `m_Materials` before the first viewer arrives and
+/// both handlers serve what the parts reference. This is that walk:
+/// `GetStoredMaterialsInPart` (339-372) over the faces it reads, the default
+/// texture at 355-358 and then each non-null `FaceTextures` entry at 361-364,
+/// each face's id fetched at 392 and added to the collection at 430.
+///
+/// Four divergences are recorded rather than reproduced.
+///
+/// **The `DynAttrs` migration is not ported.** `GetStoredMaterialsInPart` runs
+/// `GetLegacyStoredMaterialsInPart` (299-332) first, which reads a part's
+/// `OpenSim`/`Materials` dictionary, removes the attribute and marks the part
+/// changed. [`MaterialsStore::adopt_legacy`] decodes those elements and exists,
+/// but nothing here calls it: a part the frame loaded is not writable from
+/// this path, and migrating without the removal and the change flag would leave
+/// the attribute in the row for the next start to migrate again.
+///
+/// **A cleared face keeps its id.** 413-420 sets `face.MaterialID` to the nil
+/// UUID, re-encodes the part's texture entry and raises `HasGroupChanged`, so the
+/// face stops referencing the ordinary diffuse asset. Ferroan's loaded part is
+/// already in the frame and this path cannot write to it, so the face keeps the
+/// id. The store answers the same way either way — 413-420 stores nothing — so a
+/// GET and a POST for that id return no row on both sides; what differs is the
+/// part's own texture entry, which still names an asset the region does not
+/// serve.
+///
+/// **The lock is not held across the fetch.** The pin takes `materialslock` at
+/// 384 and holds it through 392's fetch to 430's insert, so no reader sees the
+/// collection mid-fill. A Rust caller cannot hold a `std::sync::Mutex` across an
+/// `await`, and the store's own documentation names that as the reason the holder
+/// guards it. Nothing observes the difference: the fill runs inside `stage_caps`,
+/// before the cap listener is built, so no request can reach the store while it
+/// is being filled.
+///
+/// **A null asset service stores nothing.** 392 calls `m_scene.AssetService.Get`
+/// and a null service throws there, out of the event and into the scene's
+/// object-add path. Ferroan answers `None` from [`AssetClient::new`] for an unset
+/// `asset_server_uri` and fills nothing, which is the degraded region the pin's
+/// throw does not produce and the one AGENTS.md §6 asks for instead.
+///
+/// Every size on this path is bounded from outside: the groups and the parts by
+/// the object loader's own `MAX_REGION_OBJECTS` and `MAX_LINKSET_PRIMS`, the
+/// faces by `MAX_FACES`, each texture blob by `MAX_TEXTURE_BYTES` (`from_bytes`
+/// refuses a longer one and the walk skips it), each asset body by
+/// `MAX_ASSET_BODY`, and the ids named and the time spent by the two constants
+/// above. The walk is sequential and on the start's own task; it starts no thread
+/// and no task of its own.
+pub async fn fill_stored_objects(
+    store: &Mutex<MaterialsStore>,
+    groups: &[ferroan_scene::ObjectGroup],
+    assets: &crate::remote_asset::AssetClient,
+) -> MaterialsFill {
+    let mut fill = MaterialsFill::default();
+    let started = std::time::Instant::now();
+    let mut seen = std::collections::HashSet::new();
+    let mut ids: Vec<Uuid> = Vec::new();
+
+    // 339-372 over every part of every group.
+    'walk: for group in groups {
+        for part in &group.parts {
+            // `new Primitive.TextureEntry(part.Shape.TextureEntry)` (344). A blob
+            // that will not decode contributes no id, as 381's null shape does.
+            let Ok(entry) = ferroan_types::TextureEntry::from_bytes(&part.shape.texture) else {
+                continue;
+            };
+            // 355-358 reads the default texture first and 361-364 each present
+            // face after it. A face the wire left out is null at the pin and
+            // `None` here, and contributes nothing on either side; the default
+            // face's own id is inherited by the faces that do not carry the
+            // attribute, which is what `TextureFaceView` answers.
+            let mut named = Vec::with_capacity(ferroan_types::MAX_FACES + 1);
+            if let Some(view) = entry.default_view() {
+                named.push(view.material_id);
+            }
+            for index in 0..ferroan_types::MAX_FACES {
+                if let Some(view) = entry.face_view(index) {
+                    named.push(view.material_id);
+                }
+            }
+            for id in named {
+                // 378: `if (id.IsZero()) return false;`
+                if id.is_nil() || !seen.insert(id) {
+                    continue;
+                }
+                if ids.len() >= MAX_STARTUP_MATERIAL_ASSETS {
+                    fill.stopped = Some(FillStop::Count);
+                    ferroan_diag::drop_bound(
+                        ferroan_diag::MATERIALS_STARTUP_ASSETS,
+                        ferroan_diag::Kind::Hard,
+                        MAX_STARTUP_MATERIAL_ASSETS as u64,
+                        (ids.len() + 1) as u64,
+                        "RenderMaterials",
+                    );
+                    break 'walk;
+                }
+                ids.push(id);
+            }
+        }
+    }
+
+    fill.named = ids.len();
+    for id in ids {
+        if started.elapsed() >= MAX_STARTUP_FILL {
+            fill.stopped = Some(FillStop::Time);
+            ferroan_diag::drop_bound(
+                ferroan_diag::MATERIALS_STARTUP_ASSETS,
+                ferroan_diag::Kind::Hard,
+                MAX_STARTUP_MATERIAL_ASSETS as u64,
+                fill.named as u64,
+                "RenderMaterials",
+            );
+            break;
+        }
+        // 392-397: a null answer, an asset whose data is null or empty and a
+        // transport or decode failure all leave the face's id alone and store
+        // nothing. `get_asset` collapses the last two into `Err` and answers
+        // `Ok(None)` for a service that does not hold the asset.
+        let Ok(Some(data)) = assets.get_asset(id).await else {
+            continue;
+        };
+        fill.answered += 1;
+        let Ok(mut guard) = store.lock() else {
+            // The pin's `materialslock` is a thread that died inside it and takes
+            // the next caller with it; here the fill stops and logs, because a
+            // start that cannot read its own store is not worth failing.
+            tracing::warn!("the materials store lock was poisoned during the startup fill");
+            break;
+        };
+        match guard.decode_asset(id, &data) {
+            DecodedAsset::Stored(_) => fill.stored += 1,
+            DecodedAsset::Cleared => fill.cleared += 1,
+            DecodedAsset::Missing => {}
+        }
+    }
+    fill
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
@@ -554,6 +758,41 @@ mod tests {
             .unwrap_or(0)
     }
 
+    /// The same readout for a bound that drops work rather than refusing a
+    /// request, which [`ferroan_diag::drop_bound`] counts under `action="drop"`.
+    fn drop_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"drop\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// One stored part whose default face names one material, the shape
+    /// `load_stored_objects` leaves behind and [`fill_stored_objects`] walks.
+    fn part_naming(material: Uuid) -> ferroan_scene::ObjectPart {
+        let mut entry = ferroan_types::TextureEntry::new(ferroan_types::WHITE_TEXTURE);
+        entry.apply_default(&ferroan_types::TextureFaceSet {
+            material_id: Some(material),
+            ..Default::default()
+        });
+        let mut part = ferroan_scene::blank_part();
+        part.shape.texture = entry.to_bytes();
+        part
+    }
+
+    /// An asset client pointed at a port nothing listens on. The startup walk's
+    /// fetch loop answers `Err` from every id and stores nothing, which is what
+    /// lets the count-bound test below assert about the walk alone.
+    fn dead_asset_client() -> crate::remote_asset::AssetClient {
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+        crate::remote_asset::AssetClient::new("http://127.0.0.1:1", http)
+            .expect("a non-empty service uri builds a client")
+    }
+
     #[tokio::test]
     async fn a_get_over_an_empty_store_answers_the_pins_constant() {
         let (caps, _now, _store) = wired();
@@ -634,14 +873,14 @@ mod tests {
             // 515-523: an id the region does not hold is skipped with a log line
             // and the asset-service fallback stays commented out.
             Llsd::Binary(unknown.as_bytes().to_vec()),
-            // 500-530: a string's and an integer's `AsBinary` answer five and
-            // four bytes rather than throwing, so the sixteen-byte read at 502
-            // throws and the same catch carries on. Only a map throws out of
+            // 500-530: the string's bytes reach the read and name an id the store
+            // does not hold, and the integer's four are zero-filled into one on the
+            // pin and skipped here; 515-523 skips both. Only a map throws out of
             // `AsBinary` itself.
             Llsd::String("not a uuid at all".to_owned()),
             Llsd::Integer(4),
-            // `new(UUID, byte[])` at 502 needs sixteen bytes; eight throw and the
-            // catch skips them too.
+            // 502 zero-fills these eight to sixteen, names an id the store does not
+            // hold, and 515-523 skips it as it skips the two above.
             Llsd::Binary(vec![8u8; 8]),
             Llsd::Binary(held.as_bytes().to_vec()),
         ]);
@@ -856,8 +1095,18 @@ mod tests {
         }
     }
 
+    /// What Ferroan's element conversion answers, on the spellings it models.
+    ///
+    /// This is **not** what the pin answers. 502's read zero-fills a short array
+    /// rather than throwing on it, so the pin names an id for every element but a
+    /// map and the absent key; the recording's `zipped_element` rows measure those
+    /// in `id_from_bytes`. The comparison against them is
+    /// `the_element_conversion_agrees_where_it_claims_and_differs_where_it_does_not`
+    /// in `crates/ferroan-region/tests/materials_cap.rs`, which reads the ids out of
+    /// the recording. What is asserted here is Ferroan's own half, on inputs whose
+    /// id is the input and not something derived from it.
     #[test]
-    fn an_element_is_an_id_only_when_it_carries_sixteen_bytes() {
+    fn an_element_names_an_id_when_its_bytes_reach_sixteen() {
         let held = Uuid::from_bytes([5; 16]);
         let mut long = held.as_bytes().to_vec();
         long.extend_from_slice(&[9u8; 4]);
@@ -866,11 +1115,107 @@ mod tests {
                 Llsd::Binary(held.as_bytes().to_vec()),
                 Llsd::Binary(long),
                 Llsd::Binary(vec![5u8; 15]),
-                Llsd::String(held.to_string()),
+                Llsd::Uuid(held),
                 Llsd::Undef,
             ]),
-            vec![held, held],
-            "the pin reads sixteen from offset zero and tolerates a longer array"
+            vec![held, held, held],
+            "a binary or a uuid of sixteen or more names the id it carries, read \
+             from its first sixteen; a shorter binary and an undef name none"
+        );
+    }
+
+    /// 257 distinct ids over 257 stored parts: the walk names the first
+    /// [`MAX_STARTUP_MATERIAL_ASSETS`] of them, stops, and reports the bound with
+    /// the count it stopped at.
+    ///
+    /// The asset service answers nothing here, so this witnesses the collection
+    /// half of [`fill_stored_objects`] alone — which is the half the bound is on.
+    /// The fetch half over a service that does answer is witnessed end to end by
+    /// `startup.rs`'s `the_cap_stage_serves_the_materials_the_loaded_objects_
+    /// reference`, against the recording's own `osmaterial` bytes.
+    #[tokio::test]
+    async fn the_startup_fill_stops_at_the_count_bound_and_reports_it() {
+        let groups: Vec<ferroan_scene::ObjectGroup> = (0..=256u16)
+            .map(|index| {
+                let mut bytes = [0u8; 16];
+                bytes[0] = 0x92;
+                bytes[1] = 0x39;
+                bytes[14] = (index >> 8) as u8;
+                bytes[15] = index as u8;
+                ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part_naming(Uuid::from_bytes(bytes))],
+                }
+            })
+            .collect();
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let before = ferroan_diag::metrics();
+        let fill = fill_stored_objects(&store, &groups, &dead_asset_client()).await;
+        let after = ferroan_diag::metrics();
+        assert_eq!(
+            fill.stopped,
+            Some(FillStop::Count),
+            "the walk ran past the bound: {fill:?}"
+        );
+        assert_eq!(
+            fill.named, MAX_STARTUP_MATERIAL_ASSETS,
+            "the walk named {} ids and the bound is {MAX_STARTUP_MATERIAL_ASSETS}",
+            fill.named
+        );
+        assert_eq!(fill.answered, 0, "a dead service answered an id");
+        assert_eq!(fill.stored, 0, "a dead service stored a material");
+        assert!(
+            store.lock().unwrap().is_empty(),
+            "the bound still stored a material"
+        );
+        assert_eq!(
+            drop_count(&after, ferroan_diag::MATERIALS_STARTUP_ASSETS),
+            drop_count(&before, ferroan_diag::MATERIALS_STARTUP_ASSETS) + 1,
+            "the bound was crossed and not reported"
+        );
+    }
+
+    /// A part whose texture blob will not decode and a part whose face names the
+    /// nil UUID both contribute nothing, and the fill runs to its end without
+    /// stopping: those are the pin's own nulls (344's shape and 378's
+    /// `id.IsZero()`), not bounds.
+    #[tokio::test]
+    async fn the_startup_fill_skips_what_it_cannot_read_and_what_is_nil() {
+        let mut unreadable = ferroan_scene::blank_part();
+        unreadable.shape.texture = vec![0xff, 0xfe, 0xfd];
+        let groups = vec![
+            ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![unreadable, part_naming(Uuid::nil())],
+            },
+            // The same material twice, which 378's zero test and the walk's own
+            // set both leave as one id and not two fetches.
+            ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part_naming(Uuid::from_bytes([7; 16]))],
+            },
+            ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part_naming(Uuid::from_bytes([7; 16]))],
+            },
+        ];
+        let store = Arc::new(Mutex::new(MaterialsStore::new()));
+        let fill = fill_stored_objects(&store, &groups, &dead_asset_client()).await;
+        assert_eq!(
+            fill,
+            MaterialsFill {
+                named: 1,
+                answered: 0,
+                stored: 0,
+                cleared: 0,
+                stopped: None,
+            },
+            "an unreadable blob, a nil id and a repeated id are not two ids and \
+             not a stop"
         );
     }
 }

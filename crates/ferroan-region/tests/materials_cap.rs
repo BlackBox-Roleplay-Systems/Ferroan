@@ -61,9 +61,11 @@
 //! test for a binary element, and the `zipped_element` probe measures what that
 //! call answers for each element type: sixteen bytes for a `<uuid>`, twenty for the
 //! twenty-character string, and four, five, zero and three for the integer, string,
-//! array and short binary that `new(UUID, byte[], 0)` then throws on. Ferroan read
-//! the element type instead of the bytes and dropped the uuid, answering 200 with an
-//! empty array.
+//! array and short binary. The same rows record what `new(UUID, byte[], 0)` makes of
+//! those bytes, and it throws on **none** of them — it reads the array in order and
+//! zero-fills to sixteen — so the integer names `00000007-0000-0000-0000-000000000000`
+//! and the empty array names the nil id. Ferroan read the element type instead of the
+//! bytes and dropped the uuid, answering 200 with an empty array.
 //!
 //! The recording's `encodings` group is witnessed rather than replayed: it
 //! measures the pin's two encodings of one record disagreeing on three keys, and
@@ -82,7 +84,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use ferroan_client::CapsRegistry;
 use ferroan_llsd::{Llsd, Map, from_xml, to_xml, to_xml_spaced};
 use ferroan_region::caps_policy;
-use ferroan_region::materials::{MaterialsCaps, RENDER_MATERIALS_CAP};
+use ferroan_region::materials::{MaterialsCaps, RENDER_MATERIALS_CAP, to_osd_row_ids};
 use ferroan_scene::materials::{EMPTY_MATERIALS_RESPONSE, z_compress_osd, z_decompress_to_osd};
 use ferroan_scene::materials_store::{
     DecodedAsset, GET_CACHE_SECONDS, MAX_ZIPPED_BYTES, MaterialsStore, request_ids_within_bound,
@@ -1081,13 +1083,89 @@ fn the_zip_helpers_agree_with_the_pin_s_over_the_same_documents() {
 /// Q923 FIX 2: an id the viewer spells as an LLSD `<uuid>` element is read the way
 /// the pin reads one, as bytes and not as an element type.
 ///
+/// The element conversion at 502 against the pin's own construction, row by row.
+///
+/// `id_from_bytes` is what `new(elem.AsBinary(), 0)` answered on the pin and
+/// `id_threw` the exception it threw, both read out of the recording and not
+/// recomputed here. The construction throws on nothing the probe measured, so the
+/// pin names an id for every element but a map and the absent key.
+/// [`to_osd_row_ids`] models the call for the three spellings a viewer writes an id
+/// in and answers nothing for the fixed-width kinds, so the two agree on the two
+/// rows whose bytes reach sixteen and differ on the rest — where the pin's id is
+/// those bytes and zeros, which no `osmaterial` a grid handed out carries, and
+/// 515-523 skips it there as Ferroan's silence skips it here.
+///
+/// The divergence is asserted and not hidden, so a pin bump that moved either half
+/// reddens here: this fails if the construction starts throwing on a short array,
+/// if it stops answering one, or if Ferroan begins answering a spelling the port
+/// does not model.
+#[test]
+fn the_element_conversion_agrees_where_it_claims_and_differs_where_it_does_not() {
+    // A map is the one element the pin's `AsBinary` throws on — at 491 rather than
+    // at 502 — and the one both sides answer nothing for.
+    let map = zipped_element("map");
+    assert_eq!(map["threw"].as_str(), Some("InvalidCastException"));
+    assert!(
+        map["id_from_bytes"].is_null(),
+        "the pin's construction now runs on a map element, so the element conversion \
+         this test names is not the one it measures"
+    );
+    assert!(to_osd_row_ids(&[Llsd::Map(Map::new())]).is_empty());
+
+    for (type_name, element, modelled) in [
+        ("integer", Llsd::Integer(7), false),
+        ("string", Llsd::String("seven".to_owned()), false),
+        ("array", Llsd::Array(Vec::new()), false),
+        ("binary", Llsd::Binary(vec![1, 2, 3]), false),
+        (
+            "uuid",
+            Llsd::Uuid(
+                Uuid::parse_str("92392392-3923-9239-2392-392392392393")
+                    .expect("a literal in this test"),
+            ),
+            true,
+        ),
+        (
+            "long-string",
+            Llsd::String("0123456789abcdefghij".to_owned()),
+            true,
+        ),
+    ] {
+        let row = zipped_element(type_name);
+        let recorded = row["id_from_bytes"].as_str().unwrap_or_else(|| {
+            panic!(
+                "{type_name}: the pin's `new(elem.AsBinary(), 0)` answered no id, so \
+                 this row is not the witness its half of the test names"
+            )
+        });
+        let answered = to_osd_row_ids(&[element]).first().copied();
+        if modelled {
+            assert_eq!(
+                answered,
+                Some(Uuid::parse_str(recorded).expect("the recorded id parses")),
+                "{type_name}: Ferroan's element conversion answers a different id \
+                 from the pin's, on bytes both sides read the same way"
+            );
+        } else {
+            assert_eq!(
+                answered, None,
+                "{type_name}: Ferroan now answers an id for a spelling the port does \
+                 not model, so the divergence this test records is not the one it \
+                 records"
+            );
+        }
+    }
+}
+
 /// `RenderMaterialsPostCap` (473-551 at Pin10 `7dbaf74dd6`) walks the request's
 /// array at 498 and reads each element at 502 with `new(elem.AsBinary(), 0)`. No
 /// test for a binary element sits anywhere in that loop, and the `zipped_element`
 /// probe measures what the call answers for all eight element types: sixteen bytes
 /// for a `<uuid>` and twenty for the twenty-character string, against four, five,
-/// zero and three for the integer, the string, the array and the short binary,
-/// which `new(UUID, byte[], 0)` then throws on and 526-530 skips.
+/// zero and three for the integer, the string, the array and the short binary.
+/// The same rows measure what the read makes of those bytes, and it throws on
+/// **none** of them: it zero-fills to sixteen, so only a map — the one type whose
+/// `AsBinary` throws at 491 — and the absent key name nothing.
 ///
 /// The recorded `post-uuid-id` row is `held-get-one`'s store with the held id
 /// spelled as a uuid instead of a binary, and the pin answers the two identically:
