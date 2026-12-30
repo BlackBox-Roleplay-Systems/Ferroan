@@ -673,6 +673,14 @@ pub(super) fn scene_call_with_address(
         | SceneCall::ClassifiedDelete(_)
         | SceneCall::PickDelete(_)
         | SceneCall::UpdateUserInfo(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        // Q921's (399). `circuit_dispatch` answers it before the frame is
+        // reached, and the frame holds no profile connector to ask, so the arm
+        // that stands here to keep the match exhaustive gives the answer
+        // `user_preferences.rs` gives for a region with no subscriber: the pin's
+        // `HandleUserInfoRequest` `else` (9549-9553), which is a packet and not a
+        // silence, and unlike Q861's four above it is not `[UserProfiles]
+        // ProfileServiceURL`'s absence that produces it.
+        SceneCall::UserInfoRequest => SceneAnswer::Ready(Ok(user_preferences::no_subscriber())),
         // Q866's five group finance and vote requests take no routing: the
         // circuit posts them and the answer is this arm. The pin's five
         // handlers (`LLClientView.cs` 11815-11844) invoke events that no

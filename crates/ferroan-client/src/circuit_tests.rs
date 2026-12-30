@@ -1152,6 +1152,11 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                 Ok(SceneReply::Pose(stored_pose(position)))
             }
             SceneCall::TeleportLureRequest { .. } => Ok(SceneReply::Applied),
+            // Q921: a test scene has no profile service, and the pin's
+            // `HandleUserInfoRequest` answers `(false, true, "")` past a
+            // registered module rather than nothing. `Missing` here stands for
+            // the region's own answer, which `user_preferences.rs` gives.
+            SceneCall::UserInfoRequest => Ok(SceneReply::Missing),
             SceneCall::Teleport(request) => {
                 poses.insert(agent, request.position);
                 Ok(SceneReply::Moved(SceneMove {

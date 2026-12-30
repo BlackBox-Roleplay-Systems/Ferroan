@@ -333,6 +333,16 @@ pub const CLIENT_ASYNC_ANSWERS: &str = "client.async-answers";
 /// need no bound. The configured count is the bound and the observed count is
 /// the text's length in bytes before the cut.
 pub const CLIENT_PROFILE_TEXT_BYTES: &str = "client.profile-text-bytes";
+/// The one email the (400) `UserInfoReply` carries
+/// (`client.user-info-email-bytes`, Q921). `SendUserInfoReply` writes it through
+/// the one-argument `Utils.StringToBytes` (`LLClientView.cs` 4463 at Pin10
+/// `7dbaf74dd6d4c520d31875b7e37a31fade29323a`), which caps nothing, over a
+/// `Variable 2` template field, so the array the pin allocates is as long as the
+/// text the profile service answered and the count it writes cannot hold it past
+/// 65535. Ferroan narrows the array to that width before allocating it and
+/// reports the narrowing. The configured count is the bound and the observed
+/// count is the text's length in bytes before the cut.
+pub const CLIENT_USER_INFO_EMAIL_BYTES: &str = "client.user-info-email-bytes";
 /// The bridges one circuit has running for the viewer's (169)
 /// (`client.avatar-properties`, Q885, row P5.47d). `LLClientView.cs` 8542
 /// registers `PacketType.AvatarPropertiesRequest` async

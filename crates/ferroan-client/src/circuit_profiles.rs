@@ -331,12 +331,12 @@ impl State {
         self.enqueue_profile_job(call)
     }
 
-    /// The one admission both halves go through, since the pin puts all eight on
+    /// The one admission all three go through, since the pin puts every one of
     /// one engine and counts them against one another: a circuit may have
-    /// [`MAX_PROFILE_REQUESTS`] of the reads and the writes **together** out at
+    /// [`MAX_PROFILE_REQUESTS`] of the reads, the writes and the (399) **together** out at
     /// once, and [`MAX_GENERIC_REQUESTS`] of Q862's presence jobs out beside
     /// them, each under its own id, and the queue is deep enough for both.
-    fn enqueue_profile_job(&mut self, call: SceneCall) -> Result<(), CircuitError> {
+    pub(super) fn enqueue_profile_job(&mut self, call: SceneCall) -> Result<(), CircuitError> {
         // The engine and its queue are created together with the login scene, so
         // a circuit without one has no bridges and no count, and this is the
         // whole of the test for both.
@@ -621,6 +621,15 @@ pub(super) fn answer_profile(result: SceneResult) -> Option<ProfileRequest> {
         Ok(SceneReply::Picks { target, picks }) => Some(ProfileRequest::Picks { target, picks }),
         Ok(SceneReply::PickInfo(info)) => Some(ProfileRequest::PickInfo(info)),
         Ok(SceneReply::Alert { message, modal }) => Some(ProfileRequest::Alert { message, modal }),
+        Ok(SceneReply::UserInfo {
+            im_via_email,
+            visible,
+            email,
+        }) => Some(ProfileRequest::UserInfo {
+            im_via_email,
+            visible,
+            email,
+        }),
         _ => None,
     }
 }

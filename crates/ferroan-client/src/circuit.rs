@@ -134,10 +134,10 @@ use ferroan_protocol::msgs::{
     RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
     SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger, StartPingCheck,
     TeleportLocal, TeleportLocationRequest, TeleportLureRequest, UUIDGroupNameReply,
-    UUIDGroupNameRequest, UUIDNameRequest, UpdateUserInfo, UseCircuitCode, agent_group_data_update,
-    avatar_interests_reply, avatar_properties_reply, force_object_select, group_profile_reply,
-    group_titles_reply, logout_reply, offline_notification, online_notification, packet_ack,
-    start_ping_check, uuid_group_name_reply,
+    UUIDGroupNameRequest, UUIDNameRequest, UpdateUserInfo, UseCircuitCode, UserInfoReply,
+    UserInfoRequest, agent_group_data_update, avatar_interests_reply, avatar_properties_reply,
+    force_object_select, group_profile_reply, group_titles_reply, logout_reply,
+    offline_notification, online_notification, packet_ack, start_ping_check, uuid_group_name_reply,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -188,6 +188,13 @@ mod circuit_presence;
 // not in this file, by the same rule the comment above gives for Q758's.
 #[path = "circuit_profiles.rs"]
 mod circuit_profiles;
+// Q921: the (399) `UserInfoRequest` a viewer posts for its own
+// preferences, and the (400) that answers it. The same rule as Q885's: the
+// declarations, the packet arm in the decode chain and the serve loop's select
+// arm are the whole of this file's edit, and the two methods land in the file
+// named here.
+#[path = "circuit_user_info.rs"]
+mod circuit_user_info;
 
 // The order Q860's (178) gives the stored picks before the cut at 4389 takes its
 // twenty: the culture order the pin's runtime answered, recorded, and the
@@ -1254,6 +1261,13 @@ pub enum SceneCall {
     /// reduced to a bool pair by `HandleUpdateUserInfo` (9556-9568), into
     /// `UserProfileModule.UpdateUserPreferences` (1487-1507).
     UpdateUserInfo(SceneUserInfo),
+    /// `UserInfoRequest` (399): the asker's own three preferences, from a packet
+    /// whose two ids no handler reads. `HandleUserInfoRequest` (9544-9554)
+    /// passes the client alone into `UserProfileModule.UserPreferencesRequest`
+    /// (1515-1533), which asks the profile service for that account and answers
+    /// [`SceneReply::UserInfo`]. Registered async at 8569, so it rides the same
+    /// queue, the same bound and the same one-at-a-time order as the four above.
+    UserInfoRequest,
     /// `ActivateGroup` (368), the group id the packet's `AgentData` carries.
     /// `GroupsModule.ActivateGroup` (788-799) stores the choice through
     /// `SetAgentActiveGroup` — whose refusal a non-member's activation ignores,
@@ -1991,6 +2005,16 @@ pub enum SceneReply {
     Missing,
     /// A post with no answer was queued. No packet uses it.
     Applied,
+    /// `UserProfileModule.UserPreferencesRequest` (1515-1533) answered: the
+    /// asker's own three preferences, for packet 400. `SendUserInfoReply`
+    /// (4453-4468) derives `DirectoryVisibility` from `visible` as the literal
+    /// `"default"` or `"hidden"` and takes the `AgentID` from the circuit, so
+    /// nothing else rides this.
+    UserInfo {
+        im_via_email: bool,
+        visible: bool,
+        email: String,
+    },
     /// The agent's active group, ready for packet 387.
     AgentDataUpdate(SceneAgentData),
     /// `GroupsModule.ActivateGroup` (788-799) answered: the 387 for the viewer
@@ -2372,6 +2396,14 @@ enum ProfileRequest {
     },
     /// `pickinforequest`: one pick record, position already parsed.
     PickInfo(ScenePickInfo),
+    /// Q921: `user_preferences_request`, the asker's own three preferences. No
+    /// target rides it, because packet 400 carries the circuit's own agent and
+    /// not one the request asked about.
+    UserInfo {
+        im_via_email: bool,
+        visible: bool,
+        email: String,
+    },
     /// Q861: `LLClientView.SendAgentAlertMessage` (3232-3244), which the module
     /// raises on the service's `false` return (`UserProfileModule.cs`
     /// 1466-1467, 846-847, 1364-1365 and 1504) and from two guards that are not
@@ -7009,6 +7041,15 @@ impl State {
                     visible: visibility != "hidden",
                 }))?;
             }
+        } else if packet.id == UserInfoRequest::ID {
+            // `HandleUserInfoRequest` (`LLClientView.cs` 9544-9554): registered
+            // async at 8569, so the handler runs on the client's
+            // `m_asyncPacketProcess` job queue and the bridge does the same. The
+            // handler reads neither of the packet's two ids — it takes
+            // `Packet _` and passes the client alone — and raises
+            // `OnUserInfoRequest`, which `UserProfileModule.UserPreferencesRequest`
+            // (1515-1533) answers from the profile service.
+            self.request_user_info()?;
         } else if packet.id == AvatarPropertiesRequest::ID {
             // `HandleAvatarPropertiesRequest` (`LLClientView.cs` 9060-9064):
             // registered async at 8542, so the handler runs on the client's
@@ -11312,6 +11353,13 @@ async fn serve_socket_reporting(
                     Some(AsyncAnswer::Profile(ProfileRequest::PickInfo(info))) => {
                         state.send_pick_info_reply(&expect, info)?;
                     }
+                    Some(AsyncAnswer::Profile(ProfileRequest::UserInfo {
+                        im_via_email,
+                        visible,
+                        email,
+                    })) => {
+                        state.send_user_info_reply(&expect, im_via_email, visible, &email)?;
+                    }
                     Some(AsyncAnswer::Profile(ProfileRequest::Alert { message, modal })) => {
                         state.send_agent_alert(&expect, &message, modal)?;
                     }
@@ -12077,6 +12125,11 @@ mod tests {
                     }))
                 }
                 SceneCall::TeleportLureRequest { .. } => Ok(SceneReply::Applied),
+                // Q921: a test scene has no profile service, and the pin's
+                // `HandleUserInfoRequest` answers `(false, true, "")` past a
+                // registered module rather than nothing. `Missing` here stands for
+                // the region's own answer, which `user_preferences.rs` gives.
+                SceneCall::UserInfoRequest => Ok(SceneReply::Missing),
                 SceneCall::Teleport(request) => {
                     poses.insert(agent, request.position);
                     Ok(SceneReply::Moved(SceneMove {

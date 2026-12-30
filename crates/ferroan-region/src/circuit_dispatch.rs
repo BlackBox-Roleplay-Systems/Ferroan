@@ -432,6 +432,19 @@ pub(super) async fn dispatch_circuits(
             if let SceneCall::UpdateUserInfo(info) = call {
                 return profile_writes::update_user_info(profile_services.clone(), agent, info);
             }
+            // Q921: the (399) `UserInfoRequest`, whose handler is
+            // `UserProfileModule.UserPreferencesRequest` (1515-1533) and not one
+            // of the four generic messages above, so it has no entry in
+            // `profile_bridge::HANDLERS`. It rides the same registered gate:
+            // the pin subscribes `OnUserInfoRequest` at 449 inside the same
+            // `Enabled` test those four are registered under. Unlike all four it
+            // does answer a region with no profile service —
+            // `HandleUserInfoRequest` (9549-9553) has an `else` that sends
+            // `(false, true, "")` when nothing is subscribed — and the handler
+            // below is that `else`, not a silence.
+            if matches!(call, SceneCall::UserInfoRequest) {
+                return user_preferences::user_preferences_request(profile_services.clone(), agent);
+            }
             // Q885: the (169) `AvatarPropertiesRequest`, whose NPC arm the frame
             // answers below. The call reaches the fall-through only while the
             // profiles module is registered, because at the pin the module's

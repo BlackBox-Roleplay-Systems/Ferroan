@@ -124,6 +124,15 @@ mod profile_bridge;
 // connector, the cache and the one circuit worker instead.
 mod profile_writes;
 
+// Q921: the (399) `UserInfoRequest`, whose handler is
+// `UserProfileModule.UserPreferencesRequest` (1515-1533) and not a (261) generic
+// message, so it has no entry in `profile_bridge::HANDLERS` and is not one of
+// Q861's four writes either. It shares both files' connector, their
+// `GetUserProfileServerURI` endpoint test and the one circuit worker, and it is
+// the one of the three that answers a region with no profile service rather than
+// sending nothing.
+mod user_preferences;
+
 #[cfg(test)]
 use circuit_dispatch::dispatch;
 #[cfg(test)]
