@@ -917,8 +917,10 @@ mod tests {
     /// and it fails the way a grid whose groups server answers a membership with
     /// an id it cannot parse makes it: a `RESULT` map whose `GroupID` is not an
     /// id, the shape `groups.rs`'s own `an id that is not an id` row spoils a
-    /// record with. The create itself is answered by the same stub, so the
-    /// difference between this test and the one above is the one read.
+    /// record with. The create itself is answered by the same stub. The test
+    /// above is not: it runs over `seeded(None)`'s local connector, so what the
+    /// two share is this bridge and these arguments and not the store, and no
+    /// stub run in this file answers a create's membership readably.
     #[tokio::test]
     async fn a_create_whose_founder_data_cannot_be_read_still_answers_the_reply() {
         let (groups, task) = stub_robust(|body| {
