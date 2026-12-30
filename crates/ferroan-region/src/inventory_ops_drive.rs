@@ -5946,9 +5946,10 @@ mod tests {
     /// what Ferroan's create gate does, in both directions:
     /// `PermissionsModule.CanCreateUserInventory` (`PermissionsModule.cs`
     /// 2478-2488) refuses the LSL type under `m_allowedScriptCreators ==
-    /// UserSet.Administrators` and an agent who is not an administrator, and admits
-    /// every other type whatever the state — 2481 answers `true` under the bypass
-    /// and 2482-2483 for every type but LSL.
+    /// UserSet.Administrators` at 2484 and an agent who is not an administrator,
+    /// and admits every other type whatever the state — 2481 answers `true` under
+    /// the bypass, and 2483's test is false for every type but LSL, so 2487 returns
+    /// `true`.
     ///
     /// `link-refused-by-the-create-gate` does not witness this: its rig subscribed
     /// the permissions hub's handler with a fixed answer rather than registering the
@@ -5984,7 +5985,7 @@ mod tests {
         assert_eq!(
             timeline,
             ["METHOD=ADDITEM".to_owned()],
-            "2482-2483 admits every type but LSL"
+            "2483's test is false for an object type, so 2487 admits it"
         );
         assert_eq!(delivered.len(), 1, "and the viewer is told");
     }

@@ -2260,15 +2260,16 @@ static class Program
             // below subscribes, so the case witnesses 2478-2488 running and not a
             // handler this file wrote.
             //
-            // `allowed_script_creators = Administrators` is the restriction 2481
-            // tests; the default at 96 is `All`, which would answer true.
+            // `allowed_script_creators = Administrators` is the restriction 2483's
+            // LSL clause tests at 2484; the default at 96 is `All`, which would
+            // answer true.
             // `allow_grid_gods = true` is what makes the refusal rest on the
             // *linker*: 648 opens, 650 finds the present presence and 652 reads its
-            // `GodController.UserLevel`, which 1217 built at 0 because the account
-            // fake answers null. Left at its default of false, 659 would answer
-            // false for everybody including an administrator, and the case would
-            // witness a region that recognises no grid god rather than one that
-            // restricts script creation to them.
+            // `GodController.UserLevel`, which `ScenePresence.cs` 1217 built at 0
+            // because the account fake answers null. Left at its default of false,
+            // 659 would answer false for everybody including an administrator, and
+            // the case would witness a region that recognises no grid god rather
+            // than one that restricts script creation to them.
             //
             // `serverside_object_permissions` is left alone: 158's default of true
             // makes `m_bypassPermissions` false, which is the state in which any of
