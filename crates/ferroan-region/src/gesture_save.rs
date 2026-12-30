@@ -1064,25 +1064,10 @@ mod tests {
     #[tokio::test]
     async fn the_next_login_reads_the_pairs_the_recorded_packets_wrote() {
         let cases = cases();
-        let toggles = &cases["gesture_toggles"];
-        let agent = uuid(
-            toggles["agent"]
-                .as_str()
-                .expect("the recording names its agent"),
-        );
-        let gesture_asset_type = cases["saved_item_asset"]["constants"]["asset_type_gesture"]
-            .as_i64()
-            .expect("the recording's constants name the gesture asset type");
-        assert_eq!(
-            gesture_asset_type, 21,
-            "the pin's run records AssetType.Gesture as 21, the number \
-             SQLiteXInventoryData.cs 213 binds"
-        );
-
         // A copy of the shipped schema, taken the way the services crate's own
-        // inventory fixture takes it. The guard outlives the reader's pool and the
-        // server is stopped and joined before the body ends, so the file is closed
-        // before the folder is removed.
+        // inventory fixture takes it. The assertions below run under `caught`,
+        // so the server is stopped and joined and the pool closed before the
+        // guard removes the folder on a failing path as well as on a passing one.
         let dir = ferroan_testkit::TempDir::new("ferroan-gesture-save");
         let path = dir.path().join("XInventoryStore.db");
         std::fs::copy(
@@ -1102,6 +1087,9 @@ mod tests {
             false,
         );
         let reader = http.service();
+        // The handle the teardown closes the pool through while the body owns
+        // the service the router now holds.
+        let closer = http.closer();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a port");
@@ -1125,111 +1113,141 @@ mod tests {
             .expect("a client");
         let inventory = InventoryClient::new(&base, client).expect("the service names an endpoint");
 
-        let seed = toggles["seed"]
-            .as_array()
-            .expect("the recording seeds two rows");
-        assert_eq!(seed.len(), 2, "the pin ran two rows: {seed:?}");
-        for row in seed {
-            assert!(
-                inventory
-                    .add_item(&seeded_item(row))
-                    .await
-                    .expect("the add reaches the service"),
-                "the service took the recording's seeded row"
-            );
-        }
-
-        let activate = toggles["activate"]["blocks"]
-            .as_array()
-            .expect("the recording's activate packet");
-        let items: Vec<Uuid> = activate
-            .iter()
-            .map(|block| uuid(block["item_id"].as_str().expect("the block names its item")))
-            .collect();
-        perform_gesture(
-            &GestureJob {
-                actor: agent,
-                items,
-                active: true,
-                slot: MoveSlot::none(),
-            },
-            &inventory,
-        )
-        .await;
-        assert_pairs(
-            &reader,
-            agent,
-            &toggles["activate"]["rows_after"],
-            gesture_asset_type,
-            "the activate",
-        )
-        .await;
-
-        let deactivate = toggles["deactivate"]["blocks"]
-            .as_array()
-            .expect("the recording's deactivate packet");
-        assert_eq!(
-            deactivate.len(),
-            1,
-            "the deactivate packet named one row: {deactivate:?}"
-        );
-        let target = uuid(
-            deactivate[0]["item_id"]
-                .as_str()
-                .expect("the block names its item"),
-        );
-        perform_gesture(
-            &GestureJob {
-                actor: agent,
-                items: vec![target],
-                active: false,
-                slot: MoveSlot::none(),
-            },
-            &inventory,
-        )
-        .await;
-        assert_pairs(
-            &reader,
-            agent,
-            &toggles["deactivate"]["rows_after"],
-            gesture_asset_type,
-            "the deactivate",
-        )
-        .await;
-
-        // The deactivated row is out of the login list, so its own row comes back
-        // through the connector: the write of it is witnessed here and not only in
-        // the activate step's pair.
-        let recorded = toggles["deactivate"]["rows_after"]
-            .as_array()
-            .expect("the recording's rows after the packet")
-            .iter()
-            .find(|row| uuid(row["item_id"].as_str().expect("the row names its item")) == target)
-            .expect("the deactivated row is among them");
-        let row = inventory
-            .get_item(agent, target)
-            .await
-            .expect("the read reaches the service")
-            .expect("the deactivated row stands");
-        assert_eq!(
-            row.flags, 0,
-            "the row the deactivate named is out of the store's selection"
-        );
-        assert_eq!(
-            row.asset_id,
-            uuid(
-                recorded["asset_id"]
+        // The assertions run under `caught`, the pattern `main.rs`'s wiring test
+        // and `tests/create_region.rs` set: a failed `expect` or `assert` is
+        // caught at the poll boundary instead of unwinding past the teardown,
+        // which would leave the server running with the store's pool open over a
+        // folder the guard is removing. The body owns the recording's reads and
+        // the two handles the walks go through.
+        let outcome = ferroan_testkit::caught(async move {
+            let toggles = &cases["gesture_toggles"];
+            let agent = uuid(
+                toggles["agent"]
                     .as_str()
-                    .expect("the row names its asset")
-            ),
-            "and still carries the recording's asset, which the list no longer shows"
-        );
+                    .expect("the recording names its agent"),
+            );
+            let gesture_asset_type = cases["saved_item_asset"]["constants"]["asset_type_gesture"]
+                .as_i64()
+                .expect("the recording's constants name the gesture asset type");
+            assert_eq!(
+                gesture_asset_type, 21,
+                "the pin's run records AssetType.Gesture as 21, the number \
+                 SQLiteXInventoryData.cs 213 binds"
+            );
+            let seed = toggles["seed"]
+                .as_array()
+                .expect("the recording seeds two rows");
+            assert_eq!(seed.len(), 2, "the pin ran two rows: {seed:?}");
+            for row in seed {
+                assert!(
+                    inventory
+                        .add_item(&seeded_item(row))
+                        .await
+                        .expect("the add reaches the service"),
+                    "the service took the recording's seeded row"
+                );
+            }
 
+            let activate = toggles["activate"]["blocks"]
+                .as_array()
+                .expect("the recording's activate packet");
+            let items: Vec<Uuid> = activate
+                .iter()
+                .map(|block| uuid(block["item_id"].as_str().expect("the block names its item")))
+                .collect();
+            perform_gesture(
+                &GestureJob {
+                    actor: agent,
+                    items,
+                    active: true,
+                    slot: MoveSlot::none(),
+                },
+                &inventory,
+            )
+            .await;
+            assert_pairs(
+                &reader,
+                agent,
+                &toggles["activate"]["rows_after"],
+                gesture_asset_type,
+                "the activate",
+            )
+            .await;
+
+            let deactivate = toggles["deactivate"]["blocks"]
+                .as_array()
+                .expect("the recording's deactivate packet");
+            assert_eq!(
+                deactivate.len(),
+                1,
+                "the deactivate packet named one row: {deactivate:?}"
+            );
+            let target = uuid(
+                deactivate[0]["item_id"]
+                    .as_str()
+                    .expect("the block names its item"),
+            );
+            perform_gesture(
+                &GestureJob {
+                    actor: agent,
+                    items: vec![target],
+                    active: false,
+                    slot: MoveSlot::none(),
+                },
+                &inventory,
+            )
+            .await;
+            assert_pairs(
+                &reader,
+                agent,
+                &toggles["deactivate"]["rows_after"],
+                gesture_asset_type,
+                "the deactivate",
+            )
+            .await;
+
+            // The deactivated row is out of the login list, so its own row comes back
+            // through the connector: the write of it is witnessed here and not only in
+            // the activate step's pair.
+            let recorded = toggles["deactivate"]["rows_after"]
+                .as_array()
+                .expect("the recording's rows after the packet")
+                .iter()
+                .find(|row| {
+                    uuid(row["item_id"].as_str().expect("the row names its item")) == target
+                })
+                .expect("the deactivated row is among them");
+            let row = inventory
+                .get_item(agent, target)
+                .await
+                .expect("the read reaches the service")
+                .expect("the deactivated row stands");
+            assert_eq!(
+                row.flags, 0,
+                "the row the deactivate named is out of the store's selection"
+            );
+            assert_eq!(
+                row.asset_id,
+                uuid(
+                    recorded["asset_id"]
+                        .as_str()
+                        .expect("the row names its asset")
+                ),
+                "and still carries the recording's asset, which the list no longer shows"
+            );
+        })
+        .await;
+        // Stop the server and join it, then close the pool, before the cleanup,
+        // on both paths. The runtime is still the test's own and drives sqlx's
+        // connection tasks, and `finish` then proves the folder is gone or
+        // re-raises the body's own failure once it is.
         shutdown.send(()).expect("the server takes the signal");
         tokio::time::timeout(Duration::from_secs(30), server)
             .await
             .expect("the server stops inside the test's own patience")
             .expect("the server task does not panic");
+        closer.close().await;
+        dir.finish(outcome);
     }
 
     /// The pairs the next login reads, against the pairs the recording's rows leave
