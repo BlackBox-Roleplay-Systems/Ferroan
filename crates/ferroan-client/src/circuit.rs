@@ -722,9 +722,11 @@ pub enum SceneCall {
     SetAppearance(ferroan_scene::set_appearance::SetAppearanceInput),
     /// `AgentIsNowWearing`: the outfit the viewer says it is wearing, one row per
     /// `WearableData` entry in packet order (`Client_OnAvatarNowWearing`, Q917).
-    /// One inbound slot, no answer. A refused post waits on the circuit (the
-    /// latest only) and is posted again, because a viewer sends the list once per
-    /// outfit change and does not resend.
+    /// One inbound slot, no answer. A refused post waits on the circuit and is
+    /// posted again carrying every change the viewer made while it was full and
+    /// not the newest packet alone, because a viewer sends the list once per
+    /// outfit change and does not resend; `hold_together` in
+    /// `circuit_now_wearing.rs` is the rule that keeps them apart by slot.
     NowWearing(Vec<ferroan_scene::now_wearing::Wearing>),
     /// `RegionHandshakeReply`, which starts `SendInitialData`'s wait. One
     /// inbound slot, no answer. A refused post waits on the circuit.
@@ -2961,11 +2963,17 @@ struct State {
     /// lose the look until the next outfit change; only the newest is worth
     /// keeping, as with [`Self::always_run`] and [`Self::pending_update`].
     pending_set_appearance: Option<(Uuid, ferroan_scene::set_appearance::SetAppearanceInput)>,
-    /// The latest `AgentIsNowWearing` the frame has not taken yet (Q917). A
-    /// viewer sends the list once per outfit change and does not resend, so a
-    /// refused post would lose the change until the next one; only the newest is
-    /// worth keeping, as with [`Self::pending_set_appearance`]. The rows are
-    /// bounded by the datagram the packet arrived in.
+    /// The `AgentIsNowWearing` rows the frame has not taken yet (Q917). A viewer
+    /// sends the list once per outfit change and does not resend, so a refused
+    /// post must not lose the change until the next one — and unlike
+    /// [`Self::pending_set_appearance`], whose newest packet is the whole of the
+    /// look, this hold keeps every change made while the frame refuses, one layer
+    /// per slot and the newest packet last, through `hold_together` in
+    /// `circuit_now_wearing.rs`. So the rows are not bounded by the datagram the
+    /// packet arrived in alone: `SLOTS * 5 + 255`, the 256-slot space at the
+    /// five-item layer cap plus one datagram's worth of count-byte rows, is the
+    /// bound that module gives, and the hold refuses, truncates, drops and
+    /// delays nothing, so no limit id is tied to it.
     pending_now_wearing: Option<(Uuid, Vec<ferroan_scene::now_wearing::Wearing>)>,
     /// Refused `AgentAnimation` posts, oldest first. A start and the stop
     /// after it both stay: only the latest motion post is worth keeping.
