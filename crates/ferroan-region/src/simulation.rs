@@ -2255,8 +2255,8 @@ async fn apply_agent_data(state: &SimulationState, agent: Uuid, args: &Map<Strin
     // the profile cap; a lookup that fails leaves `None`, because the pin's
     // branch for a group the client does not hold writes nothing to the cache
     // either (5474–5479 sends the viewer a group update and stops there).
-    // That packet is not ported, and is recorded as a divergence in
-    // `crates/ferroan-region/README.md`.
+    // That packet is not ported, and `group_member_data.rs`'s `//!` records the
+    // divergence.
     let active_group = match args
         .get("active_group_title")
         .and_then(Value::as_str)

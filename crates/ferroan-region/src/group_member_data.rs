@@ -131,7 +131,7 @@
 //!   same holds for `OnlineStatus`, whose null and empty spellings both write no
 //!   `last_login` (2271-2272).
 //! - The session cache the zero-id fallback reads has four writers at the pin and
-//!   one here. `LLClientView.m_activeGroupID` has no initialiser at 418, so a
+//!   three here. `LLClientView.m_activeGroupID` has no initialiser at 418, so a
 //!   fresh client holds `UUID.Zero`; `RefreshGroupMembership` (13198-13239) then
 //!   fills it from `GetActiveMembershipData` at 13225 or clears it at 13234, and
 //!   the `ScenePresence` constructor calls that at 1253;
@@ -140,17 +140,34 @@
 //!   arrival overwrites it at `ScenePresence.cs` 5468 when the arriving agent's
 //!   group is one the client belongs to and asks the groups module for another
 //!   update at 5474-5478 when it is not; and `NPCModule.cs` 233 writes it on an
-//!   NPC's own client view at its creation. Ferroan posts the third —
-//!   `send_agent_data_update` sends `SceneCall::ActiveGroup` with the id the
-//!   (387) carries — and holds the first as `Uuid::nil()`. The constructor
-//!   refresh and the crossing write have no data to read here: the frame holds no
-//!   client and an arrival carries no active group, so a viewer who crosses in
-//!   and reads the cap before another (387) answers on the group its previous
-//!   session left cached, or on the zero and the empty document. The NPC record
-//!   carries the fourth word already
-//!   (`npc.rs` 439-440, against 233) and nothing posts it to the presence, so a
-//!   bot reads the zero too. [docs/found/Q762.md](../../../docs/found/Q762.md)
-//!   records all of it.
+//!   NPC's own client view at its creation.
+//!
+//!   Ferroan carries the first three. The constructor refresh is the arrival:
+//!   `serve_agent` reads [`GroupsClient::active_membership`] beside the
+//!   membership map it already read for the (386) chain, applies 13221's key test
+//!   to that same map, and hands the answer to the circuit as
+//!   `ArrivalConfig::active_group`, which `send_arrival` posts after the `Arrive`
+//!   that builds the presence it lands on. Zero posts nothing, because the fresh
+//!   presence already holds zero and a zero post could land after a crossing's
+//!   restore. The crossing arrival is the hop: `apply_agent_data` reads the three
+//!   keys `AgentData.Unpack` reads under `TryGetValue`
+//!   (`ChildAgentDataUpdate.cs` 715-722), resolves 5466's `IsGroupMember`
+//!   (`LLClientView.cs` 421) against the group service — this region holds no
+//!   cache for a client that belongs to another one — and rides the answer on
+//!   `HopReturn::active_group` into the frame's `Complete` arm, which overwrites
+//!   the presence only when the hop carried a group. A teleport carries none,
+//!   because `DoTeleportInternal` copies with `isCrossUpdate` false
+//!   (`EntityTransferModule.cs` 1168, 1397). `SendAgentDataUpdate` is
+//!   `send_agent_data_update`'s `SceneCall::ActiveGroup`, with the id the (387)
+//!   carries.
+//!
+//!   Two departures are left, and neither is one this cap reads a wrong answer
+//!   from. The 5474-5478 branch, for a group the client does not belong to, asks
+//!   the groups module for another update; Ferroan carries no group there too,
+//!   which is the half the cache is, and sends no update. And the NPC record's
+//!   fourth word is carried but unposted
+//!   (`npc.rs` 439-440, against 233), so a bot reads the zero.
+//!   [docs/found/Q762.md](../../../docs/found/Q762.md) records all of it.
 //!
 //! # Bounds
 //!
