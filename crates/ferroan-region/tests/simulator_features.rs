@@ -452,7 +452,7 @@ fn the_two_default_rows_ferroan_does_not_reproduce() {
     // `AddDefaultFeatures` never runs and the module's map stays empty. The
     // recording says exactly that — no body, no keys, and the exception type.
     let refused = row("defaults", "export-supported-not-a-boolean");
-    assert_eq!(flag(&refused, "initialised"), false);
+    assert!(!flag(&refused, "initialised"));
     assert_eq!(
         text(&refused, "exception"),
         "System.ArgumentException",
@@ -1176,7 +1176,7 @@ async fn the_seven_store_methods_answer_what_the_pin_answers() {
                 features.remove_feature("MaxAgentGroups"),
                 "{name}: the removal of a key that is there answered false"
             );
-            assert_eq!(flag(&case, "removed_present"), true);
+            assert!(flag(&case, "removed_present"));
         } else {
             assert!(
                 case.get("removed_present").is_none(),
@@ -1367,8 +1367,8 @@ async fn the_seven_store_methods_answer_what_the_pin_answers() {
                 copy.contains_key("probe-copy"),
                 "{name}: the copy did not take the key"
             );
-            assert_eq!(flag(&case, "copy_took_the_key"), true);
-            assert_eq!(flag(&case, "copy_took_the_extra"), true);
+            assert!(flag(&case, "copy_took_the_key"));
+            assert!(flag(&case, "copy_took_the_extra"));
             assert!(
                 features.try_get_feature("probe-copy").is_none(),
                 "{name}: the store took a write to the copy"
@@ -1379,13 +1379,13 @@ async fn the_seven_store_methods_answer_what_the_pin_answers() {
                     .is_none(),
                 "{name}: the store's extras took a write to the copy"
             );
-            assert_eq!(flag(&case, "store_took_the_key"), false);
-            assert_eq!(flag(&case, "store_took_the_extra"), false);
+            assert!(!flag(&case, "store_took_the_key"));
+            assert!(!flag(&case, "store_took_the_extra"));
             assert!(
                 features.try_get_feature("MaxAgentGroups").is_some(),
                 "{name}: the copy's writes reached the store"
             );
-            assert_eq!(flag(&case, "store_still_holds_the_original"), true);
+            assert!(flag(&case, "store_still_holds_the_original"));
 
             // The pin's third reader of the same map is the odd one: `GetFeatures`
             // (302–306) builds `new OSDMap(m_features)` and the recording counts
@@ -1395,9 +1395,9 @@ async fn the_seven_store_methods_answer_what_the_pin_answers() {
             // there, and Ferroan's `get_features` returns the whole map. It is
             // recorded here because it is measured, and not reproduced.
             assert_eq!(case["get_features_keys"].as_u64(), Some(0));
-            assert_eq!(flag(&case, "get_features_took_the_key"), false);
-            assert_eq!(flag(&case, "get_features_holds_the_original"), false);
-            assert_eq!(flag(&case, "m_features_holds_the_original"), true);
+            assert!(!flag(&case, "get_features_took_the_key"));
+            assert!(!flag(&case, "get_features_holds_the_original"));
+            assert!(flag(&case, "m_features_holds_the_original"));
         }
     }
 }

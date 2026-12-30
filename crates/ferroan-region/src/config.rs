@@ -1951,9 +1951,9 @@ fn money_config(
 fn simulator_features_config(
     server: &Config,
 ) -> Result<ferroan_scene::features::SimulatorFeaturesConfig, RegionConfigError> {
-    let mut config = ferroan_scene::features::SimulatorFeaturesConfig::default();
-    config.export_supported = boolean_or(server, "SimulatorFeatures", "ExportSupported", false)?;
-    Ok(config)
+    Ok(ferroan_scene::features::SimulatorFeaturesConfig {
+        export_supported: boolean_or(server, "SimulatorFeatures", "ExportSupported", false)?,
+    })
 }
 
 /// `[Estates]`, as `EstateModule.Initialise` reads it at Pin10
