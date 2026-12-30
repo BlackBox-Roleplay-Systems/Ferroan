@@ -4843,24 +4843,52 @@ impl Gz {
     /// answer no error, and a partial second header decodes the first member alone.
     /// A member whose header is only partly here is not decided yet and waits for
     /// the frames that complete it.
+    ///
+    /// One remainder is kept pending rather than decided: a lone `0x1f`, the first
+    /// of the two bytes RFC 1952 §2.3.1 puts at the head of every member, with
+    /// nothing of the pair behind it and the body still open. The second byte may
+    /// be in the frame that has not arrived, and a frame can end between them
+    /// because the transport cuts where it likes — the pin never faces the cut,
+    /// `BaseHttpServer.cs` 1161 wrapping the request stream once and 1181 reading
+    /// from the wrapper. Deciding it there ends the stream for a member that was
+    /// only beginning, and `Gz::drain` then answers at its `complete` arm for
+    /// every frame behind it, so the member is dropped whole and unread: the case
+    /// `a_frame_ending_on_a_lone_header_byte_reads_the_member_behind_it` builds,
+    /// with the method name in the member that is dropped, and the same cut over a
+    /// damaged second trailer reporting success over a member whose checksum was
+    /// never reached.
+    ///
+    /// At the real end of the body the pending byte is decided as every other
+    /// remainder is, and that is what .NET answers: measured on 10.0.14, a member
+    /// followed by a lone `0x1f` decodes to the member with no error and a whole
+    /// document followed by one decodes to the whole document, so the stream ends
+    /// with the member in front of the byte and the byte is left unread with it
+    /// (`.scratch/gzprobe4/probe.cs`, its output at `.scratch/log/gzprobe4.txt`).
     fn settle(&mut self) {
         let Stream::Parked(feed) = &mut self.state else {
             return;
         };
         if feed.pos < feed.raw.len() {
-            if feed.raw[feed.pos..].starts_with(&GZ_MAGIC) {
+            let rest = &feed.raw[feed.pos..];
+            let another = rest.starts_with(&GZ_MAGIC);
+            // The one remainder that is not a decision: the pair's first byte and
+            // nothing of it behind, with frames still to come.
+            let pending = !another && rest.len() == 1 && rest[0] == GZ_MAGIC[0] && !feed.ended;
+            if another {
                 // Another member follows, and the decoder reads it from where the
                 // last one ended: the frames are the same whatever the framing was.
                 let feed = std::mem::take(feed);
                 self.state = Stream::Live(GzDecoder::new(feed));
-            } else {
+            } else if !pending {
                 self.complete = true;
             }
             return;
         }
         if feed.ended {
             // The body ended at the end of a member: the stream ended with it and
-            // there is no member behind.
+            // there is no member behind. A lone header byte left at the real end of
+            // the body is decided in the block above and not here, `pending` having
+            // gone false with `ended`, and lands on the same answer.
             self.complete = true;
         }
     }
@@ -6789,12 +6817,21 @@ mod tests {
     /// them, so a document a caller split across two members is one document.
     /// The reader this replaced returned the end of the first member as the end
     /// of the stream and handed the parse the first half of it.
+    ///
+    /// The framings are the whole stream's *and* the member boundary's, because
+    /// the two ask different questions: a framing that cuts inside a member tests
+    /// that the decoder survives the transport, and a framing that cuts at the
+    /// boundary tests what happens to the member behind it. `0` as the border
+    /// gives only the first, which is why this test's earlier run passed while a
+    /// frame ending on the lone `0x1f` of the next member's header dropped that
+    /// member whole.
     #[test]
     fn a_call_split_over_two_gzip_members_is_read_whole() {
         let body = grid_call(&spanning_message());
         let split = body.len() / 2;
         let stream = members_of(&[&body[..split], &body[split..]]);
-        for frames in framings(&stream, 0) {
+        let boundary = stream_of(&body[..split]).len();
+        for frames in member_framings(&stream, boundary) {
             let source = read_frames(Mount::Shared, true, &frames)
                 .unwrap_or_else(|reply| panic!("{reply:?} in {} frames", frames.len()));
             assert_eq!(source.body(), body.as_bytes());
@@ -6821,9 +6858,11 @@ mod tests {
         // The trailer is the last eight bytes: CRC32 then the input size.
         let at = second.len() - 8;
         second[at] ^= 0x01;
-        let mut damaged = stream_of(&body[..split]);
+        let first = stream_of(&body[..split]);
+        let boundary = first.len();
+        let mut damaged = first.clone();
         damaged.extend_from_slice(&second);
-        for frames in framings(&damaged, 0) {
+        for frames in member_framings(&damaged, boundary) {
             assert_eq!(
                 read_frames(Mount::Shared, true, &frames).err(),
                 Some(Reply::NotFound),
@@ -6840,6 +6879,118 @@ mod tests {
         // The same two members undamaged are read, so it is the damage that
         // refuses and not the second member.
         let sound = members_of(&[&body[..split], &body[split..]]);
+        let source = read_frames(Mount::Shared, true, &[sound])
+            .unwrap_or_else(|reply| panic!("the same members undamaged: {reply:?}"));
+        assert_eq!(source.body(), body.as_bytes());
+    }
+
+    /// Two members whose first is the document's opening tag alone, so the method
+    /// name stands in the member behind a cut at the boundary and the head is a
+    /// witness of the drop and not only of a length that came out short.
+    ///
+    /// Returns the stream and the offset the second member starts at. RFC 1952
+    /// §2.3.1 puts `0x1f 0x8b` at the head of every member and a frame can end
+    /// between them, so a frame's last byte can be a lone `0x1f` — the whole of
+    /// what is there to decide on until the next frame arrives or the body ends.
+    /// The pin never faces the cut: `BaseHttpServer.cs` 1161 wraps the request
+    /// stream once and 1181 reads from the wrapper, so where the transport cut the
+    /// body is not a fact the decoder can see. The measured run is
+    /// `.scratch/gzprobe4/probe.cs` over this host's dotnet 10, its output at
+    /// `.scratch/log/gzprobe4.txt`.
+    fn members_under_a_lone_header_byte(body: &str) -> (Vec<u8>, usize) {
+        let head = "<methodCall>";
+        assert!(
+            body.starts_with(head),
+            "the document must open with the tag the first member carries"
+        );
+        let first = stream_of(head);
+        let second = stream_of(&body[head.len()..]);
+        let boundary = first.len();
+        let mut stream = first;
+        stream.extend_from_slice(&second);
+        assert!(
+            stream.len() > 2 * 256,
+            "the stream must be longer than two frames for the cut to fall inside one"
+        );
+        (stream, boundary)
+    }
+
+    /// A frame that ends on the lone `0x1f` of the next member's header reads the
+    /// member behind it.
+    ///
+    /// The member this drops carries the method name, so the witness is the head
+    /// reading no name and the body being half a document. The cut is stated as
+    /// bytes and not only as an offset: the first frame carries a whole member and
+    /// the lone byte that begins the next one's header, and the framing three
+    /// frames long puts that byte in a frame of its own.
+    #[test]
+    fn a_frame_ending_on_a_lone_header_byte_reads_the_member_behind_it() {
+        let body = grid_call(&spanning_message());
+        let (stream, boundary) = members_under_a_lone_header_byte(&body);
+        let cut_at = boundary + 1;
+        let mut frames = framings(&stream, 0);
+        frames.extend(framings(&stream, boundary));
+        // The cut itself, two frames and then three, the first of each ending on
+        // the lone byte.
+        frames.push(vec![stream[..cut_at].to_vec(), stream[cut_at..].to_vec()]);
+        frames.push(vec![
+            stream[..boundary].to_vec(),
+            vec![stream[boundary]],
+            stream[boundary + 1..].to_vec(),
+        ]);
+        for framing in &frames {
+            let count = framing.len();
+            let source = read_frames(Mount::Shared, true, framing)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {count} frames"));
+            assert_eq!(source.body(), body.as_bytes(), "in {count} frames");
+            assert!(
+                super::names_the_grid_method(source.head()),
+                "in {count} frames"
+            );
+            let inbound = read_frames(Mount::Inbound, true, framing)
+                .unwrap_or_else(|reply| panic!("{reply:?} in {count} frames"));
+            assert_eq!(inbound.body(), body.as_bytes(), "in {count} frames");
+        }
+    }
+
+    /// The same cut with the second member's trailer damaged still refuses the
+    /// body: the member behind a lone header byte is read to its own end and its
+    /// checksum checked there, and a reader that stopped at the cut reported
+    /// success over a member it never decoded.
+    #[test]
+    fn a_frame_ending_on_a_lone_header_byte_still_checks_the_member_behind_it() {
+        let body = grid_call(&spanning_message());
+        let head = "<methodCall>";
+        let first = stream_of(head);
+        let boundary = first.len();
+        let mut second = stream_of(&body[head.len()..]);
+        // The trailer is the last eight bytes: CRC32 then the input size.
+        let at = second.len() - 8;
+        second[at] ^= 0x01;
+        let mut damaged = first.clone();
+        damaged.extend_from_slice(&second);
+        let cut_at = boundary + 1;
+        let frames = vec![
+            vec![damaged[..cut_at].to_vec(), damaged[cut_at..].to_vec()],
+            vec![first.clone(), vec![second[0]], second[1..].to_vec()],
+        ];
+        for framing in &frames {
+            let count = framing.len();
+            assert_eq!(
+                read_frames(Mount::Shared, true, framing).err(),
+                Some(Reply::NotFound),
+                "in {count} frames"
+            );
+            assert_eq!(
+                read_frames(Mount::Inbound, true, framing).err(),
+                Some(Reply::NotFound),
+                "a bit flipped in the second trailer, on the region's port, in {count} frames"
+            );
+        }
+        // The same two members undamaged are read, so it is the damage that
+        // refuses and not the cut.
+        let mut sound = first;
+        sound.extend_from_slice(&stream_of(&body[head.len()..]));
         let source = read_frames(Mount::Shared, true, &[sound])
             .unwrap_or_else(|reply| panic!("the same members undamaged: {reply:?}"));
         assert_eq!(source.body(), body.as_bytes());
@@ -7019,6 +7170,20 @@ mod tests {
                 out.push(vec![body[..at].to_vec(), body[at..].to_vec()]);
             }
         }
+        out
+    }
+
+    /// The framings of a stream of two or more members: every framing [`framings`]
+    /// gives for the whole stream, and the same three cuts taken at the member
+    /// boundary instead of at the border it was given.
+    ///
+    /// A stream's own framings cut inside members and test that the decoder
+    /// survives the transport; the boundary's cut tests what happens to the member
+    /// behind it, and `border = 0` never produces it because a member's header
+    /// stands at the stream's head and not at its border.
+    fn member_framings(stream: &[u8], boundary: usize) -> Vec<Vec<Vec<u8>>> {
+        let mut out = framings(stream, 0);
+        out.extend(framings(stream, boundary));
         out
     }
 
