@@ -111,8 +111,11 @@
 //      PurgeFolderAsync 720-735, the five scene methods the folder half runs)
 //   Source/OpenSim.Services.Connectors/Asset/AssetServicesConnector.cs
 //     (Q911's Store 314-378, the null a missing server URI answers with at
-//      347-348 and the echoed id it writes to asset.ID at 372 and never to
-//      asset.FullID, which is the field 218 reads)
+//      347-348, the echoed id it writes to asset.ID at 372 whenever it parses
+//      as a UUID and is not zero (368), and AssetBase.cs's ID 211-215 and
+//      FullID 303-307 forwarding to one metadata field whose setter 321-330
+//      takes a parseable value into both halves — which is why 218 reads the
+//      replacement and not the id CreateAsset drew)
 //   Source/OpenSim.Framework/AnimationSet.cs
 //     (Q911's createBasePermitions 39, createNextPermitions 40 and
 //      enforceItemPermitions 59-85, the narrowing an animation-set item takes)
@@ -274,15 +277,19 @@
 //!   sent.
 //!
 //! The landmark branch is the only one that stores an asset (214-215). The pin
-//! discards `Store`'s answer, and the id the item carries is
-//! `asset.FullID` (218) — the `UUID.Random()` `CreateAsset`
-//! (`Scene.Inventory.cs` 1650-1657, which is what 214's `m_Scene.CreateAsset`
-//! reaches and not the module's own private one at 1411-1420) made —
-//! because `AssetServicesConnector.Store` writes a differing echoed id to
-//! `asset.ID` (372) and never to `FullID`, the two being independent
-//! properties (`AssetBase.cs` 202-215). So a store that succeeds, is refused,
-//! fails or is never made all leave the same item, and Ferroan's
-//! [`AssetClient::store`] is called for its side effect alone. A region with no
+//! discards `Store`'s answer and not its effect, and the id the item carries is
+//! `asset.FullID` (218): `AssetServicesConnector.Store` writes a differing
+//! echoed id to `asset.ID` (372) whenever it parses as a UUID and is not zero
+//! (368), `AssetBase.ID` (211-215) forwards to `AssetMetadata.ID`, whose setter
+//! (321-330) takes a parseable value into **both** `m_id` and `m_fullid`, and
+//! `FullID`'s getter (303-307) returns `m_fullid` (Q911 finding 1, which the
+//! review measured against the compiled pin and read the replacement back). So
+//! a store that answers an id of its own replaces the one the `UUID.Random()`
+//! `CreateAsset` drew (`Scene.Inventory.cs` 1650-1657, which is what 214's
+//! `m_Scene.CreateAsset` reaches and not the module's own private one at
+//! 1411-1420), and one that answers a zero, an empty string, a document that
+//! parses as no UUID or nothing at all leaves it alone — the four outcomes
+//! [`AssetClient::store`] answers with an id or a `None`. A region with no
 //! asset server configured holds `None` here, which is the pin's null
 //! `m_ServerURI` at 347-348: `Store` returns null without a request and the id
 //! is unchanged. The asset text is `GenerateLandmark`'s (304-313), whose two
