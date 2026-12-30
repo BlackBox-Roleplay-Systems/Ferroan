@@ -103,9 +103,12 @@ fn run_compare() -> Result<String, String> {
     compare_two(&root, &csharp, &ferroan)
 }
 
-/// Every recording under `root`, newest first, each tagged with the side its own
-/// header claims. A recording that does not parse is skipped: one broken run
-/// must not hide the good one beside it.
+/// Every recording under `root`, each tagged with the side its own header
+/// claims. One that reads but does not *parse* is skipped too, so a broken run
+/// cannot hide the good one beside it: [`run_compare`] takes the newest of what
+/// is left, and a candidate that only half-parses would be selected on its date
+/// and then fail the compare on the spot. Entries are visited in directory
+/// order; the newest is chosen by modification time and not by this list.
 fn collect(
     root: &Path,
     found: &mut Vec<(String, std::time::SystemTime, PathBuf)>,
@@ -135,16 +138,12 @@ fn collect(
             if !named {
                 continue;
             }
-            // The capped read, so a file replaced under the scan costs the scan
-            // no more than the bound allows. A file the scan cannot read is
-            // skipped rather than fatal, for the reason in the doc above.
-            let Ok(bytes) = first_hour::read_recording_bytes(&path) else {
-                continue;
-            };
-            let Ok(text) = std::str::from_utf8(&bytes) else {
-                continue;
-            };
-            let Ok(side) = first_hour::side_of(text) else {
+            // Read *and parsed* here, under its own cap, so a file replaced under
+            // the scan costs the scan no more than the bound allows and a
+            // candidate the compare would refuse never reaches the candidate list.
+            // The rows are dropped again: holding every recording under the root
+            // in memory is not worth the one re-read the compare does.
+            let Ok(record) = record_at(&path) else {
                 continue;
             };
             let when = entry
@@ -155,7 +154,7 @@ fn collect(
             let Some(log) = path.parent().map(|dir| dir.join("region.log")) else {
                 continue;
             };
-            found.push((side.to_string(), when, log));
+            found.push((record.side.clone(), when, log));
         }
     }
     Ok(())
@@ -377,6 +376,44 @@ mod tests {
         let error = collect(&dir, &mut found).expect_err("the scan is past its bound");
         assert!(error.contains("more than"), "{error}");
         assert!(found.is_empty(), "nothing was collected past the bound");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A recording that reads but does not parse is skipped by the scan, so it
+    /// cannot be taken as the newest of its side and then fail the compare. Both
+    /// ways a file gets past the cap and the side header are covered here, and
+    /// the one that survives is the one whose log the compare is handed.
+    #[test]
+    fn a_recording_that_reads_but_does_not_parse_is_skipped() {
+        let dir = scratch("broken");
+        let good = dir.join("region.log");
+        let over_cap = dir.join("over-cap.log");
+        let bad_verdict = dir.join("bad-verdict.log");
+        std::fs::write(
+            good.with_extension(RECORDING),
+            recording_text("ferroan", &observed(&[("walk", Verdict::Pass)])),
+        )
+        .expect("the good recording");
+        let mut long = String::from("# side: ferroan\nwalk PASS ");
+        while long.len() <= first_hour::RECORD_BYTES {
+            long.push_str("padding padding padding\n");
+        }
+        std::fs::write(over_cap.with_extension(RECORDING), long).expect("the long recording");
+        std::fs::write(
+            bad_verdict.with_extension(RECORDING),
+            "# side: ferroan\nwalk SOMEHOW it answered something\n",
+        )
+        .expect("the broken recording");
+
+        let mut found = Vec::new();
+        collect(&dir, &mut found).expect("the scan stays inside its bound");
+        assert_eq!(
+            found.len(),
+            1,
+            "only the recording that parses is collected: {found:?}"
+        );
+        assert_eq!(found[0].0, "ferroan");
+        assert_eq!(found[0].2, dir.join("region.log"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
