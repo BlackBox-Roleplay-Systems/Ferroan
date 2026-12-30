@@ -1279,6 +1279,280 @@ mod tests {
         (state, rx, bridges)
     }
 
+    /// A capture whose going away is the witness. A job the queue releases and a
+    /// call the worker cancels are both told by this flag and not by a counter
+    /// the production code keeps for its own bound, so the test reads the fact
+    /// the leak is made of: something was retained.
+    struct Released(Arc<AtomicBool>);
+
+    impl Released {
+        fn new(flag: Arc<AtomicBool>) -> Self {
+            Self(flag)
+        }
+    }
+
+    impl Drop for Released {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Polls `condition` every 20 ms for `window` and returns whether it held.
+    /// The shape `circuit.rs`'s own worker tests use and for the same reason:
+    /// every witness below is a race against a task the test does not own, and a
+    /// fixed sleep tuned to be quick is also quick enough to pass on the shape
+    /// the test means to fail.
+    async fn settles(condition: impl Fn() -> bool + Send, window: Duration) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < window {
+            if condition() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        condition()
+    }
+
+    /// A state with one group worker armed on `scene`, put together the way the
+    /// serve loop arms it, and the `CircuitExpect` its requests carry.
+    ///
+    /// The two tests below go through [`State::request_group`] and not through a
+    /// hand-built job on the queue: that is the production entry point, so the
+    /// admission the bound counts and the agent the job carries are the
+    /// production ones, and a worker that stopped admitting would redden them
+    /// rather than be handed a queue that still works.
+    fn worker_on(
+        scene: LoginScene,
+    ) -> (
+        State,
+        tokio::sync::mpsc::Receiver<GroupRequest>,
+        CircuitExpect,
+    ) {
+        let mut state = state(Uuid::from_u128(0x759));
+        state.login_scene = Some(Arc::clone(&scene));
+        let (engine, answers) = super::super::spawn_group_requests(Arc::clone(&scene));
+        state.group_requests = Some(engine);
+        let expect = expect(Uuid::from_u128(0x759));
+        (state, answers, expect)
+    }
+
+    /// The count the bound reads, off the state's own engine.
+    fn admitted(state: &State) -> usize {
+        state
+            .group_requests
+            .as_ref()
+            .expect("the worker is armed")
+            .inflight
+            .load(Ordering::SeqCst)
+    }
+
+    /// Q759 FIX 1's open point, the independent review's: a circuit that goes
+    /// away ends the worker and releases the queue behind a held request, and
+    /// does not wait on the held call.
+    ///
+    /// The pin's stopped engine cancels its token and disposes the collection it
+    /// still holds jobs on (`JobEngine.cs` 110-111 and 121-124, both inside
+    /// `Stop()` at 96-128), so a disconnected viewer leaves no worker behind and
+    /// no backlog with it. Before this the worker read the answers channel only
+    /// between jobs, so a request held inside `reply()` kept the task alive and
+    /// every job queued behind it retained: one worker and one backlog per
+    /// disconnected viewer whose service call stalled.
+    ///
+    /// Both witnesses are drops and not counters. The queued request's answer
+    /// closure carries a [`Released`] flag, so its rising is the job having been
+    /// released and not merely skipped; the held call's future carries one too,
+    /// so its rising is the worker having cancelled the call and not the service
+    /// having answered it, which it never does here. Neither rises on the shape
+    /// this test means to fail, where the worker stays inside the held await.
+    #[tokio::test]
+    async fn a_circuit_that_goes_away_releases_the_queue_behind_a_held_request() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let held = Arc::clone(&gate);
+        let asked: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&asked);
+        // The held call's own witness, which rises when the worker cancels the
+        // call rather than when the service answers it.
+        let call_released = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&call_released);
+        let scene: LoginScene = Arc::new(move |_agent, _call| {
+            recorded.lock().unwrap().push("asked".to_owned());
+            let gate = Arc::clone(&held);
+            let cancelled = Arc::clone(&cancelled);
+            SceneAnswer::wait(async move {
+                // The witness rides the future and not its completion, so it
+                // rises when the future is dropped and the call never answers.
+                let _cancelled = Released::new(cancelled);
+                let _permit = gate.acquire().await;
+                Ok(SceneReply::Missing)
+            })
+        });
+        let (mut state, answers, expect) = worker_on(scene);
+
+        // The first request, which the scene holds open.
+        state
+            .request_group(&expect, SceneCall::GroupNames(Vec::new()), |_| None)
+            .expect("a circuit with a scene and a worker admits it");
+        assert!(
+            settles(|| !asked.lock().unwrap().is_empty(), Duration::from_secs(5)).await,
+            "the first request reached the scene and is held there"
+        );
+
+        // The second, queued behind it, with the witness that says when the
+        // queue releases it.
+        let queued_released = Arc::new(AtomicBool::new(false));
+        let witness = Released::new(Arc::clone(&queued_released));
+        state
+            .request_group(&expect, SceneCall::GroupNames(Vec::new()), move |_result| {
+                // Naming the capture is what keeps the witness in the closure,
+                // and the flag rises when the closure goes away with the job.
+                let _hold = &witness;
+                None
+            })
+            .expect("the queue has room behind the held request");
+        assert_eq!(
+            admitted(&state),
+            2,
+            "both requests are admitted before either is finished"
+        );
+
+        // Both circuit-side handles go, as they do when the serve loop returns:
+        // the queue's only sender rides in `State` and the answers receiver is
+        // the loop's own select arm.
+        let GroupRequests { jobs, inflight } =
+            state.group_requests.take().expect("the worker is armed");
+        drop(jobs);
+        drop(answers);
+
+        assert!(
+            settles(
+                || queued_released.load(Ordering::SeqCst),
+                Duration::from_secs(5)
+            )
+            .await,
+            "the request queued behind the held one is released when the circuit goes"
+        );
+        assert!(
+            settles(
+                || call_released.load(Ordering::SeqCst),
+                Duration::from_secs(5)
+            )
+            .await,
+            "the held call is cancelled with the worker and not left pending behind it"
+        );
+        assert_eq!(
+            inflight.load(Ordering::SeqCst),
+            0,
+            "every request the queue admitted is released, so the count ends where it began"
+        );
+    }
+
+    /// The same point for the multipart shape, which the review names beside the
+    /// single reply: a create whose driver is still working when the circuit goes
+    /// is interrupted *between* its parts and not only before the next request.
+    ///
+    /// The driver below sends the create's first part and then stalls on the read
+    /// behind it, the shape `create_parts` reaches at `group_bridge.rs` 555-587 —
+    /// the (340) out at 1013 and the founder's data still being read. The worker
+    /// is therefore inside the parts loop when both handles go, and the loop's
+    /// own select is what has to notice.
+    #[tokio::test]
+    async fn a_circuit_that_goes_away_interrupts_the_multipart_loop_between_parts() {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let held = Arc::clone(&gate);
+        // The driver's own witness, which rises when the worker cancels the
+        // region's work rather than when the driver finishes, which it never does.
+        let driver_released = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::clone(&driver_released);
+        let scene: LoginScene = Arc::new(move |_agent, _call| {
+            let (parts, parts_rx) = tokio::sync::mpsc::channel::<SceneResult>(4);
+            let gate = Arc::clone(&held);
+            let cancelled = Arc::clone(&cancelled);
+            let driver = async move {
+                let _cancelled = Released::new(cancelled);
+                // One part leaves, as the create's (340) does at 1013, and then
+                // the driver stalls on the account read behind it.
+                let _ = parts.send(Ok(SceneReply::Applied)).await;
+                let _permit = gate.acquire().await;
+            };
+            SceneAnswer::parts(driver, parts_rx)
+        });
+        let (mut state, mut answers, expect) = worker_on(scene);
+
+        // The create, which answers in parts and whose driver stalls behind the
+        // read that follows the (340). Its answer maps the first part to
+        // something the serve loop would queue, so the test can see the worker
+        // reach the loop and stall in it.
+        let creator = expect.agent_id;
+        state
+            .request_group(
+                &expect,
+                SceneCall::CreateGroup {
+                    name: "Test".to_owned(),
+                    settings: SceneGroupSettings {
+                        charter: String::new(),
+                        show_in_list: true,
+                        insignia_id: Uuid::nil(),
+                        membership_fee: 0,
+                        open_enrollment: false,
+                        allow_publish: false,
+                        mature_publish: false,
+                    },
+                },
+                move |result| match result {
+                    Ok(SceneReply::Applied) => {
+                        Some(GroupRequest::Names(vec![(creator, "Test".to_owned())]))
+                    }
+                    _ => None,
+                },
+            )
+            .expect("a circuit with a scene and a worker admits it");
+
+        // The first part reached the serve loop's channel, so the worker is back
+        // in the loop waiting for the second and the driver is stalled behind it.
+        let first = tokio::time::timeout(Duration::from_secs(5), answers.recv())
+            .await
+            .expect("the create's first part arrives")
+            .expect("the answers channel is open");
+        assert!(matches!(first, GroupRequest::Names(_)), "{first:?}");
+
+        // The second request, queued behind the create that is still working.
+        let queued_released = Arc::new(AtomicBool::new(false));
+        let witness = Released::new(Arc::clone(&queued_released));
+        state
+            .request_group(&expect, SceneCall::GroupNames(Vec::new()), move |_result| {
+                let _hold = &witness;
+                None
+            })
+            .expect("the queue has room behind the held create");
+
+        let GroupRequests { jobs, inflight } =
+            state.group_requests.take().expect("the worker is armed");
+        drop(jobs);
+        drop(answers);
+
+        assert!(
+            settles(
+                || queued_released.load(Ordering::SeqCst),
+                Duration::from_secs(5)
+            )
+            .await,
+            "the request queued behind the stalled create is released when the circuit goes"
+        );
+        assert!(
+            settles(
+                || driver_released.load(Ordering::SeqCst),
+                Duration::from_secs(5)
+            )
+            .await,
+            "the region's driver is cancelled with the loop and not left stalled in it"
+        );
+        assert_eq!(
+            inflight.load(Ordering::SeqCst),
+            0,
+            "every request the queue admitted is released, so the count ends where it began"
+        );
+    }
+
     /// The seven (340) cases whose message the field carries whole: the
     /// success, the module's two refusals, the service's reason, the funds text
     /// the pin cannot reach, and the empty one. `reply-message-past-the-field`

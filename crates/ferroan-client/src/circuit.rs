@@ -2385,7 +2385,9 @@ struct GroupRequests {
     /// it returns. The answers channel's sender stays with the worker and not
     /// with this: a second sender here would keep the answers channel open after
     /// the serve loop had gone, and the worker's check for that is the channel
-    /// being closed.
+    /// being closed — which since Q759 FIX 1 it selects on instead of only
+    /// noticing between jobs, so a circuit that goes while a reply is outstanding
+    /// ends the worker at once.
     jobs: mpsc::Sender<GroupJob>,
     inflight: Arc<AtomicUsize>,
 }
@@ -2762,10 +2764,28 @@ fn spawn_async_engine(
 /// A request whose answer leaves in parts (Q759 FIX 2) is driven here as well:
 /// the worker polls the region's driver and reads the parts together, queues
 /// each one the moment it arrives, and takes the next request only after the
-/// last part has been queued. The worker ends with its circuit, and the serve
-/// loop never waits on it — the answers channel is the other way round, and a
-/// part that finds it full waits for room rather than being dropped, because a
-/// dropped part is a packet the viewer never sees.
+/// last part has been queued. The serve loop never waits on the worker: the
+/// answers channel is the other way round, and a part that finds it full waits
+/// for room rather than being dropped, because a dropped part is a packet the
+/// viewer never sees.
+///
+/// Ending with the circuit is what this worker does when the circuit goes
+/// (Q759 FIX 1), and it does so from every place it can be — standing between
+/// requests, with a single reply outstanding, and between the parts of one. A
+/// disconnected viewer whose service call has stalled would otherwise retain
+/// this task and every request queued behind it. The pin's stopped engine
+/// releases what it holds the same way: it cancels the token its worker waits on
+/// (`JobEngine.cs` 110-111) and then disposes the collection the jobs are still
+/// on (121-124). The requests left on this queue are lowered out of the bound's
+/// count as they go, so the figure ends where it started.
+///
+/// One divergence is recorded in `docs/found/Q759.md`. The pin's engine leaves a
+/// running action to finish (`JobEngine.cs` 221-246: `Stop()` returns while the
+/// action runs), whereas this worker holds the scene future and nothing else
+/// does, so ending the worker cancels it. For [`SceneCall::CreateGroup`] that
+/// leaves a create the region had begun incomplete. The way not to cancel would
+/// be a detached task per held call, which is the shape this item removes, and a
+/// create whose founder never reconnects is work no viewer will ever see.
 fn spawn_group_requests(scene: LoginScene) -> (GroupRequests, mpsc::Receiver<GroupRequest>) {
     let (answers, answers_rx) = mpsc::channel(MAX_GROUP_REQUESTS);
     let (jobs, mut queue) = mpsc::channel::<GroupJob>(MAX_GROUP_REQUESTS);
@@ -2780,57 +2800,126 @@ fn spawn_group_requests(scene: LoginScene) -> (GroupRequests, mpsc::Receiver<Gro
         // stands, so it is re-bound mutably here. The same sender, not another
         // one's: this is the only copy the worker holds.
         let mut answers = answers;
+        // The circuit's end, made wakeable (Q759 FIX 1's open point). The serve
+        // loop holds the answers channel's other half, so this resolves the
+        // moment that loop returns and with it the circuit. It is the same fact
+        // `answers.is_closed()` reads, and the reason a clone of the sender
+        // rides here and nowhere else: `closed()` takes the sender by reference
+        // and the worker's own is borrowed mutably by `queue_group_answer`, and
+        // a clone is not a second party to the channel — closure is a property
+        // of the receiver, and this copy never sends.
+        let gone_sender = answers.clone();
+        let mut gone = Box::pin(gone_sender.closed());
         // The body holds the receiver and not `jobs`, so the sender riding in
         // `State` is the queue's last: when the serve loop returns, that goes,
-        // this `recv` ends and the task ends with the circuit.
-        while let Some(job) = queue.recv().await {
+        // this `recv` ends and the task ends with the circuit. The circuit's end
+        // is selected beside that `recv` and not only through it, because a
+        // request held in the scene's answer keeps the worker off the `recv`
+        // altogether and nothing else would tell it the circuit had gone.
+        loop {
+            let job = tokio::select! {
+                biased;
+                // The circuit went while the worker stood between requests:
+                // nothing more is asked, and the queue behind it is released
+                // below, as the pin's stopped engine releases the jobs still on
+                // its collection when it disposes it (`JobEngine.cs` 121-124).
+                _ = gone.as_mut() => break,
+                taken = queue.recv() => match taken {
+                    Some(job) => job,
+                    // The queue's own senders have gone with the serve loop.
+                    None => break,
+                },
+            };
             // A closed answer channel means the serve loop has gone and with it
             // the circuit, so nothing is asked and nothing is answered; the
-            // count is still lowered, as it is for every admitted request.
-            if !answers.is_closed() {
-                let GroupJob {
-                    agent,
-                    call,
-                    answer,
-                } = job;
-                match scene(agent, call) {
-                    SceneAnswer::Parts(mut driver, mut parts) => {
-                        loop {
-                            tokio::select! {
-                                part = parts.recv() => match part {
-                                    Some(result) => {
-                                        queue_group_answer(&mut answers, answer(result)).await;
-                                    }
-                                    // The region closed the parts channel and
-                                    // every part behind it has been read, which
-                                    // is the last one.
-                                    None => break,
-                                },
-                                // The driver ran to its end. It owns the half
-                                // that sends, so ending it closed the channel,
-                                // and what it left buffered is read out here
-                                // rather than left behind. This branch is
-                                // taken at most once — it ends the loop — so a
-                                // finished driver, which stays ready, is never
-                                // selected over a part again.
-                                _ = &mut driver => {
-                                    while let Some(result) = parts.recv().await {
-                                        queue_group_answer(&mut answers, answer(result)).await;
-                                    }
-                                    break;
+            // count is still lowered, as it is for every admitted request. The
+            // signal above is what makes that fact actionable while the worker
+            // is inside a request; this is the read of it between requests.
+            if answers.is_closed() {
+                inflight.fetch_sub(1, Ordering::AcqRel);
+                continue;
+            }
+            let GroupJob {
+                agent,
+                call,
+                answer,
+            } = job;
+            // Set when the circuit goes inside this request, so the loop ends
+            // and the count below is lowered once for the request it cancelled.
+            let mut cancelled = false;
+            match scene(agent, call) {
+                SceneAnswer::Parts(mut driver, mut parts) => {
+                    loop {
+                        tokio::select! {
+                            biased;
+                            // The circuit went while the region was still
+                            // working. The parts left unread go with it and the
+                            // driver is cancelled with the worker that holds it,
+                            // which diverges from the pin — the pin lets a
+                            // running action finish, and [`spawn_group_requests`]
+                            // records why this one cannot. The answer has
+                            // nowhere to leave to either way: `LLClientView`
+                            // went with the circuit.
+                            _ = gone.as_mut() => {
+                                cancelled = true;
+                                break;
+                            }
+                            part = parts.recv() => match part {
+                                Some(result) => {
+                                    queue_group_answer(&mut answers, answer(result)).await;
                                 }
+                                // The region closed the parts channel and
+                                // every part behind it has been read, which
+                                // is the last one.
+                                None => break,
+                            },
+                            // The driver ran to its end. It owns the half
+                            // that sends, so ending it closed the channel,
+                            // and what it left buffered is read out here
+                            // rather than left behind. This branch is
+                            // taken at most once — it ends the loop — so a
+                            // finished driver, which stays ready, is never
+                            // selected over a part again.
+                            _ = &mut driver => {
+                                while let Some(result) = parts.recv().await {
+                                    queue_group_answer(&mut answers, answer(result)).await;
+                                }
+                                break;
                             }
                         }
                     }
-                    // The reply is read before the call and not inside it, so
-                    // the borrow of `answer` — which is `Sync`-free, being a
-                    // boxed closure — never lives across an await.
-                    other => {
-                        let result = other.reply().await;
-                        queue_group_answer(&mut answers, answer(result)).await;
+                }
+                // The reply is read before the call and not inside it, so
+                // the borrow of `answer` — which is `Sync`-free, being a
+                // boxed closure — never lives across an await.
+                other => {
+                    tokio::select! {
+                        biased;
+                        // The circuit went while the call was outstanding. The
+                        // call is cancelled rather than waited out, and the
+                        // worker is the only holder of the future: one held by a
+                        // stalled service call would retain a task per
+                        // disconnected viewer and every request queued behind
+                        // it.
+                        _ = gone.as_mut() => {
+                            cancelled = true;
+                        }
+                        result = other.reply() => {
+                            queue_group_answer(&mut answers, answer(result)).await;
+                        }
                     }
                 }
             }
+            inflight.fetch_sub(1, Ordering::AcqRel);
+            if cancelled {
+                break;
+            }
+        }
+        // The circuit has gone. The requests still on the queue are released
+        // rather than retained, each one lowering the count it raised, so the
+        // figure ends where it began and no request's answer closure outlives
+        // the circuit that asked for it.
+        while queue.try_recv().is_ok() {
             inflight.fetch_sub(1, Ordering::AcqRel);
         }
     });
@@ -12280,7 +12369,7 @@ impl ChatIo {
 mod tests {
     use std::collections::HashMap;
     use std::net::SocketAddr;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -14175,16 +14264,25 @@ mod tests {
     }
 
     /// Q759 FIX 1's fourth named case: a circuit that goes away while one request
-    /// is held.
+    /// is held, driven all the way through a logout.
     ///
     /// The worker ends with its circuit and the serve loop never waits on it
     /// ([`super::spawn_group_requests`]), so a logout with a write held open
-    /// returns at once instead of behind the region's service call. What is left is
-    /// the held call itself: it is released rather than leaked with the task, the
-    /// request queued behind it is never asked — the worker finds the answers
-    /// channel closed and skips it, as the pin's stopped engine skips the jobs
-    /// still on its collection — and nothing group-shaped leaves a circuit that has
-    /// gone.
+    /// returns at once instead of behind the region's service call. What is left
+    /// is the held call itself, and the review's open point is what becomes of
+    /// it: the worker is the only holder of the future, so ending the worker
+    /// cancels the call rather than waiting it out. The pin arrives at the same
+    /// place from the other side — its stopped engine disposes the collection it
+    /// still holds jobs on (`JobEngine.cs` 121-124) — and neither leaves a
+    /// disconnected viewer's worker, its backlog, or a stalled service call behind.
+    /// The request queued behind the held write is never asked and is released
+    /// with the queue, and nothing group-shaped leaves a circuit that has gone.
+    ///
+    /// The witness is a drop and not a counter, for the reason the two
+    /// `circuit_groups` tests give: "the write completed nothing" is also true of
+    /// a worker that is merely stuck, which is the shape this FIX removes. The
+    /// gate is opened afterwards anyway, and the write is then shown to have
+    /// completed nothing still, because there is no worker left to run its rest.
     #[tokio::test]
     async fn a_circuit_that_goes_away_while_one_request_is_held_releases_it_and_asks_no_more() {
         use ferroan_protocol::msgs::{
@@ -14199,12 +14297,29 @@ mod tests {
         let scene_done = Arc::clone(&finished);
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let held = Arc::clone(&gate);
+        // What the FIX turns on, witnessed by a going-away rather than by a count:
+        // a worker that is merely stuck also completes nothing, and that is the
+        // shape this item removes. The guard is local because the one in
+        // `circuit_groups`'s test module is private to it, and this crate has no
+        // shared `#[cfg(test)]` support module to widen for a single struct.
+        let cancelled = Arc::new(AtomicBool::new(false));
+        struct Cancelled(Arc<AtomicBool>);
+        impl Drop for Cancelled {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let witness = Arc::clone(&cancelled);
         server.set_login_scene(Arc::new(move |_agent, call| {
             if matches!(call, SceneCall::SetGroupAcceptNotices { .. }) {
                 recorded.lock().unwrap().push("write".to_owned());
                 let gate = Arc::clone(&held);
                 let sink = Arc::clone(&scene_done);
+                let flag = Arc::clone(&witness);
                 return super::SceneAnswer::wait(async move {
+                    // The worker holds this future and nothing else does, so the
+                    // circuit going ends the call with it.
+                    let _cancelled = Cancelled(flag);
                     let _permit = gate.acquire().await;
                     sink.lock().unwrap().push("done:write".to_owned());
                     Ok(SceneReply::Missing)
@@ -14276,18 +14391,29 @@ mod tests {
             "the read behind the held write is never asked of a circuit that has gone"
         );
 
-        // The held call is released and finishes rather than being dropped with
-        // the task: the worker is still running, and the only sender on its queue
-        // went with the serve loop.
+        // The held call ends with its worker instead of being left pending on a
+        // queue nobody will drain: a disconnected viewer's stalled service call
+        // would otherwise retain the task and every request behind it. The pin
+        // reaches the same end from the other side — its stopped engine disposes
+        // the collection it still holds jobs on (`JobEngine.cs` 121-124) — and the
+        // gate is opened here anyway, to show that nothing runs afterwards.
+        assert!(
+            waits_for(|| cancelled.load(Ordering::SeqCst), Duration::from_secs(5)).await,
+            "the held call is cancelled when the circuit goes, its gate never opened"
+        );
+        assert!(
+            done.lock().unwrap().is_empty(),
+            "a call cancelled with its worker reaches no completion"
+        );
         gate.add_permits(1);
         assert!(
-            waits_for(|| done.lock().unwrap().len() == 1, Duration::from_secs(5)).await,
-            "the held write is released when its gate opens after the circuit went"
+            !waits_for(|| !done.lock().unwrap().is_empty(), QUIET_WINDOW).await,
+            "opening the gate after the circuit went completes nothing: the worker is gone"
         );
         assert_eq!(
             asked.lock().unwrap().as_slice(),
             ["write".to_owned()],
-            "releasing the held write asks nothing further"
+            "ending the held call asks nothing further"
         );
     }
 
