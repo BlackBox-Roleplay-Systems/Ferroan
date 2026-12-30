@@ -279,6 +279,13 @@ async fn seed(http: &reqwest::Client, base: &str) -> BTreeMap<String, String> {
 /// The region's cap chain for this test: the mesh flag and the three cost caps,
 /// composed in the order `startup` composes them, over a frame holding the
 /// recording's parts.
+///
+/// **This copy witnesses the handlers, not the wiring.** `stage_caps` belongs to
+/// the binary, so an integration test cannot reach it and the chain is built
+/// here instead; `stage_caps_answers_the_build_window_and_the_map_layer_over_the_listener`
+/// in `crates/ferroan-region/src/startup.rs` runs the stage itself and asks the
+/// four names of the registry it returns, which is what reddens when the pair is
+/// deleted from `stage_caps` or composed over a name an existing service answers.
 async fn region() -> (String, BTreeMap<String, String>) {
     let build = fixture()["build_costs"].clone();
     let grants = caps_policy::cap_grants(&config()).expect("grants");
