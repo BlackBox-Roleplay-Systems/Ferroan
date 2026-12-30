@@ -46,8 +46,8 @@
 //! jobs on the same engine under the same cap, and the entry says so.
 //!
 //! The doors themselves are the region's:
-//! `crates/ferroan-region/src/friends.rs` ports `FriendsModule` and its five
-//! `Local*` methods, and the login-scene closure in
+//! `crates/ferroan-region/src/friends.rs` ports `FriendsModule` and the three
+//! `Local*` methods its doors answer, and the login-scene closure in
 //! `crates/ferroan-region/src/circuit_dispatch.rs` is what calls them.
 
 use super::*;
