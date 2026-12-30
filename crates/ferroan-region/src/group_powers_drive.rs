@@ -198,7 +198,7 @@ mod tests {
                 height: 1.9,
                 hover: 0.0,
             }),
-            teleport_flags: 1 << 7,
+            teleport_flags: Arc::new(std::sync::atomic::AtomicU32::new(1 << 7)),
             rights: ferroan_scene::DeleteRights::default(),
             god: ferroan_scene::GodController::default(),
         };
