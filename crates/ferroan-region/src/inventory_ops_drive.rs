@@ -4121,7 +4121,7 @@ mod tests {
             ],
             "173's read, 177's fallback, then 1775's add"
         );
-        let stored = form_fields(&mock.bodies().last().expect("the add"));
+        let stored = form_fields(mock.bodies().last().expect("the add"));
         assert_eq!(
             values(&stored, "Folder"),
             [packet_folder().to_string()],
