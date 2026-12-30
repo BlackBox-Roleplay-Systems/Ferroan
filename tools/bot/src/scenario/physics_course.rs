@@ -29,9 +29,14 @@
 //!   reported for the walker, so the two sides' packets differed in a field and
 //!   differed by however far each server had got. It now sends a position read
 //!   off nothing: the arrival's own, advanced by [`SCRIPT_STRIDE`] per update.
-//! - The course stood on generated terrain that slopes up to three degrees, and
-//!   Q153d's plane row asks for a normal "within 1 degree on an isolated flat
-//!   face". [`PLATFORM`] is rezzed under the whole course so that face exists.
+//! - The course stood on generated terrain, and `InitialTerrain` is `pinhead-island`
+//!   on both servers, a bowl whose surface falls away from the arrival by 0.045 m over
+//!   the first 2.1 m of the walk line and by 0.529 m over the first 7.3 m — measured
+//!   from the teardown of the six legs Q909 ran, where each server's walker comes to
+//!   rest on the terrain once [`PLATFORM`] is the last prim deleted, under a contact
+//!   normal tilted 1.817 to 8.588 degrees from vertical. Q153d's plane row asks for a
+//!   normal "within 1 degree on an isolated flat face". [`PLATFORM`] is rezzed under
+//!   the whole course so that face exists.
 //! - Its one step was rezzed at 0.4 m against a pin `StepHeight` of
 //!   [`STEP_HEIGHT`], which is the limit case rather than a case: Q153d measured
 //!   a rise of 0.4513 m against a declared 0.45. [`COURSE`] now carries two steps,
