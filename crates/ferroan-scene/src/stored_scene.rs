@@ -149,6 +149,17 @@ const PHYS_SHAPE_NONE: u8 = 1; // PhysShapeType.none
 const PHYS_SHAPE_CONVEX: u8 = 2; // PhysShapeType.convex
 const FLEXIBLE: u8 = 0x80; // Extrusion.Flexible
 const TEMPORARY_ON_REZ: u32 = 0x2000_0000; // PrimFlags.TemporaryOnRez
+/// `SceneObjectPart.m_expires` as a part nobody ever stamped holds it: the
+/// `DateTime` field at `SceneObjectPart.cs` 562 at Pin10 `7dbaf74dd6` carries
+/// no initialiser, so a part built from a database row reads
+/// `DateTime.MinValue`. In the ticks [`crate::viewer_cache::utc_ticks`] reads
+/// — the Windows epoch, `EPOCH_TICKS` at `viewer_cache.rs` 47 — that instant is
+/// zero, and `CleanTempObjects`' `RootPart.Expires <= now` (`Scene.cs` 6024)
+/// reads it as already past. The two writers of the field are `ResetExpire`
+/// (2153-2156) and its callers `AddFlag` on the bit's 0→1 transition
+/// (2158-2169) and `FromXml` on the archive path (2588-2590); no data provider
+/// writes it, so a restore reaches neither.
+const TEMP_EXPIRY_UNSTAMPED: i64 = 0;
 /// `SceneObjectPart` cuts Description to 127 UTF-8 bytes on assignment.
 const DESCRIPTION_LIMIT: usize = 127;
 /// `AssetType.LSLText`: the asset type a script's own inventory item carries,
@@ -3387,6 +3398,66 @@ impl StoredScene {
                 };
                 if let Some(store) = LinksetStore::from_column(text) {
                     runtime.linkset.insert(root.local_id, store);
+                }
+            }
+        }
+        // Q451's review FIX: a part a restore admitted with the
+        // `TemporaryOnRez` bit on arrives with no deadline of its own, and the
+        // pin reads that as already expired rather than as permanent.
+        // `SceneObjectPart.m_expires` is a `DateTime` with no initialiser
+        // (`SceneObjectPart.cs` 562 at Pin10 `7dbaf74dd6`), so a row-built part
+        // holds `DateTime.MinValue` — [`TEMP_EXPIRY_UNSTAMPED`] in the ticks
+        // the sweep compares — and `CleanTempObjects` deletes a temporary,
+        // unoccupied group whose `RootPart.Expires <= now` (`Scene.cs` 6024).
+        // Neither writer of the field is on the restore path: `ResetExpire` is
+        // called from `AddFlag` while the bit was clear (2158-2169) and from
+        // `FromXml` on the archive path (2588-2590), while
+        // `LoadPrimsFromStorage` hands every row it read to
+        // `AddRestoredSceneObject` (`Scene.cs` 2466-2487, 2777-2788), which
+        // writes no flag and no expiry, and the row builders set `ObjectFlags`
+        // and no expiry column (`MySQLSimulationData.cs` `BuildPrim`
+        // 1060-1092).
+        //
+        // Without this the bit and the deadline part company, and the two never
+        // meet again. [`Self::note_temporary_expiry`] stamps only on the bit's
+        // 0→1 transition, so a MAKE_TEMP on a restored root — the bit already
+        // on, `AddFlag` stamping nothing at 2166 — writes no deadline;
+        // [`Self::temp_expiry_roots`] offers the sweep only the parts holding
+        // an entry, so the root is not a candidate; and nothing else in the
+        // region reads its bit. The object would stay for the life of the
+        // region, which is the one outcome the pin's sweep cannot produce.
+        //
+        // The seed stands here and not in the sweep for the reason the second
+        // half of `a_restored_temporary_root_leaves_on_the_first_sweep_a_marked_
+        // one_does_not` gives: a part that takes the bit **after** admission has
+        // a transition for `AddFlag`'s rule to see and is owed the 60 seconds it
+        // stamps, so a sweep reading "a bit with no entry means expired" would
+        // delete it at once. Seeding the store keeps the table's own invariant —
+        // an entry exactly while the bit is on, the one
+        // [`Self::retire_temp_expiry`] and [`Self::stamp_temp_expiry`] maintain
+        // — and leaves every reader of the table unchanged.
+        //
+        // Every part of the group is seeded and not the root alone, because the
+        // pin's `m_expires` is a field of the part and not of the group: a
+        // delink builds the new group around the part it already holds
+        // (`SceneObjectGroup.cs` 4630-4632, `DelinkFromGroup` 4489) and the part
+        // carries its own unstamped value into the group of one it becomes, and
+        // `SceneObjectPart.Copy` is a `MemberwiseClone` (2384) that takes the
+        // field with it. Seeding the root only would give a delinked child and
+        // a duplicate a fresh minute the pin does not give them. The sweep reads
+        // the root's and only the root's (6022-6025), and
+        // [`Self::temp_expiry_roots`] filters to roots, so a seeded member costs
+        // a pass one map read and is offered to nothing.
+        {
+            let mut runtime = scene.runtime();
+            for group in scene.groups.iter() {
+                for part in group.parts.iter() {
+                    if part.flags & TEMPORARY_ON_REZ != 0 {
+                        runtime
+                            .temp_expiry
+                            .entry(part.local_id)
+                            .or_insert(TEMP_EXPIRY_UNSTAMPED);
+                    }
                 }
             }
         }
@@ -11025,8 +11096,17 @@ impl StoredScene {
     }
 
     /// `SceneObjectPart.Expires` for the part `local_id`, in ticks (Q849).
-    /// `None` is a part with no deadline: a permanent one, or a temporary one
-    /// Ferroan did not stamp.
+    /// `None` is a part with no deadline, and since Q451's admission seed that
+    /// means a part whose bit is off: [`Self::admit`] seeds every part a restore
+    /// brings with the bit on at [`TEMP_EXPIRY_UNSTAMPED`], the flag edit stamps
+    /// the 0→1 transition through [`Self::note_temporary_expiry`], and the two
+    /// commits and [`Self::carry_temp_expiry`] carry what the part already held,
+    /// so the table holds an entry exactly while the bit is on — the invariant
+    /// [`Self::stamp_temp_expiry`] and [`Self::retire_temp_expiry`] maintain. A
+    /// temporary part answering `None` here is the divergence the seed closed: it
+    /// was not a candidate of any pass and nothing else read its bit, so it
+    /// stayed for the life of the region where the pin deletes it at
+    /// `Scene.cs` 6024.
     pub(crate) fn temp_expiry_ticks(&self, local_id: u32) -> Option<i64> {
         self.runtime().temp_expiry.get(&local_id).copied()
     }
