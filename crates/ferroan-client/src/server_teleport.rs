@@ -432,9 +432,21 @@ pub enum RegionHandleOutcome {
     Found(u64),
     /// No row, or a row whose handle is zero (127): the pin sends nothing.
     NotFound,
-    /// The lookup itself failed, and this leg sends nothing, as its three
-    /// siblings do. The pin's `GetRegionByUUID` answers null on a connector
-    /// failure and would then take the silent branch above.
+    /// The lookup itself failed, and this leg sends nothing — because the pin
+    /// sends nothing here, and **not** because its siblings do. Three of the four
+    /// other doors on this seat answer a failed read with the miss's own
+    /// sentence: [`LandmarkRegionOutcome`] sends 1656's, [`LandmarkAssetOutcome`]
+    /// 10730's and [`HomeOutcome`] 1723's or 1743's, each because the pin's
+    /// connector collapses the outage into a null that the line behind it turns
+    /// into a `SendTeleportFailed`. This leg's line sends no such sentence:
+    /// `GetRegionByUUID` never lets an exception out either, so a connector
+    /// failure is a null row at `ServiceThrottleModule.cs` 125 exactly as a
+    /// missing region is, and a null takes the test at 127 and never reaches the
+    /// `SendRegionHandle` at 128. The variant keeps the outage apart from a grid
+    /// with no such region for the region's log, and
+    /// `teleport_region_handle_resolved` sends one silence for both. The one
+    /// sibling that still answers silence is [`TeleportNameOutcome::Failed`],
+    /// and for a different reason: that leg answers a script and not the viewer.
     Failed,
 }
 
