@@ -13413,7 +13413,7 @@ fn answer(
             // CompleteMovement call ... as they are already root" and returns
             // without seating, announcing or answering (2376-2381). There is no
             // incoming pose for the pin to take here, and `TerrainFrame::arrive`'s
-            // own doc says the same (11303-11305). The pose this arm lifts is the
+            // own doc says the same (11401-11403). The pose this arm lifts is the
             // record's, and Q910 puts the lift on it below.
             let avatar = presences
                 .entry(agent)

@@ -782,9 +782,9 @@ fn q910_frame(physics: &Physics, scene: &mut Scene, map: &mut Heightmap, frame: 
 
 /// Q910's repair, witnessed at the door a second viewer reads. The arrival
 /// answers the centre and leaves the centre on the record, so the two are one
-/// number: `announce` (`frame.rs` 24315) sends `full_of` (`frame.rs` 20621) to
+/// number: `announce` (`frame.rs` 24500) sends `full_of` (`frame.rs` 20806) to
 /// every other open viewer, and a standing presence's position in that block is
-/// the record's (`frame.rs` 20644).
+/// the record's (`frame.rs` 20829).
 ///
 /// Lifting a copy of the pose left that reader on the seat through the whole
 /// frame between the arrival and the first drain. Measured on a 25.0 m cell, the
@@ -803,7 +803,7 @@ fn the_arrival_puts_one_number_on_the_wire() {
     assert_eq!(
         scene.presences[&agent].pose.position, centre,
         "and the record, which is every other reader's number: the block \
-         `announce` sends, the block `send_initial_data` (`frame.rs` 24425) sends \
+         `announce` sends, the block `send_initial_data` (`frame.rs` 24610) sends \
          a newcomer, the `GridUser` row, and the descriptor the create loop \
          re-derives at `frame/character.rs` 658"
     );
