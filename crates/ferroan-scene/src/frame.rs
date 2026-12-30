@@ -89746,6 +89746,19 @@ mod tests {
         let before = crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse");
         frame.inventory_copy_items(stranger, copies()).unwrap();
         frame.inventory_copy_items(stranger, copies()).unwrap();
+        // The same barrier again, and for the reason the loop above already
+        // stands behind (Q912 FIX 6): the two admissions are two
+        // `Request::InventoryEdit`s and `MoveSlot::take` runs on the frame
+        // thread, so the read below reaches the count only once the frame has
+        // run them. Without it this reads the count from before the two posts,
+        // reports no refusal for the second and so witnesses the opposite of
+        // what it is here to witness. A move's own copy of this block needs no
+        // barrier: Q854's door still reserves on the caller's thread.
+        frame
+            .set_give_sender(Arc::clone(&sender))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
         assert_eq!(
             crate::parcels::limit_hits(ferroan_diag::REGION_INVENTORY_OP_JOBS, "refuse"),
             before + 1,
