@@ -118,10 +118,23 @@ pub(super) struct DetectedObject {
 /// record carries the quaternion in `(x, y, z, w)` order.
 const GROUND_ROTATION: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
-/// The mask `Populate`'s avatar branch tests at Helpers.cs 264:
-/// `colliderType & 0x21`, the agent and NPC bits and the passive bit, so a
-/// seated avatar — which carries `AGENT | PASSIVE` — takes the avatar branch
-/// and not the part branch's.
+/// The mask `Populate`'s avatar branch tests at Helpers.cs 264 —
+/// `(obj.colliderType & 0x21) != 0`, whose own comment reads `// avatar or
+/// npc` — and it is the **agent** bit and the collision NPC bit and nothing
+/// else. [`DETECT_TYPE_PASSIVE`] is 4 and `0x21 & 4 == 0`, so the passive bit
+/// lies outside the mask and takes no part in the branch a collider takes.
+/// This comment said otherwise until the review of this row caught it;
+/// `docs/found/Q928.md` records the correction and the test that now holds
+/// the seated arm it described.
+///
+/// The two colliders that reach the branch do so on a **different** one of the
+/// two bits: a seated avatar carries `AGENT | PASSIVE` (2879-2880) and comes
+/// in on the agent bit it shares with every other avatar, and an NPC carries
+/// `0x20` with no agent bit at all (2875) and comes in on the collision bit.
+/// The passive bit is read afterwards and not here — 279 copies
+/// `colliderType` into `Type` whole, and 281's `Type == AGENT` is then false
+/// for a seated avatar, so the moving-avatar `ACTIVE` at 282 is not added to
+/// one that is sitting.
 const AVATAR_BITS: i32 = 0x21;
 
 /// The bit `CreateDetObject(ScenePresence)` stamps an NPC with at 2875 —

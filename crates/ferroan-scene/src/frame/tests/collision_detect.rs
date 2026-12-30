@@ -19,9 +19,13 @@
 //! the collider's, or a velocity that read zero where physics left a value,
 //! fails by name and not by a count.
 //!
-//! The four cases are the four the recording's `passcollide` section witnessed
-//! at the pin, driven here through the door that builds the array rather than
-//! the test-only one that is handed it (`TerrainFrame::script_collision`):
+//! Three of the four cases below are cases `fixtures/script-oracle/status.txt`'s
+//! `passcollide` section witnessed at the pin, and the fourth has no case there,
+//! as its own bullet names. Every `pc-` case named below is one of that
+//! section's eight, and the file is the Q469 Status oracle's recording and not a
+//! new one. All four are driven here through the door that builds the array
+//! rather than the test-only one that is handed it
+//! (`TerrainFrame::script_collision`):
 //!
 //! - a struck part whose scripts take the collision and whose filter drops one
 //!   collider keeps the event and its root hears nothing, because the part
@@ -708,7 +712,11 @@ const CD_STRANGER_ID: u32 = 4242;
 /// hand. The four cases above drive the frame's own door; a presence has no
 /// door there, because `TerrainFrame` admits none, so this branch is reached
 /// on a bare [`Scene`] the way `avatar_collision.rs` reaches its own.
-fn cd_avatar_scene(velocity: [f32; 3], npc: bool) -> (Scene, u32, Uuid) {
+///
+/// `velocity` is 2874's `velVector` and 2881's test reads it, `npc` is 2875's
+/// ternary, and `seated` is 2879's `IsSatOnObject`. The three are independent
+/// so a case can hold one of 2879-2883's arms open and the others shut.
+fn cd_avatar_scene(velocity: [f32; 3], npc: bool, seated: bool) -> (Scene, u32, Uuid) {
     let agent = Uuid::from_u128(CD_AVATAR_UUID);
     let dest_uuid = Uuid::from_u128(CD_ROOT_UUID);
     let groups = vec![ObjectGroup {
@@ -732,6 +740,13 @@ fn cd_avatar_scene(velocity: [f32; 3], npc: bool) -> (Scene, u32, Uuid) {
     );
     if npc {
         avatar.presence = crate::npc::PresenceType::Npc;
+    }
+    // 2879's `IsSatOnObject`, which is `Body::sits_on_object` and answers the
+    // `object_seat` flag and nothing else (`motion.rs` 943-945). It is set here
+    // and not through a sit request: the builder reads the flag alone, and a
+    // seat the scene does not know about cannot change what the record says.
+    if seated {
+        avatar.body.set_object_seat(true);
     }
     scene.presences.insert(agent, avatar);
     scene.characters.insert(
@@ -771,7 +786,7 @@ const CD_COLLIDERS: [u32; 3] = [0, CD_AVATAR_SEAT, CD_STRANGER_ID];
 /// empty avatar rather than a wrong one.
 #[test]
 fn a_struck_avatar_is_a_detected_object_and_a_terrain_id_or_a_stranger_is_not() {
-    let (scene, dest_local, agent) = cd_avatar_scene(CD_AVATAR_VEL, false);
+    let (scene, dest_local, agent) = cd_avatar_scene(CD_AVATAR_VEL, false, false);
     let (dest, _root) = scene.objects.parts_of(dest_local).unwrap();
 
     let args = scene.create_collider_args(&dest, CD_STAMP, &CD_COLLIDERS);
@@ -812,7 +827,7 @@ fn a_struck_avatar_is_a_detected_object_and_a_terrain_id_or_a_stranger_is_not() 
 /// test at Helpers.cs 281 adds nothing, the velocity being zero.
 #[test]
 fn a_struck_avatar_that_is_still_carries_the_bare_agent_bit() {
-    let (scene, dest_local, _agent) = cd_avatar_scene([0.0; 3], false);
+    let (scene, dest_local, _agent) = cd_avatar_scene([0.0; 3], false, false);
     let (dest, _root) = scene.objects.parts_of(dest_local).unwrap();
 
     let args = scene.create_collider_args(&dest, CD_STAMP, &CD_COLLIDERS);
@@ -825,12 +840,56 @@ fn a_struck_avatar_that_is_still_carries_the_bare_agent_bit() {
     );
 }
 
+/// The seated avatar that is nevertheless **moving**, which is the one case
+/// that tells 2879's `if` from the same `if` with its `else` taken away: 2881
+/// reads a non-zero `velVector` and must still leave 2882's active bit off,
+/// because the sitting test answered first. Drop the `else` and the type comes
+/// back `AGENT | PASSIVE | ACTIVE`; turn the pair round and it comes back
+/// `AGENT | ACTIVE`; and the record's type is the only place either is written
+/// down, because the passive bit lies **outside** the `0x21` mask at
+/// Helpers.cs 264 — a seated avatar reaches the avatar branch on the agent bit
+/// it shares with every other avatar, so the mask cannot be asked which of the
+/// two arms 2879-2883 took.
+///
+/// The velocity is still carried: 2874's `velVector` is copied at 276 whatever
+/// the sitting test decided, and 281's `Type == AGENT` is false on a type of
+/// five, so nothing re-adds the active bit on the way out either.
+#[test]
+fn a_seated_avatar_is_typed_passive_and_stays_that_way_while_it_moves() {
+    let (scene, dest_local, agent) = cd_avatar_scene(CD_AVATAR_VEL, false, true);
+    let (dest, _root) = scene.objects.parts_of(dest_local).unwrap();
+
+    let args = scene.create_collider_args(&dest, CD_STAMP, &CD_COLLIDERS);
+    assert_eq!(
+        args.len(),
+        1,
+        "a seated avatar is a collider like any other, and 2920 still passes \
+         over the stranger's local id"
+    );
+    let vars = scene.filtered_colliders(&dest, &args);
+    let record = vars
+        .get(0)
+        .expect("the seated avatar took the avatar branch")
+        .clone();
+    assert_eq!(
+        record.kind,
+        DETECT_TYPE_AGENT | DETECT_TYPE_PASSIVE,
+        "2879-2880's sitting bit, with 2881's `else if` keeping 2882's active \
+         bit off a presence that is moving"
+    );
+    assert_eq!(
+        record.vel, CD_AVATAR_VEL,
+        "2874's velVector, which the sitting test skips and 276 copies anyway"
+    );
+    assert_eq!(record.key, agent.to_string(), "2869's keyUUID");
+}
+
 /// The NPC: 2875 stamps `0x20`, the mask's other half, and the record comes
 /// back typed rather than empty. This is the case that tells `0x20` from
 /// `DETECT_TYPE_OS_NPC`, and it is the reason the branch has a test of its own.
 #[test]
 fn a_struck_npc_is_typed_by_the_collision_bit_and_not_by_the_sensor_flag() {
-    let (scene, dest_local, agent) = cd_avatar_scene(CD_AVATAR_VEL, true);
+    let (scene, dest_local, agent) = cd_avatar_scene(CD_AVATAR_VEL, true, false);
     let (dest, _root) = scene.objects.parts_of(dest_local).unwrap();
 
     let args = scene.create_collider_args(&dest, CD_STAMP, &CD_COLLIDERS);
