@@ -133,7 +133,7 @@ use ferroan_protocol::msgs::{
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RequestRegionInfo,
     RequestTaskInventory, RequestXfer, RezMultipleAttachmentsFromInv, RezObject,
     RezSingleAttachmentFromInv, ScriptAnswerYes, ScriptDialogReply, ScriptReset, SendXferPacket,
-    SetAlwaysRun, SetGroupAcceptNotices, SetScriptRunning, SetStartLocationRequest, SoundTrigger,
+    SetAlwaysRun, SetScriptRunning, SetStartLocationRequest, SoundTrigger,
     StartPingCheck, TeleportLocal, TeleportLocationRequest, TeleportLureRequest,
     UUIDGroupNameReply, UUIDGroupNameRequest, UUIDNameRequest, UseCircuitCode,
     agent_group_data_update, avatar_interests_reply, avatar_properties_reply, force_object_select,
@@ -1263,20 +1263,6 @@ pub enum SceneCall {
     /// `OutgoingInstantMessage` (1656-1665). The region answers this post with
     /// no packet of its own: the message leaves on the instant-message door.
     GroupNotice(Uuid),
-    /// `SetGroupAcceptNotices` (370): the member's own choice, in the two flags
-    /// the packet's `Data` and `NewData` blocks carry.
-    /// `HandleSetGroupAcceptNotices` (12105-12115) reads `Data.GroupID`,
-    /// `Data.AcceptNotices` and `NewData.ListInProfile` — it never reads
-    /// `AgentData.AgentID`, which `valid_packet_ids` has already checked — and
-    /// invokes `GroupsModule.SetGroupAcceptNotices` (960-966), which writes both
-    /// flags through `IGroupsData.UpdateMembership` under the service's own
-    /// same-agent test and no power test (`GroupsService.cs` 865-882). There is
-    /// no packet back, so the answer is [`SceneReply::Applied`].
-    SetGroupAcceptNotices {
-        group: Uuid,
-        accept_notices: bool,
-        list_in_profile: bool,
-    },
     /// `GroupAccountSummaryRequest` (353): the group the packet asks about.
     /// `HandleGroupAccountSummaryRequest` (`LLClientView.cs` 11833-11837)
     /// reads `AgentData.GroupID` alone — the `MoneyData` block's `RequestID`,
@@ -6821,14 +6807,6 @@ impl State {
             if let Ok(request) = packet.decode::<GroupNoticeRequest>() {
                 self.request_group_notice(expect, &request)?;
             }
-        } else if packet.id == SetGroupAcceptNotices::ID {
-            // `HandleSetGroupAcceptNotices` (12105-12115): the same module test,
-            // and the handler reads `Data.GroupID`, `Data.AcceptNotices` and
-            // `NewData.ListInProfile`. Registered async at 8688. A write, with
-            // no packet back.
-            if let Ok(request) = packet.decode::<SetGroupAcceptNotices>() {
-                self.request_set_group_accept_notices(expect, &request)?;
-            }
         } else if packet.id == UUIDGroupNameRequest::ID {
             // `HandleUUIDGroupNameRequest` (8967-8981): the module's event test
             // is the region's, and the packet carries no agent ids, so
@@ -12142,8 +12120,7 @@ mod tests {
                 | SceneCall::GroupProfile(_)
                 | SceneCall::GroupTitles(_)
                 | SceneCall::GroupNoticesList(_)
-                | SceneCall::GroupNotice(_)
-                | SceneCall::SetGroupAcceptNotices { .. } => Ok(SceneReply::Missing),
+                | SceneCall::GroupNotice(_) => Ok(SceneReply::Missing),
                 // Q866's five group finance and vote requests answer Missing
                 // too: the pin's five handlers invoke events no module
                 // subscribes at Pin10, and this stub answers them the way the
@@ -13657,19 +13634,18 @@ mod tests {
         task.await.unwrap().unwrap();
     }
 
-    /// The (60) and the (370) both reach the scene and both answer with no
-    /// packet: `HandleGroupNoticeRequest` (12169-12176) is void after the module
-    /// call and `HandleSetGroupAcceptNotices` (12105-12115) is void after its, so
-    /// the only thing a viewer gets back for either is the region's side effect —
-    /// the (37) message for the first, the stored row for the second. What this
-    /// test witnesses is the two ids and the two flags arriving whole, and that
-    /// nothing else is queued on the circuit while they do.
+    /// The (60) reaches the scene and answers with no packet:
+    /// `HandleGroupNoticeRequest` (12169-12176) is `void` after the module call,
+    /// so the only thing a viewer gets back for it is the region's side effect,
+    /// the (37) instant message the module composes and hands to
+    /// `OutgoingInstantMessage` (1656-1665) on the door the region owns. What
+    /// this test witnesses is the notice id arriving whole, and that the circuit
+    /// queues nothing of its own while the post runs: the only datagram left on
+    /// the socket after the scene has the call is the logout reply.
     #[tokio::test]
-    async fn a_group_notice_request_and_an_accept_notices_write_reach_the_scene_and_queue_nothing()
-    {
-        use ferroan_protocol::msgs::{GroupNoticeRequest, SetGroupAcceptNotices};
+    async fn a_group_notice_request_reaches_the_scene_and_queues_no_packet() {
+        use ferroan_protocol::msgs::GroupNoticeRequest;
         let notice = Uuid::from_u128(0x60);
-        let group = Uuid::from_u128(0x61);
         let asked = Arc::new(Mutex::new(Vec::<String>::new()));
         let seen = Arc::clone(&asked);
         let server = CircuitServer::bind().await.unwrap();
@@ -13677,16 +13653,6 @@ mod tests {
             let result: crate::circuit::SceneResult = match call {
                 SceneCall::GroupNotice(id) => {
                     seen.lock().unwrap().push(format!("notice {id}"));
-                    Ok(SceneReply::Applied)
-                }
-                SceneCall::SetGroupAcceptNotices {
-                    group,
-                    accept_notices,
-                    list_in_profile,
-                } => {
-                    seen.lock()
-                        .unwrap()
-                        .push(format!("accept {group} {accept_notices} {list_in_profile}"));
                     Ok(SceneReply::Applied)
                 }
                 _ => Ok(SceneReply::Missing),
@@ -13707,36 +13673,25 @@ mod tests {
         request.agent_data.session_id = agent.session_id;
         request.data.group_notice_id = notice;
         send(&sock, addr, 2, &request, true).await;
-        let mut write = SetGroupAcceptNotices::default();
-        write.agent_data.agent_id = agent.agent_id;
-        write.agent_data.session_id = agent.session_id;
-        write.data.group_id = group;
-        write.data.accept_notices = true;
-        write.new_data.list_in_profile = false;
-        send(&sock, addr, 3, &write, true).await;
-        let mut logged_out = false;
+        let mut reached = false;
         for _ in 0..200 {
             let recorded = asked.lock().unwrap().clone();
-            if recorded.len() == 2 {
-                assert_eq!(recorded[0], format!("notice {notice}"));
+            if recorded.len() == 1 {
                 assert_eq!(
-                    recorded[1],
-                    format!("accept {group} true false"),
-                    "both flags arrive as the packet carried them"
+                    recorded[0],
+                    format!("notice {notice}"),
+                    "the notice id arrives as the packet carried it"
                 );
-                logged_out = true;
+                reached = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(
-            logged_out,
-            "both packets reached the scene, and in the order they were sent"
-        );
+        assert!(reached, "the packet reached the scene");
         let mut logout = LogoutRequest::default();
         logout.agent_data.agent_id = agent.agent_id;
         logout.agent_data.session_id = agent.session_id;
-        send(&sock, addr, 4, &logout, true).await;
+        send(&sock, addr, 3, &logout, true).await;
         assert!(wait_for(&sock, &mut buf, LogoutReply::ID).await);
         task.await.unwrap().unwrap();
     }

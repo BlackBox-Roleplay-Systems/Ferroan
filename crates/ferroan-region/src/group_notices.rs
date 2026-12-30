@@ -25,15 +25,14 @@
 
 // Ported to Rust for Ferroan from
 //   Addons/OpenSim.Addons.Groups/GroupsModule.cs
-//     (`SetGroupAcceptNotices` 960-966, `GroupNoticesListRequest` 1024-1039,
-//      `GroupNoticeRequest` 1144-1151, `CreateGroupNoticeIM` 1153-1207,
-//      `OutgoingInstantMessage` 1656-1674, `GetActiveRootClient` 1466-1477,
-//      the `m_groupNoticesEnabled` field 55 and its config read 87)
+//     (`GroupNoticesListRequest` 1024-1039, `GroupNoticeRequest` 1144-1151,
+//      `CreateGroupNoticeIM` 1153-1207, `OutgoingInstantMessage` 1656-1674,
+//      `GetActiveRootClient` 1466-1477, the `m_groupNoticesEnabled` field 55
+//      and its config read 87)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
-//     (`HandleSetGroupAcceptNotices` 12105-12115,
-//      `HandleGroupNoticesListRequest` 12135-12167,
-//      `HandleGroupNoticeRequest` 12169-12176, and the three registrations at
-//      8688, 8691 and 8692, each `doAsync`)
+//     (`HandleGroupNoticesListRequest` 12135-12167,
+//      `HandleGroupNoticeRequest` 12169-12176, and the two registrations at
+//      8691 and 8692, each `doAsync`)
 //   Addons/OpenSim.Addons.Groups/GroupsExtendedData.cs
 //     (`ExtendedGroupNoticeData` 75-99 and the six fields
 //      `ToGroupNoticeData()` 87-98 copies out of it)
@@ -47,29 +46,32 @@
 //   instead, as `instant_message_door.rs` records for Q847; the (37) is built
 //   from one read of the notice rather than one per recipient, because the local
 //   service's `GetGroupNotice` never reads the requesting agent
-//   (`GroupsService.cs` 897-905); and the three packets are answered from this
+//   (`GroupsService.cs` 897-905); and the two packets are answered from this
 //   module and not from the frame, which holds no group record.
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! Q767 (row P5.28): the region's answer to the three group notice packets.
+//! Q767 (row P5.28): the region's answer to the two group notice packets.
 //!
 //! The pin's module is `GroupsModule`, `Addons/OpenSim.Addons.Groups/
 //! GroupsModule.cs`, whose `Name` (215-218) is `Groups Module V2`. It starts on
 //! `[Groups] Module` naming it, and the region's connector gate is the same test
 //! [`super::group_bridge`] makes: `GroupsClient::registered`. With no connector
-//! registered the pin's three handlers each return at their `m_GroupsModule is
-//! null` test (12107-12108, 12137-12138, 12171-12172) and send nothing, so each
-//! bridge below answers [`SceneReply::Missing`] and the circuit queues no packet.
+//! registered the pin's two handlers each return at their `m_GroupsModule is
+//! null` test (12137-12138, 12171-12172) and send nothing, so each bridge below
+//! answers [`SceneReply::Missing`] and the circuit queues no packet.
 //!
-//! All three are registered `doAsync` at Pin10, so the circuit spawns them off
-//! its serve loop as it does the (368), (237), (351) and (375), and none of them
-//! answers from the frame: the rows come from the group connector and the one
-//! message the (60) produces leaves on the instant-message door Q847 installed.
+//! Both are registered `doAsync` at Pin10 (8691, 8692), so the circuit spawns
+//! them off its serve loop as it does the (368), (237), (351) and (375), and
+//! neither answers from the frame: the rows come from the group connector and
+//! the one message the (60) produces leaves on the instant-message door Q847
+//! installed.
 //!
-//! The row's create path — an inbound `ImprovedInstantMessage` carrying dialog
-//! [`DIALOG_GROUP_NOTICE`], its three refusals and its fan-out to the members in
-//! this process — is not here. See [docs/found/Q767.md](../../../docs/found/Q767.md).
+//! Two parts of the row's module are not here. The create path — an inbound
+//! `ImprovedInstantMessage` carrying dialog [`DIALOG_GROUP_NOTICE`], its three
+//! refusals and its fan-out to the members in this process — and the (370)
+//! `SetGroupAcceptNotices` write (960-966), whose handler P5.24c (Q759) names
+//! and owns. See [docs/found/Q767.md](../../../docs/found/Q767.md).
 
 use super::*;
 use ferroan_client::SceneGroupNotice;
@@ -206,49 +208,6 @@ pub(super) fn group_notice_request(
             tracing::warn!("ferroan-region: group notice message post failed: {error}");
         }
         Ok(SceneReply::Applied)
-    })
-}
-
-/// `LLClientView.HandleSetGroupAcceptNotices` (12105-12115) for one (370): the
-/// module's `SetGroupAcceptNotices` (960-966), which writes the member's own two
-/// choices through `IGroupsData.UpdateMembership`.
-///
-/// The handler reads `Data.GroupID`, `Data.AcceptNotices` and
-/// `NewData.ListInProfile`; it never reads `AgentData.AgentID`, which the
-/// circuit's own generated `valid_packet_ids` has already matched against the
-/// circuit's agent. The module passes the requesting agent's text as *both* the
-/// caller and the principal (965), so the service's `SameAgent` guard
-/// (`GroupsService.cs` 868) is the only test between a viewer and a write to its
-/// own membership row — and there is no power test at all: holding
-/// `GroupPowers.ReceiveNotices` or `SendNotices` is not required to change either
-/// flag. A member who is not in the group has its write refused by the store's
-/// own row lookup (874-876) and the answer here is a refusal, which the pin's
-/// `void` method never gives; the pin's caller sees nothing either way.
-///
-/// Nothing goes back to the viewer. The packet is a write, and the read that
-/// shows the result is the next (58) or the profile's membership rows.
-pub(super) fn group_set_accept_notices(
-    groups: GroupsClient,
-    agent: Uuid,
-    group: Uuid,
-    accept_notices: bool,
-    list_in_profile: bool,
-) -> SceneAnswer {
-    if !groups.registered() {
-        return SceneAnswer::Ready(Ok(SceneReply::Missing));
-    }
-    SceneAnswer::wait(async move {
-        let principal = agent.to_string();
-        match groups
-            .update_membership(agent, &principal, group, accept_notices, list_in_profile)
-            .await
-        {
-            Ok(()) => Ok(SceneReply::Applied),
-            Err(error) => {
-                tracing::error!("ferroan-region: group notice choice write failed: {error}");
-                Err(SceneRefused)
-            }
-        }
     })
 }
 
@@ -587,23 +546,19 @@ mod tests {
         );
     }
 
-    /// The two bridges that need no frame answer [`SceneReply::Missing`] and read
+    /// The bridge that needs no frame answer [`SceneReply::Missing`] and reads
     /// nothing when no connector is registered, which is the pin's
-    /// `m_GroupsModule is null` return at `LLClientView.cs` 12107-12108 and
-    /// 12137-12138: no packet, no write, and no error the viewer could act on.
-    /// `group_notice_request` carries the same test at 12171-12172 and before the
-    /// frame it would post to is read, so the three cannot differ in what an
-    /// unregistered region does.
+    /// `m_GroupsModule is null` return at `LLClientView.cs` 12137-12138: no
+    /// packet, and no error the viewer could act on. `group_notice_request`
+    /// carries the same test at 12171-12172 and reads the frame it would post to
+    /// only after it, so the two cannot differ in what an unregistered region
+    /// does.
     #[tokio::test]
     async fn an_unregistered_connector_answers_nothing_at_all() {
         let groups = GroupsClient::default();
         assert!(!groups.registered());
-        for answer in [
-            group_notices_list(groups.clone(), Uuid::nil(), Uuid::nil()),
-            group_set_accept_notices(groups.clone(), Uuid::nil(), Uuid::nil(), true, false),
-        ] {
-            assert!(matches!(answer.reply().await, Ok(SceneReply::Missing)));
-        }
+        let answer = group_notices_list(groups, Uuid::nil(), Uuid::nil());
+        assert!(matches!(answer.reply().await, Ok(SceneReply::Missing)));
     }
 
     /// `ToGroupNoticeData()`'s six fields, each read from the stored column its

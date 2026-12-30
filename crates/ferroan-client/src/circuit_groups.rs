@@ -278,28 +278,6 @@ impl State {
         )
     }
 
-    /// `HandleSetGroupAcceptNotices` (12105-12115): a write with no packet back.
-    /// The handler reads `Data.GroupID`, `Data.AcceptNotices` and
-    /// `NewData.ListInProfile` — never `AgentData.AgentID`, which
-    /// `valid_packet_ids` has already checked against the circuit's own agent —
-    /// and the module's method (960-966) is `void`, so the answer is
-    /// [`SceneReply::Applied`] and this bridge discards it like the (60)'s.
-    pub(super) fn request_set_group_accept_notices(
-        &mut self,
-        expect: &CircuitExpect,
-        request: &SetGroupAcceptNotices,
-    ) -> Result<(), CircuitError> {
-        self.request_group(
-            expect,
-            SceneCall::SetGroupAcceptNotices {
-                group: request.data.group_id,
-                accept_notices: request.data.accept_notices,
-                list_in_profile: request.new_data.list_in_profile,
-            },
-            |_| None,
-        )
-    }
-
     /// `HandleGroupProfileRequest` (`LLClientView.cs` 11881-11939): the
     /// ten-second rule is this circuit's own state, read and written here
     /// before the bridge is spawned, as the pin reads and writes it in its

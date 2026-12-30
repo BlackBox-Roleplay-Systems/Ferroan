@@ -1290,16 +1290,16 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
                 Ok(SceneReply::Pose(stored_pose(position)))
             }
             SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
-            // The four groups-module requests (Q758). This scene records poses
-            // and holds no group row, so it answers the way the region's own
-            // bridge answers with the groups module off: no record, no reply.
+            // The four groups-module requests (Q758) and the two group notice
+            // requests (Q767). This scene records poses and holds no group row,
+            // so it answers the way the region's own bridge answers with the
+            // groups module off: no record, no reply.
             SceneCall::ActivateGroup(_)
             | SceneCall::GroupNames(_)
             | SceneCall::GroupTitles(_)
             | SceneCall::GroupProfile(_)
             | SceneCall::GroupNoticesList(_)
-            | SceneCall::GroupNotice(_)
-            | SceneCall::SetGroupAcceptNotices { .. } => Ok(SceneReply::Missing),
+            | SceneCall::GroupNotice(_) => Ok(SceneReply::Missing),
             // Q866's five group finance and vote requests answer Missing too:
             // the pin's five handlers invoke events no module subscribes at
             // Pin10, and this stub answers them the way the region's own arm

@@ -650,21 +650,21 @@ pub(super) fn scene_call_with_address(
         // (`LLClientView.cs` 11808-11809, 11848-11849 and 11883-11884; the
         // names handler is the module's own method at `GroupsModule.cs` 323, so
         // its registration at 8534 is the test and there is no null to read).
-        // Q767's three group notice packets take the same routing as the four
-        // above: `HandleSetGroupAcceptNotices`, `HandleGroupNoticesListRequest`
-        // and `HandleGroupNoticeRequest` (`LLClientView.cs` 12105-12115,
-        // 12135-12167 and 12169-12176) each return at their `m_GroupsModule is
-        // null` test and send nothing, so the login-scene closure answers them
-        // from the groups connector and the frame holds no group record of its
-        // own. Each arm answers with nothing if the call is reached directly,
-        // which is that same module-null shape.
+        // Q767's two group notice packets take the same routing as the four
+        // above: `HandleGroupNoticesListRequest` and `HandleGroupNoticeRequest`
+        // (`LLClientView.cs` 12135-12167 and 12169-12176) each return at their
+        // `m_GroupsModule is null` test and send nothing, so the login-scene
+        // closure answers them from the groups connector and the frame holds no
+        // group record of its own. Each arm answers with nothing if the call is
+        // reached directly, which is that same module-null shape. The row's third
+        // packet, `HandleSetGroupAcceptNotices` (12105-12115), is not routed
+        // here: P5.24c (Q759) names that handler and owns it.
         SceneCall::ActivateGroup(_)
         | SceneCall::GroupNames(_)
         | SceneCall::GroupProfile(_)
         | SceneCall::GroupTitles(_)
         | SceneCall::GroupNoticesList(_)
-        | SceneCall::GroupNotice(_)
-        | SceneCall::SetGroupAcceptNotices { .. } => SceneAnswer::Ready(Ok(SceneReply::Missing)),
+        | SceneCall::GroupNotice(_) => SceneAnswer::Ready(Ok(SceneReply::Missing)),
         // Q866's five group finance and vote requests take no routing: the
         // circuit posts them and the answer is this arm. The pin's five
         // handlers (`LLClientView.cs` 11815-11844) invoke events that no
