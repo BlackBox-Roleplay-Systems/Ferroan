@@ -1404,20 +1404,11 @@ fn console_op(
 /// wait for its output in the log bytes the command wrote, answered with the
 /// lines the command printed.
 ///
-/// Every string in `expects` must appear in those bytes — a link answers one
-/// line, while `show hyperlinks` answers a table and the run records each of
-/// its lines, so each is waited for and each is witnessed. The elapsed time is
-/// asserted against the operation's band — a caller-timeout operation that
-/// answers fast did not hit the timeout, and an immediate one that takes
-/// seconds hit something it should not have.
-///
-/// That wait is a test that every expected string occurs *somewhere* in the
-/// bytes, and it decides only when the command has answered: it cannot see the
-/// order the lines came in, so the answer to a table is the lines themselves
-/// in the order the console wrote them, normalized by
-/// [`console_output_lines`] and left to the caller to compare against what it
-/// asked for. A grid that printed the table's two headers the other way round
-/// satisfies this wait and answers a different question.
+/// This is the shell around [`console_operation`], which is the operation
+/// itself and where the write, the wait, the band assertions and the capture
+/// live. The split exists so that a test can drive the production operation
+/// over a console of its own: everything this takes from `robust` is a field
+/// read, and the log path is copied out so the child can be borrowed beside it.
 #[cfg(target_os = "linux")]
 fn console_command(
     robust: &mut super::Proc,
@@ -1426,19 +1417,70 @@ fn console_command(
     band: Band,
     passwords: &[String],
 ) -> Result<Vec<String>, String> {
+    let stdin = robust
+        .stdin
+        .as_mut()
+        .ok_or("a pair grid's Robust was started without a console")?;
+    let log = robust.log.clone();
+    let child = &mut robust.child;
+    console_operation(
+        stdin,
+        &log,
+        command,
+        expects,
+        band,
+        passwords,
+        &mut || match child.try_wait() {
+            Ok(None) => Ok(true),
+            Ok(Some(_)) => Ok(false),
+            Err(error) => Err(format!("could not wait for the process: {error}")),
+        },
+    )
+}
+
+/// The operation itself: the command written to the console, the wait for its
+/// output, and the answer's lines.
+///
+/// Every string in `expects` must appear in the log bytes the command wrote —
+/// a link answers one line, while `show hyperlinks` answers a table and the run
+/// records each of its lines, so each is waited for and each is witnessed. The
+/// elapsed time is asserted against the operation's band — a caller-timeout
+/// operation that answers fast did not hit the timeout, and an immediate one
+/// that takes seconds hit something it should not have.
+///
+/// That wait is a test that every expected string occurs *somewhere* in the
+/// bytes, and it decides only when the command has answered: it cannot see the
+/// order the lines came in, so the answer to a table is the lines themselves
+/// in the order the console wrote them, normalized by [`console_output_lines`]
+/// and left to the caller to compare against what it asked for. A grid that
+/// printed the table's two headers the other way round satisfies this wait and
+/// answers a different question.
+///
+/// `alive` is the caller's own question about the process it owns, asked on
+/// every pass so a grid that dies mid-answer refuses instead of waiting out the
+/// deadline; `Ok(false)` is "it has exited". A refusal names that process as
+/// the pair grid's Robust, which is true of both callers and is not a general
+/// claim about the argument.
+#[cfg(target_os = "linux")]
+fn console_operation(
+    stdin: &mut dyn std::io::Write,
+    log: &Path,
+    command: &str,
+    expects: &[&str],
+    band: Band,
+    passwords: &[String],
+    alive: &mut dyn FnMut() -> Result<bool, String>,
+) -> Result<Vec<String>, String> {
     let Some(&first) = expects.first() else {
         return Err(format!(
             "the console operation {command:?} waits for no output"
         ));
     };
-    let stdin = robust
-        .stdin
-        .as_mut()
-        .ok_or("a pair grid's Robust was started without a console")?;
     let line = format!("{command}\n");
-    let offset = std::fs::metadata(&robust.log)
-        .map(|meta| meta.len())
-        .unwrap_or(0);
+    // The offset is taken before the command is written and is where the
+    // answer starts: a log read after the write would carry the console's own
+    // bytes as if the command had printed them.
+    let offset = std::fs::metadata(log).map(|meta| meta.len()).unwrap_or(0);
     stdin
         .write_all(line.as_bytes())
         .and_then(|()| stdin.flush())
@@ -1446,18 +1488,13 @@ fn console_command(
     let cap = super::grid_hg::HG_LOG_BYTES;
     let started = Instant::now();
     loop {
-        if robust
-            .child
-            .try_wait()
-            .map_err(|error| format!("could not wait for the process: {error}"))?
-            .is_some()
-        {
+        if !alive()? {
             return Err(format!(
                 "the Robust exited while waiting for {first:?}\n{}",
-                super::tail(&robust.log, passwords)
+                super::tail(log, passwords)
             ));
         }
-        let fresh = log_since(&robust.log, offset, cap)?;
+        let fresh = log_since(log, offset, cap)?;
         if expects.iter().all(|expect| fresh.contains(expect)) {
             let elapsed = started.elapsed();
             let secs = elapsed.as_secs_f64();
@@ -1465,13 +1502,13 @@ fn console_command(
                 Band::Immediate if elapsed >= Duration::from_secs(5) => {
                     return Err(format!(
                         "the console answered {first:?} after {secs:.1}s — outside the immediate band (under 5 s)\n{}",
-                        super::tail(&robust.log, passwords)
+                        super::tail(log, passwords)
                     ));
                 }
                 Band::CallerTimeout if elapsed < Duration::from_secs(9) => {
                     return Err(format!(
                         "the console answered {first:?} after {secs:.1}s — the connector's ten-second caller timeout did not elapse\n{}",
-                        super::tail(&robust.log, passwords)
+                        super::tail(log, passwords)
                     ));
                 }
                 // The bytes are the command's answer in the order it gave
@@ -1490,15 +1527,13 @@ fn console_command(
                 .copied()
                 .filter(|expect| !fresh.contains(expect))
                 .collect();
-            let length = std::fs::metadata(&robust.log)
-                .map(|meta| meta.len())
-                .unwrap_or(0);
+            let length = std::fs::metadata(log).map(|meta| meta.len()).unwrap_or(0);
             return Err(format!(
                 "timed out after 60 s waiting for {first:?}: the log went from {offset} to {length} \
                  bytes and {} of the {} lines are still missing — {missing:?}\n{}",
                 missing.len(),
                 expects.len(),
-                super::tail(&robust.log, passwords)
+                super::tail(log, passwords)
             ));
         }
         std::thread::sleep(Duration::from_millis(200));
