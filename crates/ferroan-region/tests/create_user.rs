@@ -825,9 +825,10 @@ async fn the_recorded_create_user_cases_answer_what_the_pin_answers() {
                 region_id: scene_region,
                 // The handle `admin_update_user` compares a requested position
                 // against when it decides the destination is this region's own
-                // (Q694d FIX 1). `XmlRpcCreateUserMethod` reads no home and no
-                // position, so this construction carries a zero handle beside the
-                // scene's id and no recorded reply moves.
+                // (Q694d FIX 1). `XmlRpcCreateUserMethod` does read the request's
+                // position and ask the grid for the home (1189–1190, 1201–1202),
+                // and so does this port, but no line of `create_user.rs` reads a
+                // handle, so the zero beside the scene's id moves no reply.
                 region_handle: 0,
                 // The map image module P5.77b (Q698) attaches for
                 // `admin_refresh_map`. `XmlRpcCreateUserMethod` reads no module,
