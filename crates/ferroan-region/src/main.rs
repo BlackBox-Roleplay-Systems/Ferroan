@@ -23589,6 +23589,76 @@ VALUES ('00000000-0000-0000-0000-00000000000a','00000000-0000-0000-0000-00000000
         scratch.assert_removed();
     }
 
+    /// The bridge's **requester** is a real connector field, and a test that only
+    /// reads back the group's members cannot see it (Q762's review).
+    /// `GroupsModule.cs` 834 passes `GetRequestingAgentIDStr(remoteClient)`
+    /// (1697-1700) — the requesting agent's own id as text — beside the group id,
+    /// and `GroupsService.GetGroupMembers` turns that first argument into the
+    /// visibility rule at 326-330: `checkVisibility` is false for the zero string
+    /// alone, and a requester outside the group then keeps only the roles whose
+    /// `Powers` carries `GroupPowers.MemberVisible` (`1 << 47`, pinned at
+    /// `rules.rs` 68 and 412).
+    ///
+    /// The test above cannot see that field. Its requester `…0001` **is** a member
+    /// of East, so 329's second arm answers the same either way, and substituting
+    /// `Uuid::nil()` for the requester at `group_bridge.rs` 185 left it — and both
+    /// member bridge checks — green: zero turns the check off, and East holds no
+    /// role with bit 47 for a member to lose either way. An **outsider** is the
+    /// case that tells the two apart. `…0003` belongs to neither group the seed
+    /// names, so with the requester the service keeps no visible role at all and
+    /// 347-350 finds no selected role for any member, leaving every title at its
+    /// default; with zero the same two rows carry `Member` and `Owner`, which is
+    /// what the member-requester test above already reads for those two principals.
+    ///
+    /// Every expectation below is read off `fixtures/group-memberships/seed.sql`
+    /// (East's three roles and their `Powers`, its two membership rows and the
+    /// `SelectedRoleID` each names, its `OwnerRoleID`) and off the pin's own
+    /// `MemberVisible` bit, and not off Ferroan's answer. `agent_powers` and
+    /// `online_status` stay unasserted for the reason the test above gives: 352
+    /// folds every role over `allRoles` and not over the visible list, and the
+    /// second needs a grid-user row.
+    #[tokio::test]
+    async fn the_members_bridge_asks_the_connector_for_the_requester_and_not_for_zero() {
+        let scratch = ferroan_testkit::TempDir::new("ferroan-region-bridge-outsider");
+        let groups = seeded_groups(&scratch).await;
+        let east = Uuid::from_u128(0x0a);
+        let first = Uuid::from_u128(1);
+        let second = Uuid::from_u128(2);
+        // The seed's own third principal: no `os_groups_membership` row names it
+        // for East or for West, so 329 answers that it is outside the group.
+        let outsider = Uuid::from_u128(3);
+
+        let mut rows = member_rows(&groups, outsider, east).await;
+        rows.sort_by_key(|row| row.agent_id);
+        let ids: Vec<Uuid> = rows.iter().map(|row| row.agent_id).collect();
+        assert_eq!(
+            ids,
+            vec![first, second],
+            "326-330 filters titles and no rows, so an outsider still reads East's \
+             whole list; a bridge that lost the group id or the requester along \
+             with the visibility rule would answer a different list or none"
+        );
+        assert!(
+            rows.iter().all(|row| row.title.is_empty()),
+            "no role of East carries MemberVisible — the seed gives Everyone 8, \
+             Land 33554432 and Owners 0, and 1 << 47 is in none of them — so \
+             347-350 finds no selected role for an outsider and leaves every title \
+             empty. With the requester lost to the zero id the check at 328 is \
+             off, all three roles stay visible, and these two rows read Member and \
+             Owner instead"
+        );
+        assert!(
+            rows.iter()
+                .all(|row| row.is_owner == (row.agent_id == second)),
+            "352 folds every role the principal holds over `allRoles` and not over \
+             the visible list, so the outsider still sees East's owner: the \
+             visibility rule reaches the title and nothing else"
+        );
+
+        groups.close().await;
+        scratch.assert_removed();
+    }
+
     /// The (366) through the registered bridge, answered. A bridge that refuses
     /// is a failure here and not an empty list: [`SceneAnswer::refused`] is what
     /// the circuit reads to send nothing, and the pin's handler sends the empty
