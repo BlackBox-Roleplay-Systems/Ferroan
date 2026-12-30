@@ -47,27 +47,37 @@ byte-identical after `UserInfoCases.cs` joined the project.
 Four tests in `crates/ferroan-client/src/circuit_user_info.rs` read it through
 `include_str!` and none reads it back through Ferroan's own encoder.
 `the_forty_hundred_is_the_recorded_bytes_for_every_case` is the packet half: it
-drives all eleven through `send_user_info_reply` and compares the eight the two
-rules agree on byte for byte against the recording's `plain_hex`, header and
-coding included, and asserts the four fields that never part company — the
-asker's own id, the bool, the literal and its length — on all eleven: off the
-bytes the circuit queued for the ten it admits, and off the reply the sender
-built for the eleventh. That eleventh is the 70000-unit row, whose framed form
-is 65573 bytes against `udp.datagram`'s 4096 and is therefore refused whole, so
-there are no bytes there to decode and no recorded body to compare; what it
-witnesses is the refusal and the four fields the sender filled before it.
+drives all eleven through `send_user_info_reply` and compares the ten the circuit
+admits byte for byte against the recording's `plain_hex`, header and coding
+included, and asserts the four fields that never part company — the asker's own
+id, the bool, the literal and its length — on all eleven: off the bytes the
+circuit queued for the ten it admits, and off the reply the sender built for the
+eleventh. That eleventh is the 70000-unit row, whose framed form is 65573 bytes
+against `udp.datagram`'s 4096 and is therefore refused whole, so there are no
+bytes there to decode and no recorded body to compare; what it witnesses is the
+refusal and the four fields the sender filled before it. The three NUL cases are
+compared whole like the other seven, which is what says the rule below is the
+recording's and not a fit to it.
 `the_no_subscriber_answer_is_the_recorded_one` binds the (9552) case to the three
 values the row is named for.
-`the_email_field_agrees_with_the_recorded_rule_on_nine_rows_and_parts_on_six`
-measures the fifteen `strings` rows against `user_info_email` and names the six that
-part. `the_email_past_the_width_is_cut_here_and_truncated_at_the_pin` is the
-divergence's own witness.
+`the_email_field_agrees_with_the_recorded_rule_on_fourteen_rows_and_parts_on_one`
+measures the fifteen `strings` rows against `user_info_email` and names the one
+that parts. `the_email_past_the_width_is_cut_here_and_truncated_at_the_pin` is
+that parting's own witness.
 
 What the file witnesses and what it does not is in
 [docs/found/Q921.md](../../found/Q921.md). The rule's source is OpenMetaverse's
-`Utils.StringToBytes`, restored at this pin from the `utopiaskye.openmetaverse.types`
-1.2.9 NuGet package and present as a DLL only — `REFERENCES.md` names no
-libopenmetaverse checkout — so no formula reading the C# explains all fifteen rows,
-and a rule fitted to the fourteen it does explain would contradict the one it could
-not. The six parting rows are therefore recorded and asserted, and
-`user_info_email` is left as it is.
+`Utils.StringToBytes`, and it is in a checkout: [docs/REFERENCES.md](../../REFERENCES.md)
+line 14 names `OpenSim-NGC/libopenmetaverse` at
+`a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`, BSD-3-Clause, and there
+`OpenMetaverse.Types/UtilsConversions.cs` states it whole — `StringToBytes(ReadOnlySpan<char>)`
+1976-1988, the count from `osUTF8GetBytesCount` 2398-2446 which is the text's
+whole UTF-8 length less one when the text's last code unit is a NUL (2439-2443),
+the allocation of `count + 1` (1984), the copy that stops at the first NUL
+(`osUTF8Getbytes` 2050-2052) and the terminator at `[count]` (1986). One formula
+reads the C# and answers all fifteen rows, so the five NUL rows that an earlier
+rule could not explain are implemented from the source and not recorded as
+divergences. The one row that still parts is `past-the-width`, where
+`client.user-info-email-bytes` cuts at 65535 and reports and the pin allocates
+70001 under a u16 count that cannot hold it; that parting is a decision recorded
+in its own limit row and not a gap in the rule.

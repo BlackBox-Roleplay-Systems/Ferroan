@@ -47,7 +47,6 @@
 use super::*;
 
 use ferroan_protocol::string_to_bytes_uncapped;
-use ferroan_protocol::string_to_bytes_uncapped_within;
 
 /// The `EMail` field's own width. `UserInfoReply`'s `UserData.EMail` is
 /// `Variable 2` in `message_template.msg` (8630-8633), so `Writer::var2` writes a
@@ -130,9 +129,24 @@ fn user_info_reply(
     reply
 }
 
-/// The `EMail` of 4463: the one-argument `Utils.StringToBytes`, which sizes its
-/// array from the caller's whole text and caps nothing, narrowed to the width
-/// `Variable 2` gives the field and reported when the narrowing bites.
+/// The `EMail` of 4463: the one-argument `Utils.StringToBytes`, narrowed to the
+/// width `Variable 2` gives the field and reported when the narrowing bites.
+///
+/// The rule is read out of the pinned source and not fitted to the recording.
+/// [docs/REFERENCES.md](../../../docs/REFERENCES.md) line 14 names
+/// `OpenSim-NGC/libopenmetaverse` at `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`,
+/// and there `OpenMetaverse.Types/UtilsConversions.cs` states it whole:
+/// `StringToBytes(ReadOnlySpan<char>)` 1976-1988 takes the count from
+/// `osUTF8GetBytesCount` 2398-2446, answers the empty array when that count is
+/// zero (1982-1983), allocates **`count + 1`** bytes (1984), fills them by
+/// copying the text and stopping at its first NUL (`osUTF8Getbytes` 2050-2052),
+/// and writes one zero at `[count]` (1986). The count itself is the whole
+/// text's UTF-8 length **less one when the text's last code unit is a NUL**
+/// (2439-2443) — so `"trailing\0"` counts 8 and allocates 9, and `"\0"` counts
+/// zero and allocates nothing. A NUL is the only byte that can stop the copy:
+/// every UTF-8 continuation byte is at or above `0x80`, so the last code unit is
+/// a NUL if and only if the last byte is, which is what lets the count be read
+/// off `ends_with('\0')` rather than off a character walk.
 ///
 /// The narrowing changes the allocation, and what it allocates never reaches the
 /// wire. Below the width the bytes are the pin's bytes and the cut never fires.
@@ -150,16 +164,20 @@ fn user_info_reply(
 /// it, which is the decision AGENTS.md §1 asks to be recorded, and no account's
 /// email is measured in tens of kilobytes.
 fn user_info_email(email: &str) -> Vec<u8> {
-    if email.is_empty() {
+    let bytes = email.as_bytes();
+    // 2439-2443: the count the pin allocates from, one less than the text's whole
+    // UTF-8 length when the text ends with a NUL.
+    let count = bytes.len() - usize::from(email.ends_with('\0'));
+    // 1982-1983: a count of zero allocates nothing, and an empty text and a
+    // text of one NUL both land here.
+    if count == 0 {
         return Vec::new();
     }
-    let bytes = email.as_bytes();
-    let content = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    // The array the one-argument rule would allocate is `bytes.len() + 1`, and a
-    // text that stops at a leading U+0000 allocates none at all
-    // (`string_to_bytes_uncapped_within` answers empty for it), so neither is a
-    // cut and neither is reported.
-    if content > 0 && bytes.len() + 1 > USER_INFO_EMAIL_MAX {
+    // The array the pin would allocate is `count + 1` (1984). A text whose first
+    // code unit is a NUL allocates that array too — seven zero bytes for
+    // `"\0after"` — so it is not the empty answer 1982-1983 gives and it is cut
+    // and reported like any other text past the width.
+    if count + 1 > USER_INFO_EMAIL_MAX {
         ferroan_diag::hit(&ferroan_diag::Hit {
             id: ferroan_diag::CLIENT_USER_INFO_EMAIL_BYTES,
             kind: ferroan_diag::Kind::Hard,
@@ -170,7 +188,21 @@ fn user_info_email(email: &str) -> Vec<u8> {
             agent_id: None,
         });
     }
-    string_to_bytes_uncapped_within(email, USER_INFO_EMAIL_MAX)
+    // 2050-2052 stops the copy at the first NUL and 1986 puts one zero at
+    // `[count]`, so the array is the text up to its first NUL and then zeros.
+    // `stop` never passes `count`: a text with no NUL counts its whole length and
+    // one that ends with a NUL counts one less than the index of that NUL.
+    let stop = bytes
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(count)
+        .min(count);
+    // The narrowing cuts the array's tail, the terminator at `[count]` included.
+    let length = (count + 1).min(USER_INFO_EMAIL_MAX);
+    let copy = stop.min(length);
+    let mut out = vec![0u8; length];
+    out[..copy].copy_from_slice(&bytes[..copy]);
+    out
 }
 
 #[cfg(test)]
@@ -368,19 +400,6 @@ mod tests {
         }
     }
 
-    /// The three cases whose `EMail` the two rules do not agree on. Named rather than
-    /// filtered out of the loop, so the divergence stays a statement inside the test
-    /// and not an absence from it. Eight cases are compared whole; two of these three
-    /// are decoded and then named against their recorded bytes; the third,
-    /// `email-past-the-width`, is the case the circuit refuses, so its email field is
-    /// never compared and that case witnesses the refusal alone.
-    fn parts_on_the_email(name: &str) -> bool {
-        matches!(
-            name,
-            "email-nul-leading" | "email-nul-trailing" | "email-past-the-width"
-        )
-    }
-
     /// The (400) against the recording, for all eleven cases.
     ///
     /// This is not a round trip. The recording is the pinned assembly's own output —
@@ -399,7 +418,10 @@ mod tests {
     /// the bool, the literal and its length — are asserted on all eleven cases: off
     /// the bytes the circuit queued for the ten it admits, and off the reply the
     /// sender built for the one it refuses, since nothing is queued there to decode.
-    /// The body and the email are asserted on the eight the two rules agree on.
+    /// The body and the email are asserted on those same ten, whole: the three NUL
+    /// cases among them are compared byte for byte like the rest, because the rule
+    /// [`user_info_email`] now follows is the one the pinned source states and the
+    /// recording agrees with it on all three.
     #[test]
     fn the_forty_hundred_is_the_recorded_bytes_for_every_case() {
         let recording = recording();
@@ -484,6 +506,20 @@ mod tests {
             // the refused eleventh there are no bytes to decode, so they come off
             // the reply the sender built and the same four fills are what is
             // compared against the recording.
+            //
+            // Every right-hand side below is the *recording's* — `reply.agent_id`,
+            // `reply.im_via_email`, `reply.directory_visibility_hex` and
+            // `reply.directory_visibility_len` — and the fixture carries all four
+            // whole for the refused row, cutting only `email_hex`, `plain_hex` and
+            // `zero_hex`. The left-hand side is the only part that cannot be the
+            // recording's, because nothing was queued to read it from, and the one
+            // call that can produce it is the call `send_user_info_reply` itself
+            // makes at 102 with these same three arguments. So the rebuild is not a
+            // second opinion that could disagree with the sender: it is the sender's
+            // own fill, and what the four assertions witness is that those fills are
+            // the ones the pin wrote. What they cannot witness is a divergence
+            // *inside* the fill, and the ten admitted cases cover that, decoding the
+            // same four fields off bytes that went through the queue.
             let queued = state.pending_task.front();
             // The header before the body, and before anything is decoded: the
             // flags byte the circuit emitted against the one the pin wrote. The
@@ -531,28 +567,6 @@ mod tests {
                 // is the refusal and not a wire form.
                 continue;
             }
-            if parts_on_the_email(&case.name) {
-                let recorded = unhex(reply.email_hex.as_deref().expect("under the width"));
-                match case.name.as_str() {
-                    "email-nul-leading" => {
-                        assert_eq!(recorded, vec![0; 7], "{}: the pin's field", case.name);
-                        assert!(
-                            decoded.user_data.e_mail.is_empty(),
-                            "{}: Ferroan answers no bytes where the pin answers seven zeros",
-                            case.name
-                        );
-                    }
-                    _ => {
-                        assert_eq!(recorded, b"trailing\0", "{}: the pin's field", case.name);
-                        assert_eq!(
-                            decoded.user_data.e_mail, b"trailing\0\0",
-                            "{}: one byte longer than the pin's",
-                            case.name
-                        );
-                    }
-                }
-                continue;
-            }
             let payload = queued.expect("the ten the circuit admits carry one datagram");
             let want = unhex(reply.plain_hex.as_deref().expect("recorded whole"));
             assert_eq!(
@@ -581,7 +595,7 @@ mod tests {
             );
             compared += 1;
         }
-        assert_eq!(compared, 8, "the eight cases the two rules agree on, whole");
+        assert_eq!(compared, 10, "the ten cases the circuit admits, whole");
     }
 
     /// The case the row is named for: a region with no subscriber still answers a
@@ -609,27 +623,30 @@ mod tests {
     /// `Utils.StringToBytes`'s one-argument rule, row by row, against the field this
     /// module's `EMail` goes through.
     ///
-    /// Nine of the fifteen rows agree and six do not, and the six are named here so
-    /// that they stay named: a rule written against a fixture cannot be checked
-    /// against the source it came from, because the source is not in the pin's
-    /// checkout — `Utils` is OpenMetaverse's, restored from a NuGet package, and
-    /// `REFERENCES.md` names no libopenmetaverse clone. What the fixture witnesses is
-    /// therefore all there is to go on, and it does not explain all fifteen rows.
-    /// Five of the six are texts carrying a U+0000: four come out one byte shorter
-    /// than the text plus its terminator when the text *ends* with the NUL, and
-    /// `"\0after"` comes out as seven zero bytes where [`user_info_email`] answers
-    /// nothing at all. The sixth is `past-the-width`, which is the divergence
-    /// `the_email_past_the_width_is_cut_here_and_truncated_at_the_pin` names and
-    /// intends.
+    /// Fourteen of the fifteen rows agree and one does not, and the one is named here
+    /// so that it stays named: `past-the-width` is the row past the bound, where
+    /// [`user_info_email`] cuts at 65535 and reports under
+    /// `client.user-info-email-bytes` while the pin allocates 70001 and writes a u16
+    /// count that cannot hold it.
+    /// `the_email_past_the_width_is_cut_here_and_truncated_at_the_pin` is the
+    /// decision that records that parting, and this test is what keeps it measured —
+    /// it fails if Ferroan's rule changes and it fails if the pin's does, because
+    /// either move changes the set below.
     ///
-    /// So [`user_info_email`] is left as it is and the parting is recorded rather
-    /// than guessed at: a rule fitted to four observations of one clause would
-    /// trade five witnessed divergences for one, on the strength of a fixture and
-    /// not of a source. This test is what makes that a measured statement — it fails
-    /// if Ferroan's rule changes and it fails if the pin's does, because either move
-    /// changes the set below.
+    /// The rule itself is read out of the pinned source and not fitted to these rows.
+    /// [docs/REFERENCES.md](../../../docs/REFERENCES.md) line 14 names the
+    /// `libopenmetaverse` checkout at
+    /// `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`, and there
+    /// `OpenMetaverse.Types/UtilsConversions.cs` states the count (2398-2446, less
+    /// one at 2439-2443 when the text's last code unit is a NUL), the allocation of
+    /// `count + 1` (1984), the copy that stops at the first NUL (2050-2052) and the
+    /// terminator the writer puts at `[count]` (1986). The five rows that rule turned
+    /// on — `nul-leading`, `nul-trailing`, `nul-only-twice`, `wide-then-nul` and
+    /// `two-nuls-ending` — are the ones no rule fitted to the fixture could explain,
+    /// and they now agree with the source and with the recording together, which is
+    /// the pair of witnesses the rule needed.
     #[test]
-    fn the_email_field_agrees_with_the_recorded_rule_on_nine_rows_and_parts_on_six() {
+    fn the_email_field_agrees_with_the_recorded_rule_on_fourteen_rows_and_parts_on_one() {
         let recording = recording();
         let mut parting: Vec<&str> = Vec::new();
         let mut agreed = 0;
@@ -669,17 +686,10 @@ mod tests {
         assert_eq!(recording.strings.len(), 15, "fifteen texts were measured");
         assert_eq!(
             parting,
-            vec![
-                "nul-leading",
-                "nul-trailing",
-                "nul-only-twice",
-                "wide-then-nul",
-                "two-nuls-ending",
-                "past-the-width",
-            ],
-            "the rows the two rules part company on, in the fixture's order"
+            vec!["past-the-width"],
+            "the one row past the bound, where the cut is the decision and not a divergence"
         );
-        assert_eq!(agreed, 9, "and the nine they agree on");
+        assert_eq!(agreed, 14, "and the fourteen the rule answers whole");
     }
 
     /// The one row where Ferroan's bound and the pin's uncapped array part company,
