@@ -67,11 +67,14 @@
 //! the one message the (60) produces leaves on the instant-message door Q847
 //! installed.
 //!
-//! Two parts of the row's module are not here. The create path — an inbound
-//! `ImprovedInstantMessage` carrying dialog [`DIALOG_GROUP_NOTICE`], its three
-//! refusals and its fan-out to the members in this process — and the (370)
-//! `SetGroupAcceptNotices` write (960-966), whose handler P5.24c (Q759) names
-//! and owns. See [docs/found/Q767.md](../../../docs/found/Q767.md).
+//! Two parts of the pin's module are not here, and neither belongs to this row.
+//! The create path — an inbound `ImprovedInstantMessage` carrying dialog
+//! `GroupNotice`, 32, which 522 passes — its three refusals, its fan-out to the
+//! members in this process and the `OnGridInstantMessage` root delivery — is
+//! **P5.28a (Q942)**, which adds that row by the manager's ruling of
+//! 30 December 2026, and the (370) `SetGroupAcceptNotices` write (960-966)
+//! belongs to P5.24c (Q759), whose row names its handler. See
+//! [docs/found/Q767.md](../../../docs/found/Q767.md).
 
 use super::*;
 use ferroan_client::SceneGroupNotice;

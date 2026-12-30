@@ -1,7 +1,11 @@
 # Group notices fixture
 
-Q767's (P5.28) evidence: what the pinned `GroupsModule` does with a group notice,
-recorded at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`.
+The notice rows' evidence: what the pinned `GroupsModule` does with a group notice,
+recorded at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. Twenty-six cases, and
+three rows own them: Q767 (P5.28), the reading half, reads 7a, 7b, 8, 9 and 10;
+Q942 (P5.28a) owns the create path, its fan-out and the `OnGridInstantMessage`
+delivery — 0a-0c, 1a-1d, 2, 3, 4, 5, 6 and 11a-11e — by the manager's ruling of
+30 December 2026; and Q759 (P5.24c) owns the (370) write, 12a-12d.
 [tools/group-notices-oracle](../../tools/group-notices-oracle/README.md) writes
 `group-notices.txt` and `cargo xtask group-notices verify` holds it against the
 pin, so a pin move fails until someone re-runs `generate` and confirms the
@@ -161,7 +165,9 @@ Stated so that nothing looks covered that is not.
 - **Members outside this process.** 527-531 is the same away queue.
 
 The consuming tests are in
-`crates/ferroan-region/src/group_notices.rs` (cases 7a, 7b and 8) and
-`crates/ferroan-client/src/circuit.rs` (cases 9 and 10), each of which reads this
-file with `include_str!` and holds Ferroan's own answer against the pin's. The
-compare is Rust against C# (D150); no Ferroan round trip is a fixture here.
+`crates/ferroan-region/src/group_notices.rs` (cases 7a, 7b and 8),
+`crates/ferroan-region/src/main.rs` (cases 7a and 9, over the region's own circuit
+into a seeded groups store) and `crates/ferroan-client/src/circuit.rs` (case 10),
+each of which reads this file with `include_str!` and holds Ferroan's own answer
+against the pin's. The compare is Rust against C# (D150); no Ferroan round trip is
+a fixture here.
