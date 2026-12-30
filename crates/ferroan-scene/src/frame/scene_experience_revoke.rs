@@ -485,9 +485,13 @@ mod tests {
     /// document still carrying 408628, 4 and 17. What catches that move is
     /// `revoke-verify`, on the rows and not on `facts`: the rows inject the
     /// oracle's mask against 675's own literal and the post carries the reason 704
-    /// computed, so a moved 675 would record no revocation and a moved 704 a
-    /// different reason. That reading is of 675, 704 and the recorded rows, and no
-    /// pin move has been driven.
+    /// computed. A moved 675 would leave that branch untaken on every row, so a
+    /// parcel row recording a revocation would record none — the parcel handler
+    /// calls the walk with `via_agent` false, and 682's `else if` cannot fire for
+    /// it — while a row driven `via_agent` true would still end through 682 and
+    /// record the same mask and the same reason; a moved 704 would post a different
+    /// reason on every row that does end. That reading is of 675, 704 and the
+    /// recorded rows, and no pin move has been driven.
     #[test]
     fn the_capture_reads_the_constants_this_crate_carries() {
         let fixture = revoke_fixture();
